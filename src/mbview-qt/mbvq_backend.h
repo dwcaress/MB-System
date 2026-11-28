@@ -63,8 +63,10 @@ bool rhi_api_possible(RhiApi api);
    backend where it is built, else QRhi), an unknown value the default too, a
    backend this build lacks what resolve_backend() makes of it, an API this
    platform cannot have QRhi with the platform's API. Never a backend this
-   build lacks. What set_backend_from_environment() asks before set_backend(). */
-void choose_renderer(const char *value, Backend *backend, RhiApi *api, std::string *message);
+   build lacks. What choose_backend() asks before set_backend(), also for the
+   value of --renderer: the line names the value as source=value. */
+void choose_renderer(const char *value, Backend *backend, RhiApi *api, std::string *message,
+                     const char *source = "MB_RENDERER");
 /* the backend and API that a request becomes in this build, and the line to
    write to stderr (empty if none): a backend this build has stays as asked;
    QRhi where this build has none gives the legacy OpenGL backend, and the

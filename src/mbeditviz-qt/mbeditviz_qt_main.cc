@@ -35,13 +35,18 @@
 #include "mbvq.h"
 
 int main(int argc, char **argv) {
+  /* --renderer first: a valid one leaves argv, so mbeditviz_init() sees the
+     options it knows; a bad one stays for it to reject (mbvq.h) */
+  const mbvq::RendererOption renderer = mbvq::take_renderer_option(&argc, argv);
+
   /* the options are for mbeditviz_init(), not for Qt */
   int qt_argc = 1;
 
   /* one renderer per process, chosen before the QApplication exists: the one
-     MB_RENDERER names, else the build's default (QRhi on macOS and the
-     legacy OpenGL backend elsewhere, each where it is built) */
-  mbvq::set_backend_from_environment();
+     --renderer names, else the one MB_RENDERER names, else the build's
+     default (QRhi on macOS and the legacy OpenGL backend elsewhere, each
+     where it is built) */
+  mbvq::choose_backend(renderer);
   QApplication app(qt_argc, argv);
   QApplication::setApplicationName(QStringLiteral("mbeditviz-qt"));
 

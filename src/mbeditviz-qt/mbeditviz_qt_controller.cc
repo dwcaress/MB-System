@@ -109,6 +109,7 @@ int SwathController::init(int argc, char **argv) {
       "\t--format=format_id {-Fformat_id}\n"
       "\t--help {-H}\n"
       "\t--input=file {-Ifile}\n"
+      "\t--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null\n"
       "\t--simple-mean-grid {-G}\n"
       "\t--verbose {-V}\n";
   char *no_options[] = {program_name, nullptr};
