@@ -75,14 +75,17 @@ constexpr char help_message[] =
     "--export-curtain one of the curtain, all without opening a window.\n"
     "--export-3d writes the fans of the --pings and/or the curtain as 3D points, the samples\n"
     "in --range (dB) and, with --lasso, in its polygons: --format-3d mbgrdviz vector files\n"
-    "(lon lat z value), PLY and LAS 1.4 (UTM), as <name>_fan.<ext> and <name>_curtain.<ext>.";
+    "(lon lat z value), PLY and LAS 1.4 (UTM), as <name>_fan.<ext> and <name>_curtain.<ext>;\n"
+    "for single beam data the curtain of all pings by default, and the detected bottom\n"
+    "(--export-3d=curtain,bottom) as <name>_bottom.<ext>.";
 constexpr char usage_message[] =
     "mbwcdview [--input=file -Ifile --format=format -Fformat --ping=index --swath=index\n"
     "           --bottom --wc-bottom --straight --beams=first/last --combine=mean|max\n"
     "           --palette=viridis|haxby|grayscale|rainbow --curtain=below|beside|off\n"
     "           --exaggeration=value --export=image.png --export-curtain=image.png\n"
     "           --size=widthxheight --range=min/max\n"
-    "           --export-3d=fan|curtain|both --export-3d-name=name --pings=current|first/last[/step]\n"
+    "           --export-3d=fan|curtain|both|bottom[,...] --export-3d-name=name\n"
+    "           --pings=current|first/last[/step]\n"
     "           --format-3d=vec,ply,las --budget=points --lasso=file\n"
     "           --channel=index --value=sv|pr\n"
     "           --dump --verbose -V --help -H]";
@@ -129,7 +132,7 @@ int main(int argc, char **argv) {
   double range_min = 0.0, range_max = 0.0;
   bool export_3d = false, pings_current = true;
   int channel = -1;
-  bool has_beams = false;
+  bool has_beams = false, pings_given = false;
   wcd::SingleBeamValue value = wcd::SingleBeamValue::Sv;
   wcd::Export3dOptions export3d;
   int c, option_index;
@@ -221,17 +224,32 @@ int main(int argc, char **argv) {
         errflg = true;
       has_range = true;
       break;
-    case 'T':
+    case 'T': {
+      /* a list of fan, curtain, bottom; both = fan,curtain */
       export_3d = true;
-      export3d.fan = strcmp(optarg, "fan") == 0 || strcmp(optarg, "both") == 0;
-      export3d.curtain = strcmp(optarg, "curtain") == 0 || strcmp(optarg, "both") == 0;
-      if (!export3d.fan && !export3d.curtain)
-        errflg = true;
+      export3d.fan = export3d.curtain = export3d.bottom = false;
+      const std::string list = optarg;
+      size_t start = 0;
+      while (start <= list.size()) {
+        const size_t end = std::min(list.find(',', start), list.size());
+        const std::string what = list.substr(start, end - start);
+        if (what == "fan" || what == "both")
+          export3d.fan = true;
+        if (what == "curtain" || what == "both")
+          export3d.curtain = true;
+        if (what == "bottom")
+          export3d.bottom = true;
+        if (what != "fan" && what != "curtain" && what != "both" && what != "bottom")
+          errflg = true;
+        start = end + 1;
+      }
       break;
+    }
     case 'N':
       export_3d_name = optarg;
       break;
     case 'G':
+      pings_given = true;
       if (strcmp(optarg, "current") == 0) {
         pings_current = true;
       }
@@ -369,7 +387,17 @@ int main(int argc, char **argv) {
       fprintf(stderr, "%s: single beam echosounder data have no fans: use --export-3d=curtain\n", program_name);
       return MB_ERROR_BAD_USAGE;
     }
-    if (pings_current)
+    if (!line.wc.single_beam && export3d.bottom) {
+      fprintf(stderr, "%s: the bottom is exported for single beam echosounder data only\n", program_name);
+      return MB_ERROR_BAD_USAGE;
+    }
+    /* single beam data: the whole echogram unless --pings says otherwise */
+    if (line.wc.single_beam && !pings_given) {
+      export3d.first_ping = 0;
+      export3d.last_ping = (int)line.wc.size() - 1;
+      export3d.ping_step = 1;
+    }
+    else if (pings_current)
       export3d.first_ping = export3d.last_ping = std::min(std::max(ping, 0), (int)line.wc.size() - 1);
     export3d.beams = curtain;
     export3d.beams.raytrace = scene.raytrace;
@@ -405,17 +433,17 @@ int main(int argc, char **argv) {
       fprintf(stderr, "%s: 3D export failed: %s\n", program_name, message.c_str());
       return MB_ERROR_WRITE_FAIL;
     }
-    for (int object = 0; object < 2; object++) {
-      const bool fan = object == 0;
-      if ((fan && !export3d.fan) || (!fan && !export3d.curtain))
+    for (int object = 0; object < 3; object++) {
+      const bool fan = object == 0, bottom = object == 2;
+      if ((fan && !export3d.fan) || (object == 1 && !export3d.curtain) || (bottom && !export3d.bottom))
         continue;
-      const wcd::Export3dCount &n = fan ? result.fan : result.curtain;
+      const wcd::Export3dCount &n = fan ? result.fan : (bottom ? result.bottom : result.curtain);
+      const char *what = fan ? "fan" : (bottom ? "bottom" : "curtain");
       if (n.written == 0)
-        fprintf(stderr, "%s: %s: no points selected, nothing written\n", program_name, fan ? "fan" : "curtain");
+        fprintf(stderr, "%s: %s: no points selected, nothing written\n", program_name, what);
       else if (verbose > 0)
         fprintf(stderr, "%s: %s: %zu points of %d pings (%.1f .. %.1f dB), %zu written (stride %zu)\n",
-                program_name, fan ? "fan" : "curtain", n.points, n.pings, n.value_min, n.value_max, n.written,
-                n.stride);
+                program_name, what, n.points, n.pings, n.value_min, n.value_max, n.written, n.stride);
     }
     if (verbose > 0)
       for (const std::string &f : result.files) {

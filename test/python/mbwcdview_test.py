@@ -368,6 +368,7 @@ class MbwcdviewTest(unittest.TestCase):
     ek60, ek80 = SB.write_ek60(directory), SB.write_ek80(directory)
     usage = subprocess.run([self.program, "-H"], capture_output=True, text=True)
     self.assertIn("--channel=index --value=sv|pr", usage.stderr)
+    self.assertIn("--export-3d=fan|curtain|both|bottom[,...]", usage.stderr)
 
     out = subprocess.run([self.program, "--dump", "-I", ek80], capture_output=True, text=True, check=True).stdout
     self.assertIn("single beam echosounder, 4 channels, values Sv (dB re 1 m^-1), colour range -80.0 .. -30.0 dB", out)
@@ -394,10 +395,24 @@ class MbwcdviewTest(unittest.TestCase):
                     "--size=500x300"], check=True)
     self.assertTrue(os.path.getsize(image) > 0)
 
-    # the curtain as 3D points: cells at the ping positions, depths below the surface
+    # the curtain as 3D points (all pings by default): cells at the ping positions, depths below
+    # the surface; the bottom: one point per ping at the depth of the *.bot file
     prefix = os.path.join(directory, "ek60")
-    subprocess.run([self.program, "-I", ek60, "--export-3d=curtain", "--pings=0/%d" % (SB.NPINGS - 1),
-                    "--format-3d=vec,las", "--range=-200/200", "--export-3d-name=" + prefix], check=True)
+    subprocess.run([self.program, "-I", ek60, "--export-3d=curtain,bottom", "--format-3d=vec,las", "--range=-200/200",
+                    "--export-3d-name=" + prefix], check=True)
+    header, bottom = read_vec(prefix + "_bottom.vec")
+    self.assertEqual(len(bottom), 1)  # one vector
+    self.assertEqual([round(-p[2], 3) for p in bottom[0]], [SB.ek60_bottom(p, 0) for p in range(SB.NPINGS)])
+    self.assertEqual([round(p[1], 7) for p in bottom[0]],
+                     [round(SB.position(SB.PING_T0 + SB.PING_DT * p)[1], 7) for p in range(SB.NPINGS)])
+    h, vlrs, las_points, rest = read_las(prefix + "_bottom.las")
+    self.assertEqual((h["count"], rest), (SB.NPINGS, 0))
+    self.assertEqual([p[9] for p in las_points], list(range(1, SB.NPINGS + 1)))  # ping numbers
+    # the second channel has no samples in one ping, so no bottom point there
+    subprocess.run([self.program, "-I", ek60, "--channel=1", "--export-3d=bottom", "--export-3d-name=" + prefix + "1"],
+                   check=True)
+    self.assertEqual(len(read_vec(prefix + "1_bottom.vec")[1][0]), SB.NPINGS - 1)
+    self.assertFalse(os.path.exists(prefix + "1_curtain.vec"))
     header, segments = read_vec(prefix + "_curtain.vec")
     points = [p for seg in segments for p in seg]
     self.assertGreater(len(points), 0)
@@ -413,6 +428,8 @@ class MbwcdviewTest(unittest.TestCase):
     for args, text in (([ek60, "--export=" + image], "no swath view"),
                        ([ek60, "--export-3d=fan"], "no fans"),
                        ([ek60, "--export-3d=both"], "no fans"),
+                       ([self.kmall, "--export-3d=bottom"], "single beam echosounder data only"),
+                       ([ek60, "--export-3d=curtain,bottoms"], "usage: mbwcdview"),
                        ([ek60, "--channel=2", "--export-curtain=" + image], "no channel 2: the file has 2 channels"),
                        ([self.kmall, "--channel=1", "--export-curtain=" + image], "--channel is for single beam"),
                        ([ek60, "--channel=1", "--beams=0/1", "--dump"], "exclude each other"),

@@ -64,6 +64,12 @@ QString number(size_t n) { return QLocale(QLocale::English).toString((qulonglong
 
 }  // namespace
 
+/* the entries of the Export list */
+constexpr int WHAT_FANS = 0, WHAT_CURTAIN_BOTTOM = 4;
+static bool what_fans(int what) { return what == 0 || what == 2; }
+static bool what_curtain(int what) { return what == 1 || what == 2 || what == 4; }
+static bool what_bottom(int what) { return what == 3 || what == 4; }
+
 Export3dDialog::Export3dDialog(QWidget *parent) : QDialog(parent) {
   setWindowTitle("Export 3D");
   setWindowModality(Qt::WindowModal);
@@ -73,8 +79,9 @@ Export3dDialog::Export3dDialog(QWidget *parent) : QDialog(parent) {
   form->setContentsMargins(0, 0, 0, 0);
 
   what_ = new QComboBox;
-  what_->addItems({"Fans", "Curtain", "Fans and curtain"});
-  what_->setToolTip("The samples of the fans of the pings, the cells of the curtain, or both");
+  what_->addItems({"Fans", "Curtain", "Fans and curtain", "Bottom", "Curtain and bottom"});
+  what_->setToolTip("The samples of the fans of the pings, the cells of the curtain, or both; for single beam "
+                    "echosounder data the curtain and the detected bottom");
   form->addRow("Export:", what_);
 
   current_ = new QRadioButton("Current ping");
@@ -196,24 +203,25 @@ void Export3dDialog::setContext(const Export3dContext &context) {
   const QString path = context.line != nullptr ? QString::fromStdString(context.line->kmwcd) : QString();
   for (QSpinBox *box : {first_, last_})
     box->setRange(0, std::max(0, n - 1));
+  const bool single_beam = context.line != nullptr && context.line->wc.single_beam;
   if (path != context_path_) {
-    /* another line */
+    /* another line; single beam data: the curtain and the bottom of all pings */
     context_path_ = path;
     first_->setValue(0);
     last_->setValue(std::max(0, n - 1));
     step_->setValue(1);
-    current_->setChecked(true);
+    (single_beam ? range_ : current_)->setChecked(true);
     name_->setText(context.default_name);
+    what_->setCurrentIndex(single_beam ? WHAT_CURTAIN_BOTTOM : WHAT_FANS);
   }
   current_->setText(QString("Current ping (%1)").arg(context.current_ping));
-  /* single beam data: the curtain only */
-  const bool single_beam = context.line != nullptr && context.line->wc.single_beam;
+  /* single beam data: no fans; other data: no bottom */
   if (auto *model = qobject_cast<QStandardItemModel *>(what_->model()))
-    for (const int row : {0, 2})
+    for (int row = 0; row < model->rowCount(); row++)
       if (QStandardItem *item = model->item(row))
-        item->setEnabled(!single_beam);
-  if (single_beam)
-    what_->setCurrentIndex(1);
+        item->setEnabled(single_beam ? !what_fans(row) : !what_bottom(row));
+  if (single_beam ? what_fans(what_->currentIndex()) : what_bottom(what_->currentIndex()))
+    what_->setCurrentIndex(single_beam ? WHAT_CURTAIN_BOTTOM : WHAT_FANS);
   vmin_->setValue(context.base.color_min);
   vmax_->setValue(context.base.color_max);
   const size_t npolygons = context.base.lasso.polygons.size();
@@ -240,8 +248,9 @@ void Export3dDialog::updateEnabled() {
 bool Export3dDialog::options(Export3dOptions &o, QString *message) const {
   QString why;
   o = context_.base;
-  o.fan = what_->currentIndex() != 1;
-  o.curtain = what_->currentIndex() != 0;
+  o.fan = what_fans(what_->currentIndex());
+  o.curtain = what_curtain(what_->currentIndex());
+  o.bottom = what_bottom(what_->currentIndex());
   if (range_->isChecked()) {
     o.first_ping = first_->value();
     o.last_ping = last_->value();
@@ -266,6 +275,8 @@ bool Export3dDialog::options(Export3dOptions &o, QString *message) const {
     why = "No file is open";
   else if (o.fan && context_.line->wc.single_beam)
     why = "Single beam echosounder data have no fans: export the curtain";
+  else if (o.bottom && !context_.line->wc.single_beam)
+    why = "The bottom is exported for single beam echosounder data only";
   else if (o.first_ping > o.last_ping)
     why = "The first ping is after the last";
   else if (!(o.value_min < o.value_max))
@@ -324,8 +335,8 @@ void Export3dDialog::start(bool write) {
       return;
     }
     QStringList existing;
-    for (const QString &kind : {QString("fan"), QString("curtain")}) {
-      if ((kind == "fan" && !o.fan) || (kind == "curtain" && !o.curtain))
+    for (const QString &kind : {QString("fan"), QString("curtain"), QString("bottom")}) {
+      if ((kind == "fan" && !o.fan) || (kind == "curtain" && !o.curtain) || (kind == "bottom" && !o.bottom))
         continue;
       for (const auto &format : {std::make_pair(o.vec, "vec"), std::make_pair(o.ply, "ply"), std::make_pair(o.las, "las")})
         if (format.first) {
@@ -378,12 +389,16 @@ void Export3dDialog::start(bool write) {
 
 QString Export3dDialog::summary(const Export3dResult &r, bool write) const {
   QStringList lines;
-  for (int object = 0; object < 2; object++) {
-    const bool fan = object == 0;
-    if ((fan && what_->currentIndex() == 1) || (!fan && what_->currentIndex() == 0))
+  const int what = what_->currentIndex();
+  for (int object = 0; object < 3; object++) {
+    const bool fan = object == 0, bottom = object == 2;
+    if ((fan && !what_fans(what)) || (object == 1 && !what_curtain(what)) || (bottom && !what_bottom(what)))
       continue;
-    const Export3dCount &c = fan ? r.fan : r.curtain;
-    QString line = QString("%1: %2 points of %3 ping(s)").arg(fan ? "Fans" : "Curtain").arg(number(c.points)).arg(c.pings);
+    const Export3dCount &c = fan ? r.fan : (bottom ? r.bottom : r.curtain);
+    QString line = QString("%1: %2 points of %3 ping(s)")
+                       .arg(fan ? "Fans" : (bottom ? "Bottom" : "Curtain"))
+                       .arg(number(c.points))
+                       .arg(c.pings);
     if (c.points > 0)
       line += QString(", %1 to %2 dB").arg(c.value_min, 0, 'f', 1).arg(c.value_max, 0, 'f', 1);
     if (c.stride > 1)

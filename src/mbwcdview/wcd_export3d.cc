@@ -293,6 +293,45 @@ bool visit_curtain(const Line &line, const Export3dOptions &o, const std::vector
   return true;
 }
 
+/* single beam data: the bottom of the first channel of the range with one, at the ping's
+   position, with the curtain's value in the cell of the bottom depth (pings where the
+   curtain has none there are left out); the amplitude range does not apply, the lasso's
+   curtain polygons do; false when cancelled */
+bool visit_bottom(const Line &line, const Export3dOptions &o, const std::vector<size_t> &pings, const Curtain &c,
+                  const std::atomic<bool> *cancel, int &npings, const Visit &visit) {
+  const WaterColumnFile &wc = line.wc;
+  const std::vector<float> &values = o.combine_max ? c.max : c.mean;
+  npings = 0;
+  for (const size_t i : pings) {
+    if (cancel != nullptr && cancel->load())
+      return false;
+    if ((int)i >= c.ncols || i >= c.bottom.size() || !std::isfinite(c.bottom[i]))
+      continue;
+    const WcPing &p = wc.pings[i];
+    double lon, lat, sog, cog;
+    line.nav_at(p.time_d, lon, lat, sog, cog);
+    if (!std::isfinite(lon) || !std::isfinite(lat))
+      continue;
+    npings++;
+    const double depth = c.bottom[i];
+    const int k = (int)std::floor(depth / c.dz);
+    const float v = k >= 0 && k < c.nz ? values[i * (size_t)c.nz + (size_t)k] : std::numeric_limits<float>::quiet_NaN();
+    const double x = i < c.along.size() ? c.along[i] : (double)i;
+    if (!std::isfinite(v) || (o.lasso_only && !o.lasso.contains(true, x, depth)))
+      continue;
+    Point pt;
+    pt.lon = lon;
+    pt.lat = lat;
+    pt.z = (float)-depth;
+    pt.value = v;
+    pt.time_d = p.time_d;
+    pt.ping_number = p.ping_number;
+    pt.ping = (int)i;
+    visit(pt);
+  }
+  return true;
+}
+
 /*--------------------------------------------------------------------*/
 /* binary output, little endian whatever the host */
 
@@ -373,7 +412,7 @@ class Writers {
     y0_ = y0;
     o_ = &o;
     npoints_ = npoints;
-    segments_ = kind == "fan";  // one vector per fan in mbgrdviz, one for the curtain
+    segments_ = kind == "fan";  // one vector per fan in mbgrdviz, one for the curtain or the bottom
     const std::string base = o.prefix + "_" + kind;
     std::string name = o.name.empty() ? o.prefix.substr(o.prefix.find_last_of("/\\") + 1) : o.name;
     std::replace(name.begin(), name.end(), ' ', '_');
@@ -634,8 +673,10 @@ bool check_options(const Line &line, const Export3dOptions &o, std::string *mess
   std::string why;
   if (!line.has_wc || line.wc.size() == 0)
     why = "no water column data";
-  else if (!o.fan && !o.curtain)
-    why = "neither fan nor curtain chosen";
+  else if (!o.fan && !o.curtain && !o.bottom)
+    why = "neither fan, curtain nor bottom chosen";
+  else if (o.bottom && !line.wc.single_beam)
+    why = "the bottom is exported for single beam echosounder data only";
   else if (o.fan && line.wc.single_beam)
     why = "single beam echosounder data have no fans: export the curtain";
   else if (o.first_ping > o.last_ping || o.last_ping < 0 || o.first_ping >= (int)line.wc.size())
@@ -656,7 +697,7 @@ bool count_all(const Line &line, const Export3dOptions &o, Export3dResult &resul
   result = Export3dResult();
   if (!check_options(line, o, message))
     return false;
-  if (o.curtain && curtain == nullptr) {
+  if ((o.curtain || o.bottom) && curtain == nullptr) {
     if (!build_curtain(line, o.beams, built, cancel, message))
       return false;
     curtain = &built;
@@ -690,6 +731,11 @@ bool count_all(const Line &line, const Export3dOptions &o, Export3dResult &resul
                        result.curtain.pings, counter(result.curtain)))
       return false;
     finish(result.curtain);
+  }
+  if (o.bottom) {
+    if (!visit_bottom(line, o, pings, *curtain, cancel, result.bottom.pings, counter(result.bottom)))
+      return false;
+    finish(result.bottom);
   }
   return true;
 }
@@ -767,15 +813,16 @@ bool export_3d(const Line &line, const Export3dOptions &options, Export3dResult 
   }
 
   bool ok = true;
-  for (int object = 0; object < 2 && ok; object++) {
-    const bool fan = object == 0;
-    if ((fan && !o.fan) || (!fan && !o.curtain))
+  for (int object = 0; object < 3 && ok; object++) {
+    const bool fan = object == 0, bottom = object == 2;
+    if ((fan && !o.fan) || (object == 1 && !o.curtain) || (bottom && !o.bottom))
       continue;
-    const Export3dCount &count = fan ? result.fan : result.curtain;
+    const Export3dCount &count = fan ? result.fan : (bottom ? result.bottom : result.curtain);
     if (count.written == 0)
       continue;
     Writers writers;
-    if (!writers.open(o, fan ? "fan" : "curtain", count.written, pj, x0, y0, zone, north, result, message)) {
+    if (!writers.open(o, fan ? "fan" : (bottom ? "bottom" : "curtain"), count.written, pj, x0, y0, zone, north, result,
+                      message)) {
       ok = false;
       break;
     }
@@ -787,9 +834,10 @@ bool export_3d(const Line &line, const Export3dOptions &options, Export3dResult 
     };
     int npings = 0;
     const double p0 = (fan || !o.fan) ? 0.4 : 0.7, p1 = (fan && o.curtain) ? 0.7 : 1.0;
+    const Curtain &c = curtain != nullptr ? *curtain : built;
     ok = fan ? visit_fans(line, o, pings, along, cancel, progress, p0, p1, npings, write)
-             : visit_curtain(line, o, pings, curtain != nullptr ? *curtain : built, cancel, progress, p0, p1, npings,
-                             write);
+             : (bottom ? visit_bottom(line, o, pings, c, cancel, npings, write)
+                       : visit_curtain(line, o, pings, c, cancel, progress, p0, p1, npings, write));
     if (!ok && message != nullptr)
       *message = "cancelled";
     if (!writers.finish(ok ? message : nullptr))

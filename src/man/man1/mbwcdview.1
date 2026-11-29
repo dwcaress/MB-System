@@ -42,7 +42,7 @@ Version 5.0
 .br
 \fB\-\-range\fP=\fImin\fP/\fImax\fP
 .br
-\fB\-\-export-3d\fP=\fBfan\fP|\fBcurtain\fP|\fBboth\fP
+\fB\-\-export-3d\fP=\fBfan\fP|\fBcurtain\fP|\fBboth\fP|\fBbottom\fP[,...]
 .br
 \fB\-\-export-3d-name\fP=\fIname\fP
 .br
@@ -116,8 +116,8 @@ depth cells of the curtain are as fine as the samples (at most 20000 per ping). 
 curtain: the depth the echosounder detected, from its *.bot or *.out file or the *.raw
 file itself, or from its NMEA depth output. The swath controls (ray tracing, across-track
 range, replay, Pick, Save Image) are hidden; the lasso, Save Curtain and Export 3D work
-on the curtain, which is also the only 3D export of these files. Opening a swath file
-brings the swath view back.
+on the curtain. Their 3D export is the curtain and the detected bottom, of all pings
+unless others are chosen. Opening a swath file brings the swath view back.
 
 The water column samples are ray traced through the sound velocity profile
 logged with the data (\fBmb_rt\fP(3), as \fBmbprocess\fP traces soundings), from
@@ -214,7 +214,8 @@ keeps the polygons of the swath view and clears those of the curtain, whose alon
 distances belong to a line.
 
 \fBExport 3D...\fP opens a dialog that writes the same files as \fB\-\-export-3d\fP
-from the window: the fans, the curtain or both; the current ping or a range of pings,
+from the window: the fans, the curtain or both (for single beam echosounder files the
+curtain, the bottom or both); the current ping or a range of pings,
 every \fIn\fP\-th; the amplitude range (by default the window's \fBAmp Min\fP and
 \fBAmp Max\fP, also the ends of the colours); only the samples in the lasso; at most a
 number of points; the formats; and the start of the file names (by default the file's
@@ -230,13 +231,18 @@ starboard), at its depth in the swath view (ray traced unless \fB\-\-straight\fP
 curtain cell at its ping's position and the depth of its centre. Both are limited to
 the beams of \fB\-\-beams\fP. Nothing is cut at the bottom detection. The heights are
 elevations (z = \-depth, as \fBmbgrid\fP \fB\-A2\fP grids them), below the waterline
-where the transducer depth is known. The files are \fIname\fP_fan.\fIext\fP and
-\fIname\fP_curtain.\fIext\fP in the formats of \fB\-\-format-3d\fP:
+where the transducer depth is known. For single beam echosounder files
+\fBbottom\fP adds a point per ping at the bottom depth of the channel (the curtain's
+\fBBottom\fP line) with the value of the curtain cell there; the amplitude range does
+not apply to it, the lasso's curtain polygons do. The files are
+\fIname\fP_fan.\fIext\fP, \fIname\fP_curtain.\fIext\fP and
+\fIname\fP_bottom.\fIext\fP in the formats of \fB\-\-format-3d\fP:
 .RS
 .TP
 .B vec
 An \fBmbgrdviz\fP vector file (lines of longitude, latitude, z and amplitude; one
-segment per fan, so that each is a vector of its own), opened with \fBOpen Vector\fP and coloured by \fBmbgrdviz\fP
+segment per fan, so that each is a vector of its own; the curtain and the bottom are
+one vector each), opened with \fBOpen Vector\fP and coloured by \fBmbgrdviz\fP
 between the ends of \fB\-\-range\fP.
 .TP
 .B ply
@@ -347,11 +353,12 @@ The amplitude range (dB) of the colour palette in the exported images and 3D fil
 with \fB\-\-export-3d\fP the samples exported. Default: the amplitude range of the
 file, all samples.
 .TP
-.B \-\-export-3d\fP=\fBfan\fP|\fBcurtain\fP|\fBboth\fP
+.B \-\-export-3d\fP=\fBfan\fP|\fBcurtain\fP|\fBboth\fP|\fBbottom\fP[,...]
 .br
 Write the fans, the curtain or both as 3D points (see DESCRIPTION) and exit without
 opening a window; with \fB\-\-export\fP or \fB\-\-export-curtain\fP the images are
-written too.
+written too. A comma separated list may name several; \fBbottom\fP (single beam
+echosounder files only) writes the detected bottom.
 .TP
 .B \-\-export-3d-name\fP=\fIname\fP
 .br
@@ -362,7 +369,8 @@ input file name without its extension, in the current directory.
 .br
 The water column pings (counted from 0) of the 3D export: the ping of \fB\-\-ping\fP,
 or the pings \fIfirst\fP to \fIlast\fP, every \fIstep\fP\-th. The curtain gets the
-columns of these pings. Default: \fBcurrent\fP.
+columns of these pings. Default: \fBcurrent\fP, for single beam echosounder files
+all pings.
 .TP
 .B \-\-format-3d\fP=\fBvec\fP,\fBply\fP,\fBlas\fP
 .br
@@ -469,6 +477,11 @@ received power with the detected bottom:
 	mbwcdview D20211004\-T232653.raw
 .br
 	mbwcdview \-I D20211004\-T232653.raw \-\-channel=1 \-\-value=pr \-\-bottom \-\-export-curtain=echogram.png
+.br
+
+To write the echogram of an EK60 line and its detected bottom as LAS files for QGIS:
+.br
+	mbwcdview \-I EX1404L1_EK60_\-D20140815\-T003903.raw \-\-export-3d=curtain,bottom \-\-range=\-80/\-20 \-\-format-3d=las
 .br
 
 To go through the lines of a datalist:

@@ -74,6 +74,7 @@ bool write_lasso(const std::string &path, const Lasso &lasso, std::string *messa
 
 struct Export3dOptions {
   bool fan = true, curtain = false;
+  bool bottom = false;      // single beam data: the detected bottom of the channel, a point per ping
   int first_ping = 0, last_ping = 0, ping_step = 1;  // water column ping indexes, inclusive
   CurtainOptions beams;     // beam range (fans and curtain) and ray tracing
   bool combine_max = false; // curtain value: the strongest sample instead of the mean
@@ -83,7 +84,7 @@ struct Export3dOptions {
   bool lasso_only = false;
   Lasso lasso;
   bool vec = true, ply = false, las = false;
-  std::string prefix;       // files <prefix>_fan.<ext> and <prefix>_curtain.<ext>
+  std::string prefix;       // files <prefix>_fan.<ext>, <prefix>_curtain.<ext> and <prefix>_bottom.<ext>
   std::string name;         // vector name in the .vec files (no spaces), default from the prefix
   std::array<uint8_t, 768> colors{};  // palette, 256 RGB entries, for PLY and LAS
   double color_min = -60.0, color_max = 0.0;  // dB at the ends of the palette (and the .vec MIN/MAX)
@@ -98,7 +99,7 @@ struct Export3dCount {
 };
 
 struct Export3dResult {
-  Export3dCount fan, curtain;
+  Export3dCount fan, curtain, bottom;
   std::string crs;     // e.g. "EPSG:32628" of the PLY and LAS files
   std::vector<std::string> files;
 };

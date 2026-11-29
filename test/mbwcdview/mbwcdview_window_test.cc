@@ -669,11 +669,10 @@ int main(int argc, char **argv) {
     wcd::Export3dDialog *dialog = w.showExport3dDialog();
     CHECK(dialog != nullptr);
     if (dialog != nullptr) {
-      CHECK(dialog->what()->currentIndex() == 1);
-      /* the pings of the curtain: all of them */
-      dialog->pingRange()->setChecked(true);
-      dialog->firstPing()->setValue(0);
-      dialog->lastPing()->setValue(dialog->lastPing()->maximum());
+      /* by default the curtain and the bottom of all pings */
+      CHECK(dialog->what()->currentIndex() == 4 && dialog->what()->currentText() == "Curtain and bottom");
+      CHECK(dialog->pingRange()->isChecked() && dialog->firstPing()->value() == 0 &&
+            dialog->lastPing()->value() == dialog->lastPing()->maximum());
       dialog->setConfirmReplace(false);
       dialog->name()->setText(dir + "/single_beam");
       dialog->formatVec()->setChecked(true);
@@ -682,7 +681,10 @@ int main(int argc, char **argv) {
       dialog->exportFiles();
       dialog->waitUntilIdle();
       CHECK(dialog->lastOk() && dialog->lastResult().curtain.pings == dialog->lastPing()->maximum() + 1);
-      CHECK(QFile::exists(dir + "/single_beam_curtain.vec") && !QFile::exists(dir + "/single_beam_fan.vec"));
+      CHECK(dialog->lastResult().bottom.written == (size_t)dialog->lastPing()->maximum());  // a ping without channel 1
+      CHECK(QFile::exists(dir + "/single_beam_curtain.vec") && QFile::exists(dir + "/single_beam_bottom.vec") &&
+            !QFile::exists(dir + "/single_beam_fan.vec"));
+      CHECK(dialog->resultLabel()->text().contains("Bottom: "));
       /* no fans, even when asked for */
       dialog->what()->setCurrentIndex(0);
       wcd::Export3dOptions o;
@@ -697,10 +699,15 @@ int main(int argc, char **argv) {
     CHECK(!w.singleBeam() && shown(view) && shown(raytrace) && !shown(channel) && shown(save_image));
     CHECK(w.channel() == -1);
     if (dialog != nullptr) {
+      /* fans of the current ping again, and no bottom */
       w.showExport3dDialog();
+      CHECK(dialog->what()->currentIndex() == 0 && dialog->currentPing()->isChecked());
       wcd::Export3dOptions o;
+      CHECK(dialog->options(o) && o.fan && !o.bottom);
+      dialog->what()->setCurrentIndex(3);
+      QString why;
+      CHECK(!dialog->options(o, &why) && why.startsWith("The bottom"));
       dialog->what()->setCurrentIndex(0);
-      CHECK(dialog->options(o) && o.fan);
       dialog->close();
     }
   }
