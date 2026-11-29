@@ -83,6 +83,10 @@ struct FileOptions {
   int num_ext_headers = 0;  // extended textual headers
   std::string endtext;      // stanza of the last extended header (-1)
   int nsamps = 4;
+  int trace_nsamps = -1;    // number of samples in the trace headers (-1: nsamps)
+  bool fixed = false;       // the file header's fixed length trace flag
+  int additional = 0;       // additional 240 byte trace headers after each trace header (rev 2)
+  int sample_rev = -1;      // revision whose meaning of codes 6 and 11 the samples have (-1: rev)
 };
 
 struct TraceOptions {
@@ -152,7 +156,9 @@ std::string WriteFile(const std::string &name, const FileOptions &fo, const std:
   if (fo.byteorder)
     b.PutUint(fh + 96, 0x01020304, 4);
   b.PutUint(fh + 300, static_cast<uint64_t>(fo.rev), 2);
+  b.PutUint(fh + 302, fo.fixed ? 1 : 0, 2);
   b.PutUint(fh + 304, static_cast<uint64_t>(static_cast<uint16_t>(fo.num_ext_headers)), 2);
+  b.PutUint(fh + 306, static_cast<uint64_t>(fo.additional), 2);
   b.bytes()[fh + 399] = 0x5a;
 
   // extended textual headers
@@ -180,19 +186,21 @@ std::string WriteFile(const std::string &name, const FileOptions &fo, const std:
     b.PutUint(th + 84, static_cast<uint32_t>(to.grp_lat), 4);
     b.PutUint(th + 88, static_cast<uint16_t>(to.coord_units), 2);
     b.PutUint(th + 108, 550, 2);  // delay recording time (ms)
-    b.PutUint(th + 114, static_cast<uint64_t>(fo.nsamps), 2);
+    b.PutUint(th + 114, static_cast<uint64_t>(fo.trace_nsamps >= 0 ? fo.trace_nsamps : fo.nsamps), 2);
     b.PutUint(th + 116, 62, 2);
     b.PutUint(th + 156, 2007, 2);
     b.PutUint(th + 158, 326, 2);
     b.PutUint(th + 160, 5, 2);
     b.PutUint(th + 162, 59, 2);
     b.PutUint(th + 164, 1, 2);
+    for (int i = 0; i < 240 * fo.additional; i++)  // additional trace headers, their count left 0
+      b.Uint(0, 1);
     if (fo.format == 1) {
       for (int i = 0; i < fo.nsamps; i++)
         b.Uint(ibm_words[i], 4);
     } else {
       for (int i = 0; i < fo.nsamps; i++)
-        PutSample(&b, fo.format, fo.rev, samples.empty() ? 0.0 : samples[t][i]);
+        PutSample(&b, fo.format, fo.sample_rev >= 0 ? fo.sample_rev : fo.rev, samples.empty() ? 0.0 : samples[t][i]);
     }
   }
 
@@ -299,7 +307,8 @@ TEST(MbSegyTest, AllSampleFormatsBothByteOrders) {
       fo.format = c.format;
       fo.rev = c.rev;
       fo.nsamps = 4;
-      const std::string name = "fmt" + std::to_string(c.format) + "_" + std::to_string(c.rev) + (little ? "_le" : "_be") + ".sgy";
+      const std::string name =
+          "fmt" + std::to_string(c.format) + "_" + std::to_string(c.rev) + (little ? "_le" : "_be") + ".sgy";
       const std::string path = WriteFile(name, fo, {TraceOptions(), TraceOptions()}, {c.values, c.values});
       const ReadResult r = ReadFile(path);
       ASSERT_EQ(r.status, MB_SUCCESS) << name;
@@ -339,7 +348,8 @@ TEST(MbSegyTest, ByteOrderConstantWins) {
 }
 
 TEST(MbSegyTest, Revisions) {
-  const std::vector<std::pair<int, int>> revs = {{0, 0}, {0x0100, 1}, {1, 1}, {100, 1}, {0x0200, 2}, {0x0201, 2}, {200, 2}};
+  const std::vector<std::pair<int, int>> revs = {{0, 0},      {0x0100, 1}, {1, 1}, {100, 1},
+                                                 {0x0200, 2}, {0x0201, 2}, {200, 2}};
   for (const auto &rv : revs) {
     for (bool little : {false, true}) {
       FileOptions fo;
@@ -410,6 +420,73 @@ TEST(MbSegyTest, ExtendedTextualHeadersSkipped) {
     const ReadResult r = ReadFile(WriteFile("extbad.sgy", fo, {}, {}));
     EXPECT_EQ(r.status, MB_FAILURE);
   }
+}
+
+TEST(MbSegyTest, SampleCountsFromTheFileHeader) {
+  const std::vector<double> v = {1.0, -2.0, 3.0, -4.0};
+  {  // no number of samples in the trace headers (segyio writes such files)
+    FileOptions fo;
+    fo.trace_nsamps = 0;
+    const ReadResult r = ReadFile(WriteFile("ns0.sgy", fo, {TraceOptions(), TraceOptions()}, {v, v}));
+    ASSERT_EQ(r.status, MB_SUCCESS);
+    ASSERT_EQ(r.traces.size(), 2u);
+    EXPECT_EQ(r.headers[1].nsamps, 4);
+    ASSERT_EQ(r.traces[1].size(), 4u);
+    EXPECT_FLOAT_EQ(r.traces[1][3], -4.0f);
+  }
+  {  // fixed length traces (rev 1): the file header's number, whatever the trace headers say
+    FileOptions fo;
+    fo.rev = 0x0100;
+    fo.fixed = true;
+    fo.trace_nsamps = 462;
+    const ReadResult r = ReadFile(WriteFile("fixed.sgy", fo, {TraceOptions(), TraceOptions()}, {v, v}));
+    ASSERT_EQ(r.status, MB_SUCCESS);
+    ASSERT_EQ(r.traces.size(), 2u);
+    ASSERT_EQ(r.traces[1].size(), 4u);
+    EXPECT_FLOAT_EQ(r.traces[1][1], -2.0f);
+  }
+}
+
+TEST(MbSegyTest, AdditionalTraceHeaders) {
+  // SEG-Y rev 2: two additional 240 byte headers after each trace header, their count in the file header
+  FileOptions fo;
+  fo.rev = 0x0200;
+  fo.additional = 2;
+  const std::vector<double> v = {5.0, 6.0, 7.0, 8.0};
+  const ReadResult r = ReadFile(WriteFile("additional.sgy", fo, {TraceOptions(), TraceOptions(), TraceOptions()},
+                                          {v, v, v}));
+  ASSERT_EQ(r.status, MB_SUCCESS);
+  ASSERT_EQ(r.traces.size(), 3u);
+  EXPECT_EQ(r.headers[2].seq_num, 3);
+  ASSERT_EQ(r.traces[2].size(), 4u);
+  EXPECT_FLOAT_EQ(r.traces[2][3], 8.0f);
+}
+
+TEST(MbSegyTest, CodeElevenBySize) {
+  // 16 bit unsigned samples (rev 2 meaning) in a file that says rev 1: 32 traces of 4 samples fill the file
+  // with 2 byte samples (248 bytes a trace) and also with 4 byte samples (31 traces of 256 bytes); the
+  // second trace header decides
+  FileOptions fo;
+  fo.rev = 0x0100;
+  fo.format = 11;
+  fo.sample_rev = 0x0200;
+  const std::vector<double> v = {0.0, 1.0, 40000.0, 65535.0};
+  const ReadResult r = ReadFile(
+      WriteFile("code11.sgy", fo, std::vector<TraceOptions>(32), std::vector<std::vector<double>>(32, v)));
+  ASSERT_EQ(r.status, MB_SUCCESS);
+  ASSERT_EQ(r.traces.size(), 32u);
+  for (size_t t = 0; t < r.traces.size(); t++)
+    for (int i = 0; i < 4; i++)
+      EXPECT_FLOAT_EQ(r.traces[t][i], static_cast<float>(v[i])) << t << " " << i;
+  // the same as 4 byte little-endian floats (older meaning) in a file of the same revision
+  FileOptions old = fo;
+  old.sample_rev = -1;
+  const std::vector<double> w = {-1.5, 0.0, 3.25e-3, 1.0e6};
+  const ReadResult s = ReadFile(
+      WriteFile("code11old.sgy", old, std::vector<TraceOptions>(2), std::vector<std::vector<double>>(2, w)));
+  ASSERT_EQ(s.status, MB_SUCCESS);
+  ASSERT_EQ(s.traces.size(), 2u);
+  EXPECT_FLOAT_EQ(s.traces[1][3], 1.0e6f);
 }
 
 struct Position {
