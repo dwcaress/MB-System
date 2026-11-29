@@ -57,6 +57,9 @@
  *      depth sentences written by the echosounder.
  *   6. Positions are those of the NMEA position sentences (GGA, GLL, RMC),
  *      interpolated at the ping time; no lever arm is applied.
+ *   7. The transducer depth of each channel and the sensor depth include the
+ *      heave at the ping time; the heave (recorded positive down) is returned
+ *      positive up.
  */
 
 #ifndef MBSYS_SIMRADEK_H_
@@ -120,8 +123,8 @@ struct mbsys_simradek_ping_channel {
 	double slope;                /* taper of the transmit pulse */
 	double sound_speed;          /* m/s */
 	double absorption;           /* dB/m */
-	double transducer_depth;     /* m below the sea surface */
-	double heave, roll, pitch, heading; /* RAW0 values (m, deg) */
+	double transducer_depth;     /* m below the sea surface at the ping time, heave included */
+	double heave, roll, pitch, heading; /* RAW0 values (m positive down, deg) */
 	int data_type;               /* RAW0 mode or RAW3 data type */
 	int nsectors;                /* transducer sectors of complex samples, 0 = power samples */
 	int offset;                  /* sample number of the first sample */
@@ -155,7 +158,7 @@ struct mbsys_simradek_struct {
 	double latitude;
 	double speed;                /* km/hr */
 	double heading;              /* deg */
-	double roll, pitch, heave;   /* deg, deg, m */
+	double roll, pitch, heave;   /* deg, deg, m (heave positive up) */
 	double sensordepth;          /* m, transducer depth of the first channel with samples */
 
 	/* samples */

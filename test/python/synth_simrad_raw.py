@@ -52,6 +52,7 @@ EK60_SOUNDSPEED = 1500.0
 EK60_POWER = 1000.0
 EK60_DRAFT = 5.5
 EK60_NO_CH2 = 3            # ping without the second channel
+EK60_HEAVE = 0.1           # RAW0 heave (m, positive down as recorded)
 
 
 def ek60_bottom(ping, channel):
@@ -69,6 +70,7 @@ EK80_ENV = dict(Depth=50.0, Acidity=8.0, Salinity=35.0, SoundSpeed=1495.5, Tempe
 EK80_WATER_LEVEL = 2.5
 EK80_OFFSET_Z = 6.0
 EK80_DRAFT = EK80_OFFSET_Z - EK80_WATER_LEVEL
+EK80_HEAVE = 0.2           # MRU0 heave (m, positive down as recorded)
 EK80_PULSE_TABLE = [0.000256, 0.000512, 0.001024, 0.002048, 0.004096]
 EK80_CHANNELS = [
     # complex float32, 4 sectors, WBT with its impedance
@@ -182,7 +184,7 @@ def write_ek60(directory, name="synth_ek60-D20231114-T221320"):
             n = c["count"]
             payload = struct.pack("<hhf", ci + 1, 3, EK60_DRAFT) + struct.pack(
                 "<12f", c["frequency"], EK60_POWER, EK60_PULSE, 2425.0, EK60_INTERVAL, EK60_SOUNDSPEED,
-                c["absorption"], 0.1, 1.0, -0.5, 10.0, 0.0)
+                c["absorption"], EK60_HEAVE, 1.0, -0.5, 10.0, 0.0)
             payload += struct.pack("<h", 0) + b"\0" * 6 + struct.pack("<ii", 0, n)
             assert len(payload) == 72
             payload += struct.pack("<%dh" % n, *[power_index(p, ci, k) for k in range(n)])
@@ -279,7 +281,7 @@ def write_ek80(directory, name="synth_ek80-D20231114-T221320", for_echopype=Fals
             out.append(datagram("NME0", t, gga(t).encode("ascii")))
         else:
             out.append(datagram("NME1", t, text("Serial port 1", 32) + gga(t, "IN").encode("ascii")))
-        out.append(datagram("MRU0", t + 0.05, struct.pack("<4f", 0.2, 1.5, -0.7, HEADING)))
+        out.append(datagram("MRU0", t + 0.05, struct.pack("<4f", EK80_HEAVE, 1.5, -0.7, HEADING)))
     pings = []
     for p in range(NPINGS):
         t = ek80_time(p)

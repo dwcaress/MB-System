@@ -116,6 +116,16 @@ class MbioReader {
   bool ok() const { return status == MB_SUCCESS; }
   void *mbio() const { return mbio_; }
 
+  /* heave (m, positive up) of the current survey record, 0 if unknown */
+  double heave() {
+    int nav_kind, nav_time_i[7], err = MB_ERROR_NO_ERROR;
+    double nav_time_d, lon, lat, nav_speed, nav_heading, draft, roll, pitch, h = 0.0;
+    if (mb_extract_nav(0, mbio_, store, &nav_kind, nav_time_i, &nav_time_d, &lon, &lat, &nav_speed, &nav_heading,
+                       &draft, &roll, &pitch, &h, &err) != MB_SUCCESS || !std::isfinite(h))
+      return 0.0;
+    return h;
+  }
+
   unsigned int ping_number() {
     unsigned int ping = 0;
     int err = MB_ERROR_NO_ERROR;
@@ -566,6 +576,8 @@ bool load_survey(const std::string &path, int format, SurveyPings &survey, std::
       survey.speed.push_back(reader.speed);
       survey.heading.push_back(reader.heading);
       survey.sensordepth.push_back(reader.sensordepth);
+      if (format == MBF_SIMEKRAW)
+        survey.heave.push_back(reader.heave());
       survey.ping_number.push_back(reader.ping_number());
       survey.beamflag.emplace_back(reader.beamflag, reader.beamflag + reader.nbath);
       survey.bath.emplace_back(reader.bath, reader.bath + reader.nbath);
@@ -613,14 +625,7 @@ bool Line::load(const std::string &path, const Progress &progress, std::string *
     }
   }
   /* transducer depths by time, for water column pings without a survey ping */
-  drafts_.clear();
-  for (size_t j = 0; has_survey && j < survey.size(); j++)
-    if (std::isfinite(survey.time_d[j]) && std::isfinite(survey.sensordepth[j]))
-      drafts_.emplace_back(survey.time_d[j], survey.sensordepth[j]);
-  std::stable_sort(drafts_.begin(), drafts_.end(),
-                   [](const std::pair<double, double> &a, const std::pair<double, double> &b) {
-                     return a.first < b.first;
-                   });
+  make_drafts();
   if (!has_wc && !has_survey && message != nullptr && message->empty())
     *message = "no water column or survey data in " + path;
   return has_wc || has_survey;
@@ -711,12 +716,37 @@ const Svp *Line::svp(double time_d) const {
 }
 
 /*--------------------------------------------------------------------*/
+double Line::survey_draft(int j) const {
+  /* the sensor depth of single beam data includes the heave (positive up) */
+  if (!apply_heave_ && wc.single_beam && j < (int)survey.heave.size())
+    return survey.sensordepth[j] + survey.heave[j];
+  return survey.sensordepth[j];
+}
+
+void Line::make_drafts() {
+  drafts_.clear();
+  for (size_t j = 0; has_survey && j < survey.size(); j++)
+    if (std::isfinite(survey.time_d[j]) && std::isfinite(survey.sensordepth[j]))
+      drafts_.emplace_back(survey.time_d[j], survey_draft((int)j));
+  std::stable_sort(drafts_.begin(), drafts_.end(),
+                   [](const std::pair<double, double> &a, const std::pair<double, double> &b) {
+                     return a.first < b.first;
+                   });
+}
+
+void Line::setHeave(bool apply) {
+  if (apply == apply_heave_)
+    return;
+  apply_heave_ = apply;
+  make_drafts();
+}
+
 bool Line::draft(size_t i, double &sensordepth, bool *interpolated) const {
   if (interpolated != nullptr)
     *interpolated = false;
   const int j = survey_index(i);
   if (j >= 0) {
-    sensordepth = survey.sensordepth[j];
+    sensordepth = survey_draft(j);
     return true;
   }
   if (drafts_.empty() || i >= wc.size())

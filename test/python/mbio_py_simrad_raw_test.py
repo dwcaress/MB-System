@@ -143,8 +143,9 @@ class SimradRawTest(unittest.TestCase):
   def test_navigation(self):
     """Positions interpolated between the NMEA fixes (GGA in NME0 and NME1; the sentence
     with a wrong checksum is not used), heading from HDT or the motion sensor,
-    transducer depth from RAW0 or the configuration and environment."""
-    for recs, draft in ((self.ek60_sv, S.EK60_DRAFT), (self.ek80_sv, S.EK80_DRAFT)):
+    transducer depth from RAW0 or the configuration and environment, with the heave
+    (RAW0 or MRU0, recorded positive down) added."""
+    for recs, draft in ((self.ek60_sv, S.EK60_DRAFT + S.EK60_HEAVE), (self.ek80_sv, S.EK80_DRAFT + S.EK80_HEAVE)):
       for rec in recs:
         lon, lat = S.position(rec.time_d)
         self.assertAlmostEqual(rec.navlon, lon, places=7)
@@ -162,7 +163,7 @@ class SimradRawTest(unittest.TestCase):
         self.assertEqual(mb.constants.beam_ok(rec.beamflag[ci]), present)
         if present:
           self.assertAlmostEqual(rec.bath[ci], S.ek60_bottom(p, ci), places=6)
-          expected = (S.ek60_bottom(p, ci) - S.EK60_DRAFT) / (0.5 * S.EK60_INTERVAL * S.EK60_SOUNDSPEED)
+          expected = (S.ek60_bottom(p, ci) - S.EK60_DRAFT - S.EK60_HEAVE) / (0.5 * S.EK60_INTERVAL * S.EK60_SOUNDSPEED)
           self.assertAlmostEqual(rec.water_column.detect_sample[ci], expected, places=2)
     for p, rec in enumerate(self.ek80_sv):
       for ci in range(len(S.EK80_CHANNELS)):

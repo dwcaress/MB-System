@@ -627,6 +627,24 @@ int main(int argc, char **argv) {
     CHECK(!shown(raytrace) && !raytrace->isChecked() && !shown(save_image) && !shown(replay_button));
     CHECK(!shown(spins[4]) && !shown(window.findChild<QSpinBox *>()));  // across-track maximum, beam range
     CHECK(!shown(box(window, "WC bottom")) && !shown(box(window, "Pick")) && shown(box(window, "Bottom")));
+    CHECK(shown(box(window, "Heave")) && w.heave() && w.curtain() != nullptr);
+    /* without the heave (0.1 m, positive down) the samples move up by half a cell: the cells
+       of the first column change, and come back with it */
+    if (w.curtain() != nullptr) {
+      const std::vector<float> with(w.curtain()->mean.begin(), w.curtain()->mean.begin() + w.curtain()->nz);
+      const auto same = [&with](const wcd::Curtain *k) {
+        for (int z = 0; z < k->nz && z < (int)with.size(); z++)
+          if (!(k->mean[z] == with[z] || (std::isnan(k->mean[z]) && std::isnan(with[z]))))
+            return false;
+        return true;
+      };
+      box(window, "Heave")->setChecked(false);
+      w.waitUntilIdle();
+      CHECK(!w.heave() && w.curtain() != nullptr && !same(w.curtain()));
+      w.setHeave(true);
+      w.waitUntilIdle();
+      CHECK(box(window, "Heave")->isChecked() && w.curtain() != nullptr && same(w.curtain()));
+    }
     CHECK(channel->count() == 2 && channel->currentIndex() == 0 && w.channel() == 0);
     CHECK(channel->itemText(0).startsWith("38 kHz") && channel->itemText(1).startsWith("120 kHz"));
     /* the usual echogram range of Sv */

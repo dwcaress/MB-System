@@ -367,7 +367,7 @@ class MbwcdviewTest(unittest.TestCase):
     os.makedirs(directory, exist_ok=True)
     ek60, ek80 = SB.write_ek60(directory), SB.write_ek80(directory)
     usage = subprocess.run([self.program, "-H"], capture_output=True, text=True)
-    self.assertIn("--channel=index --value=sv|pr", usage.stderr)
+    self.assertIn("--channel=index --value=sv|pr --heave --no-heave", usage.stderr)
     self.assertIn("--export-3d=fan|curtain|both|bottom[,...]", usage.stderr)
 
     out = subprocess.run([self.program, "--dump", "-I", ek80], capture_output=True, text=True, check=True).stdout
@@ -386,6 +386,13 @@ class MbwcdviewTest(unittest.TestCase):
     out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=pr"], capture_output=True, text=True,
                          check=True).stdout
     self.assertIn("values received power Pr (dB re 1 W)", out)
+    # the heave (recorded positive down) in the transducer depth, unless --no-heave
+    self.assertIn("heave -%.2f .. -%.2f m (positive up), applied" % (SB.EK60_HEAVE, SB.EK60_HEAVE), out)
+    self.assertIn("transducer depth %.3f m" % (SB.EK60_DRAFT + SB.EK60_HEAVE), out)
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--no-heave"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("not applied", out)
+    self.assertIn("transducer depth %.3f m" % SB.EK60_DRAFT, out)
     self.assertIn("channel 1: 120 kHz GPT 120 kHz 00907205a6d0 4-1 ES120-7C, %d pings, %d bottom depths"
                   % (SB.NPINGS - 1, SB.NPINGS - 1), out)
 

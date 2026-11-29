@@ -69,7 +69,11 @@
  *   The transducer depth is that of RAW0 (EK60) or, for EK80 files, the
  *   TransducerOffsetZ of the configuration less the WaterLevelDraft of the
  *   environment (both positive down from the vessel reference point), as in
- *   echopype (consolidate/ek_depth_utils.py, without the heave).
+ *   echopype (consolidate/ek_depth_utils.py), plus the heave at the ping time
+ *   (RAW0, else MRU0), which these files record positive down: pyEcholab adds
+ *   it to the transducer depth (processed_data.to_depth with heave_correct),
+ *   and on an EK60 line the BOT0 depths follow the echo only with it. The
+ *   heave is returned positive up, as MBIO defines it.
  */
 
 #include <math.h>
@@ -106,6 +110,9 @@
 /* transducer impedance (ohm), and transceiver impedance where not given */
 #define MBF_SIMEKRAW_Z_TRANSDUCER 75.0
 #define MBF_SIMEKRAW_Z_TRANSCEIVER 1000.0
+
+/* larger heave values (m) are taken as invalid */
+#define MBF_SIMEKRAW_HEAVE_MAX 20.0
 
 /* largest time differences (s) for matching bottom depths to pings */
 #define MBF_SIMEKRAW_BOTTOM_DT 0.5
@@ -1268,13 +1275,12 @@ static void mbr_simekraw_finish_ping(struct mbsys_simradek_struct *store, struct
 		}
 	}
 
-	/* first channel with samples: transducer depth and the RAW0 motion */
+	/* first channel with samples: the RAW0 motion */
 	int first = -1;
 	for (int i = 0; i < store->nchannels && first < 0; i++)
 		if (store->ping[i].present)
 			first = i;
-	store->sensordepth = first >= 0 ? store->ping[first].transducer_depth : 0.0;
-	store->heave = first >= 0 ? store->ping[first].heave : 0.0;
+	double heave_down = first >= 0 ? store->ping[first].heave : 0.0;
 	store->roll = first >= 0 ? store->ping[first].roll : 0.0;
 	store->pitch = first >= 0 ? store->ping[first].pitch : 0.0;
 	store->heading = first >= 0 ? store->ping[first].heading : 0.0;
@@ -1286,10 +1292,22 @@ static void mbr_simekraw_finish_ping(struct mbsys_simradek_struct *store, struct
 	else if (mbr_simekraw_series_interp(&data->motion, 3, time_d, true, &value))
 		store->heading = value;
 	if (data->motion.n > 0) {
-		mbr_simekraw_series_interp(&data->motion, 0, time_d, false, &store->heave);
+		mbr_simekraw_series_interp(&data->motion, 0, time_d, false, &heave_down);
 		mbr_simekraw_series_interp(&data->motion, 1, time_d, false, &store->roll);
 		mbr_simekraw_series_interp(&data->motion, 2, time_d, false, &store->pitch);
 	}
+
+	/* the recorded heave is positive down (pyEcholab adds it to the transducer depth, and the
+	   echosounder's own BOT0 depths are compensated by it); MBIO heave is positive up. The
+	   transducer depth of each channel and the sensor depth are those at the ping time, heave
+	   included, as for the multibeam formats */
+	if (!isfinite(heave_down) || fabs(heave_down) > MBF_SIMEKRAW_HEAVE_MAX)
+		heave_down = 0.0;
+	store->heave = -heave_down;
+	for (int i = 0; i < store->nchannels; i++)
+		if (store->ping[i].present)
+			store->ping[i].transducer_depth += heave_down;
+	store->sensordepth = first >= 0 ? store->ping[first].transducer_depth : 0.0;
 
 	/* bottom depths: BOT0/DEP0 of the ping, else the echosounder's NMEA depth */
 	const int ibottom = mbr_simekraw_series_nearest(&data->bottom, time_d, MBF_SIMEKRAW_BOTTOM_DT);

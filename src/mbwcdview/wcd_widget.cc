@@ -309,6 +309,12 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
       swath_only(box, action);
   }
   connect(raytrace_, &QCheckBox::toggled, this, &WaterColumnWidget::requestCurtain);
+  heave_ = new QCheckBox("Heave");
+  heave_->setChecked(true);
+  heave_->setToolTip("Single beam data: place the samples with the heave at the ping time, as the echosounder places "
+                     "its bottom depths");
+  connect(heave_, &QCheckBox::toggled, this, &WaterColumnWidget::setHeave);
+  toggles_.push_back({heave_, to_header(heave_), nullptr, nullptr, true});
   pick_ = new QCheckBox("Pick");
   connect(pick_, &QCheckBox::clicked, this, &WaterColumnWidget::showPickDialog);
   connect(pick_, &QCheckBox::toggled, this, &WaterColumnWidget::togglePick);
@@ -813,6 +819,7 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
   view_->plot().setBeamRange(first_beam_->value(), last_beam_->value());
   showFiles();
   applySingleBeam(wc.single_beam);
+  line_.setHeave(heave_->isChecked());
   if (single_beam_)
     fillChannels();
 
@@ -1421,6 +1428,27 @@ void WaterColumnWidget::fillChannels() {
 }
 
 int WaterColumnWidget::channel() const { return single_beam_ ? channel_->currentIndex() : -1; }
+
+bool WaterColumnWidget::heave() const { return heave_->isChecked(); }
+
+void WaterColumnWidget::setHeave(bool on) {
+  /* the curtain and the export read the line in the background */
+  if (exporting()) {
+    showStatus("A 3D export is running", 3000);
+    on = line_.heave();
+  }
+  if (heave_->isChecked() != on) {
+    heave_->blockSignals(true);
+    heave_->setChecked(on);
+    heave_->blockSignals(false);
+  }
+  if (on == line_.heave())
+    return;
+  stopCurtain();
+  line_.setHeave(on);
+  redraw();
+  requestCurtain();
+}
 
 void WaterColumnWidget::setChannel(int channel) {
   if (single_beam_ && channel >= 0 && channel < channel_->count())

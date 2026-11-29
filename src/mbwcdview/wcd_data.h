@@ -117,6 +117,7 @@ class WaterColumnFile {
 struct SurveyPings {
   int format = 0;            // MBIO format of the file
   std::vector<double> time_d, navlon, navlat, speed, heading, sensordepth;
+  std::vector<double> heave;  // m, positive up; single beam data (format 177) only, else empty
   std::vector<unsigned int> ping_number;
   std::vector<std::vector<char>> beamflag;
   std::vector<std::vector<double>> bath, bathacrosstrack;
@@ -177,10 +178,17 @@ class Line {
      time between the survey pings around it, beyond them the nearest one (*interpolated set);
      false without survey pings */
   bool draft(size_t i, double &sensordepth, bool *interpolated = nullptr) const;
+  /* single beam data: the transducer depths with the heave (the default, as the echosounder
+     compensates its bottom depths) or without it; no effect on other data */
+  void setHeave(bool apply);
+  bool heave() const { return apply_heave_; }
 
  private:
   std::vector<int> match_;
   std::vector<std::pair<double, double>> drafts_;  // (time, transducer depth) of the survey pings, by time
+  bool apply_heave_ = true;
+  double survey_draft(int j) const;  // transducer depth of survey ping j, heave as chosen
+  void make_drafts();
 };
 
 }  // namespace wcd

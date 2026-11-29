@@ -67,7 +67,8 @@ constexpr char help_message[] =
     "*.s7k files hold both. A datalist opens its first file, and Previous/Next file go\n"
     "through the others.\n"
     "Single beam echosounder *.raw files (Simrad EK60, EK80, Kongsberg EA640, ...) have no\n"
-    "swath view: the curtain shows the --channel, as Sv or received power (--value).\n"
+    "swath view: the curtain shows the --channel, as Sv or received power (--value),\n"
+    "placed with the heave unless --no-heave.\n"
     "The curtain shows the water column from the side: each ping is a column at its\n"
     "along-track position, combining by depth the samples of the beams in the range of\n"
     "--beams (counted within each swath), which the swath view dims outside of.\n"
@@ -87,7 +88,7 @@ constexpr char usage_message[] =
     "           --export-3d=fan|curtain|both|bottom[,...] --export-3d-name=name\n"
     "           --pings=current|first/last[/step]\n"
     "           --format-3d=vec,ply,las --budget=points --lasso=file\n"
-    "           --channel=index --value=sv|pr\n"
+    "           --channel=index --value=sv|pr --heave --no-heave\n"
     "           --dump --verbose -V --help -H]";
 
 int main(int argc, char **argv) {
@@ -115,6 +116,8 @@ int main(int argc, char **argv) {
                                     {"lasso", required_argument, nullptr, 'O'},
                                     {"channel", required_argument, nullptr, 'K'},
                                     {"value", required_argument, nullptr, 'A'},
+                                    {"heave", no_argument, nullptr, 1001},
+                                    {"no-heave", no_argument, nullptr, 1002},
                                     {"dump", no_argument, nullptr, 'D'},
                                     {"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},
@@ -132,7 +135,7 @@ int main(int argc, char **argv) {
   double range_min = 0.0, range_max = 0.0;
   bool export_3d = false, pings_current = true;
   int channel = -1;
-  bool has_beams = false, pings_given = false;
+  bool has_beams = false, pings_given = false, apply_heave = true;
   wcd::SingleBeamValue value = wcd::SingleBeamValue::Sv;
   wcd::Export3dOptions export3d;
   int c, option_index;
@@ -183,6 +186,10 @@ int main(int argc, char **argv) {
         channel = (int)v;
       break;
     }
+    case 1001:
+    case 1002:
+      apply_heave = c == 1001;
+      break;
     case 'A':
       if (strcmp(optarg, "sv") == 0 || strcmp(optarg, "Sv") == 0)
         value = wcd::SingleBeamValue::Sv;
@@ -350,11 +357,12 @@ int main(int argc, char **argv) {
       fprintf(stderr, "usage: %s\n", usage_message);
       return MB_ERROR_BAD_USAGE;
     }
-    return wcd::dump(input, format, ping, curtain, value, channel);
+    return wcd::dump(input, format, ping, curtain, value, channel, apply_heave);
   }
 
   /* single beam data: the curtain of one channel (the first by default); --channel only for them */
-  const auto single_beam_channel = [&](const wcd::Line &line) {
+  const auto single_beam_channel = [&](wcd::Line &line) {
+    line.setHeave(apply_heave);
     if (!line.wc.single_beam) {
       if (channel >= 0) {
         fprintf(stderr, "%s: --channel is for single beam echosounder files; use --beams\n", program_name);
@@ -551,6 +559,7 @@ int main(int argc, char **argv) {
   editor->setCombineMax(combine_max);
   editor->setCurtainLayout(layout);
   editor->setSingleBeamValue(value);
+  editor->setHeave(apply_heave);
   window.show();
   if (!input.empty()) {
     editor->openFile(QString::fromStdString(input));

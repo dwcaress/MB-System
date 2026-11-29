@@ -58,6 +58,8 @@ Version 5.0
 .br
 \fB\-\-value\fP=\fBsv\fP|\fBpr\fP
 .br
+\fB\-\-heave\fP | \fB\-\-no-heave\fP
+.br
 \fB\-\-dump\fP
 .br
 \fB\-\-verbose\fP {\fB\-V\fP}
@@ -114,7 +116,12 @@ are not pulse compressed and stay received power, which the channel's name says.
 depth cells of the curtain are as fine as the samples (at most 20000 per ping). With
 \fBBottom\fP (or \fB\-\-bottom\fP) the bottom depth of the channel is drawn over the
 curtain: the depth the echosounder detected, from its *.bot or *.out file or the *.raw
-file itself, or from its NMEA depth output. The swath controls (ray tracing, across-track
+file itself, or from its NMEA depth output. With \fBHeave\fP (on by default, or
+\fB\-\-no-heave\fP to leave it off) each ping is placed at the transducer depth
+plus the heave recorded with it, as the echosounder compensates its own bottom
+depths; without it the bottom line moves against the echo with the heave. The
+bottom depth of these echosounders lies where their detection finds the echo
+rising, typically somewhat above the strongest echo. The swath controls (ray tracing, across-track
 range, replay, Pick, Save Image) are hidden; the lasso, Save Curtain and Export 3D work
 on the curtain. Their 3D export is the curtain and the detected bottom, of all pings
 unless others are chosen. Opening a swath file brings the swath view back.
@@ -400,6 +407,10 @@ range are combined instead. Not allowed for other files.
 For single beam echosounder files: the volume backscattering strength Sv (default) or
 the received power Pr. The swath image of \fB\-\-export\fP and the fans of
 \fB\-\-export-3d\fP are refused for these files, which have no swath view.
+.TP
+.B \-\-heave\fP | \fB\-\-no-heave
+For single beam echosounder files: place the samples with the heave recorded with
+each ping (default) or without it.
 .TP
 .B \-\-dump
 Print a summary of the survey line and exit: the files found, the numbers of

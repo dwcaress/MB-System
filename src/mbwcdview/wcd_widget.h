@@ -197,6 +197,8 @@ class WaterColumnWidget : public QWidget {
   void setChannel(int channel);
   SingleBeamValue singleBeamValue() const { return sbes_value_; }
   void setSingleBeamValue(SingleBeamValue value);
+  bool heave() const;
+  void setHeave(bool on);  // the transducer depths with the heave (default) or without
 
   /* For a window that shows the table of picks itself, for example in a dock. It then gets
      pickTableWanted when the table should be shown, and calls pickTableClosed when the user closes it. */
@@ -280,7 +282,7 @@ class WaterColumnWidget : public QWidget {
   QList<QDialog *> hidden_dialogs_;
   WcdView *view_;
   QLabel *file_name_, *meta_, *step_label_;
-  QCheckBox *bottom_, *wc_bottom_, *raytrace_, *pick_;
+  QCheckBox *bottom_, *wc_bottom_, *raytrace_, *pick_, *heave_;
   QToolButton *lasso_button_;
   QDoubleSpinBox *dmin_, *dmax_, *amin_, *amax_, *xmax_, *replay_rate_;
   QPushButton *replay_;

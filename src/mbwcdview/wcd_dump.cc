@@ -59,13 +59,14 @@ double median(std::vector<double> v) {
 }  // namespace
 
 int dump(const std::string &path, int format, int ping_index, const CurtainOptions &options, SingleBeamValue value,
-         int channel) {
+         int channel, bool heave) {
   Line line;
   std::string message;
   if (!line.load(path, Progress(), &message, format, true, value)) {
     fprintf(stderr, "mbwcdview: %s\n", message.c_str());
     return 1;
   }
+  line.setHeave(heave);
   printf("survey file: %s\nwater column file: %s\n", line.kmall.empty() ? "-" : line.kmall.c_str(),
          line.kmwcd.empty() ? "-" : line.kmwcd.c_str());
   printf("survey pings %zu, position records %zu, profiles %zu\n", line.has_survey ? line.survey.size() : 0,
@@ -83,9 +84,16 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
   /* single beam data: the channels, and the curtain of one of them */
   CurtainOptions curtain_options = options;
   if (wc.single_beam) {
+    double heave_min = 0.0, heave_max = 0.0;
+    for (size_t j = 0; j < line.survey.heave.size(); j++) {
+      heave_min = j == 0 ? line.survey.heave[j] : std::min(heave_min, line.survey.heave[j]);
+      heave_max = j == 0 ? line.survey.heave[j] : std::max(heave_max, line.survey.heave[j]);
+    }
     printf("single beam echosounder, %zu channels, values %s, colour range %.1f .. %.1f dB\n", wc.channels.size(),
            wc.value == SingleBeamValue::Pr ? "received power Pr (dB re 1 W)" : "Sv (dB re 1 m^-1)", wc.display_min,
            wc.display_max);
+    printf("heave %.2f .. %.2f m (positive up), %s\n", heave_min, heave_max,
+           heave ? "applied to the transducer depths" : "not applied");
     for (size_t c = 0; c < wc.channels.size(); c++) {
       size_t npings = 0, nbottom = 0;
       for (size_t i = 0; i < wc.size(); i++) {
