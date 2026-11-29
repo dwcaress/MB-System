@@ -128,7 +128,7 @@ int main(int argc, char **argv) {
   mouse(contour, QEvent::MouseButtonRelease, Qt::LeftButton, 100, 100);
   printf("note %.2f ms per drag frame\n", timer.elapsed() / 50.0);
 
-  /* middle button zooms; Alt with the left button does the same */
+  /* middle button zooms; Alt or Shift with the left button does the same */
   const std::string zoomed0 = joined(session->crossingStatusLines());
   drag(contour, Qt::MiddleButton, 100, 100, 300, 300);
   const std::string zoomed1 = joined(session->crossingStatusLines());
@@ -139,6 +139,13 @@ int main(int argc, char **argv) {
   drag(contour, Qt::LeftButton, 100, 100, 300, 300, Qt::AltModifier);
   check(joined(session->crossingStatusLines()) != full, "Alt with the left button zooms");
   session->fullSize();
+  /* Shift with the left button zooms too, also when Shift is let go before the release */
+  mouse(contour, QEvent::MouseButtonPress, Qt::LeftButton, 100, 100, Qt::ShiftModifier);
+  mouse(contour, QEvent::MouseMove, Qt::LeftButton, 200, 200);
+  mouse(contour, QEvent::MouseMove, Qt::LeftButton, 300, 300);
+  mouse(contour, QEvent::MouseButtonRelease, Qt::LeftButton, 300, 300);
+  check(joined(session->crossingStatusLines()) != full, "Shift with the left button zooms, Shift let go before the release");
+  session->fullSize();
   mouse(contour, QEvent::MouseButtonPress, Qt::MiddleButton, 150, 150);
   mouse(contour, QEvent::MouseButtonRelease, Qt::MiddleButton, 150, 150);
   check(joined(session->crossingStatusLines()) == full, "a middle click without a drag changes nothing");
@@ -148,6 +155,11 @@ int main(int argc, char **argv) {
   mouse(contour, QEvent::MouseButtonPress, Qt::RightButton, 120, 380);
   mouse(contour, QEvent::MouseButtonRelease, Qt::RightButton, 120, 380);
   check(joined(session->crossingOffsetLines()) != offsets0, "the right button picks other tie points");
+  /* Control with the left button (Command on macOS) is the right button */
+  const std::string offsets1 = joined(session->crossingOffsetLines());
+  mouse(contour, QEvent::MouseButtonPress, Qt::LeftButton, 380, 120, Qt::ControlModifier);
+  mouse(contour, QEvent::MouseButtonRelease, Qt::LeftButton, 380, 120, Qt::ControlModifier);
+  check(joined(session->crossingOffsetLines()) != offsets1, "Control with the left button picks other tie points");
 
   /* misfit and vertical plots set the offset */
   before = session->selection();

@@ -440,6 +440,18 @@ int main(int argc, char **argv) {
   CHECK(s.current() == canvas->stepSize);
   click(canvas, QPoint(100, 100), Qt::MiddleButton);
   CHECK(s.current() == 0);
+  /* trackpads: Control (Command on macOS) with the left button is the right
+     button and Shift with it the middle one; neither edits */
+  {
+    const long changes_before = s.changes();
+    mouse(canvas, QEvent::MouseButtonPress, QPoint(100, 100), Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier);
+    mouse(canvas, QEvent::MouseButtonRelease, QPoint(100, 100), Qt::LeftButton, Qt::NoButton, Qt::ControlModifier);
+    CHECK(s.current() == canvas->stepSize);
+    mouse(canvas, QEvent::MouseButtonPress, QPoint(100, 100), Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+    mouse(canvas, QEvent::MouseButtonRelease, QPoint(100, 100), Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+    CHECK(s.current() == 0);
+    CHECK(s.changes() == changes_before);
+  }
   menu_action(window, "Reverse Mouse Buttons")->trigger();
   click(canvas, QPoint(100, 100), Qt::LeftButton);
   CHECK(s.current() == canvas->stepSize);
@@ -1027,6 +1039,23 @@ int main(int argc, char **argv) {
       CHECK(menu_action(w, "Undo Flag Ping") != nullptr);
       menu_action(w, "Undo Flag Ping")->trigger();
       QApplication::processEvents();
+      CHECK(t.changes() == changes_before);
+
+      /* Shift and Control (Command on macOS) with the left button open the
+         same menu, for trackpads */
+      QStringList trackpad_items;
+      QTimer::singleShot(100, [&trackpad_items] {
+        if (auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+          for (QAction *action : popup->actions())
+            trackpad_items << action->text();
+          popup->close();
+        }
+      });
+      const Qt::KeyboardModifiers both = Qt::ShiftModifier | Qt::ControlModifier;
+      mouse(w.canvas(), QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton, both);
+      mouse(w.canvas(), QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton, both);
+      QApplication::processEvents();
+      CHECK(trackpad_items.contains("Flag This Ping"));
       CHECK(t.changes() == changes_before);
     }
 

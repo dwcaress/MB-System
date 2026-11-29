@@ -163,6 +163,15 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   Guard POSIX-only calls (mkdir mode, gethostname, sockets, unistd.h). Any
   __declspec(dllexport) seen by MinGW disables its automatic export of all
   other DLL symbols. Keep line endings as they are (check with `file`).
+- Qt6 GUI mouse buttons (for trackpads without middle/right buttons, on
+  macOS, Linux and Windows alike): left button + Shift = middle, left +
+  Qt::ControlModifier (Command on macOS) = right; Control wins if both. Fix
+  the button at the press and keep it until the release. Real buttons and
+  the platform right click must keep working. Do not use Alt (Linux window
+  managers grab Alt+drag) or the Mac Control key (Qt already reports
+  Control-click as RightButton); mbnavadjust-qt keeps Alt only for backward
+  compatibility. mbview-qt does this in mbvq_input.cc; other tools in their
+  own mouse handlers. Document it in the man page.
 - Command-line options: utilities support short and long options
   (getopt_long). When adding/changing an option, update the option string,
   long_options[], the -H usage text, the man page, and any test that checks

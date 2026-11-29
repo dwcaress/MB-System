@@ -30,6 +30,7 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,75 +120,140 @@ int mb_segy_read_init(int verbose, char *segyfile, void **mbsegyio_ptr, struct m
 		if (status == MB_SUCCESS) {
 			int index = 0;
 			char *buffer = mb_segyio_ptr->buffer;
-			mb_get_binary_int(false, (void *)&(buffer[index]), &(fileheader->jobid));
+
+			/* get the byte order: the SEG-Y rev 2 byte order constant at bytes
+			   3297-3300 if it is set, else the sample format code, which is
+			   1-16 when read in the right order; files are big-endian unless
+			   one of these shows otherwise */
+			int byteorder = 0;
+			mb_get_binary_int(false, (void *)&(buffer[96]), &byteorder);
+			short format_be = 0;
+			short format_le = 0;
+			mb_get_binary_short(false, (void *)&(buffer[24]), &format_be);
+			mb_get_binary_short(true, (void *)&(buffer[24]), &format_le);
+			if (byteorder == 0x01020304)
+				mb_segyio_ptr->swapped = false;
+			else if (byteorder == 0x04030201)
+				mb_segyio_ptr->swapped = true;
+			else if ((format_be < 1 || format_be > 16) && format_le >= 1 && format_le <= 16)
+				mb_segyio_ptr->swapped = true;
+			else
+				mb_segyio_ptr->swapped = false;
+			const bool swapped = mb_segyio_ptr->swapped;
+
+			mb_get_binary_int(swapped, (void *)&(buffer[index]), &(fileheader->jobid));
 			index += 4;
-			mb_get_binary_int(false, (void *)&(buffer[index]), &(fileheader->line));
+			mb_get_binary_int(swapped, (void *)&(buffer[index]), &(fileheader->line));
 			index += 4;
-			mb_get_binary_int(false, (void *)&(buffer[index]), &(fileheader->reel));
+			mb_get_binary_int(swapped, (void *)&(buffer[index]), &(fileheader->reel));
 			index += 4;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->channels));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->channels));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->aux_channels));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->aux_channels));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sample_interval));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sample_interval));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sample_interval_org));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sample_interval_org));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->number_samples));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->number_samples));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->number_samples_org));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->number_samples_org));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->format));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->format));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->cdp_fold));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->cdp_fold));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->trace_sort));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->trace_sort));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->vertical_sum));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->vertical_sum));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_start));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_start));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_end));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_end));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_length));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_length));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_type));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_type));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_trace));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_trace));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_taper_start));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_taper_start));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_taper_end));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_taper_end));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->sweep_taper));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->sweep_taper));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->correlated));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->correlated));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->binary_gain));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->binary_gain));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->amplitude));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->amplitude));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->units));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->units));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->impulse_polarity));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->impulse_polarity));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->vibrate_polarity));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->vibrate_polarity));
 			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->domain));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->domain));
 			index += 2;
-			for (int i = 0; i < 238; i++) {
-				fileheader->extra[i] = buffer[index];
-				index++;
+			/* keep bytes 62-399 as they are, so that a file header read here
+			   is written back unchanged by mb_segy_write_init() */
+			for (int i = 0; i < 338; i++)
+				fileheader->extra[i] = buffer[index + i];
+			index += 238;
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->rev));
+			index += 2;
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->fixed_length));
+			index += 2;
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(fileheader->num_ext_headers));
+			index += 2;
+
+			/* get the SEG-Y revision: rev 1 writes 0x0100 and rev 2 the major and
+			   minor revision in bytes 3501 and 3502, while some programs write
+			   1, 2, 100 or 200 */
+			const unsigned char rev_byte = (unsigned char)buffer[300];
+			if (rev_byte == 1 || rev_byte == 2)
+				mb_segyio_ptr->rev_major = rev_byte;
+			else if (fileheader->rev == 1 || fileheader->rev == 100)
+				mb_segyio_ptr->rev_major = 1;
+			else if (fileheader->rev == 2 || fileheader->rev == 200)
+				mb_segyio_ptr->rev_major = 2;
+			else if (fileheader->rev >= 256)
+				mb_segyio_ptr->rev_major = fileheader->rev >= 512 ? 2 : 1;
+			else
+				mb_segyio_ptr->rev_major = 0;
+		}
+
+		/* skip the extended textual file headers (SEG-Y rev 1 and later): a
+		   given number of 3200 byte records, or with -1 records up to the one
+		   holding the stanza ((SEG: EndText)), in EBCDIC or ASCII */
+		if (status == MB_SUCCESS && mb_segyio_ptr->rev_major >= 1 && fileheader->num_ext_headers != 0) {
+			const char endtext_ascii[] = "((SEG: EndText))";
+			const unsigned char endtext_ebcdic[] = {0x4D, 0x4D, 0xE2, 0xC5, 0xC7, 0x7A, 0x40, 0xC5,
+			                                        0x95, 0x84, 0xE3, 0x85, 0xA7, 0xA3, 0x5D, 0x5D};
+			const size_t endtext_len = sizeof(endtext_ebcdic);
+			const int nmax = fileheader->num_ext_headers > 0 ? fileheader->num_ext_headers : 10000;
+			char record[MB_SEGY_ASCIIHEADER_LENGTH];
+			bool done = false;
+			for (int n = 0; n < nmax && !done && status == MB_SUCCESS; n++) {
+				if (fread(record, 1, MB_SEGY_ASCIIHEADER_LENGTH, mb_segyio_ptr->fp) != MB_SEGY_ASCIIHEADER_LENGTH) {
+					status = MB_FAILURE;
+					*error = MB_ERROR_EOF;
+				}
+				else if (fileheader->num_ext_headers < 0) {
+					for (size_t i = 0; i + endtext_len <= MB_SEGY_ASCIIHEADER_LENGTH && !done; i++) {
+						if (memcmp(&record[i], endtext_ascii, endtext_len) == 0 ||
+						    memcmp(&record[i], endtext_ebcdic, endtext_len) == 0)
+							done = true;
+					}
+				}
 			}
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->rev));
-			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->fixed_length));
-			index += 2;
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(fileheader->num_ext_headers));
-			index += 2;
-			for (int i = 0; i < 94; i++) {
-				fileheader->extra[i] = buffer[index];
-				index++;
+			if (status == MB_SUCCESS && fileheader->num_ext_headers < 0 && !done) {
+				status = MB_FAILURE;
+				*error = MB_ERROR_BAD_FORMAT;
+				fprintf(stderr, "\nUnable to find the end of the extended textual headers of segy file %s\n",
+				        mb_segyio_ptr->segyfile);
 			}
 		}
 
@@ -486,6 +552,107 @@ int mb_segy_close(int verbose, void **mbsegyio_ptr, int *error) {
 }
 
 /*--------------------------------------------------------------------*/
+/* 	function mb_segy_sample_bytes returns the size in bytes of one sample
+    of the given SEG-Y sample format code; codes 6 and 11 have their SEG-Y
+    rev 2 meanings only in files of revision 2 or later */
+static size_t mb_segy_sample_bytes(int format, int rev_major) {
+	switch (format) {
+	case 3:
+		return 2;
+	case 6:
+		return rev_major >= 2 ? 8 : 4;
+	case 7:
+	case 15:
+		return 3;
+	case 8:
+	case 16:
+		return 1;
+	case 9:
+	case 12:
+		return 8;
+	case 11:
+		return rev_major >= 2 ? 2 : 4;
+	default: /* 1, 2, 4, 5, 10 and unknown codes */
+		return 4;
+	}
+}
+
+/*--------------------------------------------------------------------*/
+/* 	function mb_segy_get_uint assembles an unsigned integer of nbytes bytes
+    stored big-endian, or little-endian if swapped */
+static uint64_t mb_segy_get_uint(const unsigned char *p, size_t nbytes, bool swapped) {
+	uint64_t value = 0;
+	for (size_t i = 0; i < nbytes; i++)
+		value = (value << 8) | p[swapped ? nbytes - 1 - i : i];
+	return value;
+}
+
+/*--------------------------------------------------------------------*/
+/* 	function mb_segy_sample_value decodes one sample of the given SEG-Y
+    sample format code; unknown codes (and the obsolete code 4, fixed point
+    with gain) give zero */
+static double mb_segy_sample_value(const unsigned char *p, int format, int rev_major, bool swapped) {
+	double value = 0.0;
+	if (format == 1) {
+		/* IBM System/360 hexadecimal floating point: sign bit, 7 bit
+		   exponent of 16 biased by 64, 24 bit fraction */
+		const uint32_t ibm = (uint32_t)mb_segy_get_uint(p, 4, swapped);
+		const uint32_t fraction = ibm & 0x00ffffff;
+		const int exponent = (int)((ibm >> 24) & 0x7f) - 64;
+		value = ldexp((double)fraction, 4 * exponent - 24);
+		if (ibm & 0x80000000)
+			value = -value;
+	}
+	else if (format == 2) {
+		value = (double)(int32_t)(uint32_t)mb_segy_get_uint(p, 4, swapped);
+	}
+	else if (format == 3) {
+		value = (double)(int16_t)(uint16_t)mb_segy_get_uint(p, 2, swapped);
+	}
+	else if (format == 5 || (format == 6 && rev_major < 2)) {
+		float fvalue;
+		mb_get_binary_float(swapped, (void *)p, &fvalue);
+		value = fvalue;
+	}
+	else if (format == 6) {
+		mb_get_binary_double(swapped, (void *)p, &value);
+	}
+	else if (format == 7) {
+		const uint32_t u = (uint32_t)mb_segy_get_uint(p, 3, swapped);
+		value = (double)((u & 0x800000) ? (int32_t)u - 0x1000000 : (int32_t)u);
+	}
+	else if (format == 8) {
+		value = (double)(int8_t)p[0];
+	}
+	else if (format == 9) {
+		value = (double)(int64_t)mb_segy_get_uint(p, 8, swapped);
+	}
+	else if (format == 10) {
+		value = (double)(uint32_t)mb_segy_get_uint(p, 4, swapped);
+	}
+	else if (format == 11 && rev_major < 2) {
+		/* SIOSEIS convention: little-endian IEEE float whatever the
+		   byte order of the headers */
+		float fvalue;
+		mb_get_binary_float(true, (void *)p, &fvalue);
+		value = fvalue;
+	}
+	else if (format == 11) {
+		value = (double)(uint16_t)mb_segy_get_uint(p, 2, swapped);
+	}
+	else if (format == 12) {
+		value = (double)mb_segy_get_uint(p, 8, swapped);
+	}
+	else if (format == 15) {
+		value = (double)mb_segy_get_uint(p, 3, swapped);
+	}
+	else if (format == 16) {
+		value = (double)p[0];
+	}
+	return value;
+}
+
+/*--------------------------------------------------------------------*/
 /* 	function mb_segy_read_trace reads a trace header and the trace
     data from an open segy file. The trace data array is passed
     in as a handle along with the allocated memory so that
@@ -534,159 +701,156 @@ int mb_segy_read_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheade
 	int index = 0;
 
 	/* extract trace header data */
+	const bool swapped = mb_segyio_ptr->swapped;
 	if (status == MB_SUCCESS) {
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->seq_num));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->seq_num));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->seq_reel));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->seq_reel));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->shot_num));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->shot_num));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->shot_tr));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->shot_tr));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->espn));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->espn));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->rp_num));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->rp_num));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->rp_tr));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->rp_tr));
 		index += 4;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->trc_id));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->trc_id));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->num_vstk));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->num_vstk));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->cdp_fold));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->cdp_fold));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->use));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->use));
 		index += 2;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->range));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->range));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->grp_elev));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->grp_elev));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->src_elev));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->src_elev));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->src_depth));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->src_depth));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->grp_datum));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->grp_datum));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->src_datum));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->src_datum));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->src_wbd));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->src_wbd));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->grp_wbd));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->grp_wbd));
 		index += 4;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->elev_scalar));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->elev_scalar));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->coord_scalar));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->coord_scalar));
 		index += 2;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->src_long));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->src_long));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->src_lat));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->src_lat));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->grp_long));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->grp_long));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->grp_lat));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->grp_lat));
 		index += 4;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->coord_units));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->coord_units));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->wvel));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->wvel));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->sbvel));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->sbvel));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->src_up_vel));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->src_up_vel));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->grp_up_vel));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->grp_up_vel));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->src_static));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->src_static));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->grp_static));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->grp_static));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->tot_static));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->tot_static));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->laga));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->laga));
 		index += 2;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->delay_mils));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->lagb));
+		if (swapped) {
+			/* little-endian files: the delay recording time of bytes 108-109 */
+			short delay = 0;
+			mb_get_binary_short(swapped, (void *)&(buffer[index + 2]), &delay);
+			traceheader->delay_mils = delay;
+		}
+		else {
+			/* big-endian files: bytes 106-109 as one integer, as MB-System writes it */
+			mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->delay_mils));
+		}
 		index += 4;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->smute_mils));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->smute_mils));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->emute_mils));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->emute_mils));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->nsamps));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->nsamps));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->si_micros));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->si_micros));
 		index += 2;
 		for (int i = 0; i < 19; i++) {
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->other_1[i]));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->other_1[i]));
 			index += 2;
 		}
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->year));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->year));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->day_of_yr));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->day_of_yr));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->hour));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->hour));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->min));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->min));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->sec));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->sec));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->mils));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->mils));
 		index += 2;
-		mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->tr_weight));
+		mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->tr_weight));
 		index += 2;
 		for (int i = 0; i < 5; i++) {
-			mb_get_binary_short(false, (void *)&(buffer[index]), &(traceheader->other_2[i]));
+			mb_get_binary_short(swapped, (void *)&(buffer[index]), &(traceheader->other_2[i]));
 			index += 2;
 		}
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->delay));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->delay));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->smute_sec));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->smute_sec));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->emute_sec));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->emute_sec));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->si_secs));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->si_secs));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->wbt_secs));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->wbt_secs));
 		index += 4;
-		mb_get_binary_int(false, (void *)&(buffer[index]), &(traceheader->end_of_rp));
+		mb_get_binary_int(swapped, (void *)&(buffer[index]), &(traceheader->end_of_rp));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->dummy1));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->dummy1));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->dummy2));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->dummy2));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->dummy3));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->dummy3));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->sensordepthtime));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->sensordepthtime));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->soundspeed));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->soundspeed));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->distance));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->distance));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->roll));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->roll));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->pitch));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->pitch));
 		index += 4;
-		mb_get_binary_float(false, (void *)&(buffer[index]), &(traceheader->heading));
+		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->heading));
 		index += 4;
 	}
 
-	size_t bytes_per_sample;
+	size_t bytes_per_sample = 4;
 
 	/* make sure there is adequate memory */
 	if (status == MB_SUCCESS) {
 		/* get bytes per sample */
-		if (fileheader->format == 5 || fileheader->format == 6 || fileheader->format == 11 || fileheader->format == 2) {
-			bytes_per_sample = 4;
-		}
-		else if (fileheader->format == 1) {
-			bytes_per_sample = 4;
-		}
-		else if (fileheader->format == 3) {
-			bytes_per_sample = 2;
-		}
-		else if (fileheader->format == 8) {
-			bytes_per_sample = 1;
-		}
-		else {
-			bytes_per_sample = 4;
-		}
+		bytes_per_sample = mb_segy_sample_bytes(fileheader->format, mb_segyio_ptr->rev_major);
 
 		/* check buffer memory */
 		if (mb_segyio_ptr->bufferalloc < bytes_per_sample * traceheader->nsamps) {
@@ -700,7 +864,7 @@ int mb_segy_read_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheade
 		}
 
 		/* check trace memory */
-		if (mb_segyio_ptr->tracealloc < sizeof(float) * traceheader->nsamps) {
+		if (status == MB_SUCCESS && mb_segyio_ptr->tracealloc < sizeof(float) * traceheader->nsamps) {
 			/* allocate trace memory */
 			status = mb_reallocd(verbose, __FILE__, __LINE__, sizeof(float) * traceheader->nsamps,
 			                     (void **)&(mb_segyio_ptr->trace), error);
@@ -726,33 +890,10 @@ int mb_segy_read_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheade
 	/* extract trace data */
 	if (status == MB_SUCCESS) {
 		trace = (float *)mb_segyio_ptr->trace;
-		index = 0;
-		for (int i = 0; i < traceheader->nsamps; i++) {
-			if (fileheader->format == 5 || fileheader->format == 6 || fileheader->format == 1) {
-				mb_get_binary_float(false, (void *)&(buffer[index]), &(trace[i]));
-				index += bytes_per_sample;
-			}
-			else if (fileheader->format == 11) {
-				mb_get_binary_float(true, (void *)&(buffer[index]), &(trace[i]));
-				index += bytes_per_sample;
-			}
-			else if (fileheader->format == 2) {
-				int intval = 0;
-				mb_get_binary_int(false, (void *)&(buffer[index]), &(intval));
-				trace[i] = (float)intval;
-				index += bytes_per_sample;
-			}
-			else if (fileheader->format == 3) {
-				short shortval = 0;
-				mb_get_binary_short(false, (void *)&(buffer[index]), &(shortval));
-				trace[i] = (float)shortval;
-				index += bytes_per_sample;
-			}
-			else if (fileheader->format == 8) {
-				trace[i] = (float)buffer[i];
-				index++;
-			}
-		}
+		const unsigned char *samples = (const unsigned char *)buffer;
+		for (int i = 0; i < traceheader->nsamps; i++)
+			trace[i] = (float)mb_segy_sample_value(&samples[i * bytes_per_sample], fileheader->format,
+			                                       mb_segyio_ptr->rev_major, swapped);
 	}
 
 	/* set return pointers */
@@ -1263,6 +1404,107 @@ int mb_segy_write_trace(int verbose, void *mbsegyio_ptr, struct mb_segytracehead
 
 	return (status);
 }
+/*--------------------------------------------------------------------*/
+/* 	function mb_segy_get_position returns the position of a trace: the
+    source coordinates, or the receiver group coordinates if both source
+    coordinates are zero, scaled by the coordinate scalar (a divisor if
+    negative, 1 if zero). For coordinate units 2 (seconds of arc, also
+    assumed for 0, which older MB-System files hold), 3 (decimal degrees)
+    and 4 (degrees, minutes and seconds as +-DDDMMSS.ss) the coordinate type
+    is MB_SEGY_COORDINATES_GEOGRAPHIC and x and y are longitude and latitude
+    in decimal degrees; for units 1 (length, in the units of the file
+    header) it is MB_SEGY_COORDINATES_PROJECTED and x and y are the
+    projected coordinates; with all coordinates zero or other units it is
+    MB_SEGY_COORDINATES_NONE and x and y are zero. */
+int mb_segy_get_position(int verbose, const struct mb_segytraceheader_struct *traceheader, int *coordinate_type,
+                         double *x, double *y, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+		fprintf(stderr, "dbg2       traceheader:      %p\n", (void *)traceheader);
+		fprintf(stderr, "dbg2       coord_scalar:     %d\n", traceheader->coord_scalar);
+		fprintf(stderr, "dbg2       coord_units:      %d\n", traceheader->coord_units);
+		fprintf(stderr, "dbg2       src_long:         %d\n", traceheader->src_long);
+		fprintf(stderr, "dbg2       src_lat:          %d\n", traceheader->src_lat);
+		fprintf(stderr, "dbg2       grp_long:         %d\n", traceheader->grp_long);
+		fprintf(stderr, "dbg2       grp_lat:          %d\n", traceheader->grp_lat);
+	}
+
+	double factor = 1.0;
+	if (traceheader->coord_scalar < 0)
+		factor = 1.0 / (-(double)traceheader->coord_scalar);
+	else if (traceheader->coord_scalar > 0)
+		factor = (double)traceheader->coord_scalar;
+
+	double xvalue;
+	double yvalue;
+	bool zero = false;
+	if (traceheader->src_long != 0 || traceheader->src_lat != 0) {
+		xvalue = factor * (double)traceheader->src_long;
+		yvalue = factor * (double)traceheader->src_lat;
+	}
+	else {
+		xvalue = factor * (double)traceheader->grp_long;
+		yvalue = factor * (double)traceheader->grp_lat;
+		zero = traceheader->grp_long == 0 && traceheader->grp_lat == 0;
+	}
+
+	*coordinate_type = MB_SEGY_COORDINATES_NONE;
+	*x = 0.0;
+	*y = 0.0;
+	if (zero) {
+		/* no position */
+	}
+	else if (traceheader->coord_units == 0 || traceheader->coord_units == 2) {
+		*coordinate_type = MB_SEGY_COORDINATES_GEOGRAPHIC;
+		*x = xvalue / 3600.0;
+		*y = yvalue / 3600.0;
+	}
+	else if (traceheader->coord_units == 3) {
+		*coordinate_type = MB_SEGY_COORDINATES_GEOGRAPHIC;
+		*x = xvalue;
+		*y = yvalue;
+	}
+	else if (traceheader->coord_units == 4) {
+		*coordinate_type = MB_SEGY_COORDINATES_GEOGRAPHIC;
+		for (int i = 0; i < 2; i++) {
+			const double dms = fabs(i == 0 ? xvalue : yvalue);
+			const double degrees = floor(dms / 10000.0);
+			const double minutes = floor((dms - 10000.0 * degrees) / 100.0);
+			const double seconds = dms - 10000.0 * degrees - 100.0 * minutes;
+			double value = degrees + minutes / 60.0 + seconds / 3600.0;
+			if ((i == 0 ? xvalue : yvalue) < 0.0)
+				value = -value;
+			if (i == 0)
+				*x = value;
+			else
+				*y = value;
+		}
+	}
+	else if (traceheader->coord_units == 1) {
+		*coordinate_type = MB_SEGY_COORDINATES_PROJECTED;
+		*x = xvalue;
+		*y = yvalue;
+	}
+
+	*error = MB_ERROR_NO_ERROR;
+	const int status = MB_SUCCESS;
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       coordinate_type:  %d\n", *coordinate_type);
+		fprintf(stderr, "dbg2       x:                %f\n", *x);
+		fprintf(stderr, "dbg2       y:                %f\n", *y);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:           %d\n", status);
+	}
+
+	return (status);
+}
+
 /*--------------------------------------------------------------------*/
 /* Code for numerical Hilbert Transform taken from web pages of
     Per Stoltze:
