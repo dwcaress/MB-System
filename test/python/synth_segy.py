@@ -175,10 +175,36 @@ def stored(trace, sample_format=1):
   return [struct.unpack("f", struct.pack("f", v))[0] for v in samples(trace)]
 
 
-def write_ps3(path):
+PS3_GAIN = (1, 8, 64, 256)  # factors of the gain steps 0-3 of PS3 samples
+PS3_SCALE = 10.0 / 1024.0  # a PS3 mantissa step at gain step 0, in the units of the SEG-Y export
+
+
+def ps3_word(value):
+  """A PS3 sample word: gain step k (bits 15-13, the smallest whose mantissa fits), sign (bit 12), 12 bit
+  mantissa m, worth (sign ? -1 : 1) * m * PS3_GAIN[k] * PS3_SCALE."""
+  for k, g in enumerate(PS3_GAIN):
+    m = round(abs(value) / (g * PS3_SCALE))
+    if m <= 0xFFF:
+      return k << 13 | (0x1000 if value < 0 and m > 0 else 0) | m
+  return 3 << 13 | (0x1000 if value < 0 else 0) | 0xFFF
+
+
+def ps3_value(word):
+  """The value of a PS3 sample word with a gain step of 0 to 3."""
+  v = (word & 0xFFF) * PS3_GAIN[word >> 13] * PS3_SCALE
+  return -v if word & 0x1000 else v
+
+
+def ps3_samples(trace, carrier, scale):
+  """The samples written to a PS3 file: scale times the signed samples (carrier) or their magnitudes."""
+  return [scale * (v if carrier else abs(v)) for v in samples(trace)]
+
+
+def write_ps3(path, carrier=False, scale=4.0, unknown_steps=0):
   """An Atlas PARASOUND *.ps3 file of the traces: SEG-Y trace headers without the file headers, little-endian,
-  each followed by 16 bit unsigned samples, big-endian (|sample| here), with no source depth, positions in
-  seconds of arc (units 0, scalar -10)."""
+  each followed by 16 bit sample words, big-endian (ps3_word: gain steps 0 to 3 with scale 4), of scale times
+  the samples (carrier) or their magnitudes, with no source depth, positions in seconds of arc (units 0, scalar
+  -10); unknown_steps of the first trace's first samples get gain step 5, whose factor is not known."""
   out = bytearray()
   for t in range(NTRACES):
     lon, lat = position(t)
@@ -194,16 +220,16 @@ def write_ps3(path):
     second += t * TRACE_DT
     struct.pack_into("<hhhhh", th, 156, year, day, hour, minute + second // 60, second % 60)
     out += th
-    for v in samples(t):
-      out += struct.pack(">H", min(65535, round(abs(v))))
+    for k, v in enumerate(ps3_samples(t, carrier, scale)):
+      out += struct.pack(">H", 5 << 13 | 7 if t == 0 and k < unknown_steps else ps3_word(v))
   with open(path, "wb") as f:
     f.write(out)
   return path
 
 
-def ps3_stored(trace):
-  """The samples of a trace as the PS3 file holds them."""
-  return [min(65535, round(abs(v))) for v in samples(trace)]
+def ps3_stored(trace, carrier=False, scale=4.0):
+  """The samples of a trace as the PS3 file holds them (gain steps 0 to 3)."""
+  return [ps3_value(ps3_word(v)) for v in ps3_samples(trace, carrier, scale)]
 
 
 def trace_time(trace):

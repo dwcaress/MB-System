@@ -464,6 +464,20 @@ void ps3_header(const unsigned char *b, mb_segytraceheader_struct &h) {
   h.mils = le16(b + 166);
 }
 
+/* a PS3 sample: a compressed 16 bit word, big-endian, of a gain step k (bits 15-13), a sign (bit 12) and a
+   12 bit mantissa m, worth (sign ? -1 : 1) * m * g[k] * 10/1024, the value the SEG-Y export (PS32SGY) of the
+   same line gives. The format is not documented; this was found against the PS3 and SEG-Y files of two
+   PARASOUND P70 lines (MSM98 envelope, MSM125 carrier: every sample within half a mantissa step), in which
+   only steps 0 to 3 occur. Steps 4 to 7 give NaN. */
+float ps3_sample(unsigned word) {
+  static const double gain[4] = {1.0, 8.0, 64.0, 256.0};
+  const unsigned step = (word >> 13) & 7u;
+  if (step > 3)
+    return std::numeric_limits<float>::quiet_NaN();
+  const double v = (double)(word & 0xfffu) * gain[step] * (10.0 / 1024.0);
+  return (float)((word & 0x1000u) != 0 ? -v : v);
+}
+
 }  // namespace
 
 bool load_ps3(const std::string &path, const SegyOptions &options, SingleBeamValue value, WaterColumnFile &wc,
@@ -481,25 +495,49 @@ bool load_ps3(const std::string &path, const SegyOptions &options, SingleBeamVal
   }
   std::error_code ec;
   const double file_size = (double)std::max<std::uintmax_t>(std::filesystem::file_size(path, ec), 1);
-  /* the samples are unsigned, an envelope already; a trace cut short at the end of the file is left out */
+  /* the file is read twice: first to find whether any sample is negative (a carrier, whose envelope is
+     then taken as for SEG-Y) and how many samples have a gain step without a known factor, then for the
+     values; a trace cut short at the end of the file is left out */
   std::vector<unsigned char> raw;
   std::vector<float> samples;
   unsigned char b[MB_SEGY_TRACEHEADER_LENGTH];
-  double bytes_read = 0.0;
-  for (size_t t = 0; std::fread(b, 1, sizeof(b), fp) == sizeof(b); t++) {
-    mb_segytraceheader_struct h;
-    ps3_header(b, h);
-    raw.resize(2 * (size_t)h.nsamps);
-    if (std::fread(raw.data(), 1, raw.size(), fp) != raw.size())
-      break;
-    bytes_read += sizeof(b) + raw.size();
-    samples.resize(h.nsamps);
-    for (size_t k = 0; k < samples.size(); k++)  // unsigned, big-endian (unlike the headers)
-      samples[k] = (float)(uint16_t)(raw[2 * k] << 8 | raw[2 * k + 1]);
-    builder.add(h, samples.data(), h.nsamps, false, 0.0);
-    if (progress && (t & 63) == 0)
-      progress((int)wc.pings.size(), std::min(1.0, bytes_read / file_size));
+  bool signed_samples = false;
+  size_t unknown_steps = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    std::rewind(fp);
+    double bytes_read = 0.0;
+    for (size_t t = 0; std::fread(b, 1, sizeof(b), fp) == sizeof(b); t++) {
+      mb_segytraceheader_struct h;
+      ps3_header(b, h);
+      raw.resize(2 * (size_t)h.nsamps);
+      if (std::fread(raw.data(), 1, raw.size(), fp) != raw.size())
+        break;
+      if (pass == 0) {
+        for (size_t k = 0; k < raw.size(); k += 2) {
+          const float v = ps3_sample((unsigned)(raw[k] << 8 | raw[k + 1]));  // big-endian (unlike the headers)
+          if (std::isnan(v))
+            unknown_steps++;
+          else if (v < 0.0f)
+            signed_samples = true;
+        }
+        continue;
+      }
+      bytes_read += sizeof(b) + raw.size();
+      samples.resize(h.nsamps);
+      for (size_t k = 0; k < samples.size(); k++) {
+        const float v = ps3_sample((unsigned)(raw[2 * k] << 8 | raw[2 * k + 1]));
+        samples[k] = std::isnan(v) ? 0.0f : v;
+      }
+      builder.add(h, samples.data(), h.nsamps, wc.value == SingleBeamValue::Envelope && signed_samples, 0.0);
+      if (progress && (t & 63) == 0)
+        progress((int)wc.pings.size(), std::min(1.0, bytes_read / file_size));
+    }
   }
+  if (unknown_steps > 0)
+    std::fprintf(stderr,
+                 "mbwcdview: %s: %zu samples with a PS3 gain step of 4 to 7, whose factor is not known, "
+                 "were set to zero\n",
+                 path.c_str(), unknown_steps);
   std::fclose(fp);
   return builder.finish(message);
 }

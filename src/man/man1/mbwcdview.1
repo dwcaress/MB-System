@@ -179,9 +179,13 @@ fine as the samples of deep water profilers.
 
 An Atlas PARASOUND *.ps3 file, which holds SEG-Y trace headers without the file
 headers (little-endian, each followed by 16 bit samples, big-endian), is read the same
-way. Its samples are unsigned and appear to be scaled otherwise than those of the
-SEG-Y export of the same line (they are not proportional to them, while their peaks lie
-at the same samples); their trace headers hold no source depth, which
+way. Its samples are compressed: a gain step k (bits 15 to 13), a sign (bit 12) and a
+12 bit mantissa m give m times g times 10/1024, negative where the sign is set, with
+g = 1, 8, 64 and 256 for k = 0 to 3: the values of the SEG-Y export of the same line (found against
+the PS3 and SEG-Y files of two lines, as the format is not documented); samples of
+gain steps 4 to 7, whose factors are not known, are set to zero, with a warning.
+Where any sample is negative (a carrier), the envelope is taken as for SEG-Y files.
+Their trace headers hold no source depth, which
 \fB\-\-segy-source-depth\fP gives, and their two water depths are not used, as they
 jump from trace to trace and agree with neither the other nor the SEG-Y export.
 

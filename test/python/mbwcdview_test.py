@@ -637,7 +637,7 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertIn("lat nan lon nan", out)
     self.assertIn("survey pings %d, position records 2," % G.NTRACES, out)
 
-    # PARASOUND PS3: the same traces, |sample| as unsigned big-endian values, no source depth
+    # PARASOUND PS3: the same traces in compressed words (gain step, sign, mantissa), no source depth
     ps3 = G.write_ps3(os.path.join(directory, "line.ps3"))
     out = subprocess.run([self.program, "--dump", "-I", ps3, "--ping=1"], capture_output=True, text=True,
                          check=True).stdout
@@ -648,26 +648,52 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertAlmostEqual(float(found.group(1)), lat1, delta=3e-5)
     self.assertAlmostEqual(float(found.group(2)), G.LON0, delta=3e-5)
     self.assertIn("transducer depth 0.000 m", out)
-    prefix = os.path.join(directory, "ps3")
-    subprocess.run([self.program, "-I", ps3, "--export-3d=curtain", "--format-3d=vec", "--range=-1000/1000",
-                    "--segy-source-depth=%g" % G.SOURCE_DEPTH, "--combine=max", "--export-3d-name=" + prefix],
-                   check=True, timeout=120)
-    points = np.array([p for seg in read_vec(prefix + "_curtain.vec")[1] for p in seg])
     self.assertIn("0 bottom depths", out)  # the water depths of PS3 trace headers are not used
     cell = float(re.search(r"cells of ([0-9.]+) m", out).group(1))
     half = 0.25 * G.SOUND_SPEED * G.DT_US * 1e-6
+
+    def ps3_curtain(path, name, *args):
+      prefix = os.path.join(directory, name)
+      subprocess.run([self.program, "-I", path, "--export-3d=curtain", "--format-3d=vec", "--range=-1000/1000",
+                      "--segy-source-depth=%g" % G.SOURCE_DEPTH, "--combine=max", "--export-3d-name=" + prefix]
+                     + list(args), check=True, timeout=120)
+      return np.array([p for seg in read_vec(prefix + "_curtain.vec")[1] for p in seg])
+
+    # magnitudes (an envelope already): each cell the largest of its samples, decoded, in dB
+    points = ps3_curtain(ps3, "ps3")
     for t in (0, G.NTRACES - 1):
       lats = np.unique(np.round(points[:, 1], 7))  # one per trace, northward
       cells = points[np.abs(points[:, 1] - lats[t]) < 5e-8]
-      db = 20.0 * np.log10(np.maximum(np.array(G.ps3_stored(t), dtype=float), 1e-30))
+      db = 20.0 * np.log10(np.maximum(np.abs(np.array(G.ps3_stored(t), dtype=float)), 1e-30))
       pairs = []
       for z, value in zip(-cells[:, 2], cells[:, 3]):
         top_cell = math.floor(z / cell) * cell
         inside = (sample_depth + half > top_cell) & (sample_depth - half < top_cell + cell)
-        if inside.any() and db[inside].max() > 0.0:  # the echoes; the noise is 0 in the file
+        if inside.any() and db[inside].max() > 20.0:  # the echoes, written with every gain step
           pairs.append((value, db[inside].max()))
       self.assertGreater(len(pairs), 40)
-      self.assertLess(np.median(np.abs(np.diff(np.array(pairs), axis=1))), 0.06, t)
+      self.assertLess(np.max(np.abs(np.diff(np.array(pairs), axis=1))), 0.06, t)
+
+    # a carrier (signed words): its envelope, as that of the SEG-Y file of the same samples, 12 dB up (scale 4)
+    carrier = G.write_ps3(os.path.join(directory, "carrier.ps3"), carrier=True)
+    ieee = G.write(os.path.join(directory, "line_ieee.sgy"), sample_format=5)
+    a = ps3_curtain(carrier, "carrier")
+    b = ps3_curtain(ieee, "ieee")
+    self.assertEqual(a.shape, b.shape)
+    strong = b[:, 3] > 20.0  # the echoes
+    self.assertGreater(int(strong.sum()), 100)
+    self.assertLess(np.max(np.abs(a[strong, 3] - b[strong, 3] - 20.0 * math.log10(4.0))), 0.06)
+    out = subprocess.run([self.program, "--dump", "-I", carrier, "--value=amplitude"], capture_output=True,
+                         text=True, check=True).stdout
+    self.assertIn("values amplitude", out)
+
+    # gain steps without a known factor: those samples are set to zero, with a warning
+    unknown = G.write_ps3(os.path.join(directory, "unknown.ps3"), unknown_steps=7)
+    result = subprocess.run([self.program, "--dump", "-I", unknown], capture_output=True, text=True, check=True)
+    self.assertIn("7 samples with a PS3 gain step of 4 to 7, whose factor is not known, were set to zero",
+                  result.stderr)
+    self.assertNotIn("gain step", subprocess.run([self.program, "--dump", "-I", ps3], capture_output=True, text=True,
+                                                 check=True).stderr)
 
     image = os.path.join(directory, "curtain.png")
     subprocess.run([self.program, "-I", ibm, "--bottom", "--export-curtain=" + image, "--size=500x300"], check=True)
