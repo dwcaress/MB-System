@@ -33,7 +33,11 @@ of SEG-Y rev 2 are read, among them IBM floating point (code 1);
 codes 6 and 11 have their rev 2 meanings (64 bit floating point,
 16 bit unsigned integer) only in files of revision 2 or later,
 and otherwise the meanings MB-System has always given them
-(32 bit floating point, little-endian 32 bit floating point).
+(32 bit floating point, little-endian 32 bit floating point); where a file of fixed
+length traces fits only one of the two sample sizes, that size decides. The number of
+samples of the file header is used for files of fixed length traces (SEG-Y rev 1) and
+for traces whose header gives none, and the additional trace headers of SEG-Y rev 2
+are skipped.
 Trace positions are taken in the coordinate units of the trace
 headers: seconds of arc (units 2, also assumed for 0), decimal
 degrees (3) or degrees, minutes and seconds (4). Projected

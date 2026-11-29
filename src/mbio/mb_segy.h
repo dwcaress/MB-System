@@ -210,8 +210,11 @@ struct mb_segyio_struct {
 	struct mb_segytraceheader_struct traceheader;
 	size_t tracealloc;
 	float *trace;
-	bool swapped;  /* true if the file is little-endian */
-	int rev_major; /* SEG-Y revision of the file (0, 1 or 2) */
+	bool swapped;           /* true if the file is little-endian */
+	int rev_major;          /* SEG-Y revision of the file (0, 1 or 2) */
+	bool fixed_length;      /* all traces have the file header's number of samples (rev 1 and later) */
+	int additional_headers; /* maximum number of additional 240 byte trace headers (rev 2 and later) */
+	bool rev2_codes;        /* sample format codes 6 and 11 have their rev 2 meanings */
 };
 
 #ifdef __cplusplus

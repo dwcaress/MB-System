@@ -223,6 +223,14 @@ int mb_segy_read_init(int verbose, char *segyfile, void **mbsegyio_ptr, struct m
 				mb_segyio_ptr->rev_major = fileheader->rev >= 512 ? 2 : 1;
 			else
 				mb_segyio_ptr->rev_major = 0;
+
+			/* fixed length traces (rev 1 and later) and additional trace headers (rev 2 and later) */
+			mb_segyio_ptr->fixed_length = mb_segyio_ptr->rev_major >= 1 && fileheader->fixed_length == 1;
+			unsigned short additional = 0;
+			if (mb_segyio_ptr->rev_major >= 2)
+				mb_get_binary_short(swapped, (void *)&(buffer[306]), &additional);
+			mb_segyio_ptr->additional_headers = additional;
+			mb_segyio_ptr->rev2_codes = mb_segyio_ptr->rev_major >= 2;
 		}
 
 		/* skip the extended textual file headers (SEG-Y rev 1 and later): a
@@ -254,6 +262,48 @@ int mb_segy_read_init(int verbose, char *segyfile, void **mbsegyio_ptr, struct m
 				*error = MB_ERROR_BAD_FORMAT;
 				fprintf(stderr, "\nUnable to find the end of the extended textual headers of segy file %s\n",
 				        mb_segyio_ptr->segyfile);
+			}
+		}
+
+		/* sample format codes 6 and 11 have other sizes in SEG-Y rev 2 than in older files (8 and 2 bytes
+		   instead of 4), and files do not always state their revision: where traces of the file header's
+		   number of samples fill the file with only one of the two sizes, that size decides */
+		if (status == MB_SUCCESS && (fileheader->format == 6 || fileheader->format == 11) &&
+		    fileheader->number_samples > 0) {
+			const long start = ftell(mb_segyio_ptr->fp);
+			if (start >= 0 && fseek(mb_segyio_ptr->fp, 0L, SEEK_END) == 0) {
+				const long end = ftell(mb_segyio_ptr->fp);
+				const long data = end - start;
+				const long headers = MB_SEGY_TRACEHEADER_LENGTH * (1L + mb_segyio_ptr->additional_headers);
+				const long trace_old = headers + 4L * fileheader->number_samples;
+				const long trace_new = headers + (fileheader->format == 6 ? 8L : 2L) * fileheader->number_samples;
+				bool fits_old = data > 0 && data % trace_old == 0;
+				bool fits_new = data > 0 && data % trace_new == 0;
+				/* both fit: the size after which a second trace header follows with the first's number of
+				   samples, sample interval, year and day (bytes 115-118 and 157-160) */
+				if (fits_old && fits_new && data >= trace_old + MB_SEGY_TRACEHEADER_LENGTH &&
+				    data >= trace_new + MB_SEGY_TRACEHEADER_LENGTH) {
+					char first[MB_SEGY_TRACEHEADER_LENGTH], second[MB_SEGY_TRACEHEADER_LENGTH];
+					bool same[2] = {false, false};
+					for (int k = 0; k < 2; k++) {
+						const long next = start + (k == 0 ? trace_old : trace_new);
+						if (fseek(mb_segyio_ptr->fp, start, SEEK_SET) == 0 &&
+						    fread(first, 1, MB_SEGY_TRACEHEADER_LENGTH, mb_segyio_ptr->fp) == MB_SEGY_TRACEHEADER_LENGTH &&
+						    fseek(mb_segyio_ptr->fp, next, SEEK_SET) == 0 &&
+						    fread(second, 1, MB_SEGY_TRACEHEADER_LENGTH, mb_segyio_ptr->fp) == MB_SEGY_TRACEHEADER_LENGTH)
+							same[k] = memcmp(&first[114], &second[114], 4) == 0 && memcmp(&first[156], &second[156], 4) == 0;
+					}
+					if (same[0] != same[1]) {
+						fits_old = same[0];
+						fits_new = same[1];
+					}
+				}
+				if (fits_old != fits_new)
+					mb_segyio_ptr->rev2_codes = fits_new;
+			}
+			if (start < 0 || fseek(mb_segyio_ptr->fp, start, SEEK_SET) != 0) {
+				status = MB_FAILURE;
+				*error = MB_ERROR_EOF;
 			}
 		}
 
@@ -843,6 +893,33 @@ int mb_segy_read_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheade
 		index += 4;
 		mb_get_binary_float(swapped, (void *)&(buffer[index]), &(traceheader->heading));
 		index += 4;
+
+		/* the number of samples and the sample interval of the file header where the file has fixed
+		   length traces, or where the trace header gives none */
+		if ((mb_segyio_ptr->fixed_length || traceheader->nsamps == 0) && fileheader->number_samples > 0)
+			traceheader->nsamps = fileheader->number_samples;
+		if (traceheader->si_micros == 0)
+			traceheader->si_micros = fileheader->sample_interval;
+	}
+
+	/* skip the additional trace headers (SEG-Y rev 2): their number is in bytes 157-158 of the first
+	   of them, or else the file header's maximum */
+	if (status == MB_SUCCESS && mb_segyio_ptr->additional_headers > 0) {
+		char extension[MB_SEGY_TRACEHEADER_LENGTH];
+		if (fread(extension, 1, MB_SEGY_TRACEHEADER_LENGTH, mb_segyio_ptr->fp) != MB_SEGY_TRACEHEADER_LENGTH) {
+			status = MB_FAILURE;
+			*error = MB_ERROR_EOF;
+		}
+		else {
+			unsigned short count = 0;
+			mb_get_binary_short(swapped, (void *)&(extension[156]), &count);
+			if (count == 0)
+				count = (unsigned short)mb_segyio_ptr->additional_headers;
+			if (count > 1 && fseek(mb_segyio_ptr->fp, (long)(count - 1) * MB_SEGY_TRACEHEADER_LENGTH, SEEK_CUR) != 0) {
+				status = MB_FAILURE;
+				*error = MB_ERROR_EOF;
+			}
+		}
 	}
 
 	size_t bytes_per_sample = 4;
@@ -850,7 +927,7 @@ int mb_segy_read_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheade
 	/* make sure there is adequate memory */
 	if (status == MB_SUCCESS) {
 		/* get bytes per sample */
-		bytes_per_sample = mb_segy_sample_bytes(fileheader->format, mb_segyio_ptr->rev_major);
+		bytes_per_sample = mb_segy_sample_bytes(fileheader->format, mb_segyio_ptr->rev2_codes ? 2 : 0);
 
 		/* check buffer memory */
 		if (mb_segyio_ptr->bufferalloc < bytes_per_sample * traceheader->nsamps) {
@@ -893,7 +970,7 @@ int mb_segy_read_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheade
 		const unsigned char *samples = (const unsigned char *)buffer;
 		for (int i = 0; i < traceheader->nsamps; i++)
 			trace[i] = (float)mb_segy_sample_value(&samples[i * bytes_per_sample], fileheader->format,
-			                                       mb_segyio_ptr->rev_major, swapped);
+			                                       mb_segyio_ptr->rev2_codes ? 2 : 0, swapped);
 	}
 
 	/* set return pointers */
