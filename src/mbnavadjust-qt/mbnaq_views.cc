@@ -39,12 +39,22 @@ PlotView::PlotView(PlotSet &plots, QWidget *parent) : QWidget(parent), plots_(pl
 }
 
 int PlotView::buttonNumber(const QMouseEvent *event) {
-  if (event->button() == Qt::MiddleButton ||
-      (event->button() == Qt::LeftButton && (event->modifiers() & Qt::AltModifier)))
+  if (event->button() == Qt::MiddleButton)
     return 2;
   if (event->button() == Qt::RightButton)
     return 3;
-  return event->button() == Qt::LeftButton ? 1 : 0;
+  if (event->button() != Qt::LeftButton)
+    return 0;
+  /* a double click comes to mousePressEvent as a press */
+  if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
+    if (event->modifiers() & Qt::ControlModifier)
+      left_button_ = 3;
+    else if (event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier))
+      left_button_ = 2;
+    else
+      left_button_ = 1;
+  }
+  return left_button_;
 }
 
 void PlotView::paintOffline(QPainter &painter, bool withExplanation) {

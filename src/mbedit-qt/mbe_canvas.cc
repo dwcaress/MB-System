@@ -660,7 +660,15 @@ void Canvas::editAt(int x, int y, int grab_mode) {
 }
 
 void Canvas::mousePressEvent(QMouseEvent *event) {
-  const Qt::MouseButton button = event->button();
+  /* trackpads without middle and right buttons: the left button with Shift
+     is the middle button and with Control (Command on macOS) the right one,
+     before Reverse Mouse Buttons; Shift and Control with the left button is
+     Shift with the right button */
+  Qt::MouseButton button = event->button();
+  if (button == Qt::LeftButton && event->modifiers().testFlag(Qt::ControlModifier))
+    button = Qt::RightButton;
+  else if (button == Qt::LeftButton && event->modifiers().testFlag(Qt::ShiftModifier))
+    button = Qt::MiddleButton;
   const bool edit = (button == Qt::LeftButton && !reverseMouse) || (button == Qt::RightButton && reverseMouse);
   const bool forward = (button == Qt::RightButton && !reverseMouse) || (button == Qt::LeftButton && reverseMouse);
   const QPoint position = event->position().toPoint();

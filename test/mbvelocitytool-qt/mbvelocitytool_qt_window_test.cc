@@ -72,8 +72,9 @@ int checks = 0, failures = 0;
 const int TIME_BEGIN[7] = {1962, 2, 21, 10, 30, 0, 0};
 const int TIME_END[7] = {2062, 2, 21, 10, 30, 0, 0};
 
-void mouse(QWidget *w, QEvent::Type type, const QPointF &p, Qt::MouseButton button, Qt::MouseButtons buttons) {
-  QMouseEvent event(type, p, w->mapToGlobal(p), button, buttons, Qt::NoModifier);
+void mouse(QWidget *w, QEvent::Type type, const QPointF &p, Qt::MouseButton button, Qt::MouseButtons buttons,
+           Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+  QMouseEvent event(type, p, w->mapToGlobal(p), button, buttons, modifiers);
   QApplication::sendEvent(w, &event);
 }
 
@@ -98,6 +99,23 @@ bool right_click(mbvt::VelocityPlot *plot, const QPointF &p, const std::function
   const QPoint point = p.toPoint();
   QContextMenuEvent event(QContextMenuEvent::Mouse, point, plot->mapToGlobal(point));
   QApplication::sendEvent(plot, &event);
+  return opened;
+}
+
+/* runs check on the menu that a click with Control (Command on macOS) and the
+   left button at p opens, as the right button's menu for trackpads */
+bool control_click(mbvt::VelocityPlot *plot, const QPointF &p, const std::function<void(QMenu *)> &check) {
+  bool opened = false;
+  QTimer::singleShot(100, [&] {
+    if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+      opened = true;
+      check(menu);
+      if (QApplication::activePopupWidget() == menu)
+        menu->close();
+    }
+  });
+  mouse(plot, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier);
+  mouse(plot, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton, Qt::ControlModifier);
   return opened;
 }
 
@@ -246,6 +264,15 @@ void test_editing(const std::string &file, const mbvt::SwathFile &swath) {
   CHECK(w.editProfile().size() == n + 1);
   p = QPointF(a.px(1590.0), a.py(w.editProfile().depth[1] + 0.75 * below));
   CHECK(right_click(plot, p, [](QMenu *menu) { action_named(menu, "Add Node Here")->trigger(); }));
+  CHECK(w.editProfile().size() == n + 2);
+
+  /* trackpads: Shift with the left button adds a node as the middle button
+     does, Control with the left button opens the right button's menu */
+  p = QPointF(a.px(1520.0), a.py(0.5 * (w.editProfile().depth[1] + w.editProfile().depth[2])));
+  mouse(plot, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+  mouse(plot, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+  CHECK(w.editProfile().size() == n + 3);
+  CHECK(control_click(plot, node(2), [](QMenu *menu) { action_named(menu, "Delete Node")->trigger(); }));
   CHECK(w.editProfile().size() == n + 2);
 
   /* Reprocess uses the edited profile and the angle mode */

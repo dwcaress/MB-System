@@ -21,6 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
+- Version 5.8.3beta32    November 29, 2026
 - Version 5.8.3beta31    November 20, 2026
 - Version 5.8.3beta30    November 17, 2026
 - Version 5.8.3beta29    November 11, 2026
@@ -85,6 +86,104 @@ or beta, are equally accessible as tarballs through the Github interface.
 - Version 5.8.1beta02    February 7, 2024
 - Version 5.8.1beta01    February 1, 2024
 - **Version 5.8.0          January 22, 2024**
+
+---
+
+#### 5.8.3beta32 (November 29, 2026)
+
+Programs mbgrdviz-qt and mbeditviz-qt and library mbview-qt (src/mbgrdviz-qt,
+src/mbeditviz-qt, src/mbview-qt, src/man/man1/mbgrdviz-qt.1, mbeditviz-qt.1): new Qt6
+versions of mbgrdviz and mbeditviz, with the same options, menus and dialogs, built on
+mbview-qt, a Qt6 user interface for the unchanged mbview core. mbgrdviz-qt starts
+mbedit-qt and mbvelocitytool-qt where they exist, and the Motif tools otherwise. The
+maps, the 3D soundings editor and the program controllers can also be embedded in a
+host program. Built by CMake with -DbuildQt6Tools=ON. Contributed by Christian
+Ferreira.
+
+Library mbview-qt (src/mbview-qt): the maps, profiles and 3D soundings of the Qt6 tools
+can now be drawn with Qt's QRhi (Metal, Direct3D 11/12, Vulkan or OpenGL), with tiled
+levels of detail, view culling, a GPU-time fallback for slow GPUs and compute splatting
+of large sounding sets. QRhi is the default on macOS, where the legacy OpenGL backend is
+no longer built unless -DbuildQt6LegacyGL=ON; Linux and Windows keep the OpenGL backend
+by default. The environment variable MB\_RENDERER selects the backend. Map colours
+sometimes computed before the first projection of a map (dark speckles and streaks) have
+been fixed. Contributed by Christian Ferreira.
+
+Library mbview and programs mbgrdviz and mbeditviz (src/mbview, src/mbgrdviz,
+src/mbeditviz): the toolkit-free logic was moved into core files shared by the Motif and
+Qt6 programs. Motif calls, GLX context handling and X input events now pass through
+small user interface, renderer and input interfaces, and the camera, picking, contours,
+3D soundings and overlay drawing can be produced as data for a renderer without OpenGL.
+The Motif programs behave as before. Contributed by Christian Ferreira.
+
+MBIO library, format 212 (MBF\_HISASALL, src/mbio/mbr\_hisasall.c, mbsys\_hisas.c,
+src/man/man3/mbio.3): new read-only format for the sidescan and navigation of Kongsberg
+HISAS 2040 synthetic aperture sonar files in Kongsberg .all framing, which carry no
+bathymetry. Navigation and attitude are interpolated from the navigation datagrams (from
+the sibling HISAS-N file for raw per-side files) and ranges use the sound speed measured
+by the vehicle. Positions are those of the vehicle navigation, without lever arm
+correction. Contributed by Christian Ferreira.
+
+MBIO library, formats 58 and 59 (src/mbio/mbr\_em710raw.c, mbr\_em710mba.c,
+mbsys\_simrad3.c, mb\_format.c): Kongsberg HISAS 1032 and 2040 files are now recognised
+(only HISAS 1034 was before, so HISAS 1032 files read no records). Invalid HISAS
+soundings are flagged rather than accepted, the sonar depth is the logged transducer
+depth (depths were 1-31 m instead of 315-345 m), and the HISAS raw range and angle
+datagram is read so that the soundings can be re-raytraced by mbprocess. Contributed by
+Christian Ferreira.
+
+MBIO library, formats 58 and 59 (src/mbio/mbsys\_simrad3.c, mbr\_em710raw.c): Kongsberg
+single-head systems with system transducer configuration 5, 6 or 9 (such as EM2040P) were
+preprocessed with uninitialised array angles, giving wrong take-off angles and
+re-raytraced depths. When a depth sensor is selected but no depth data are present,
+preprocessing now keeps the logged transducer depth instead of an uninitialised value.
+Contributed by Christian Ferreira.
+
+MBIO library, format 211 (MBF\_XTFB1624, src/mbio/mbr\_xtfb1624.c, mbsys\_benthos.c):
+sidescan channels are now checked against the buffer and array sizes, which oversized
+channels overflowed. One- and multi-channel sonar packets are read by channel type, so
+single-sided synthetic aperture sonar files are read correctly. Each side uses its own
+sample spacing, the Weight scaling of Kongsberg SAS sidescan (sonar type 48) is applied,
+and navigation fix times include their hundredths of a second. Contributed by Christian
+Ferreira.
+
+Programs mbprocess and mbpreprocess and MBIO library (src/utilities/mbprocess.cc,
+src/mbio/mb\_navint.c, src/man/man1/mbprocess.1, mbpreprocess.1): new navigation file
+format 13 reads the #SKM records of Kongsberg kmall navigation files, including those
+written with Kongsberg AUV data. Navigation format 12 (Kongsberg NavLab binary) is now
+read little-endian by mbprocess on all hosts (it was byte-swapped on little-endian
+machines), roll and pitch come from the correct fields instead of the velocities, and
+speed is computed from the velocities. Programs mbnavlab2fnv and mbfnv2navlab use the
+same corrected field layout. Contributed by Christian Ferreira.
+
+Programs mbprocess, mbpreprocess and mbbackangle and MBIO library
+(src/utilities/mbprocess.cc, mbpreprocess.cc, mbbackangle.cc, src/mbio/mb\_process.c):
+eight parameter file keywords were compared with wrong lengths, so that sensor depth
+merging failed for every parameter file written by mbset and SSCUTNUMBER and
+SSCUTDISTANCE were never read. Pings at exactly the last amplitude or sidescan correction
+table time were corrected with extrapolated nonsense, and topography grid sidescan
+correction used beam rather than pixel distances. mbpreprocess no longer replaces a
+format given with --format by its own guess, and mbbackangle no longer overwrites its
+stack in mb\_format\_info(). Contributed by Christian Ferreira.
+
+Build system (build-utils/FindOpenGL.cmake): on macOS with Homebrew or MacPorts, CMake
+now stops at configure time when the OpenGL headers (GL/gl.h, GL/glu.h, GL/glx.h) or the
+GL and GLU libraries needed by the Motif graphical programs are missing, instead of
+reporting OpenGL as found and failing later in make. The message suggests
+-DmacosUseMbMesa=ON, the standard Homebrew mesa and mesa-glu formulae, or
+-DbuildGUIs=OFF.
+
+Qt6 programs mbgrdviz-qt, mbeditviz-qt, mbedit-qt, mbnavedit-qt, mbvelocitytool-qt and
+mbnavadjust-qt (src/mbview-qt/mbvq\_input.cc, src/mbedit-qt, src/mbnavedit-qt,
+src/mbvelocitytool-qt, src/mbnavadjust-qt, src/man/man1): for laptop trackpads without
+middle and right buttons, the left button with Shift now acts as the middle button and
+with Control (Command on macOS) as the right button, on macOS, Linux and Windows alike.
+The button chosen at the press holds until the release. In mbnavadjust-qt the existing
+Alt-click still acts as the middle button.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
+(Anthropic, model claude-opus-5-5), operating as Claude Code under developer
+supervision and review.
 
 ---
 

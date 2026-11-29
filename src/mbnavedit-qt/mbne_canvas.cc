@@ -527,7 +527,14 @@ void Canvas::applyAt(const QPoint &position) {
 
 void Canvas::mousePressEvent(QMouseEvent *event) {
   const QPoint position = event->position().toPoint();
-  if (event->button() == Qt::LeftButton) {
+  /* trackpads without middle and right buttons: the left button with Shift
+     is the middle button and with Control (Command on macOS) the right one */
+  Qt::MouseButton button = event->button();
+  if (button == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier))
+    button = Qt::RightButton;
+  else if (button == Qt::LeftButton && (event->modifiers() & Qt::ShiftModifier))
+    button = Qt::MiddleButton;
+  if (button == Qt::LeftButton) {
     if (interval_mode_) {
       /* on a Mac with no middle button the second left click sets the other edge */
       const int which = session_.intervalSet(0) && !session_.intervalSet(1) ? 1 : 0;
@@ -539,7 +546,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     dragging_ = mode_ != MODE_PICK;
     last_position_ = position;
   }
-  else if (event->button() == Qt::MiddleButton) {
+  else if (button == Qt::MiddleButton) {
     if (interval_mode_) {
       session_.setInterval(position.x(), position.y(), 1);
       update();
@@ -549,7 +556,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     redraw();
     emit viewChanged();
   }
-  else if (event->button() == Qt::RightButton) {
+  else if (button == Qt::RightButton) {
     if (interval_mode_) {
       session_.setInterval(0, 0, 2);
       setIntervalMode(false);

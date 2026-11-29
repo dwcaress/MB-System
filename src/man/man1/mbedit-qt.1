@@ -1,4 +1,4 @@
-.TH mbedit-qt 1 "2 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbedit-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbedit-qt\fP \- Interactive editor used to flag bad bathymetry values in swath sonar bathymetry data (Qt6 version).
 
@@ -241,6 +241,13 @@ Changes the vertical exaggeration.
 .TP
 .B Space with the left button
 Moves the plot. \fB0\fP puts it back and sets the width from the data.
+.TP
+.B Shift or Control with the left button
+For trackpads without middle and right buttons: \fBShift\fP with the left button acts
+as the middle button and \fBControl\fP (\fBCommand\fP on macOS) as the right button,
+before \fBReverse Mouse Buttons\fP; both keys with the left button act as \fBShift\fP
+with the right button. The real buttons and the platform's own right click
+(a two-finger click or tap, or Control-click on macOS) work as well.
 .P
 After zooming the width or moving the plot, what lies outside the plot is hidden: clicks,
 drags, \fBFlag View\fP and \fBUnflag View\fP do not change it, and ping labels have no

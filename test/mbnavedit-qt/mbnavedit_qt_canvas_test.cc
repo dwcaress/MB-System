@@ -48,14 +48,16 @@ int failures = 0;
     }                                                                       \
   } while (0)
 
-void mouse(QWidget &w, QEvent::Type type, const QPoint &at, Qt::MouseButton button, Qt::MouseButtons buttons) {
-  QMouseEvent event(type, QPointF(at), QPointF(w.mapToGlobal(at)), button, buttons, Qt::NoModifier);
+void mouse(QWidget &w, QEvent::Type type, const QPoint &at, Qt::MouseButton button, Qt::MouseButtons buttons,
+           Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+  QMouseEvent event(type, QPointF(at), QPointF(w.mapToGlobal(at)), button, buttons, modifiers);
   QCoreApplication::sendEvent(&w, &event);
 }
 
-void click(QWidget &w, const QPoint &at, Qt::MouseButton button = Qt::LeftButton) {
-  mouse(w, QEvent::MouseButtonPress, at, button, button);
-  mouse(w, QEvent::MouseButtonRelease, at, button, Qt::NoButton);
+void click(QWidget &w, const QPoint &at, Qt::MouseButton button = Qt::LeftButton,
+           Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+  mouse(w, QEvent::MouseButtonPress, at, button, button, modifiers);
+  mouse(w, QEvent::MouseButtonRelease, at, button, Qt::NoButton, modifiers);
 }
 
 void key(QWidget &w, int code, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
@@ -228,6 +230,16 @@ int main(int argc, char **argv) {
   click(canvas, middle, Qt::MiddleButton);
   CHECK(views == 2);
   CHECK(std::fabs(s.plotStartTime() - start) < 1e-6);
+  /* trackpads: the left button with Control (Command on macOS) is the right
+     button and with Shift the middle one; neither selects a point */
+  const int selected_before = selected(s, PLOT_LONGITUDE);
+  click(canvas, middle, Qt::LeftButton, Qt::ControlModifier);
+  CHECK(views == 3);
+  CHECK(s.plotStartTime() > start);
+  click(canvas, middle, Qt::LeftButton, Qt::ShiftModifier);
+  CHECK(views == 4);
+  CHECK(std::fabs(s.plotStartTime() - start) < 1e-6);
+  CHECK(selected(s, PLOT_LONGITUDE) == selected_before);
 
   /* Pick Zoom: the left button for one edge and for the other, the right button to apply */
   s.showAll();
@@ -255,6 +267,18 @@ int main(int argc, char **argv) {
   CHECK(s.intervalSet(0) && s.intervalSet(1));
   canvas.setIntervalMode(false);
   CHECK(!s.intervalSet(0) && !s.intervalSet(1));
+
+  /* the same with Shift and the left button for the second edge, and
+     Control with the left button to apply */
+  s.showAll();
+  canvas.layoutChanged();
+  canvas.setIntervalMode(true);
+  click(canvas, point(s, a, PLOT_TINT));
+  click(canvas, point(s, b, PLOT_TINT), Qt::LeftButton, Qt::ShiftModifier);
+  CHECK(s.intervalSet(0) && s.intervalSet(1));
+  click(canvas, middle, Qt::LeftButton, Qt::ControlModifier);
+  CHECK(!canvas.intervalMode());
+  CHECK(s.nplot() < n);
 
   /* roll and pitch are selected like the others, and heave is only shown */
   s.show.roll = s.show.pitch = s.show.heave = true;
