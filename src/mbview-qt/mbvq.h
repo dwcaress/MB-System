@@ -127,6 +127,16 @@ int finish_renderer_check(int status);
 /* the MB_RENDERER value for a program this one starts; empty: the environment
    unchanged */
 std::string renderer_for_tools();
+/* For the programs, after their main window is made: with a parent, the
+   first renderFailed after the call (a QRhi view whose window has no QRhi)
+   brings one non-modal message over the parent, once per process and after
+   the paint or grab, that says what to do instead (start again with
+   --renderer=legacy-gl where the legacy OpenGL drawing is built; otherwise
+   that this build has none). The parent is held weakly: nothing is shown
+   once it is deleted, and nullptr clears it. Without one (the default: hosts
+   and tests) a view that cannot be drawn shows only its label and the one
+   line on stderr. */
+void set_failure_parent(QWidget *parent);
 
 /* The point size of the 3D soundings view in logical pixels, 0.5 to 8 (3 by
    default; the core draws 3 pixel points), times the screen's pixel ratio:

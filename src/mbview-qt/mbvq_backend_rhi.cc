@@ -22,9 +22,12 @@
  *    See README.md file for copying and redistribution conditions.
  *--------------------------------------------------------------------*/
 /*
- * QRhi backend: the views are QRhiWidgets (Metal on macOS, Direct3D 11 on
- * Windows, OpenGL elsewhere, or the API MB_RENDERER names). The core never
- * draws with OpenGL here: a view fills a batch with what the core records
+ * QRhi backend: the views are QRhiWidgets with the API chosen at the start:
+ * the one --renderer or MB_RENDERER names where this platform has it, else
+ * the first of the platform's chain that works where the program checks it
+ * (check_renderer(), mbvq.h), else the platform's own (Metal on macOS,
+ * Direct3D 11 on Windows, OpenGL elsewhere). The core never draws with
+ * OpenGL here: a view fills a batch with what the core records
  * (mbv_draw_batch.h) in every frame and draws it, the terrain from the
  * core's node arrays (mbvq_rhi_frame.h, mbvq_rhi_renderer.h).
  *
@@ -36,9 +39,16 @@
  *   (mbvq_pick_cpu.c), as with the null backend, with the camera the view
  *   draws with: what is picked is what is seen. Input reaches the core only
  *   after the view's first frame, as with OpenGL's isValid().
- * - A view that cannot be drawn (no QRhi on this platform, a QRhi without
- *   instancing, a resource that cannot be made) shows a label saying so and
- *   writes one line per process to stderr; nothing falls back by itself.
+ * - A view that cannot be drawn (no QRhi on this platform or in its window,
+ *   a QRhi without instancing, a resource that cannot be made, a frame
+ *   without a render target) shows a label saying so and writes one line per
+ *   process to stderr. Where a program checks the platform's API at the
+ *   start (check_renderer(), mbvq.h) and none works, the check starts it
+ *   again with the legacy OpenGL drawing or ends it; a named API is used
+ *   unchecked, and while a program runs nothing falls back. Where it set a
+ *   failure parent (set_failure_parent(), mbvq.h), the first renderFailed
+ *   after that (a view whose window has no QRhi) also brings one message
+ *   over that parent, queued after the paint or grab.
  * - While a map mouse button is down the terrain is planned within the drag
  *   budget; after the last release the view asks for a frame without it.
  *   The views share their buttons (rhi::set_map_buttons): while a button is
@@ -63,6 +73,7 @@
  *   windows, hidden until a safe point, draw no frame that would.
  */
 
+#include <QCoreApplication>
 #include <QEvent>
 #include <QFocusEvent>
 #include <QLabel>
@@ -140,7 +151,8 @@ const char *widget_api_name(QRhiWidget::Api api) {
   return "QRhi";
 }
 
-/* What the three views share: the QRhi life cycle and the failure label,
+/* What the three views share: the QRhi life cycle and the failure label
+   (render_failed() also brings the program's message, mbvq_dialogs.cc),
    and for the GPU-time fallback the timing of their painted frames
    (paintEvent, frameSubmitted) with the tests' fake wait; the map and 3D
    soundings views also share the button helpers. The renderer is made in
@@ -353,9 +365,19 @@ int RhiView::event_buttons(const struct mbv_input_event &event, int buttons) {
   return buttons;
 }
 
+/* renderFailed: the view's window has no QRhi for it (it comes inside the
+   paint, at every paint, or from a grab). Where the program set a failure
+   parent, the first such failure after set_failure_parent() (mbvq.h) also
+   brings the program's message, queued after this paint or grab
+   (mbvq_dialogs.cc); the call captures no view, which may go before it
+   runs. */
 void RhiView::render_failed() {
   renderer_.reset();
   report_failure();
+  if (claim_failure_message()) {
+    const QString name = QString::fromLatin1(widget_api_name(api()));
+    QMetaObject::invokeMethod(qApp, [name] { show_failure_message(name); }, Qt::QueuedConnection);
+  }
 }
 
 void RhiView::report_failure() {
@@ -572,6 +594,12 @@ void RhiMapView::initialize(QRhiCommandBuffer *cb) {
 }
 
 void RhiMapView::render(QRhiCommandBuffer *cb) {
+  /* After a paint that could not make the render target or its depth-stencil
+     buffer, QRhiWidget calls render() without one: nothing to draw into */
+  if (renderTarget() == nullptr) {
+    report_failure();
+    return;
+  }
   const rhi::Clock::time_point start = rhi::Clock::now();
   QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
   auto *renderer = static_cast<rhi::MapRenderer *>(renderer_.get());
@@ -744,6 +772,11 @@ void RhiProfileView::initialize(QRhiCommandBuffer *cb) {
 }
 
 void RhiProfileView::render(QRhiCommandBuffer *cb) {
+  /* no render target, as in the map view's render() */
+  if (renderTarget() == nullptr) {
+    report_failure();
+    return;
+  }
   const rhi::Clock::time_point start = rhi::Clock::now();
   QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
   auto *renderer = static_cast<rhi::ProfileRenderer *>(renderer_.get());
@@ -905,6 +938,11 @@ void RhiSoundingsView::initialize(QRhiCommandBuffer *cb) {
 }
 
 void RhiSoundingsView::render(QRhiCommandBuffer *cb) {
+  /* no render target, as in the map view's render() */
+  if (renderTarget() == nullptr) {
+    report_failure();
+    return;
+  }
   const rhi::Clock::time_point start = rhi::Clock::now();
   QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
   auto *renderer = static_cast<rhi::SoundingsRenderer *>(renderer_.get());

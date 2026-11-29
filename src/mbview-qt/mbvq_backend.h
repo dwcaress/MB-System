@@ -102,6 +102,19 @@ void release_soundings_view(QWidget *view);
 bool fill_active();
 void set_fill_active(bool active);
 
+/* The programs' failure message (mbvq_dialogs.cc; set_failure_parent(),
+   mbvq.h): a box, not the stderr line that failure_messages() (mbvq_rhi.h)
+   counts, for a QRhi view whose window has no QRhi (renderFailed).
+   claim_failure_message() is true while a failure parent is set and no
+   message was shown or is queued: the view then queues
+   show_failure_message(), so that it never opens inside the paint. That
+   call shows the message over the parent set by then, with api, the name of
+   the view's QRhi API as the failure line gives it; where none is set by
+   then (deleted or cleared), it shows nothing and a later failure may claim
+   again. At most one message is shown per process. */
+bool claim_failure_message();
+void show_failure_message(const QString &api);
+
 #ifdef MBVQ_HAVE_GL
 namespace gl_backend {
 /* set the default surface format; before QApplication exists */

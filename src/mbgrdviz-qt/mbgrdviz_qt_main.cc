@@ -181,6 +181,9 @@ int main(int argc, char **argv) {
       /* the controller holds the menus and opens the maps; the window shows them */
       mbgvq::Controller controller;
       MbgrdvizWindow window(&controller);
+      /* a QRhi view whose window has no QRhi brings one message over this
+         window, once per run (mbvq.h) */
+      mbvq::set_failure_parent(&window);
       QObject::connect(&window, &MbgrdvizWindow::closed, &app, &QApplication::quit);
       window.show();
 
