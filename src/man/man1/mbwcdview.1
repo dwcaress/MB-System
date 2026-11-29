@@ -1,6 +1,7 @@
-.TH mbwcdview 1 "1 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbwcdview 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
+
 .SH NAME
-\fBmbwcdview\fP \- Display water column data, one swath at a time.
+\fBmbwcdview\fP \- Display water column data, one swath at a time and as a curtain.
 
 .SH VERSION
 Version 5.0
@@ -24,10 +25,57 @@ Version 5.0
 .br
 \fB\-\-straight\fP
 .br
+\fB\-\-beams\fP=\fIfirst\fP/\fIlast\fP
+.br
+\fB\-\-combine\fP=\fBmean\fP|\fBmax\fP
+.br
+\fB\-\-palette\fP=\fBviridis\fP|\fBhaxby\fP|\fBgrayscale\fP|\fBrainbow\fP
+.br
+\fB\-\-curtain\fP=\fBbelow\fP|\fBbeside\fP|\fBoff\fP
+.br
+\fB\-\-curtain-axis\fP=\fBauto\fP|\fBdistance\fP|\fBping\fP
+.br
+\fB\-\-exaggeration\fP=\fIvalue\fP
+.br
 \fB\-\-export\fP=\fIimage.png\fP
+.br
+\fB\-\-export-curtain\fP=\fIimage.png\fP
 .br
 \fB\-\-size\fP=\fIwidth\fPx\fIheight\fP
 .br
+\fB\-\-range\fP=\fImin\fP/\fImax\fP
+.br
+\fB\-\-export-3d\fP=\fBfan\fP|\fBcurtain\fP|\fBboth\fP|\fBbottom\fP[,...]
+.br
+\fB\-\-export-3d-name\fP=\fIname\fP
+.br
+\fB\-\-pings\fP=\fBcurrent\fP|\fIfirst\fP/\fIlast\fP[/\fIstep\fP]
+.br
+\fB\-\-format-3d\fP=\fBvec\fP,\fBply\fP,\fBlas\fP
+.br
+\fB\-\-budget\fP=\fIpoints\fP
+.br
+\fB\-\-lasso\fP=\fIfile\fP
+.br
+\fB\-\-channel\fP=\fIindex\fP
+.br
+\fB\-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP|\fBenvelope\fP|\fBamplitude\fP
+.br
+\fB\-\-heave\fP | \fB\-\-no-heave\fP
+.br
+\fB\-\-sound-speed\fP=\fIm/s\fP
+.br
+\fB\-\-segy-coordinates\fP=\fBauto\fP|\fBarcsec\fP|\fBdegrees\fP|\fBdms\fP|\fIprojection\fP
+.br
+\fB\-\-segy-scalar\fP=\fIscalar\fP
+.br
+\fB\-\-segy-source-depth\fP=\fIm\fP
+.br
+\fB\-\-segy-water-depth\fP=\fBsurface\fP|\fBtransducer\fP
+.br
+\fB\-\-nav\fP=\fIfile\fP
+.br
+
 \fB\-\-dump\fP
 .br
 \fB\-\-verbose\fP {\fB\-V\fP}
@@ -46,7 +94,9 @@ multibeams (EM 122, 302, 710, 712, 2040 ...; formats 58 and 59), in the separate
 *.wcd files or in the *.all files, and for the Reson and Teledyne 7k multibeams that
 log the Compressed Water Column record, such as the T20 and T50 series (format 89),
 in the *.s7k files. The original files are read; no preprocessing is needed. The
-formats 56 and 57 (for instance EM 3002) are not supported.
+formats 56 and 57 (for instance EM 3002) are not supported. Single beam
+echosounders are shown too: the *.raw files of the Simrad EK60, ES60, ES70, EK80
+and ES80 and of the Kongsberg EA640 and EA440 (format 177, see below).
 
 When a Kongsberg *.kmwcd, *.kmall, *.wcd or *.all file is opened, \fBmbwcdview\fP
 looks for the other file of the same survey line in the same directory: the same line number
@@ -69,6 +119,88 @@ and echo and the pitch, mount angles that differ between the arrays (from a plat
 file) and a sound speed correction by \fBmbpreprocess\fP, and soundings logged by
 Teledyne PDS include its mount angles. Where these matter the soundings lie off the
 seafloor echo (see \fBmbio\fP(3)).
+
+A single beam echosounder *.raw file has no swath view: the window shows the curtain
+alone, an echogram of one channel (frequency) at a time, chosen with \fBChannel\fP
+(or \fB\-\-channel\fP) in place of the beam range. The values are the volume
+backscattering strength Sv (dB re 1 m^\-1, the default, with a colour range of \-80 to
+\-30 dB where the data reach it), the received power Pr (dB re 1 W, with the 5 % and
+99.9 % levels of the samples as the colour range), the target strength TS (dB re 1 m^2,
+\-70 to \-20 dB) or the split-beam alongship or athwartship angle (degrees, physical,
+a colour range symmetric about 0 over the 99 % level of the angles' size), chosen with
+\fBValue\fP (or \fB\-\-value\fP); changing it reads the file again. The angles exist
+for split-beam channels (from the angle bytes of power data or the sector phases of
+complex data); other channels have no samples for them, and the curtain averages
+angles as they are rather than as power. Sv is calculated with the
+calibration recorded in the file (see \fBmbio\fP(3), format 177). FM (broadband) pings
+are pulse compressed with the replica of their transmit pulse and calibrated at their
+centre frequency, with the transducer's broadband calibration where the file has one
+(as echopype does); the channel's name says FM. Without the file's filters they cannot
+be compressed and stay received power. The
+depth cells of the curtain are as fine as the samples (at most 20000 per ping). With
+\fBBottom\fP (or \fB\-\-bottom\fP) the bottom depth of the channel is drawn over the
+curtain: the depth the echosounder detected, from its *.bot or *.out file or the *.raw
+file itself, or from its NMEA depth output. With \fBHeave\fP (on by default, or
+\fB\-\-no-heave\fP to leave it off) each ping is placed at the transducer depth
+plus the heave recorded with it, as the echosounder compensates its own bottom
+depths; without it the bottom line moves against the echo with the heave. The
+bottom depth of these echosounders lies where their detection finds the echo
+rising, typically somewhat above the strongest echo. The swath controls (ray tracing, across-track
+range, replay, Pick, Save Image) are hidden; the lasso, Save Curtain and Export 3D work
+on the curtain. Their 3D export is the curtain and the detected bottom, of all pings
+unless others are chosen. Opening a swath file brings the swath view back.
+
+A sub-bottom profiler SEG-Y file (*.sgy, *.segy, or *.seg as Kongsberg TOPAS writes
+it; MBIO format 160, read with the SEG-Y functions of \fBmbio\fP(3)) is shown the same
+way, as one channel of traces. \fBValue\fP (or \fB\-\-value\fP) is the envelope
+(the default) or the amplitude of the samples, both in dB re 1 unit of the samples
+(20 log10); the envelope is the samples themselves where none of the file is negative
+(an envelope already), else the modulus of each trace's analytic signal (Hilbert
+transform). The colour range is the 5 % and 99.9 % levels of the values. A sample's
+depth is the source depth of the trace header plus half the sound speed times the
+delay recording time plus the sample's time: the sound speed is \fB\-\-sound-speed\fP,
+else the one MB-System's own SEG-Y files (\fBmbextractsegy\fP) record, else 1500 m/s.
+Its value matters: a profiler that found its water depth with another sound speed
+puts its echo elsewhere. The water depth of the trace headers, where given, is the
+bottom line, taken below the surface; Atlas PARASOUND and Kongsberg TOPAS exports give
+it below the source, which \fB\-\-segy-water-depth\fP=\fBtransducer\fP takes into
+account. The positions come from the trace coordinates in the units the headers state
+(seconds of arc, decimal degrees, or degrees, minutes and seconds).
+Vendors often get these wrong: \fB\-\-segy-coordinates\fP and
+\fB\-\-segy-scalar\fP replace the units and the coordinate scalar of every trace,
+for projected X/Y coordinates with the projection to read them in (as
+\fBmb_proj_init\fP takes it, for example UTM31N or EPSG:32631), and
+\fB\-\-segy-source-depth\fP their source depth. Projected coordinates
+without a projection give no positions, and the curtain is drawn by ping. The trace
+times are those of the headers; traces that share a time (headers give whole
+seconds, or no time at all) are spread evenly up to the next time, or one second
+apart, so that each keeps its own position. SEG-Y files have no
+heave, so the \fBHeave\fP box is hidden for them. The depth window starts a little
+above the shallowest sample, and so do the curtain's depth cells, which can then be as
+fine as the samples of deep water profilers.
+
+An Atlas PARASOUND *.ps3 file, which holds SEG-Y trace headers without the file
+headers (little-endian, each followed by 16 bit samples, big-endian), is read the same
+way. Its samples are compressed: a gain step k (bits 15 to 13), a sign (bit 12) and a
+12 bit mantissa m give m times g times 10/1024, negative where the sign is set, with
+g = 1, 8, 64 and 256 for k = 0 to 3: the values of the SEG-Y export of the same line (found against
+the PS3 and SEG-Y files of two lines, as the format is not documented); samples of
+gain steps 4 to 7, whose factors are not known, are set to zero, with a warning.
+Where any sample is negative (a carrier), the envelope is taken as for SEG-Y files.
+Their trace headers hold no source depth, which
+\fB\-\-segy-source-depth\fP gives, and their two water depths are not used, as they
+jump from trace to trace and agree with neither the other nor the SEG-Y export.
+
+The sub-bottom pings of EdgeTech *.jsf files (MBIO formats 132 and 133), and of Reson
+7k *.s7k files (format 88) that hold no water column, are shown the same way, as MBIO
+gives them as SEG-Y traces (\fBmb_extract_segy\fP in \fBmbio\fP(3)): the envelope
+where the data are an envelope or analytic (I and Q) samples, else made from the trace
+as for SEG-Y files,
+and the amplitude of the trace. Their depths, positions and water depths are those of
+these traces, with the sample interval to the nanosecond where MBIO gives it (EdgeTech
+sample intervals such as 46.875 microseconds), and their sound speed is MBIO's (1500 m/s
+for EdgeTech files, the logged sound speed in 7k files), unless \fB\-\-sound-speed\fP
+gives another.
 
 The water column samples are ray traced through the sound velocity profile
 logged with the data (\fBmb_rt\fP(3), as \fBmbprocess\fP traces soundings), from
@@ -101,16 +233,123 @@ hollow flagged) and of the bottom detections recorded in the water column itself
 arrow keys, one swath per step), a replay at a given rate, saving the image at
 twice the screen resolution with the file name and ping information, and
 picking positions in the image (\fBPick\fP) into a table that can be saved as text.
+With \fBPick\fP on, a click in the curtain picks the cell there (a drag still moves
+the curtain): the ping, time, position of the ship, depth of the cell centre and the
+cell's value, without across-track distance (0 for single beam data). The table's last
+column, \fBValue\fP, holds the value of the picked sample or cell (dB, or degrees for
+single beam angles).
 The image is drawn on the graphics card through Qt's QRhi (Metal on macOS,
 Direct3D 11 on Windows, OpenGL on Linux), or with OpenGL where \fBmbwcdview\fP
 was built with Qt older than 6.8, so stepping through the pings is fast.
+
+Below the swath (or beside it) the window shows the curtain: the water column of the
+whole file seen from the side, as an echogram of a single beam echosounder shows it.
+Each water column ping is a column at its along-track distance (summed between the
+positions of successive pings), or at its ping index, reaching half way to the pings
+before and after it. \fBAxis\fP (or \fB\-\-curtain-axis\fP) chooses: \fBAuto\fP (the
+default) uses the distance unless the ship hardly moves (a median distance between pings
+under 0.1 m, as on station), \fBDistance\fP and \fBPing\fP; without positions it is
+always the ping index. A change of the axis clears the curtain's lasso polygons, whose
+positions are in its units, and shows the whole curtain;
+all swaths of a ping go into its column. A column combines by depth the samples of
+the beams in the range of the \fBBeams\fP controls (beam numbers counted from 0 within
+each swath, the same range in every swath), at the depths the swath view gives them
+(ray traced or straight), in cells of a few metres (about a thousandth of the deepest
+sample, a step of 1, 2 or 5 times a power of ten): with \fBCombine\fP \fBMean
+(linear)\fP the mean of their linear power (10^(dB/10)), shown in dB, with \fBMax\fP the
+strongest. Each sample covers the depths from half way to the sample before it to half
+way to the next, so that cells finer than the samples have no gaps. Fewer beams take
+less of the seafloor and side lobe echo of the outer beams into the curtain, so that
+targets and layers in the water stand out. The swath view draws the beams outside of
+the range under a light veil, and the first and last beam of the range as orange lines;
+next to the controls are the pointing angles of these beams in the swath shown, and
+picking takes only cells of the beams in the range.
+
+The curtain starts at a scale of 1:1, as many metres per pixel along track as in depth,
+over the depth range of the swath view. The \fBVertical exaggeration\fP is the metres
+per pixel along track over the metres per pixel in depth; \fBFit\fP shows the whole
+file and \fB1:1\fP goes back. In the curtain, the mouse wheel zooms along track about
+the pointer, dragging moves along track, and a click shows that ping in the swath view.
+A red line marks the ping of the swath view; it follows the slider, the arrow keys and
+replay, and the curtain moves to keep it in view. The curtain is made in the background
+again a moment after the range or the ray tracing changes (a fraction of a second for a
+line of 400 deep water pings of 1024 beams). \fBSave Curtain\fP writes it as an image.
+\fBCurtain\fP places it \fBBelow\fP or \fBBeside\fP the swath, or hides it (\fBOff\fP).
+Without positions the columns follow each other by ping number.
+
+\fBPalette\fP colours the amplitudes of both views: \fBViridis\fP (the default),
+\fBHaxby\fP and \fBRainbow\fP (the Haxby and Bright colour tables of \fBmbgrdviz\fP,
+low values blue and magenta), or \fBGrayscale\fP (black to white).
+
+A datalist (a file named *.mb-1 or given with format \-1, see \fBmbdatalist\fP(1))
+opens its first file; \fBPrevious file\fP and \fBNext file\fP (also Page Up and Page
+Down) open the others, and \fBFile\fP \fIi\fP / \fIn\fP tells which is shown. The
+*.kmwcd of a *.kmall listed before it (or the *.wcd of a *.all, or the reverse) is the
+same line and is left out. Without a window, \fB\-\-dump\fP, \fB\-\-export\fP,
+\fB\-\-export-curtain\fP and \fB\-\-export-3d\fP use the first file of a datalist.
 
 The depth range starts at the surface, or, for a sonar deeper than its longest
 slant range (on a vehicle), a tenth of that range above the shallowest transducer
 depth; so does the image written with \fB\-\-export\fP.
 
-Without a window, \fB\-\-dump\fP prints a summary of a survey line and
-\fB\-\-export\fP writes an image of one swath.
+Without a window, \fB\-\-dump\fP prints a summary of a survey line,
+\fB\-\-export\fP writes an image of one swath and \fB\-\-export-curtain\fP an image
+of the curtain.
+
+With \fBLasso\fP on, the left mouse button draws polygons in the swath view (across
+track and depth) and in the curtain (along track and depth) instead of picking or
+moving the curtain: a drag draws a polygon that replaces those of the view, a drag with
+Shift adds one, and a click with Alt (Option on macOS) removes the polygon under the
+pointer. The polygons choose the samples of a 3D export: those of the swath view apply
+to every ping, those of the curtain choose pings and depths. The menu of the button
+clears, saves and loads them (the lasso file of \fB\-\-lasso\fP). Opening another file
+keeps the polygons of the swath view and clears those of the curtain, whose along-track
+distances belong to a line.
+
+\fBExport 3D...\fP opens a dialog that writes the same files as \fB\-\-export-3d\fP
+from the window: the fans, the curtain or both (for single beam echosounder files the
+curtain, the bottom or both); the current ping or a range of pings,
+every \fIn\fP\-th; the amplitude range (by default the window's \fBAmp Min\fP and
+\fBAmp Max\fP, also the ends of the colours); only the samples in the lasso; at most a
+number of points; the formats; and the start of the file names (by default the file's
+own, in its directory). The beam range, the curtain's combination, the ray tracing and
+the palette are the window's. \fBCount\fP shows how many points the settings select
+without writing; both run in the background and can be cancelled.
+
+\fB\-\-export-3d\fP writes the water column as 3D points: the samples of the fans of
+the pings of \fB\-\-pings\fP, the cells of the curtain, or both, those with an
+amplitude in \fB\-\-range\fP and, with \fB\-\-lasso\fP, in the lasso's polygons. A fan
+sample is placed across track from its ping's position, along the heading (positive to
+starboard), at its depth in the swath view (ray traced unless \fB\-\-straight\fP); a
+curtain cell at its ping's position and the depth of its centre. Both are limited to
+the beams of \fB\-\-beams\fP. Nothing is cut at the bottom detection. The heights are
+elevations (z = \-depth, as \fBmbgrid\fP \fB\-A2\fP grids them), below the waterline
+where the transducer depth is known. For single beam echosounder files
+\fBbottom\fP adds a point per ping at the bottom depth of the channel (the curtain's
+\fBBottom\fP line) with the value of the curtain cell there; the amplitude range does
+not apply to it, the lasso's curtain polygons do. The files are
+\fIname\fP_fan.\fIext\fP, \fIname\fP_curtain.\fIext\fP and
+\fIname\fP_bottom.\fIext\fP in the formats of \fB\-\-format-3d\fP:
+.RS
+.TP
+.B vec
+An \fBmbgrdviz\fP vector file (lines of longitude, latitude, z and amplitude; one
+segment per fan, so that each is a vector of its own; the curtain and the bottom are
+one vector each), opened with \fBOpen Vector\fP and coloured by \fBmbgrdviz\fP
+between the ends of \fB\-\-range\fP.
+.TP
+.B ply
+Binary PLY: x, y, z as floats relative to an offset (a round easting and northing
+given in a comment, with the coordinate system), the colour of the palette, the
+amplitude (dB) and the ping number. For CloudCompare, Blender and similar programs.
+.TP
+.B las
+LAS 1.4, point format 7, in the UTM zone of the first exported ping (WGS 84, as OGC
+WKT): x, y, z, the palette colour, the intensity (the amplitude scaled over
+\fB\-\-range\fP), the time (adjusted standard GPS time) and two extra attributes,
+\fBamplitude\fP (dB) and \fBping\fP (ping number). For QGIS point cloud layers and
+PDAL.
+.RE
 
 .SH MB-SYSTEM AUTHORSHIP
 David W. Caress
@@ -135,7 +374,8 @@ Christian dos Santos Ferreira
 .br
 The swath file to open. For Kongsberg data either the *.kmwcd or the *.kmall,
 or the *.wcd or the *.all, of a survey line; the other file is found as described above.
-For Reson 7k data the *.s7k file. The file name may also be given as the last argument.
+For Reson 7k data the *.s7k file. A datalist opens its first file. The file name may
+also be given as the last argument.
 .TP
 .B \-\-format\fP=\fIformat_id\fP {\fB\-F\fP\fIformat_id\fP}
 .br
@@ -162,21 +402,154 @@ With \fB\-\-export\fP, draw the bottom detections recorded in the water column.
 .B \-\-straight
 With \fB\-\-export\fP, use straight rays instead of ray tracing.
 .TP
+.B \-\-beams\fP=\fIfirst\fP/\fIlast\fP
+.br
+The range of beams (numbers counted from 0 within each swath) in the curtain; the
+swath view dims the others. Default: all beams.
+.TP
+.B \-\-combine\fP=\fBmean\fP|\fBmax\fP
+.br
+How the curtain combines the samples of a depth cell: the mean of their linear power
+or the strongest. Default: \fBmean\fP.
+.TP
+.B \-\-palette\fP=\fBviridis\fP|\fBhaxby\fP|\fBgrayscale\fP|\fBrainbow\fP
+.br
+The colour palette of the amplitudes. Default: \fBviridis\fP.
+.TP
+.B \-\-curtain\fP=\fBbelow\fP|\fBbeside\fP|\fBoff\fP
+.br
+Where the window shows the curtain. Default: \fBbelow\fP.
+.TP
+.B \-\-curtain-axis\fP=\fBauto\fP|\fBdistance\fP|\fBping\fP
+.br
+The curtain's along axis (see DESCRIPTION), also of \fB\-\-export-curtain\fP, whose
+image shows the whole curtain on a ping axis unless \fB\-\-exaggeration\fP is given,
+and of the lasso of \fB\-\-export-3d\fP. Default: \fBauto\fP.
+.TP
+.B \-\-exaggeration\fP=\fIvalue\fP
+.br
+The vertical exaggeration of the curtain, metres per pixel along track over metres per
+pixel in depth. Default: 1 (1:1).
+.TP
 .B \-\-export\fP=\fIimage.png\fP
 .br
 Write an image of one swath (PNG or JPEG by the file name) and exit without
 opening a window.
 .TP
+.B \-\-export-curtain\fP=\fIimage.png\fP
+.br
+Write an image of the curtain (PNG or JPEG by the file name), with a line at the ping
+given by \fB\-\-ping\fP, and exit without opening a window. With \fB\-\-export\fP
+both images are written.
+.TP
 .B \-\-size\fP=\fIwidth\fPx\fIheight\fP
 .br
-The size in pixels of the exported image. Default: 1400x900.
+The size in pixels of the exported images. Default: 1400x900.
+.TP
+.B \-\-range\fP=\fImin\fP/\fImax\fP
+.br
+The amplitude range (dB) of the colour palette in the exported images and 3D files, and
+with \fB\-\-export-3d\fP the samples exported. Default: the amplitude range of the
+file, all samples.
+.TP
+.B \-\-export-3d\fP=\fBfan\fP|\fBcurtain\fP|\fBboth\fP|\fBbottom\fP[,...]
+.br
+Write the fans, the curtain or both as 3D points (see DESCRIPTION) and exit without
+opening a window; with \fB\-\-export\fP or \fB\-\-export-curtain\fP the images are
+written too. A comma separated list may name several; \fBbottom\fP (single beam
+echosounder files only) writes the detected bottom.
+.TP
+.B \-\-export-3d-name\fP=\fIname\fP
+.br
+The start of the names of the 3D files, which may include a directory. Default: the
+input file name without its extension, in the current directory.
+.TP
+.B \-\-pings\fP=\fBcurrent\fP|\fIfirst\fP/\fIlast\fP[/\fIstep\fP]
+.br
+The water column pings (counted from 0) of the 3D export: the ping of \fB\-\-ping\fP,
+or the pings \fIfirst\fP to \fIlast\fP, every \fIstep\fP\-th. The curtain gets the
+columns of these pings. Default: \fBcurrent\fP, for single beam echosounder files
+all pings.
+.TP
+.B \-\-format-3d\fP=\fBvec\fP,\fBply\fP,\fBlas\fP
+.br
+The formats of the 3D export, one or more separated by commas. Default: \fBvec\fP.
+.TP
+.B \-\-budget\fP=\fIpoints\fP
+.br
+The most points written for the fans and for the curtain; above it every \fIn\fP\-th
+selected point is kept. Default: 0, all points.
+.TP
+.B \-\-lasso\fP=\fIfile\fP
+.br
+Export only the samples in the polygons of a lasso file, as the window saves it: lines
+\fBfan\fP or \fBcurtain\fP each start a polygon, followed by lines of \fIx\fP and
+\fIdepth\fP in metres (across track for the fan view, along track for the curtain);
+\fB#\fP starts a comment. A fan sample is exported when it lies in a fan polygon (or
+there is none) and its ping and depth lie in a curtain polygon (or there is none); a
+curtain cell when it lies in a curtain polygon.
+.TP
+.B \-\-channel\fP=\fIindex\fP
+For single beam echosounder files: the channel (frequency) shown in the curtain and
+exported, counted from 0 as \fB\-\-dump\fP lists them (default: the first). It is
+the beam range \fIindex\fP/\fIindex\fP; with \fB\-\-beams\fP the channels of a
+range are combined instead. Not allowed for other files.
+.TP
+.B \-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP|\fBenvelope\fP|\fBamplitude\fP
+For single beam echosounder files: the volume backscattering strength Sv (default),
+the received power Pr, the target strength TS, or the alongship or athwartship
+split-beam angle. For sub-bottom profiler SEG-Y files: the envelope (default) or the
+amplitude of the traces, in dB. A value of the other kind of file gives that file's
+default. The swath image of \fB\-\-export\fP and the fans of
+\fB\-\-export-3d\fP are refused for these files, which have no swath view.
+.TP
+.B \-\-heave\fP | \fB\-\-no-heave
+For single beam echosounder files: place the samples with the heave recorded with
+each ping (default) or without it.
+.TP
+.B \-\-sound-speed\fP=\fIm/s\fP
+For sub-bottom profiler SEG-Y files: the sound speed (1000 to 2000 m/s) that turns
+the times of the samples into depths, in place of the one of MB-System's own SEG-Y
+files or 1500 m/s.
+.TP
+.B \-\-segy-coordinates\fP=\fBauto\fP|\fBarcsec\fP|\fBdegrees\fP|\fBdms\fP|\fIprojection\fP
+For SEG-Y files: the units of the trace coordinates, in place of those the trace
+headers state (\fBauto\fP, the default): seconds of arc, decimal degrees, degrees,
+minutes and seconds (+-DDDMMSS.ss), or projected X/Y coordinates in the given
+projection (UTM31N, EPSG:32631, ...), turned into longitude and latitude.
+.TP
+.B \-\-segy-scalar\fP=\fIscalar\fP
+For SEG-Y files: the coordinate scalar of every trace, in place of the one of the
+trace headers (a multiplier if positive, a divisor if negative, 1 if 0).
+.TP
+.B \-\-segy-source-depth\fP=\fIm\fP
+For SEG-Y and PARASOUND PS3 files: the source (transducer) depth of every trace in
+metres, in place of the one of the trace headers.
+.TP
+.B \-\-segy-water-depth\fP=\fBsurface\fP|\fBtransducer\fP
+For SEG-Y and PARASOUND PS3 files: whether the water depth of the trace headers (the
+bottom line) is below the surface (default) or below the source, as Atlas PARASOUND
+and Kongsberg TOPAS exports write it.
+.TP
+.B \-\-nav\fP=\fIfile\fP
+For sub-bottom files (SEG-Y, PARASOUND PS3, EdgeTech JSF, Reson 7k): the positions of
+the traces from a navigation file, interpolated linearly at their times, in place of
+those of the traces; traces outside the file's times get none. Each line holds an ISO
+8601 time (2026-05-30T04:06:00.93Z), longitude and latitude, as the R2R navigation
+files (*.r2rnav) do; or year, month, day, hour, minute, second, seconds since 1970,
+longitude and latitude, as MB-System navigation; or seconds since 1970, longitude
+and latitude. Fields are separated by spaces, tabs or commas; lines starting with #
+or // are left out. Knudsen SEG-Y files, for example, hold no positions.
+> master
 .TP
 .B \-\-dump
 Print a summary of the survey line and exit: the files found, the numbers of
 pings, matched pings and position records, the amplitude range and fill value,
 the longest slant range and the top of the default depth window,
 the position, speed, course, heading and transducer depth (interpolated for a water
-column ping without a survey ping) at the ping given by \fB\-\-ping\fP, and the
+column ping without a survey ping) at the ping given by \fB\-\-ping\fP, the curtain
+of the beams of \fB\-\-beams\fP (columns, depth cells and their height, the cells
+with a value and the along-track length), and the
 depth ratio and across track difference between the bottom detections of the
 water column and the soundings, for straight and for ray traced geometry, over every
 tenth water column ping. Each beam's detection is compared with the sounding (not
@@ -196,7 +569,8 @@ roll at the echo, can), and then again the one nearest in direction. The summary
 says how many beams were compared each way. The same pairs serve both geometries.
 .TP
 .B \-\-verbose {\fB\-V\fP}
-Print the program name and version, and with \fB\-\-export\fP what was written.
+Print the program name and version, and with \fB\-\-export\fP, \fB\-\-export-curtain\fP and
+\fB\-\-export-3d\fP what was written.
 .TP
 .B \-\-help {\fB\-H\fP}
 Print the usage message and exit.
@@ -220,13 +594,63 @@ detections:
 	mbwcdview \-I 0030_20250208_100905.kmall \-\-ping=100 \-\-bottom \-\-wc-bottom \-\-export=ping100.png
 .br
 
+To write the curtain of the central beams 192 to 319 of a 512 beam swath, with the
+strongest value of each cell:
+.br
+	mbwcdview \-I 0030_20250208_100905.kmall \-\-beams=192/319 \-\-combine=max \-\-export-curtain=curtain.png
+.br
+
+To write the fan of ping 200, the samples from \-30 to 0 dB, for \fBmbgrdviz\fP and
+QGIS:
+.br
+	mbwcdview \-I 0030_20250208_100905.kmall \-\-ping=200 \-\-range=\-30/0 \-\-export-3d=fan \-\-format-3d=vec,las
+.br
+
+To write every tenth fan of pings 100 to 400 and the curtain of the same pings,
+at most two million points each, in the lasso saved from the window:
+.br
+	mbwcdview \-I 0030_20250208_100905.kmall \-\-export-3d=both \-\-pings=100/400/10 \-\-budget=2000000 \-\-lasso=plume.lasso \-\-format-3d=ply,las
+.br
+
+To view an EK80 echosounder file, and to write the curtain of its second channel as
+received power with the detected bottom:
+.br
+	mbwcdview D20211004\-T232653.raw
+.br
+	mbwcdview \-I D20211004\-T232653.raw \-\-channel=1 \-\-value=pr \-\-bottom \-\-export-curtain=echogram.png
+.br
+
+To write the echogram of an EK60 line and its detected bottom as LAS files for QGIS:
+.br
+	mbwcdview \-I EX1404L1_EK60_\-D20140815\-T003903.raw \-\-export-3d=curtain,bottom \-\-range=\-80/\-20 \-\-format-3d=las
+.br
+To show a Kongsberg TOPAS SEG-Y line whose headers hold UTM zone 31 north coordinates
+in metres while saying seconds of arc, with the sound speed its water depths were found with:
+.br
+	mbwcdview \-I N20071022055901.seg \-\-segy-coordinates=UTM31N \-\-segy-scalar=1 \-\-sound-speed=1510
+.br
+
+To show an Atlas PARASOUND line (SEG-Y export, its water depths below the transducer):
+.br
+	mbwcdview \-I Profile-0_W1-MSM98__SLF2101112233_LL_env.sgy \-\-segy-water-depth=transducer \-\-bottom
+.br
+
+To place a Knudsen 3260 SEG-Y line, which holds no positions, with the R2R navigation of its cruise:
+.br
+	mbwcdview \-I 0001_2026_150_0407_130003_CHP3.5_FLT_000.sgy \-\-nav=NA177_full_qc.r2rnav \-\-bottom
+.br
+To go through the lines of a datalist:
+.br
+	mbwcdview \-I datalist.mb-1
+.br
+
 To check the pairing of the files and the ray tracing of a line:
 .br
 	mbwcdview \-\-dump \-I 0030_20250208_100905.kmall
 .br
 
 .SH SEE ALSO
-\fBmbsystem\fP(1), \fBmbinfo\fP(1), \fBmbprocess\fP(1), \fBmbio\fP(3)
+\fBmbsystem\fP(1), \fBmbdatalist\fP(1), \fBmbinfo\fP(1), \fBmbprocess\fP(1), \fBmbio\fP(3)
 
 .SH BUGS
 The soundings of a ping are assigned to the swaths by splitting them into equal
@@ -234,4 +658,6 @@ blocks, which is right for dual swath data with one receiver; when the receive
 fans have different numbers of soundings all soundings of the ping are drawn on
 each swath. Water column data stored inside *.kmall files are not read. Dual head
 and dual receiver systems, and water column data of EM 2040 scanning mode, have not
-been tested.
+been tested. The curtain places every ping at its position and does not move samples
+by their along-track offset, so in tilted (dual swath) sectors a target appears at the
+ping that sounded it, not where it lies.

@@ -195,6 +195,8 @@ int main(int argc, char **argv) {
 			exit(error);
 		}
 	}
+	const bool segyio_swapped = ((struct mb_segyio_struct *)mbsegyioptr)->swapped;
+	const int rev_major = ((struct mb_segyio_struct *)mbsegyioptr)->rev_major;
 
 	FILE *stream = verbose <= 1 ? stdout : stderr;
 
@@ -252,6 +254,7 @@ int main(int argc, char **argv) {
 	int timend_j[5];
 
 	int nread = 0;
+	int nprojected = 0;
 	bool first = true;
 	while (error <= MB_ERROR_NO_ERROR) {
 		error = MB_ERROR_NO_ERROR;
@@ -276,22 +279,16 @@ int main(int argc, char **argv) {
 			mb_get_itime(verbose, time_j, time_i);
 			double time_d;
 			mb_get_time(verbose, time_i, &time_d);
-			double factor;
-			if (traceheader.coord_scalar < 0)
-				factor = 1.0 / ((float)(-traceheader.coord_scalar)) / 3600.0;
-			else
-				factor = (float)traceheader.coord_scalar / 3600.0;
+			int coordinate_type;
 			double navlon;
-			if (traceheader.src_long != 0)
-				navlon = factor * ((float)traceheader.src_long);
-			else
-				navlon = factor * ((float)traceheader.grp_long);
 			double navlat;
-			if (traceheader.src_lat != 0)
-				navlat = factor * ((float)traceheader.src_lat);
-			else
-				navlat = factor * ((float)traceheader.grp_lat);
-			if (lonflip < 0) {
+			mb_segy_get_position(verbose, &traceheader, &coordinate_type, &navlon, &navlat, &error);
+			if (coordinate_type == MB_SEGY_COORDINATES_PROJECTED)
+				nprojected++;
+			if (coordinate_type != MB_SEGY_COORDINATES_GEOGRAPHIC) {
+				/* projected coordinates are reported as they are */
+			}
+			else if (lonflip < 0) {
 				if (navlon > 0.)
 					navlon = navlon - 360.;
 				else if (navlon < -360.)
@@ -309,10 +306,11 @@ int main(int argc, char **argv) {
 				else if (navlon < 0.)
 					navlon = navlon + 360.;
 			}
+			double factor = 1.0;
 			if (traceheader.elev_scalar < 0)
-				factor = 1.0 / ((float)(-traceheader.elev_scalar));
-			else
-				factor = (float)traceheader.elev_scalar;
+				factor = 1.0 / ((double)(-traceheader.elev_scalar));
+			else if (traceheader.elev_scalar > 0)
+				factor = (double)traceheader.elev_scalar;
 			const double range = (double)traceheader.range;
 			const double receiverelevation = factor * ((double)traceheader.grp_elev);
 			const double sourceelevation = factor * ((double)traceheader.src_elev);
@@ -428,15 +426,33 @@ int main(int argc, char **argv) {
 	else if (fileheader.format == 3)
 		fprintf(output, "  Data Format:                16 bit integer\n");
 	else if (fileheader.format == 5)
-		fprintf(output, "  Data Format:                IEEE 32 bit integer\n");
+		fprintf(output, "  Data Format:                IEEE 32 bit floating point\n");
+	else if (fileheader.format == 6 && rev_major >= 2)
+		fprintf(output, "  Data Format:                IEEE 64 bit floating point\n");
 	else if (fileheader.format == 6)
-		fprintf(output, "  Data Format:                IEEE 32 bit integer\n");
+		fprintf(output, "  Data Format:                IEEE 32 bit floating point\n");
+	else if (fileheader.format == 7)
+		fprintf(output, "  Data Format:                24 bit integer\n");
 	else if (fileheader.format == 8)
 		fprintf(output, "  Data Format:                8 bit integer\n");
+	else if (fileheader.format == 9)
+		fprintf(output, "  Data Format:                64 bit integer\n");
+	else if (fileheader.format == 10)
+		fprintf(output, "  Data Format:                32 bit unsigned integer\n");
+	else if (fileheader.format == 11 && rev_major >= 2)
+		fprintf(output, "  Data Format:                16 bit unsigned integer\n");
 	else if (fileheader.format == 11)
 		fprintf(output, "  Data Format:                Little-endian IEEE 32 bit floating point\n");
+	else if (fileheader.format == 12)
+		fprintf(output, "  Data Format:                64 bit unsigned integer\n");
+	else if (fileheader.format == 15)
+		fprintf(output, "  Data Format:                24 bit unsigned integer\n");
+	else if (fileheader.format == 16)
+		fprintf(output, "  Data Format:                8 bit unsigned integer\n");
 	else
 		fprintf(output, "  Data Format:                Unknown\n");
+	fprintf(output, "  Byte Order:                 %s\n", segyio_swapped ? "little-endian" : "big-endian");
+	fprintf(output, "  SEG-Y Revision:             %8d\n", rev_major);
 	fprintf(output, "  CDP Fold:                   %8d\n", fileheader.cdp_fold);
 	fprintf(output, "\nData Totals:\n");
 	fprintf(output, "  Number of Traces:           %8d\n", nread);
@@ -461,14 +477,28 @@ int main(int argc, char **argv) {
 	fprintf(output, "\n  Start of Data:\n");
 	fprintf(output, "    Start Time:  %2.2d %2.2d %4.4d %2.2d:%2.2d:%2.2d.%6.6d  JD%d\n", timbeg_i[1], timbeg_i[2], timbeg_i[0],
 	        timbeg_i[3], timbeg_i[4], timbeg_i[5], timbeg_i[6], timbeg_j[1]);
-	fprintf(output, "    Start Position: Lon: %14.9f     Lat: %14.9f\n", lonbeg, latbeg);
+	const bool projected = nprojected > 0;
+	if (projected)
+		fprintf(output, "    Start Position: X:   %14.3f     Y:   %14.3f\n", lonbeg, latbeg);
+	else
+		fprintf(output, "    Start Position: Lon: %14.9f     Lat: %14.9f\n", lonbeg, latbeg);
 	fprintf(output, "\n  End of Data:\n");
 	fprintf(output, "    End Time:    %2.2d %2.2d %4.4d %2.2d:%2.2d:%2.2d.%6.6d  JD%d\n", timend_i[1], timend_i[2], timend_i[0],
 	        timend_i[3], timend_i[4], timend_i[5], timend_i[6], timend_j[1]);
-	fprintf(output, "    End Position:   Lon: %14.9f     Lat: %14.9f \n", lonend, latend);
-	fprintf(output, "\nLimits:\n");
-	fprintf(output, "  Minimum Longitude:   %14.9f   Maximum Longitude:   %14.9f\n", lonmin, lonmax);
-	fprintf(output, "  Minimum Latitude:    %14.9f   Maximum Latitude:    %14.9f\n", latmin, latmax);
+	if (projected) {
+		fprintf(output, "    End Position:   X:   %14.3f     Y:   %14.3f \n", lonend, latend);
+		fprintf(output, "\nLimits:\n");
+		fprintf(output, "  Positions are projected coordinates (coordinate units 1, length) in %d of %d traces\n",
+		        nprojected, nread);
+		fprintf(output, "  Minimum X:           %14.3f   Maximum X:           %14.3f\n", lonmin, lonmax);
+		fprintf(output, "  Minimum Y:           %14.3f   Maximum Y:           %14.3f\n", latmin, latmax);
+	}
+	else {
+		fprintf(output, "    End Position:   Lon: %14.9f     Lat: %14.9f \n", lonend, latend);
+		fprintf(output, "\nLimits:\n");
+		fprintf(output, "  Minimum Longitude:   %14.9f   Maximum Longitude:   %14.9f\n", lonmin, lonmax);
+		fprintf(output, "  Minimum Latitude:    %14.9f   Maximum Latitude:    %14.9f\n", latmin, latmax);
+	}
 
 	/* check memory */
 	if (verbose >= 4)

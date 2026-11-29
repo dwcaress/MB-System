@@ -1,4 +1,4 @@
-.TH mbsegylist 1 "7 October 2020" "MB-System 5.0" "MB-System 5.0"
+.TH mbsegylist 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbsegylist\fP \- List selected header values in segy format seismic data files.
 
@@ -37,6 +37,13 @@ By default, \fBmbsegylist\fP produces ASCII files in
 spreadsheet style, with data columns separated by tabs. Alternatively,
 the output can be binary, with each field represented
 as a double precision float (\fB\-A\fP option).
+
+Longitude and latitude are taken in the coordinate units of the
+trace headers (seconds of arc, decimal degrees, or degrees, minutes
+and seconds); files with projected coordinates (units 1) have no
+geographic positions, and their longitude and latitude are output
+as zero with a warning. See \fBmbsegyinfo\fP for the sample formats
+and byte orders that are read.
 
 .SH MB-SYSTEM AUTHORSHIP
 David W. Caress

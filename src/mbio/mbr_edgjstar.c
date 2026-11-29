@@ -1508,7 +1508,8 @@ __FILE__, __LINE__, __FUNCTION__, ftell(mb_io_ptr->mbfp));
 		}
 
 		/* if nmea data read it, parse it, and and store values for interpolation */
-		else if (status == MB_SUCCESS && message.type == MBSYS_JSTAR_DATA_NMEA && message.size < MB_COMMENT_MAXLINE) {
+		else if (status == MB_SUCCESS && message.type == MBSYS_JSTAR_DATA_NMEA && message.size >= 12 &&
+		         message.size < MB_COMMENT_MAXLINE) {
 			/* nmea channel */
 			nmea = (struct mbsys_jstar_nmea_struct *)&(store->nmea);
 			nmea->message = message;
@@ -1555,8 +1556,10 @@ __FILE__, __LINE__, __FUNCTION__, ftell(mb_io_ptr->mbfp));
           }
         }
 
-				/* parse NMEA string if possible */
-				if (strncmp(&(nargv[0][3]), "RMC", 3) == 0) {
+				/* parse NMEA string if possible; other sentences are skipped like other
+				   unsupported messages, so that the record before is not returned again */
+				const char *talker = nargc > 0 && strlen(nargv[0]) >= 6 ? nargv[0] : "";
+				if (nargc > 8 && strncmp(&(talker[3]), "RMC", 3) == 0) {
 					rawvalue = strtod(nargv[3], NULL);
 					navlat = floor(0.01 * rawvalue) + (rawvalue - 100.0 * floor(0.01 * rawvalue)) / 60.0;
 					if (nargv[4][0] == 'S')
@@ -1576,10 +1579,11 @@ __FILE__, __LINE__, __FUNCTION__, ftell(mb_io_ptr->mbfp));
 					mb_hedint_add(verbose, mbio_ptr, time_d, heading, error);
 
 					store->kind = MB_DATA_NMEA_RMC;
+					done = true;
 				}
 
 				/* parse NMEA string if possible */
-				else if (strncmp(&(nargv[0][3]), "DBT", 3) == 0) {
+				else if (nargc > 3 && strncmp(&(talker[3]), "DBT", 3) == 0) {
 					altitude = strtod(nargv[3], NULL);
 					mb_altint_add(verbose, mbio_ptr, time_d, altitude, error);
 #ifdef MBF_EDGJSTAR_DEBUG
@@ -1588,10 +1592,11 @@ __FILE__, __LINE__, __FUNCTION__, ftell(mb_io_ptr->mbfp));
 #endif
 
 					store->kind = MB_DATA_NMEA_DBT;
+					done = true;
 				}
 
 				/* parse NMEA string if possible */
-				else if (strncmp(&(nargv[0][3]), "DPT", 3) == 0) {
+				else if (nargc > 2 && strncmp(&(talker[3]), "DPT", 3) == 0) {
 					depthofsensor = strtod(nargv[1], NULL);
 					offset = strtod(nargv[2], NULL);
 					sensordepth = depthofsensor + offset;
@@ -1604,9 +1609,8 @@ __FILE__, __LINE__, __FUNCTION__, ftell(mb_io_ptr->mbfp));
 #endif
 
 					store->kind = MB_DATA_NMEA_DPT;
+					done = true;
 				}
-
-				done = true;
 			}
 		}
 
