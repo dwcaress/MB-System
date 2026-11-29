@@ -72,6 +72,8 @@ Version 5.0
 .br
 \fB\-\-segy-water-depth\fP=\fBsurface\fP|\fBtransducer\fP
 .br
+\fB\-\-nav\fP=\fIfile\fP
+.br
 \fB\-\-dump\fP
 .br
 \fB\-\-verbose\fP {\fB\-V\fP}
@@ -523,6 +525,16 @@ For SEG-Y and PARASOUND PS3 files: whether the water depth of the trace headers 
 bottom line) is below the surface (default) or below the source, as Atlas PARASOUND
 and Kongsberg TOPAS exports write it.
 .TP
+.B \-\-nav\fP=\fIfile\fP
+For sub-bottom files (SEG-Y, PARASOUND PS3, EdgeTech JSF, Reson 7k): the positions of
+the traces from a navigation file, interpolated linearly at their times, in place of
+those of the traces; traces outside the file's times get none. Each line holds an ISO
+8601 time (2026-05-30T04:06:00.93Z), longitude and latitude, as the R2R navigation
+files (*.r2rnav) do; or year, month, day, hour, minute, second, seconds since 1970,
+longitude and latitude, as MB-System navigation; or seconds since 1970, longitude
+and latitude. Fields are separated by spaces, tabs or commas; lines starting with #
+or // are left out. Knudsen SEG-Y files, for example, hold no positions.
+.TP
 .B \-\-dump
 Print a summary of the survey line and exit: the files found, the numbers of
 pings, matched pings and position records, the amplitude range and fill value,
@@ -615,6 +627,11 @@ in metres while saying seconds of arc, with the sound speed its water depths wer
 To show an Atlas PARASOUND line (SEG-Y export, its water depths below the transducer):
 .br
 	mbwcdview \-I Profile-0_W1-MSM98__SLF2101112233_LL_env.sgy \-\-segy-water-depth=transducer \-\-bottom
+.br
+
+To place a Knudsen 3260 SEG-Y line, which holds no positions, with the R2R navigation of its cruise:
+.br
+	mbwcdview \-I 0001_2026_150_0407_130003_CHP3.5_FLT_000.sgy \-\-nav=NA177_full_qc.r2rnav \-\-bottom
 .br
 
 To go through the lines of a datalist:

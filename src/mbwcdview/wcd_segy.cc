@@ -31,6 +31,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <tuple>
 
 #include "mb_define.h"
 #include "mb_format.h"
@@ -204,6 +205,8 @@ SubBottomBuilder::~SubBottomBuilder() {
 bool SubBottomBuilder::init(std::string *message) {
   if (!options_.valid(message))
     return false;
+  if (!options_.nav_file.empty() && !read_nav_file(options_.nav_file, nav_file_, message))
+    return false;
   if (options_.coordinates != "auto" && options_.coordinates != "arcsec" && options_.coordinates != "degrees" &&
       options_.coordinates != "dms") {
     std::vector<char> crs(options_.coordinates.begin(), options_.coordinates.end());
@@ -297,6 +300,29 @@ bool SubBottomBuilder::finish(std::string *message) {
       wc_.pings[k].time_d = t0 + (t1 - t0) * (double)(k - i) / (double)(j - i);
     i = j;
   }
+  /* the positions of a navigation file, where it covers the trace's time, else none */
+  if (nav_file_.size() > 0) {
+    const std::vector<double> &t = nav_file_.time_d;
+    for (size_t i = 0; i < n; i++) {
+      const double time = wc_.pings[i].time_d;
+      survey_.navlon[i] = survey_.navlat[i] = 0.0;
+      if (!(time >= t.front() && time <= t.back()))
+        continue;
+      size_t k = (size_t)(std::upper_bound(t.begin(), t.end(), time) - t.begin());
+      k = std::min(std::max(k, (size_t)1), t.size() - 1);
+      const double dt = t[k] - t[k - 1];
+      const double f = dt > 0.0 ? (time - t[k - 1]) / dt : 0.0;
+      double dlon = nav_file_.lon[k] - nav_file_.lon[k - 1];
+      dlon -= 360.0 * std::round(dlon / 360.0);  // across the antimeridian
+      double lon = nav_file_.lon[k - 1] + f * dlon;
+      if (lon > 180.0)
+        lon -= 360.0;
+      else if (lon < -180.0)
+        lon += 360.0;
+      survey_.navlon[i] = lon;
+      survey_.navlat[i] = nav_file_.lat[k - 1] + f * (nav_file_.lat[k] - nav_file_.lat[k - 1]);
+    }
+  }
   wc_.nav = NavSeries();
   for (size_t i = 0; i < n; i++) {
     survey_.time_d[i] = wc_.pings[i].time_d;
@@ -320,6 +346,78 @@ bool SubBottomBuilder::finish(std::string *message) {
   if (wc_.pings.empty() && message != nullptr && message->empty())
     *message = "no sub-bottom traces in " + wc_.path;
   return !wc_.pings.empty();
+}
+
+/*--------------------------------------------------------------------*/
+bool read_nav_file(const std::string &path, NavSeries &nav, std::string *message) {
+  nav = NavSeries();
+  FILE *fp = std::fopen(path.c_str(), "r");
+  if (fp == nullptr) {
+    if (message != nullptr)
+      *message = "cannot open the navigation file " + path;
+    return false;
+  }
+  std::vector<std::tuple<double, double, double>> fixes;
+  char line[1024];
+  while (std::fgets(line, sizeof(line), fp) != nullptr) {
+    if (line[0] == '#' || (line[0] == '/' && line[1] == '/'))
+      continue;
+    for (char *c = line; *c != '\0'; c++)
+      if (*c == ',' || *c == '\t' || *c == ';')
+        *c = ' ';
+    double time_d = NaN, lon = NaN, lat = NaN;
+    int year, month, day, hour, minute, used = 0;
+    double second;
+    double v[9];
+    if (std::sscanf(line, "%4d-%2d-%2dT%2d:%2d:%lf%*[Z ]%lf %lf", &year, &month, &day, &hour, &minute, &second, &lon,
+                    &lat) == 8 ||
+        std::sscanf(line, "%4d-%2d-%2dT%2d:%2d:%lf %lf %lf", &year, &month, &day, &hour, &minute, &second, &lon,
+                    &lat) == 8) {
+      /* ISO 8601 time (R2R navigation) */
+      int time_i[7] = {year, month, day, hour, minute, (int)std::floor(second),
+                       (int)std::lround(1.0e6 * (second - std::floor(second)))};
+      if (time_i[6] >= 1000000) {
+        time_i[5]++;
+        time_i[6] -= 1000000;
+      }
+      mb_get_time(0, time_i, &time_d);
+    }
+    else if ((used = std::sscanf(line, "%lf %lf %lf %lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
+                                 &v[6], &v[7], &v[8])) == 9 && v[0] >= 1930.0 && v[0] <= 3000.0 && v[1] >= 1.0 &&
+             v[1] <= 12.0) {
+      /* MB-System navigation: year month day hour minute second epoch-seconds lon lat ... */
+      time_d = v[6];
+      lon = v[7];
+      lat = v[8];
+    }
+    else if (used >= 3) {
+      /* epoch seconds, lon, lat */
+      time_d = v[0];
+      lon = v[1];
+      lat = v[2];
+    }
+    if (std::isfinite(time_d) && std::isfinite(lon) && std::isfinite(lat) && std::fabs(lat) <= 90.0 &&
+        std::fabs(lon) <= 360.0)
+      fixes.emplace_back(time_d, lon, lat);
+  }
+  std::fclose(fp);
+  std::stable_sort(fixes.begin(), fixes.end(),
+                   [](const std::tuple<double, double, double> &a, const std::tuple<double, double, double> &b) {
+                     return std::get<0>(a) < std::get<0>(b);
+                   });
+  for (const auto &f : fixes) {
+    if (!nav.time_d.empty() && std::get<0>(f) <= nav.time_d.back())
+      continue;  // one position per time
+    nav.time_d.push_back(std::get<0>(f));
+    nav.lon.push_back(std::get<1>(f));
+    nav.lat.push_back(std::get<2>(f));
+  }
+  if (nav.size() < 2) {
+    if (message != nullptr)
+      *message = "no positions in the navigation file " + path;
+    return false;
+  }
+  return true;
 }
 
 /*--------------------------------------------------------------------*/

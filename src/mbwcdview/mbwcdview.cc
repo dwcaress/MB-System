@@ -78,6 +78,8 @@ constexpr char help_message[] =
     "--segy-source-depth replace the coordinate units, the coordinate scalar and the\n"
     "source depth of the trace headers where these are wrong, and with\n"
     "--segy-water-depth=transducer their water depth is taken below the source.\n"
+    "--nav gives positions by time to sub-bottom traces from a navigation file (R2R\n"
+    "navigation, MB-System navigation, or time lon lat lines).\n"
     "The curtain shows the water column from the side: each ping is a column at its\n"
     "along-track position, combining by depth the samples of the beams in the range of\n"
     "--beams (counted within each swath), which the swath view dims outside of.\n"
@@ -101,7 +103,7 @@ constexpr char usage_message[] =
     "           --channel=index --value=sv|pr|ts|along|athwart|envelope|amplitude\n"
     "           --heave --no-heave --sound-speed=m/s\n"
     "           --segy-coordinates=auto|arcsec|degrees|dms|projection --segy-scalar=scalar\n"
-    "           --segy-source-depth=m --segy-water-depth=surface|transducer\n"
+    "           --segy-source-depth=m --segy-water-depth=surface|transducer --nav=file\n"
     "           --dump --verbose -V --help -H]";
 
 int main(int argc, char **argv) {
@@ -137,6 +139,7 @@ int main(int argc, char **argv) {
                                     {"segy-scalar", required_argument, nullptr, 1006},
                                     {"segy-source-depth", required_argument, nullptr, 1007},
                                     {"segy-water-depth", required_argument, nullptr, 1008},
+                                    {"nav", required_argument, nullptr, 1009},
                                     {"dump", no_argument, nullptr, 'D'},
                                     {"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},
@@ -268,6 +271,9 @@ int main(int argc, char **argv) {
         segy.source_depth = v;
       break;
     }
+    case 1009:
+      segy.nav_file = optarg;
+      break;
     case 1008:
       if (strcmp(optarg, "surface") == 0)
         segy.water_depth_below_source = false;

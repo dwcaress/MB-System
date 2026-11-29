@@ -85,6 +85,10 @@ struct SegyOptions {
   /* the water depth of the trace headers is below the source (as Atlas PARASOUND and Kongsberg TOPAS
      SEG-Y exports write it) rather than below the surface */
   bool water_depth_below_source = false;
+  /* a navigation file whose positions, interpolated in time, replace those of the traces: lines of
+     ISO 8601 time (2026-05-30T04:06:00.93Z, R2R navigation), lon, lat; of year month day hour minute
+     second, epoch seconds, lon, lat (MB-System navigation); or of epoch seconds, lon, lat */
+  std::string nav_file;
   double sound_speed = 0.0;  // m/s; 0 = from the file where it gives one, else 1500
   /* the coordinates option: false (message set) if not one of the names above */
   bool valid(std::string *message) const;

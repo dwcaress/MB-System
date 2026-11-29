@@ -43,6 +43,10 @@ namespace wcd {
 /* the MBIO format of SEG-Y files */
 bool is_segy_format(int format);
 
+/* reads a navigation file (see SegyOptions::nav_file) into nav, sorted by time; false (message set)
+   if it cannot be read or holds no positions */
+bool read_nav_file(const std::string &path, NavSeries &nav, std::string *message);
+
 /* the envelope of a trace: the modulus of its analytic signal (Hilbert transform by FFT) */
 void hilbert_envelope(const std::vector<float> &trace, std::vector<float> &envelope);
 
@@ -70,6 +74,7 @@ class SubBottomBuilder {
   SurveyPings &survey_;
   void *projection_ = nullptr;
   std::vector<float> trace_, envelope_;
+  NavSeries nav_file_;  // the positions of SegyOptions::nav_file, by time
 };
 
 /* a PARASOUND *.ps3 file: SEG-Y trace headers without the file headers, little-endian, each followed

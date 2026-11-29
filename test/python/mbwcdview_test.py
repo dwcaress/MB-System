@@ -615,6 +615,28 @@ class MbwcdviewTest(unittest.TestCase):
                          check=True).stdout
     self.assertIn("lat %.6f lon %.6f" % (lat1, G.LON0), out)
 
+    # positions from a navigation file, by time, for traces without (Knudsen SEG-Y): three kinds of file
+    unplaced = G.write(os.path.join(directory, "line_no_positions.sgy"), positions=False)
+    out = subprocess.run([self.program, "--dump", "-I", unplaced, "--ping=1"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("lat nan lon nan", out)
+    for kind in ("r2r", "mbsystem", "epoch"):
+      nav = G.write_nav(os.path.join(directory, "line_%s.nav" % kind), kind)
+      out = subprocess.run([self.program, "--dump", "-I", unplaced, "--ping=1", "--nav=" + nav], capture_output=True,
+                           text=True, check=True).stdout
+      found = re.search(r"lat ([-0-9.]+) lon ([-0-9.]+)", out)
+      self.assertAlmostEqual(float(found.group(1)), lat1, delta=1e-7, msg=kind)
+      self.assertAlmostEqual(float(found.group(2)), G.LON0, delta=1e-7, msg=kind)
+      self.assertIn("position records %d" % G.NTRACES, out)
+    # traces outside the navigation file's times get no position
+    short = os.path.join(directory, "line_short.nav")
+    with open(short, "w") as f:
+      f.write("%.3f %.9f %.9f\n%.3f %.9f %.9f\n" % (G.trace_time(5), G.LON0, G.LAT0, G.trace_time(6), G.LON0, G.LAT0))
+    out = subprocess.run([self.program, "--dump", "-I", unplaced, "--ping=1", "--nav=" + short], capture_output=True,
+                         text=True, check=True).stdout
+    self.assertIn("lat nan lon nan", out)
+    self.assertIn("survey pings %d, position records 2," % G.NTRACES, out)
+
     # PARASOUND PS3: the same traces, |sample| as unsigned big-endian values, no source depth
     ps3 = G.write_ps3(os.path.join(directory, "line.ps3"))
     out = subprocess.run([self.program, "--dump", "-I", ps3, "--ping=1"], capture_output=True, text=True,
@@ -656,7 +678,9 @@ class MbwcdviewTest(unittest.TestCase):
                        ([ibm, "--sound-speed=10", "--dump"], "usage: mbwcdview"),
                        ([ibm, "--value=loud", "--dump"], "usage: mbwcdview"),
                        ([ibm, "--segy-water-depth=seafloor", "--dump"], "usage: mbwcdview"),
-                       ([ibm, "--segy-source-depth=-1", "--dump"], "usage: mbwcdview")):
+                       ([ibm, "--segy-source-depth=-1", "--dump"], "usage: mbwcdview"),
+                       ([ibm, "--nav=" + os.path.join(directory, "missing.nav"), "--dump"],
+                        "cannot open the navigation file")):
       result = subprocess.run([self.program, "-I"] + args, capture_output=True, text=True, timeout=60)
       self.assertNotEqual(result.returncode, 0, args)
       self.assertIn(text, result.stderr, args)

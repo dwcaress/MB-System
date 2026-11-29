@@ -118,12 +118,13 @@ def utm(lon, lat):
 
 
 def write(path, little=False, sample_format=1, coordinates="arcsec", claimed_units=None, trace_dt=TRACE_DT,
-          water_depth_below_source=False, source_depth=True):
+          water_depth_below_source=False, source_depth=True, positions=True):
   """A SEG-Y file of NTRACES traces. sample_format 1 (IBM float) or 5 (IEEE float); coordinates
   "arcsec" (units 2, scalar -100), "degrees" (units 3, scalar -10000) or "utm" (units 1, scalar
   -100, UTM zone 32 north); claimed_units replaces the coordinate units written (a vendor error); trace_dt
   the seconds between the traces' times (0: all the same); water_depth_below_source writes the water depth
-  below the source (as PARASOUND and TOPAS exports do); source_depth False writes none."""
+  below the source (as PARASOUND and TOPAS exports do); source_depth False writes none; positions False
+  writes zero coordinates (as Knudsen SEG-Y files)."""
   e = "<" if little else ">"
   text = bytearray(b" " * 3200)
   text[0:30] = b"C 1 SYNTHETIC SUB-BOTTOM LINE "
@@ -149,7 +150,7 @@ def write(path, little=False, sample_format=1, coordinates="arcsec", claimed_uni
     wd = water_depth(t) - (SOURCE_DEPTH if water_depth_below_source else 0.0)
     struct.pack_into(e + "i", th, 60, round(wd * 100.0))
     struct.pack_into(e + "hh", th, 68, -100, scalar)
-    struct.pack_into(e + "iiii", th, 72, x, y, x, y)
+    struct.pack_into(e + "iiii", th, 72, *((x, y, x, y) if positions else (0, 0, 0, 0)))
     struct.pack_into(e + "h", th, 88, units if claimed_units is None else claimed_units)
     struct.pack_into(e + "h", th, 108, DELAY_MS)
     struct.pack_into(e + "HH", th, 114, NSAMPS, DT_US)
@@ -203,3 +204,34 @@ def write_ps3(path):
 def ps3_stored(trace):
   """The samples of a trace as the PS3 file holds them."""
   return [min(65535, round(abs(v))) for v in samples(trace)]
+
+
+def trace_time(trace):
+  """Seconds since 1970 of a trace (T0 and TRACE_DT)."""
+  import calendar
+  year, day, hour, minute, second = T0
+  return calendar.timegm((year, 1, 1, 0, 0, 0)) + (day - 1) * 86400 + hour * 3600 + minute * 60 + second + trace * TRACE_DT
+
+
+def write_nav(path, kind):
+  """A navigation file of the line's positions, one fix every TRACE_DT / 2 seconds (off the traces' times) from
+  before the first trace to
+  after the last: kind "r2r" (ISO 8601 time, lon, lat, quality ..., tab separated, // comments), "mbsystem" (year
+  month day hour minute second epoch-seconds lon lat heading speed) or "epoch" (epoch-seconds lon lat)."""
+  import time as _time
+  lines = ["// Datetime [UTC], Longitude [deg], Latitude [deg]"] if kind == "r2r" else []
+  for k in range(-2, 2 * NTRACES + 2):
+    t = trace_time(0) + 0.5 * TRACE_DT * (k + 0.3)  # between the traces' times, so that positions are interpolated
+    lon, lat = LON0, LAT0 + DLAT * 0.5 * (k + 0.3)
+    g = _time.gmtime(t)
+    if kind == "r2r":
+      lines.append("%04d-%02d-%02dT%02d:%02d:%05.2fZ\t%.8f\t%.8f\t2\t12\t0.7\t1.5" % (
+          g.tm_year, g.tm_mon, g.tm_mday, g.tm_hour, g.tm_min, g.tm_sec + t % 1, lon, lat))
+    elif kind == "mbsystem":
+      lines.append("%04d %02d %02d %02d %02d %09.6f %.6f %.9f %.9f 0.0 0.0" % (
+          g.tm_year, g.tm_mon, g.tm_mday, g.tm_hour, g.tm_min, g.tm_sec + t % 1, t, lon, lat))
+    else:
+      lines.append("%.3f %.9f %.9f" % (t, lon, lat))
+  with open(path, "w") as f:
+    f.write("\n".join(lines) + "\n")
+  return path
