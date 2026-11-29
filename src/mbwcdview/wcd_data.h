@@ -75,8 +75,12 @@ struct NavSeries {
 using Progress = std::function<void(int npings, double fraction)>;
 
 /* the water column value of single beam echosounder files (format 177): volume backscattering
-   strength Sv (dB re 1 m^-1) or received power Pr (dB re 1 W) */
-enum class SingleBeamValue { Sv = 0, Pr = 1 };
+   strength Sv (dB re 1 m^-1), received power Pr (dB re 1 W), target strength TS (dB re 1 m^2), or
+   the split-beam alongship or athwartship angle (deg) */
+enum class SingleBeamValue { Sv = 0, Pr = 1, Ts = 2, Along = 3, Athwart = 4 };
+bool is_angle(SingleBeamValue value);
+std::string value_label(SingleBeamValue value);  // e.g. "Sv (dB re 1 m^-1)"
+const char *value_unit(SingleBeamValue value);    // "dB" or "deg"
 
 /* All water column pings of one file. Amplitudes are kept as int16 in 0.1 dB
    (exact for data in 0.5 dB steps) without padding. */

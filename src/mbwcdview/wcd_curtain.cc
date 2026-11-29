@@ -304,6 +304,9 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
     c.traced = !tables.empty();
   }
 
+  /* angles of single beam data are averaged as they are, other values as linear power */
+  const bool linear = wc.single_beam && is_angle(wc.value);
+
   /* linear power of every amplitude value (0.1 dB steps) */
   std::vector<float> power(65536);
   for (int v = -32768; v < 32768; v++)
@@ -375,7 +378,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
           c1 = std::min(c1, c.nz - 1);
           if (c1 > c0 && (z[k] + std::fabs(half_down)) == (c1 * c.dz))
             c1--;  // a range ending exactly on a cell boundary does not reach into the cell below
-          const float pw = power[(size_t)(a[k] + 32768)];
+          const float pw = linear ? 0.1f * a[k] : power[(size_t)(a[k] + 32768)];
           for (int cell = c0; cell <= c1; cell++) {
             sum[cell] += pw;
             count[cell]++;
@@ -388,7 +391,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
       for (int k = 0; k < c.nz; k++) {
         if (count[k] == 0)
           continue;
-        mean[k] = (float)(10.0 * std::log10(sum[k] / count[k]));
+        mean[k] = linear ? (float)(sum[k] / count[k]) : (float)(10.0 * std::log10(sum[k] / count[k]));
         mx[k] = 0.1f * peak[k];
       }
     }

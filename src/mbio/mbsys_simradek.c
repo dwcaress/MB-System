@@ -74,6 +74,12 @@ static void mbsys_simradek_free_arrays(int verbose, struct mbsys_simradek_struct
 		if (store->ping[i].power != NULL)
 			mb_freed(verbose, __FILE__, __LINE__, (void **)&store->ping[i].power, error);
 		store->ping[i].power_alloc = 0;
+		if (store->ping[i].angles != NULL)
+			mb_freed(verbose, __FILE__, __LINE__, (void **)&store->ping[i].angles, error);
+		store->ping[i].angles_alloc = 0;
+		if (store->ping[i].sectors != NULL)
+			mb_freed(verbose, __FILE__, __LINE__, (void **)&store->ping[i].sectors, error);
+		store->ping[i].sectors_alloc = 0;
 		for (int k = 0; k < 2; k++) {
 			if (store->channel[i].filter[k] != NULL)
 				mb_freed(verbose, __FILE__, __LINE__, (void **)&store->channel[i].filter[k], error);
@@ -846,6 +852,52 @@ static bool mbsys_simradek_is_gpt(const struct mbsys_simradek_struct *store, con
 	return store->family == MBSYS_SIMRADEK_FAMILY_EK60 || strncmp(channel->transceiver_type, "GPT", 3) == 0;
 }
 /*--------------------------------------------------------------------*/
+/* Phase of a times the conjugate of b, in degrees. */
+static double mbsys_simradek_phase(double ar, double ai, double br, double bi) {
+	return atan2(ai * br - ar * bi, ar * br + ai * bi) * 180.0 / M_PI;
+}
+/* The physical split-beam angles (deg) of the samples of a CW ping channel, as echopype and
+   pyEcholab compute them: from the angle bytes of power data (electrical angle = byte x 180 / 128),
+   or from the phases between the halves of a 4-sector transducer, or between the sectors of a
+   3-sector one (with or without a centre element); then electrical / sensitivity - offset.
+   False when the channel has no angles. */
+static bool mbsys_simradek_angles(const struct mbsys_simradek_channel *channel,
+                                  const struct mbsys_simradek_ping_channel *ping, bool along, float *out) {
+	const double sensitivity = along ? channel->angle_sensitivity_alongship : channel->angle_sensitivity_athwartship;
+	const double offset = along ? channel->angle_offset_alongship : channel->angle_offset_athwartship;
+	if (ping->pulse_form != MBSYS_SIMRADEK_PULSE_CW || !(sensitivity > 0.0) || ping->count <= 0)
+		return false;
+	if (ping->angle_count == ping->count && ping->angles != NULL) {
+		for (int k = 0; k < ping->count; k++)
+			out[k] = (float)(ping->angles[2 * k + (along ? 1 : 0)] * (180.0 / 128.0) / sensitivity - offset);
+		return true;
+	}
+	const int n = ping->nsectors;
+	const int type = channel->beam_type;
+	const bool four = type == 1 && n == 4;
+	const bool three = (type == 17 && n >= 3) || ((type == 49 || type == 65 || type == 81) && n >= 4);
+	if (ping->sectors == NULL || (!four && !three))
+		return false;
+	for (int k = 0; k < ping->count; k++) {
+		const float *s = &ping->sectors[(size_t)k * n * 2];
+		double e;
+		if (four) {
+			/* sectors 0 to 3: fore = 2 + 3, aft = 0 + 1, starboard = 0 + 3, port = 1 + 2 */
+			e = along ? mbsys_simradek_phase(s[4] + s[6], s[5] + s[7], s[0] + s[2], s[1] + s[3])
+			          : mbsys_simradek_phase(s[0] + s[6], s[1] + s[7], s[2] + s[4], s[3] + s[5]);
+		}
+		else {
+			/* starboard, port, fore; with a centre element (sector 3) added to each */
+			const double c_re = type == 17 ? 0.0 : s[6], c_im = type == 17 ? 0.0 : s[7];
+			const double fac1 = mbsys_simradek_phase(s[4] + c_re, s[5] + c_im, s[0] + c_re, s[1] + c_im);
+			const double fac2 = mbsys_simradek_phase(s[4] + c_re, s[5] + c_im, s[2] + c_re, s[3] + c_im);
+			e = along ? (fac1 + fac2) / sqrt(3.0) : fac2 - fac1;
+		}
+		out[k] = (float)(e / sensitivity - offset);
+	}
+	return true;
+}
+/*--------------------------------------------------------------------*/
 int mbsys_simradek_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int nsamples_alloc, int *kind,
                               int time_i[7], double *time_d, int *nbeams, int *nsamples_max, int *swath,
                               double *angle_across, double *angle_along, double *sample_interval, double *soundspeed,
@@ -902,7 +954,14 @@ int mbsys_simradek_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int 
 					detect_sample[i] = (store->bath[i] - ping->transducer_depth) / (0.5 * dt * c);
 				float *beam_amplitude = &amplitude[(size_t)i * (size_t)nsamples_alloc];
 
-				/* received power, or Sv of CW pulses */
+				/* split-beam angles, where the data have them */
+				if (store->value == MBSYS_SIMRADEK_VALUE_ALONG || store->value == MBSYS_SIMRADEK_VALUE_ATHWART) {
+					if (!mbsys_simradek_angles(channel, ping, store->value == MBSYS_SIMRADEK_VALUE_ALONG, beam_amplitude))
+						nsamples[i] = 0;
+					continue;
+				}
+
+				/* received power, or Sv or TS of CW pulses */
 				if (store->value == MBSYS_SIMRADEK_VALUE_PR || ping->pulse_form != MBSYS_SIMRADEK_PULSE_CW ||
 				    !(dt > 0.0) || !(ping->transmit_power > 0.0) || !(channel->frequency > 0.0)) {
 					for (int k = 0; k < ping->count; k++)
@@ -934,15 +993,21 @@ int mbsys_simradek_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int 
 						tau = tau_eff;
 				}
 				const double lambda = c / channel->frequency;
-				const double csv = 10.0 * log10(ping->transmit_power * lambda * lambda * c * tau / (32.0 * M_PI * M_PI)) +
-				                   2.0 * gain + channel->equivalent_beam_angle + 2.0 * sa;
+				const bool ts = store->value == MBSYS_SIMRADEK_VALUE_TS;
+				/* Sv: 20 log r and the volume terms; TS: 40 log r, no pulse duration, beam angle or Sa */
+				const double constant =
+				    ts ? 10.0 * log10(ping->transmit_power * lambda * lambda / (16.0 * M_PI * M_PI)) + 2.0 * gain
+				       : 10.0 * log10(ping->transmit_power * lambda * lambda * c * tau / (32.0 * M_PI * M_PI)) +
+				             2.0 * gain + channel->equivalent_beam_angle + 2.0 * sa;
+				const double spreading = ts ? 40.0 : 20.0;
 				const double tvg_shift = gpt ? dt * c : 0.25 * c * ping->pulse_duration;
 				const double rmin = 0.25 * dt * c;
 				for (int k = 0; k < ping->count; k++) {
 					double r = (ping->offset + k) * 0.5 * dt * c - tvg_shift;
 					if (r < rmin)
 						r = rmin;
-					beam_amplitude[k] = (float)(ping->power[k] + 20.0 * log10(r) + 2.0 * ping->absorption * r - csv);
+					beam_amplitude[k] =
+					    (float)(ping->power[k] + spreading * log10(r) + 2.0 * ping->absorption * r - constant);
 				}
 			}
 			*error = MB_ERROR_NO_ERROR;
@@ -1012,11 +1077,19 @@ int mbsys_simradek_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
 	/* copy everything but the arrays, keeping the copy's own arrays */
 	float *power[MBSYS_SIMRADEK_MAXCHANNELS];
 	int power_alloc[MBSYS_SIMRADEK_MAXCHANNELS];
+	signed char *angles[MBSYS_SIMRADEK_MAXCHANNELS];
+	int angles_alloc[MBSYS_SIMRADEK_MAXCHANNELS];
+	float *sectors[MBSYS_SIMRADEK_MAXCHANNELS];
+	int sectors_alloc[MBSYS_SIMRADEK_MAXCHANNELS];
 	float *filter[MBSYS_SIMRADEK_MAXCHANNELS][2];
 	int filter_alloc[MBSYS_SIMRADEK_MAXCHANNELS][2];
 	for (int i = 0; i < MBSYS_SIMRADEK_MAXCHANNELS; i++) {
 		power[i] = copy->ping[i].power;
 		power_alloc[i] = copy->ping[i].power_alloc;
+		angles[i] = copy->ping[i].angles;
+		angles_alloc[i] = copy->ping[i].angles_alloc;
+		sectors[i] = copy->ping[i].sectors;
+		sectors_alloc[i] = copy->ping[i].sectors_alloc;
 		for (int k = 0; k < 2; k++) {
 			filter[i][k] = copy->channel[i].filter[k];
 			filter_alloc[i][k] = copy->channel[i].filter_alloc[k];
@@ -1028,6 +1101,10 @@ int mbsys_simradek_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
 	for (int i = 0; i < MBSYS_SIMRADEK_MAXCHANNELS; i++) {
 		copy->ping[i].power = power[i];
 		copy->ping[i].power_alloc = power_alloc[i];
+		copy->ping[i].angles = angles[i];
+		copy->ping[i].angles_alloc = angles_alloc[i];
+		copy->ping[i].sectors = sectors[i];
+		copy->ping[i].sectors_alloc = sectors_alloc[i];
 		for (int k = 0; k < 2; k++) {
 			copy->channel[i].filter[k] = filter[i][k];
 			copy->channel[i].filter_alloc[k] = filter_alloc[i][k];
@@ -1037,6 +1114,21 @@ int mbsys_simradek_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
 		if (store->ping[i].present)
 			status = mbsys_simradek_copy_floats(verbose, store->ping[i].power, store->ping[i].count, &copy->ping[i].power,
 			                                    &copy->ping[i].power_alloc, error);
+		if (status == MB_SUCCESS && store->ping[i].present && store->ping[i].nsectors > 0)
+			status = mbsys_simradek_copy_floats(verbose, store->ping[i].sectors,
+			                                    2 * store->ping[i].nsectors * store->ping[i].count, &copy->ping[i].sectors,
+			                                    &copy->ping[i].sectors_alloc, error);
+		if (status == MB_SUCCESS && store->ping[i].present && store->ping[i].angle_count > 0) {
+			if (copy->ping[i].angles_alloc < 2 * store->ping[i].angle_count) {
+				copy->ping[i].angles_alloc = 0;
+				status = mb_reallocd(verbose, __FILE__, __LINE__, 2 * (size_t)store->ping[i].angle_count,
+				                     (void **)&copy->ping[i].angles, error);
+				if (status == MB_SUCCESS)
+					copy->ping[i].angles_alloc = 2 * store->ping[i].angle_count;
+			}
+			if (status == MB_SUCCESS)
+				memcpy(copy->ping[i].angles, store->ping[i].angles, 2 * (size_t)store->ping[i].angle_count);
+		}
 		for (int k = 0; k < 2 && status == MB_SUCCESS; k++)
 			status = mbsys_simradek_copy_floats(verbose, store->channel[i].filter[k], 2 * store->channel[i].nfilter[k],
 			                                    &copy->channel[i].filter[k], &copy->channel[i].filter_alloc[k], error);
@@ -1066,8 +1158,8 @@ int mbsys_simradek_set_value(int verbose, void *mbio_ptr, int value, int *error)
 
 	struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
 	int status = MB_SUCCESS;
-	if (mb_io_ptr == NULL || mb_io_ptr->format != MBF_SIMEKRAW ||
-	    (value != MBSYS_SIMRADEK_VALUE_SV && value != MBSYS_SIMRADEK_VALUE_PR)) {
+	if (mb_io_ptr == NULL || mb_io_ptr->format != MBF_SIMEKRAW || value < MBSYS_SIMRADEK_VALUE_SV ||
+	    value > MBSYS_SIMRADEK_VALUE_ATHWART) {
 		status = MB_FAILURE;
 		*error = MB_ERROR_BAD_PARAMETER;
 	}

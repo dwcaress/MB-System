@@ -46,6 +46,7 @@ EK60_PULSE_TABLE = [0.000256, 0.000512, 0.001024, 0.002048, 0.004096]
 EK60_GAIN_TABLE = [24.0, 25.0, 26.0, 26.5, 27.0]
 EK60_SA_TABLE = [-0.5, -0.6, -0.7, -0.71, -0.72]
 EK60_EBA = -20.6
+EK60_ANGLE = dict(sensitivity=(21.97, 23.1), offset=(0.12, -0.08))  # alongship, athwartship
 EK60_PULSE = 0.001          # nearest table entry 0.001024
 EK60_INTERVAL = 0.000256
 EK60_SOUNDSPEED = 1500.0
@@ -76,18 +77,22 @@ EK80_CHANNELS = [
     # complex float32, 4 sectors, WBT with its impedance
     dict(id="WBT 999001-15 ES38-7", transceiver="WBT 999001", type="WBT", impedance=5400.0, frequency=38000.0,
          eba=-20.7, gain=[25.5, 26.0, 26.5, 26.6, 26.7], sa=[-0.1, -0.2, -0.3, -0.4, -0.5], data_type=0x408,
+         angle=((22.0, 22.5), (0.05, -0.15)),
          pulse=0.001024, interval=0.000026, power=800.0, count=500, filters=True, slope=0.0349),
     # power and angle samples of a WBT
     dict(id="WBT 999002-15 ES120-7C", transceiver="WBT 999002", type="WBT", impedance=5400.0, frequency=120000.0,
          eba=-21.0, gain=[26.0, 26.5, 27.0, 27.1, 27.2], sa=[-0.2, -0.3, -0.4, -0.5, -0.6], data_type=0x3,
+         angle=((18.0, 18.5), (-0.1, 0.2)),
          pulse=0.000512, interval=0.000016, power=250.0, count=600, filters=True, slope=0.0349),
     # power samples of a GPT
     dict(id="GPT 0090720b1234-1 ES200-7C", transceiver="GPT 0090720b1234", type="GPT", impedance=None,
          frequency=200000.0, eba=-20.5, gain=[27.0, 27.5, 27.6, 27.7, 27.8], sa=[-0.3, -0.35, -0.4, -0.45, -0.5],
+         angle=((0, 0), (0, 0)),
          data_type=0x1, pulse=0.000256, interval=0.000064, power=100.0, count=200, filters=False, slope=0.0),
     # complex float16, 1 sector, no transceiver type (from the channel id) and no impedance
     dict(id="WBT HP 999004-1 12-16", transceiver="WBT HP 999004", type=None, impedance=None, frequency=12000.0,
          eba=-14.0, gain=[16.9, 18.2, 18.5, 18.5, 18.5], sa=[0.0, 0.0, 0.0, 0.0, 0.0], data_type=0x104,
+         angle=((23.0, 23.0), (0, 0)),
          pulse=0.002048, interval=0.000171, power=2000.0, count=150, filters=True, slope=0.25),
 ]
 EK80_FM_PING = NPINGS - 1   # the first channel transmits FM in this ping
@@ -160,7 +165,8 @@ def write_ek60(directory, name="synth_ek60-D20231114-T221320"):
     con0 += struct.pack("<i", len(EK60_CHANNELS))
     for c in EK60_CHANNELS:
         t = text(c["id"], 128) + struct.pack("<i", 1)
-        t += struct.pack("<11f", c["frequency"], 25.0, EK60_EBA, 7.0, 7.0, 21.97, 21.97, 0.0, 0.0, 0.0, 0.0)
+        t += struct.pack("<11f", c["frequency"], 25.0, EK60_EBA, 7.0, 7.0, *EK60_ANGLE["sensitivity"],
+                         *EK60_ANGLE["offset"], 0.0, 0.0)
         t += struct.pack("<4f", 0.0, 0.0, 0.0, 0.0)
         t += struct.pack("<5f", *EK60_PULSE_TABLE) + b"\0" * 8
         t += struct.pack("<5f", *EK60_GAIN_TABLE) + b"\0" * 8
@@ -222,13 +228,15 @@ def configuration_xml(for_echopype=False):
         name = c["id"].split()[-1]
         parts.append('          <Transducer TransducerName="%s" SerialNumber="100" Frequency="%g" FrequencyMinimum="%g" '
                      'FrequencyMaximum="%g" BeamType="1" EquivalentBeamAngle="%g" Gain="%s" SaCorrection="%s" '
+                     'AngleSensitivityAlongship="%g" AngleSensitivityAthwartship="%g" AngleOffsetAlongship="%g" '
+                     'AngleOffsetAthwartship="%g" '
                      'BeamWidthAlongship="7" BeamWidthAthwartship="7">\r\n'
                      '            <FrequencyPar Frequency="%d" Gain="%g" Impedance="75" Phase="0" BeamWidthAlongship="7" '
                      'BeamWidthAthwartship="7" AngleOffsetAlongship="0" AngleOffsetAthwartship="0" />\r\n'
                      '          </Transducer>\r\n'
                      % (name, c["frequency"], c["frequency"], c["frequency"], c["eba"],
                         ";".join("%g" % v for v in c["gain"]), ";".join("%g" % v for v in c["sa"]),
-                        c["frequency"], c["gain"][2]))
+                        *c["angle"][0], *c["angle"][1], c["frequency"], c["gain"][2]))
         parts.append('        </Channel>\r\n      </Channels>\r\n    </Transceiver>\r\n')
     parts.append('  </Transceivers>\r\n  <Transducers MergeOperation="AddNodeTree">\r\n')
     for c in EK80_CHANNELS:

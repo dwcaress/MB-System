@@ -40,7 +40,7 @@ from mbio_py._lib import lib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import synth_simrad_raw as S  # noqa: E402
 
-VALUE_SV, VALUE_PR = 0, 1  # MBSYS_SIMRADEK_VALUE_SV, _PR
+VALUE_SV, VALUE_PR, VALUE_TS, VALUE_ALONG, VALUE_ATHWART = 0, 1, 2, 3, 4  # MBSYS_SIMRADEK_VALUE_*
 
 
 def read(path, value=VALUE_SV):
@@ -91,6 +91,20 @@ def tau_effective(pulse, frequency, slope, fs):
   y2 = np.convolve(y1, h2)[::S.FILTER2[1]]
   p = np.abs(y2) ** 2
   return p.sum() / (p.max() * fs / (S.FILTER1[1] * S.FILTER2[1]))
+
+
+def ts(pr, offset, dt, c, frequency, power, gain, alpha, shift):
+  """TS of received power samples (dB): 40 log r', no pulse duration, beam angle or Sa."""
+  k = np.arange(len(pr)) + offset
+  r = np.maximum(k * dt * c / 2 - shift, dt * c / 4)
+  lam = c / frequency
+  return pr + 40 * np.log10(r) + 2 * alpha * r - 10 * np.log10(power * lam * lam / (16 * np.pi ** 2)) - 2 * gain
+
+
+def angle_bytes(ping, n, along, step):
+  """The angle bytes the synthetic files write (athwartship, alongship pairs), as signed values."""
+  b = np.array([(k * step + ping) % 256 for k in range(2 * n)], dtype=np.uint8).astype(np.int8).astype(float)
+  return b[1::2] if along else b[0::2]
 
 
 def sv(pr, offset, dt, c, frequency, power, tau, gain, sa, eba, alpha, shift):
@@ -231,6 +245,61 @@ class SimradRawTest(unittest.TestCase):
         exp_sv = sv(expected, 0, c["interval"], c_w, c["frequency"], c["power"], tau, c["gain"][j], c["sa"][j],
                     c["eba"], alpha, shift)
         np.testing.assert_allclose(got, exp_sv, atol=2e-4, err_msg=c["id"])
+
+  def test_ts_and_angles(self):
+    """TS (40 log r', no Sa) and the physical split-beam angles: from the angle bytes of power
+    data (electrical = byte x 180 / 128) and from the sector phases of 4-sector complex data,
+    each / sensitivity - offset; none for channels without them and for FM pings."""
+    # EK60: power and angle bytes
+    recs = {v: read(self.ek60, v) for v in (VALUE_PR, VALUE_TS, VALUE_ALONG, VALUE_ATHWART)}
+    for p in range(S.NPINGS):
+      for ci, c in enumerate(S.EK60_CHANNELS):
+        n = recs[VALUE_PR][p].water_column.nsamples[ci]
+        if n == 0:
+          continue
+        pr = recs[VALUE_PR][p].water_column.amplitude[ci, :n]
+        j = nearest(S.EK60_PULSE_TABLE, S.EK60_PULSE)
+        expected = ts(pr, 0, S.EK60_INTERVAL, S.EK60_SOUNDSPEED, c["frequency"], S.EK60_POWER, S.EK60_GAIN_TABLE[j],
+                      c["absorption"], S.EK60_INTERVAL * S.EK60_SOUNDSPEED)
+        np.testing.assert_allclose(recs[VALUE_TS][p].water_column.amplitude[ci, :n], expected, atol=2e-4)
+        for v, along in ((VALUE_ALONG, True), (VALUE_ATHWART, False)):
+          sens, off = S.EK60_ANGLE["sensitivity"][0 if along else 1], S.EK60_ANGLE["offset"][0 if along else 1]
+          expected = angle_bytes(p, n, along, 7) * 180.0 / 128.0 / sens - off
+          np.testing.assert_allclose(recs[v][p].water_column.amplitude[ci, :n], expected, atol=1e-4)
+    # EK80: 4-sector complex (channel 0), power and angle bytes (1), GPT power (2), 1 sector (3)
+    recs = {v: read(self.ek80, v) for v in (VALUE_PR, VALUE_TS, VALUE_ALONG, VALUE_ATHWART)}
+    env = S.EK80_ENV
+    for p in range(S.NPINGS):
+      for ci, c in enumerate(S.EK80_CHANNELS):
+        n = c["count"]
+        fm = ci == 0 and p == S.EK80_FM_PING
+        pr = recs[VALUE_PR][p].water_column.amplitude[ci, :n]
+        got = recs[VALUE_TS][p].water_column.amplitude[ci, :n]
+        if fm:
+          np.testing.assert_allclose(got, pr, atol=1e-5)
+        else:
+          gpt = c["type"] == "GPT"
+          shift = c["interval"] * env["SoundSpeed"] if gpt else env["SoundSpeed"] * c["pulse"] / 4
+          alpha = absorption_fg(c["frequency"], env["Temperature"], env["Salinity"], env["Depth"], env["Acidity"],
+                                env["SoundSpeed"])
+          expected = ts(pr, 0, c["interval"], env["SoundSpeed"], c["frequency"], c["power"],
+                        c["gain"][nearest(S.EK80_PULSE_TABLE, c["pulse"])], alpha, shift)
+          np.testing.assert_allclose(got, expected, atol=2e-4, err_msg=c["id"])
+        for v, along in ((VALUE_ALONG, True), (VALUE_ATHWART, False)):
+          wc = recs[v][p].water_column
+          sens, off = c["angle"][0][0 if along else 1], c["angle"][1][0 if along else 1]
+          if fm or ci in (2, 3):
+            self.assertEqual(wc.nsamples[ci], 0, (c["id"], p))
+            continue
+          if ci == 1:
+            e = angle_bytes(p, n, along, 5) * 180.0 / 128.0
+          else:
+            sec = [np.array([complex(*S.complex_sample(p, ci, k, j)) for k in range(n)], complex) for j in range(4)]
+            if along:
+              e = np.angle((sec[2] + sec[3]) * np.conj(sec[0] + sec[1]), deg=True)
+            else:
+              e = np.angle((sec[0] + sec[3]) * np.conj(sec[1] + sec[2]), deg=True)
+          np.testing.assert_allclose(wc.amplitude[ci, :n], e / sens - off, atol=1e-3, err_msg=c["id"])
 
   def test_mbinfo_and_read_only(self):
     """mbinfo reads the files; the format is read only: mbcopy writes no data."""

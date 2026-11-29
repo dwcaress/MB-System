@@ -367,7 +367,7 @@ class MbwcdviewTest(unittest.TestCase):
     os.makedirs(directory, exist_ok=True)
     ek60, ek80 = SB.write_ek60(directory), SB.write_ek80(directory)
     usage = subprocess.run([self.program, "-H"], capture_output=True, text=True)
-    self.assertIn("--channel=index --value=sv|pr --heave --no-heave", usage.stderr)
+    self.assertIn("--channel=index --value=sv|pr|ts|along|athwart --heave --no-heave", usage.stderr)
     self.assertIn("--export-3d=fan|curtain|both|bottom[,...]", usage.stderr)
 
     out = subprocess.run([self.program, "--dump", "-I", ek80], capture_output=True, text=True, check=True).stdout
@@ -386,6 +386,18 @@ class MbwcdviewTest(unittest.TestCase):
     out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=pr"], capture_output=True, text=True,
                          check=True).stdout
     self.assertIn("values received power Pr (dB re 1 W)", out)
+    # TS and the split-beam angles (the EK60 file has angle bytes)
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=ts"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("values TS (dB re 1 m^2), colour range", out)
+    for name, label in (("along", "alongship"), ("athwart", "athwartship")):
+      out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=" + name], capture_output=True, text=True,
+                           check=True).stdout
+      found = re.search(r"values %s angle \(deg\), colour range (-?[0-9.]+) \.\. ([0-9.]+) deg" % label, out)
+      self.assertIsNotNone(found, out)
+      self.assertEqual(float(found.group(1)), -float(found.group(2)))
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=pr"], capture_output=True, text=True,
+                         check=True).stdout
     # the heave (recorded positive down) in the transducer depth, unless --no-heave
     self.assertIn("heave -%.2f .. -%.2f m (positive up), applied" % (SB.EK60_HEAVE, SB.EK60_HEAVE), out)
     self.assertIn("transducer depth %.3f m" % (SB.EK60_DRAFT + SB.EK60_HEAVE), out)

@@ -793,6 +793,11 @@ static int mbr_simekraw_parse_con0(int verbose, struct mbsys_simradek_struct *st
 		channel->equivalent_beam_angle = mbr_simekraw_float(&t[140]);
 		channel->beamwidth_alongship = mbr_simekraw_float(&t[144]);
 		channel->beamwidth_athwartship = mbr_simekraw_float(&t[148]);
+		channel->beam_type = mbr_simekraw_int(&t[128]);
+		channel->angle_sensitivity_alongship = mbr_simekraw_float(&t[152]);
+		channel->angle_sensitivity_athwartship = mbr_simekraw_float(&t[156]);
+		channel->angle_offset_alongship = mbr_simekraw_float(&t[160]);
+		channel->angle_offset_athwartship = mbr_simekraw_float(&t[164]);
 		channel->offset_x = mbr_simekraw_float(&t[168]);
 		channel->offset_y = mbr_simekraw_float(&t[172]);
 		channel->offset_z = mbr_simekraw_float(&t[176]);
@@ -952,6 +957,13 @@ static void mbr_simekraw_parse_configuration(int verbose, struct mbsys_simradek_
 			mbr_simekraw_xml_double(tag, tag_end, "EquivalentBeamAngle", &channel->equivalent_beam_angle);
 			mbr_simekraw_xml_double(tag, tag_end, "BeamWidthAlongship", &channel->beamwidth_alongship);
 			mbr_simekraw_xml_double(tag, tag_end, "BeamWidthAthwartship", &channel->beamwidth_athwartship);
+			double beam_type = 0.0;
+			mbr_simekraw_xml_double(tag, tag_end, "BeamType", &beam_type);
+			channel->beam_type = (int)beam_type;
+			mbr_simekraw_xml_double(tag, tag_end, "AngleSensitivityAlongship", &channel->angle_sensitivity_alongship);
+			mbr_simekraw_xml_double(tag, tag_end, "AngleSensitivityAthwartship", &channel->angle_sensitivity_athwartship);
+			mbr_simekraw_xml_double(tag, tag_end, "AngleOffsetAlongship", &channel->angle_offset_alongship);
+			mbr_simekraw_xml_double(tag, tag_end, "AngleOffsetAthwartship", &channel->angle_offset_athwartship);
 			const int ngain = mbr_simekraw_xml_table(tag, tag_end, "Gain", channel->gain_table);
 			const int nsa = mbr_simekraw_xml_table(tag, tag_end, "SaCorrection", channel->sa_table);
 			if (ngain < channel->ntable || nsa < channel->ntable) {
@@ -1115,6 +1127,21 @@ static int mbr_simekraw_samples_alloc(int verbose, struct mbsys_simradek_ping_ch
 	}
 	return MB_SUCCESS;
 }
+/* Keep count pairs of angle bytes (athwartship, alongship) of a ping channel. */
+static int mbr_simekraw_angles_copy(int verbose, struct mbsys_simradek_ping_channel *ping, const char *from, int count,
+                                    int *error) {
+	ping->angle_count = 0;
+	if (ping->angles_alloc < 2 * count) {
+		ping->angles_alloc = 0;
+		const int status = mb_reallocd(verbose, __FILE__, __LINE__, 2 * (size_t)count, (void **)&ping->angles, error);
+		if (status != MB_SUCCESS)
+			return status;
+		ping->angles_alloc = 2 * count;
+	}
+	memcpy(ping->angles, from, 2 * (size_t)count);
+	ping->angle_count = count;
+	return MB_SUCCESS;
+}
 /*--------------------------------------------------------------------*/
 /* EK60 RAW0 samples; returns the channel index or -1 if not used. */
 static int mbr_simekraw_parse_raw0(int verbose, struct mbsys_simradek_struct *store, const char *buffer, size_t size,
@@ -1126,8 +1153,9 @@ static int mbr_simekraw_parse_raw0(int verbose, struct mbsys_simradek_struct *st
 	const int mode = mbr_simekraw_short(&p[2]);
 	const int offset = mbr_simekraw_int(&p[64]);
 	const int count = mbr_simekraw_int(&p[68]);
+	const size_t needed = ((mode & 1) ? 2 * (size_t)count : 0) + ((mode & 2) ? 2 * (size_t)count : 0);
 	if (i < 0 || i >= store->nchannels || count < 0 || count > MBSYS_SIMRADEK_MAXSAMPLES || offset < 0 ||
-	    ((mode & 1) && 12 + MBF_SIMEKRAW_RAW0_HEADER + 2 * (size_t)count > size)) {
+	    12 + MBF_SIMEKRAW_RAW0_HEADER + needed > size) {
 		if (verbose > 0)
 			fprintf(stderr, "Simrad raw RAW0 datagram of channel %d with %d samples - skipped\n", i + 1, count);
 		return -1;
@@ -1158,6 +1186,12 @@ static int mbr_simekraw_parse_raw0(int verbose, struct mbsys_simradek_struct *st
 	}
 	for (int k = 0; k < ping->count; k++)
 		ping->power[k] = (float)(mbr_simekraw_short(&p[MBF_SIMEKRAW_RAW0_HEADER + 2 * k]) * MBF_SIMEKRAW_POWER_STEP);
+	ping->angle_count = 0;
+	if ((mode & 3) == 3 && mbr_simekraw_angles_copy(verbose, ping, &p[MBF_SIMEKRAW_RAW0_HEADER + 2 * (size_t)count], count,
+	                                                error) != MB_SUCCESS) {
+		ping->present = false;
+		return -1;
+	}
 	return i;
 }
 /*--------------------------------------------------------------------*/
@@ -1175,7 +1209,8 @@ static int mbr_simekraw_parse_raw3(int verbose, struct mbsys_simradek_struct *st
 	const int i = mbr_simekraw_channel_index(store, channel_id);
 	const int nsectors = (data_type & 0x0c) ? (data_type >> 8) : 0;
 	const size_t component = (data_type & 0x08) ? 4 : 2;
-	const size_t needed = nsectors > 0 ? 2 * component * (size_t)nsectors * (size_t)count : ((data_type & 1) ? 2 * (size_t)count : 0);
+	const size_t needed = nsectors > 0 ? 2 * component * (size_t)nsectors * (size_t)count
+	                                   : ((data_type & 1) ? 2 * (size_t)count : 0) + ((data_type & 2) ? 2 * (size_t)count : 0);
 	if (i < 0 || !data->parameter[i].valid || count < 0 || count > MBSYS_SIMRADEK_MAXSAMPLES || offset < 0 ||
 	    (nsectors == 0 && !(data_type & 1)) || nsectors > 4 || 12 + MBF_SIMEKRAW_RAW3_HEADER + needed > size) {
 		if (verbose > 0)
@@ -1216,9 +1251,14 @@ static int mbr_simekraw_parse_raw3(int verbose, struct mbsys_simradek_struct *st
 		return -1;
 	}
 	const char *s = &p[MBF_SIMEKRAW_RAW3_HEADER];
+	ping->angle_count = 0;
 	if (nsectors == 0) {
 		for (int k = 0; k < count; k++)
 			ping->power[k] = (float)(mbr_simekraw_short(&s[2 * k]) * MBF_SIMEKRAW_POWER_STEP);
+		if ((data_type & 3) == 3 && mbr_simekraw_angles_copy(verbose, ping, &s[2 * (size_t)count], count, error) != MB_SUCCESS) {
+			ping->present = false;
+			return -1;
+		}
 	}
 	else {
 		/* received power from the mean of the sectors (Kongsberg, echopype):
@@ -1226,19 +1266,33 @@ static int mbr_simekraw_parse_raw3(int verbose, struct mbsys_simradek_struct *st
 		const double z_et = MBF_SIMEKRAW_Z_TRANSDUCER;
 		const double z_er = channel->impedance_transceiver > 0.0 ? channel->impedance_transceiver : MBF_SIMEKRAW_Z_TRANSCEIVER;
 		const double factor = nsectors / 8.0 * ((z_er + z_et) / z_er) * ((z_er + z_et) / z_er) / z_et;
+		/* the samples of each sector are kept for the angles */
+		const int nfloats = 2 * nsectors * count;
+		if (ping->sectors_alloc < nfloats) {
+			ping->sectors_alloc = 0;
+			if (mb_reallocd(verbose, __FILE__, __LINE__, (size_t)nfloats * sizeof(float), (void **)&ping->sectors, error) !=
+			    MB_SUCCESS) {
+				ping->present = false;
+				return -1;
+			}
+			ping->sectors_alloc = nfloats;
+		}
 		for (int k = 0; k < count; k++) {
 			double re = 0.0;
 			double im = 0.0;
 			for (int j = 0; j < nsectors; j++) {
 				const char *v = &s[((size_t)k * nsectors + j) * 2 * component];
+				float *keep = &ping->sectors[((size_t)k * nsectors + j) * 2];
 				if (component == 4) {
-					re += mbr_simekraw_float(v);
-					im += mbr_simekraw_float(v + 4);
+					keep[0] = (float)mbr_simekraw_float(v);
+					keep[1] = (float)mbr_simekraw_float(v + 4);
 				}
 				else {
-					re += mbr_simekraw_half(v);
-					im += mbr_simekraw_half(v + 2);
+					keep[0] = mbr_simekraw_half(v);
+					keep[1] = mbr_simekraw_half(v + 2);
 				}
+				re += keep[0];
+				im += keep[1];
 			}
 			re /= nsectors;
 			im /= nsectors;

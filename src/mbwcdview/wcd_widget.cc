@@ -352,6 +352,8 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   amin_ = spin_box(-200, 200, 0.5, 2);
   amax_ = spin_box(-200, 200, 0.5, 2);
   xmax_ = spin_box(0, 1.0e6, 10.0, 2);
+  amin_label_ = new QLabel("Amp Min (dB):");
+  amax_label_ = new QLabel("Amp Max (dB):");
   replay_rate_ = spin_box(0.1, 10.0, 0.1, 1);
   replay_rate_->setValue(2.0);
   replay_ = new QPushButton("Replay");
@@ -363,8 +365,8 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     auto *form = new QFormLayout(scales);
     form->addRow("Depth Min (m):", dmin_);
     form->addRow("Depth Max (m):", dmax_);
-    form->addRow("Amp Min (dB):", amin_);
-    form->addRow("Amp Max (dB):", amax_);
+    form->addRow(amin_label_, amin_);
+    form->addRow(amax_label_, amax_);
     form->addRow("Across-track Max (m):", xmax_);
     form->addRow("Replay (pings/s):", replay_rate_);
     toggles_.push_back({xmax_, nullptr, form});
@@ -390,9 +392,9 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     depth_row->addWidget(dmax_);
     layout->addLayout(depth_row);
     auto *amp_row = new QHBoxLayout;
-    amp_row->addWidget(new QLabel("Amp Min (dB):"));
+    amp_row->addWidget(amin_label_);
     amp_row->addWidget(amin_);
-    amp_row->addWidget(new QLabel("Amp Max (dB):"));
+    amp_row->addWidget(amax_label_);
     amp_row->addWidget(amax_);
     layout->addLayout(amp_row);
     auto *x_widget = new QWidget;
@@ -428,11 +430,12 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   });
   value_ = new QComboBox;
   value_->setObjectName("value");
-  value_->addItems({"Sv", "Pr"});
-  value_->setToolTip("Volume backscattering strength Sv (dB re 1 m^-1) or received power Pr (dB re 1 W) of the "
-                     "single beam echosounder; changing it reads the file again");
+  value_->addItems({"Sv", "Pr", "TS", "Along angle", "Athwart angle"});  // in the order of SingleBeamValue
+  value_->setToolTip("Single beam echosounder: volume backscattering strength Sv (dB re 1 m^-1), received power Pr "
+                     "(dB re 1 W), target strength TS (dB re 1 m^2) or the split-beam alongship or athwartship angle "
+                     "(deg); changing it reads the file again");
   connect(value_, &QComboBox::currentIndexChanged, this,
-          [this](int index) { setSingleBeamValue(index == 1 ? SingleBeamValue::Pr : SingleBeamValue::Sv); });
+          [this](int index) { setSingleBeamValue((SingleBeamValue)index); });
   combine_ = new QComboBox;
   combine_->addItems({"Mean (linear)", "Max"});
   combine_->setToolTip("Samples of one depth cell: the mean of their linear power, or the strongest");
@@ -772,10 +775,16 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
   const wcd::WaterColumnFile &wc = line_.wc;
   for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_})
     box->blockSignals(true);
-  amin_->setRange(wc.amp_min, wc.amp_max);
-  amax_->setRange(wc.amp_min, wc.amp_max);
+  /* the default colour range may reach beyond the data (single beam angles: symmetric about 0) */
+  const double range_min = std::min(wc.amp_min, wc.display_min), range_max = std::max(wc.amp_max, wc.display_max);
+  amin_->setRange(range_min, range_max);
+  amax_->setRange(range_min, range_max);
   amin_->setValue(wc.display_min);
   amax_->setValue(wc.display_max);
+  /* single beam angles are in degrees */
+  const QString unit = wc.single_beam ? QString(value_unit(wc.value)) : QString("dB");
+  amin_label_->setText(QString("Amp Min (%1):").arg(unit));
+  amax_label_->setText(QString("Amp Max (%1):").arg(unit));
   double draft_max = 0.0;
   for (const double d : line_.survey.sensordepth)
     draft_max = std::max(draft_max, d);
@@ -1155,7 +1164,7 @@ Export3dDialog *WaterColumnWidget::showExport3dDialog() {
     if (single_beam_)
       c.settings = QString("Channel %1, %2, %3 palette")
                        .arg(channel_->currentText())
-                       .arg(sbes_value_ == SingleBeamValue::Pr ? "received power" : "Sv")
+                       .arg(QString::fromStdString(value_label(sbes_value_)))
                        .arg(palette_name(palette));
     else
       c.settings = QString("Beams %1 to %2 of each swath, %3 rays, curtain %4, %5 palette")
@@ -1317,7 +1326,7 @@ void WaterColumnWidget::applyBeamRange() {
   curtain_view_->plot().setDataLabel(
       single_beam_ ? QString("%1, %2")
                          .arg(QString::fromStdString(line_.wc.channel_label((size_t)first_beam_->value())))
-                         .arg(sbes_value_ == SingleBeamValue::Pr ? "Pr (dB re 1 W)" : "Sv (dB re 1 m^-1)")
+                         .arg(QString::fromStdString(value_label(sbes_value_)))
                    : QString());
   view_->plot().setBeamRange(first_beam_->value(), last_beam_->value());
   view_->redraw();
@@ -1422,7 +1431,7 @@ void WaterColumnWidget::fillChannels() {
   channel_->setCurrentIndex(index);
   channel_->blockSignals(false);
   value_->blockSignals(true);
-  value_->setCurrentIndex(sbes_value_ == SingleBeamValue::Pr ? 1 : 0);
+  value_->setCurrentIndex((int)sbes_value_);
   value_->blockSignals(false);
   setBeamRange(index, index);
 }
@@ -1460,7 +1469,7 @@ void WaterColumnWidget::setSingleBeamValue(SingleBeamValue value) {
     return;
   sbes_value_ = value;
   value_->blockSignals(true);
-  value_->setCurrentIndex(value == SingleBeamValue::Pr ? 1 : 0);
+  value_->setCurrentIndex((int)value);
   value_->blockSignals(false);
   /* the values are made while reading */
   if (single_beam_ && !current_path_.isEmpty() && worker_ == nullptr) {

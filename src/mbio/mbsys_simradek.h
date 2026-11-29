@@ -42,11 +42,17 @@
  *      the whole file; a channel without samples in a ping has no samples.
  *      A ping holds the sample datagrams of one ping time.
  *   3. The water column samples (mb_extract_wc) are the volume backscattering
- *      strength Sv (dB re 1 m^-1, the default) or the received power Pr (dB
- *      re 1 W), as chosen with mbsys_simradek_set_value(). Sv uses the
- *      calibration of the file (gain and Sa correction for the pulse duration,
- *      equivalent beam angle, transmit power, sound speed and absorption).
- *      FM (broadband) pings are not pulse compressed and are returned as Pr.
+ *      strength Sv (dB re 1 m^-1, the default), the received power Pr (dB
+ *      re 1 W), the target strength TS (dB re 1 m^2) or the split-beam
+ *      alongship or athwartship angle (degrees), as chosen with
+ *      mbsys_simradek_set_value(). Sv and TS use the calibration of the file
+ *      (gain and, for Sv, Sa correction for the pulse duration, equivalent beam
+ *      angle, transmit power, sound speed and absorption). The angles come
+ *      from the angle bytes of power data or from the phases of the sectors of
+ *      complex data (4 sectors, or 3 with or without a centre element);
+ *      channels without them have no samples for the angle values.
+ *      FM (broadband) pings are not pulse compressed and are returned as Pr
+ *      (and without angles).
  *   4. Complex samples are converted to received power as by Kongsberg and
  *      echopype: the mean of the transducer sectors, the transceiver and
  *      transducer impedances, and for Sv the effective pulse duration of the
@@ -73,6 +79,9 @@
 /* values returned as water column samples */
 #define MBSYS_SIMRADEK_VALUE_SV 0 /* volume backscattering strength (dB re 1 m^-1) */
 #define MBSYS_SIMRADEK_VALUE_PR 1 /* received power (dB re 1 W) */
+#define MBSYS_SIMRADEK_VALUE_TS 2 /* target strength (dB re 1 m^2) */
+#define MBSYS_SIMRADEK_VALUE_ALONG 3   /* split-beam alongship angle (deg, physical) */
+#define MBSYS_SIMRADEK_VALUE_ATHWART 4 /* split-beam athwartship angle (deg, physical) */
 
 /* pulse forms */
 #define MBSYS_SIMRADEK_PULSE_CW 0
@@ -95,6 +104,11 @@ struct mbsys_simradek_channel {
 	double equivalent_beam_angle;  /* dB re 1 sr */
 	double beamwidth_alongship;    /* deg */
 	double beamwidth_athwartship;  /* deg */
+	int beam_type;                 /* 0 single beam, 1 split beam (4 sectors), 17, 49, 65, 81 3 sectors */
+	double angle_sensitivity_alongship;   /* electrical degrees per degree */
+	double angle_sensitivity_athwartship;
+	double angle_offset_alongship;        /* deg */
+	double angle_offset_athwartship;
 	int ntable;                    /* entries of the CW pulse duration, gain and Sa tables */
 	double pulse_table[MBSYS_SIMRADEK_MAXTABLE]; /* s */
 	double gain_table[MBSYS_SIMRADEK_MAXTABLE];  /* dB */
@@ -131,6 +145,11 @@ struct mbsys_simradek_ping_channel {
 	int count;                   /* number of samples */
 	float *power;                /* received power (dB re 1 W) per sample */
 	int power_alloc;
+	signed char *angles;         /* angle bytes per sample (athwartship, alongship), when angle_count > 0 */
+	int angle_count;
+	int angles_alloc;
+	float *sectors;              /* complex samples (re, im) per sample and sector, when nsectors > 0 */
+	int sectors_alloc;           /* floats */
 	double bottom_depth;         /* m below the sea surface, 0 = none */
 };
 

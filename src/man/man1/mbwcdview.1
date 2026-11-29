@@ -56,7 +56,7 @@ Version 5.0
 .br
 \fB\-\-channel\fP=\fIindex\fP
 .br
-\fB\-\-value\fP=\fBsv\fP|\fBpr\fP
+\fB\-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP
 .br
 \fB\-\-heave\fP | \fB\-\-no-heave\fP
 .br
@@ -108,9 +108,14 @@ A single beam echosounder *.raw file has no swath view: the window shows the cur
 alone, an echogram of one channel (frequency) at a time, chosen with \fBChannel\fP
 (or \fB\-\-channel\fP) in place of the beam range. The values are the volume
 backscattering strength Sv (dB re 1 m^\-1, the default, with a colour range of \-80 to
-\-30 dB where the data reach it) or the received power Pr (dB re 1 W, with the 5 % and
-99.9 % levels of the samples as the colour range), chosen with \fBValue\fP (or
-\fB\-\-value\fP); changing it reads the file again. Sv is calculated with the
+\-30 dB where the data reach it), the received power Pr (dB re 1 W, with the 5 % and
+99.9 % levels of the samples as the colour range), the target strength TS (dB re 1 m^2,
+\-70 to \-20 dB) or the split-beam alongship or athwartship angle (degrees, physical,
+a colour range symmetric about 0 over the 99 % level of the angles' size), chosen with
+\fBValue\fP (or \fB\-\-value\fP); changing it reads the file again. The angles exist
+for split-beam channels (from the angle bytes of power data or the sector phases of
+complex data); other channels have no samples for them, and the curtain averages
+angles as they are rather than as power. Sv is calculated with the
 calibration recorded in the file (see \fBmbio\fP(3), format 177). FM (broadband) pings
 are not pulse compressed and stay received power, which the channel's name says. The
 depth cells of the curtain are as fine as the samples (at most 20000 per ping). With
@@ -403,9 +408,10 @@ exported, counted from 0 as \fB\-\-dump\fP lists them (default: the first). It i
 the beam range \fIindex\fP/\fIindex\fP; with \fB\-\-beams\fP the channels of a
 range are combined instead. Not allowed for other files.
 .TP
-.B \-\-value\fP=\fBsv\fP|\fBpr\fP
-For single beam echosounder files: the volume backscattering strength Sv (default) or
-the received power Pr. The swath image of \fB\-\-export\fP and the fans of
+.B \-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP
+For single beam echosounder files: the volume backscattering strength Sv (default),
+the received power Pr, the target strength TS, or the alongship or athwartship
+split-beam angle. The swath image of \fB\-\-export\fP and the fans of
 \fB\-\-export-3d\fP are refused for these files, which have no swath view.
 .TP
 .B \-\-heave\fP | \fB\-\-no-heave

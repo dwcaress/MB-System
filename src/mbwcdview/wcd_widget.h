@@ -281,7 +281,7 @@ class WaterColumnWidget : public QWidget {
   QWidget *central_;
   QList<QDialog *> hidden_dialogs_;
   WcdView *view_;
-  QLabel *file_name_, *meta_, *step_label_;
+  QLabel *file_name_, *meta_, *step_label_, *amin_label_, *amax_label_;
   QCheckBox *bottom_, *wc_bottom_, *raytrace_, *pick_, *heave_;
   QToolButton *lasso_button_;
   QDoubleSpinBox *dmin_, *dmax_, *amin_, *amax_, *xmax_, *replay_rate_;

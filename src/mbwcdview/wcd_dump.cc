@@ -89,9 +89,10 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
       heave_min = j == 0 ? line.survey.heave[j] : std::min(heave_min, line.survey.heave[j]);
       heave_max = j == 0 ? line.survey.heave[j] : std::max(heave_max, line.survey.heave[j]);
     }
-    printf("single beam echosounder, %zu channels, values %s, colour range %.1f .. %.1f dB\n", wc.channels.size(),
-           wc.value == SingleBeamValue::Pr ? "received power Pr (dB re 1 W)" : "Sv (dB re 1 m^-1)", wc.display_min,
-           wc.display_max);
+    printf("single beam echosounder, %zu channels, values %s, colour range %.1f .. %.1f %s\n", wc.channels.size(),
+           wc.value == SingleBeamValue::Pr ? "received power Pr (dB re 1 W)" : value_label(wc.value).c_str(),
+           wc.display_min,
+           wc.display_max, value_unit(wc.value));
     printf("heave %.2f .. %.2f m (positive up), %s\n", heave_min, heave_max,
            heave ? "applied to the transducer depths" : "not applied");
     for (size_t c = 0; c < wc.channels.size(); c++) {

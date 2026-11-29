@@ -382,8 +382,9 @@ bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &pro
     return false;
   if (single_beam) {
     int err = MB_ERROR_NO_ERROR;
-    mbsys_simradek_set_value(0, reader.mbio(),
-                             value == SingleBeamValue::Pr ? MBSYS_SIMRADEK_VALUE_PR : MBSYS_SIMRADEK_VALUE_SV, &err);
+    const int values[5] = {MBSYS_SIMRADEK_VALUE_SV, MBSYS_SIMRADEK_VALUE_PR, MBSYS_SIMRADEK_VALUE_TS,
+                           MBSYS_SIMRADEK_VALUE_ALONG, MBSYS_SIMRADEK_VALUE_ATHWART};
+    mbsys_simradek_set_value(0, reader.mbio(), values[(int)value], &err);
   }
   std::vector<char> channel_ids;
   std::vector<double> frequencies;
@@ -475,14 +476,24 @@ bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &pro
   display_min = amp_min;
   display_max = amp_max;
   if (single_beam && !amp.empty()) {
-    if (value == SingleBeamValue::Sv) {
+    if (value == SingleBeamValue::Sv || value == SingleBeamValue::Ts) {
       /* a usual echogram range, as far as the data reach into it (else all of them) */
-      display_min = std::max(-80.0, amp_min);
-      display_max = std::min(-30.0, amp_max);
+      display_min = std::max(value == SingleBeamValue::Sv ? -80.0 : -70.0, amp_min);
+      display_max = std::min(value == SingleBeamValue::Sv ? -30.0 : -20.0, amp_max);
       if (display_max - display_min < 10.0) {
         display_min = amp_min;
         display_max = amp_max;
       }
+    }
+    else if (is_angle(value)) {
+      /* symmetric about 0 over the 99 % level of the angles' size */
+      std::vector<int16_t> size(amp.size());
+      for (size_t k = 0; k < amp.size(); k++)
+        size[k] = (int16_t)std::abs((int)amp[k]);
+      const size_t q = std::min(size.size() - 1, size.size() * 99 / 100);
+      std::nth_element(size.begin(), size.begin() + q, size.end());
+      display_max = std::max(0.1 * size[q], 0.1);
+      display_min = -display_max;
     }
     else {
       /* received power spans the noise and the transmit pulse: the 5 % and 99.9 % levels */
@@ -497,6 +508,25 @@ bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &pro
   return !pings.empty() || message == nullptr || message->empty();
 }
 
+bool is_angle(SingleBeamValue value) { return value == SingleBeamValue::Along || value == SingleBeamValue::Athwart; }
+
+std::string value_label(SingleBeamValue value) {
+  switch (value) {
+  case SingleBeamValue::Pr:
+    return "Pr (dB re 1 W)";
+  case SingleBeamValue::Ts:
+    return "TS (dB re 1 m^2)";
+  case SingleBeamValue::Along:
+    return "alongship angle (deg)";
+  case SingleBeamValue::Athwart:
+    return "athwartship angle (deg)";
+  default:
+    return "Sv (dB re 1 m^-1)";
+  }
+}
+
+const char *value_unit(SingleBeamValue value) { return is_angle(value) ? "deg" : "dB"; }
+
 std::string WaterColumnFile::channel_label(size_t channel) const {
   if (channel >= channels.size())
     return "channel " + std::to_string(channel);
@@ -508,7 +538,7 @@ std::string WaterColumnFile::channel_label(size_t channel) const {
     text[0] = '\0';
   std::string label = std::string(text) + channels[channel];
   if (channel < channel_fm_pings.size() && channel_fm_pings[channel] > 0)
-    label += value == SingleBeamValue::Sv ? " (FM: Pr)" : " (FM)";
+    label += is_angle(value) ? " (FM: no angles)" : (value == SingleBeamValue::Pr ? " (FM)" : " (FM: Pr)");
   return label;
 }
 

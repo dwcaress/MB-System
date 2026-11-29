@@ -679,6 +679,15 @@ int main(int argc, char **argv) {
     CHECK(value->currentText() == "Pr" && channel->currentIndex() == 1 && w.channel() == 1);
     /* received power levels (5 % and 99.9 % of the samples), not the Sv range */
     CHECK(spins[2]->value() < -100.0 && spins[3]->value() > -65.0 && spins[3]->value() < -55.0);
+    /* the alongship angle: degrees, a colour range symmetric about 0; TS: its echogram range */
+    CHECK(value->count() == 5 && value->itemText(3) == "Along angle");
+    value->setCurrentIndex(3);
+    w.waitUntilIdle();
+    CHECK(w.singleBeamValue() == wcd::SingleBeamValue::Along && has_label(window, "Amp Min (deg):"));
+    CHECK(spins[2]->value() == -spins[3]->value() && spins[3]->value() > 0.0 && w.curtain() != nullptr);
+    w.setSingleBeamValue(wcd::SingleBeamValue::Ts);
+    w.waitUntilIdle();
+    CHECK(value->currentText() == "TS" && has_label(window, "Amp Min (dB):") && spins[3]->value() == -20.0);
     w.setSingleBeamValue(wcd::SingleBeamValue::Sv);
     w.waitUntilIdle();
     CHECK(value->currentText() == "Sv" && spins[3]->value() == -30.0);

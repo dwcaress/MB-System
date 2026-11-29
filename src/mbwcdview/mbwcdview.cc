@@ -67,7 +67,8 @@ constexpr char help_message[] =
     "*.s7k files hold both. A datalist opens its first file, and Previous/Next file go\n"
     "through the others.\n"
     "Single beam echosounder *.raw files (Simrad EK60, EK80, Kongsberg EA640, ...) have no\n"
-    "swath view: the curtain shows the --channel, as Sv or received power (--value),\n"
+    "swath view: the curtain shows the --channel, as Sv, received power, TS or a\n"
+    "split-beam angle (--value),\n"
     "placed with the heave unless --no-heave.\n"
     "The curtain shows the water column from the side: each ping is a column at its\n"
     "along-track position, combining by depth the samples of the beams in the range of\n"
@@ -88,7 +89,7 @@ constexpr char usage_message[] =
     "           --export-3d=fan|curtain|both|bottom[,...] --export-3d-name=name\n"
     "           --pings=current|first/last[/step]\n"
     "           --format-3d=vec,ply,las --budget=points --lasso=file\n"
-    "           --channel=index --value=sv|pr --heave --no-heave\n"
+    "           --channel=index --value=sv|pr|ts|along|athwart --heave --no-heave\n"
     "           --dump --verbose -V --help -H]";
 
 int main(int argc, char **argv) {
@@ -195,6 +196,12 @@ int main(int argc, char **argv) {
         value = wcd::SingleBeamValue::Sv;
       else if (strcmp(optarg, "pr") == 0 || strcmp(optarg, "Pr") == 0)
         value = wcd::SingleBeamValue::Pr;
+      else if (strcmp(optarg, "ts") == 0 || strcmp(optarg, "TS") == 0)
+        value = wcd::SingleBeamValue::Ts;
+      else if (strcmp(optarg, "along") == 0)
+        value = wcd::SingleBeamValue::Along;
+      else if (strcmp(optarg, "athwart") == 0)
+        value = wcd::SingleBeamValue::Athwart;
       else
         errflg = true;
       break;
@@ -490,7 +497,7 @@ int main(int argc, char **argv) {
     if (line.wc.single_beam)
       plot.setDataLabel(QString("%1, %2")
                             .arg(QString::fromStdString(line.wc.channel_label((size_t)made->first_beam)))
-                            .arg(value == wcd::SingleBeamValue::Pr ? "Pr (dB re 1 W)" : "Sv (dB re 1 m^-1)"));
+                            .arg(QString::fromStdString(wcd::value_label(value))));
     const QSize size(width, height);
     plot.setExaggeration(exaggeration, size);
     plot.showStart();
