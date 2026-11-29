@@ -21,6 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
+- Version 5.8.3beta33    November 29, 2026
 - Version 5.8.3beta32    November 29, 2026
 - Version 5.8.3beta31    November 20, 2026
 - Version 5.8.3beta30    November 17, 2026
@@ -86,6 +87,71 @@ or beta, are equally accessible as tarballs through the Github interface.
 - Version 5.8.1beta02    February 7, 2024
 - Version 5.8.1beta01    February 1, 2024
 - **Version 5.8.0          January 22, 2024**
+
+---
+
+#### 5.8.3beta33 (November 29, 2026)
+
+Program mbnavadjust-qt (src/mbnavadjust-qt, src/man/man1/mbnavadjust-qt.1): View >
+Visualize Survey now works. It is available whenever the project grids exist and opens
+an mbview-qt map of the project grid with the section navigation and ties, as in the
+Motif mbnavadjust. Picking a tie or two sections in the map loads their crossing in the
+analysis window. Picking two sections with no crossing unloads the analysis window and
+enables the map's "Add and open new crossing" action, which creates that crossing and
+loads it. In the Motif mbnavadjust (src/mbnavadjust/mbnavadjust\_prog.c) this action is
+unchanged.
+
+Program mbwcdview (src/mbwcdview, src/man/man1/mbwcdview.1): a second display, the
+curtain, shows the water column of a whole file from the side as an echogram, below or
+beside the swath view or alone, with zoom, exaggeration, an axis by along-track distance
+or ping, and a click that picks a cell or shows its ping. A beam range limits the curtain,
+the swath view and picking. New colour palettes (Haxby, Rainbow, Grayscale), and
+datalists open with Previous file and Next file buttons. The water column can be exported
+as 3D points (fans, curtain, and the bottom of single beam data) in mbgrdviz vector, PLY
+and LAS 1.4 files, from the command line (--export-3d) or an Export 3D dialog, limited by
+pings, amplitude, a point budget or lasso polygons drawn in either view. Contributed by
+Christian Ferreira.
+
+Program mbwcdview (src/mbwcdview, src/man/man1/mbwcdview.1): opens single beam
+echosounder files (format 177) and sub-bottom profiler data as a curtain of one channel,
+with the detected bottom drawn over it. Single beam files show Sv, received power, target
+strength or the split-beam angles, with or without the heave. Sub-bottom data can be
+SEG-Y (format 160), Atlas PARASOUND *.ps3 files (their compressed samples decoded),
+EdgeTech *.jsf and Reson *.s7k sub-bottom pings, shown as envelope or amplitude. New
+options correct the vendor positions, sound speed, source depth and water depth of the
+trace headers, or take positions from a navigation file (--nav). Contributed by Christian
+Ferreira.
+
+MBIO library, format 177 (MBF\_SIMEKRAW, src/mbio/mbr\_simekraw.c, mbsys\_simradek.c,
+src/man/man3/mbio.3): new read-only format for the *.raw files of Simrad EK60, ES60,
+ES70, EK80 and ES80 and Kongsberg EA640 and EA440 single beam echosounders. Each channel
+(frequency) is a beam. The water column is returned as Sv (the default), received power,
+target strength or split-beam angles, calibrated as echopype computes them, with FM pings
+pulse compressed. Positions, heading, heave and bottom depths come from the file or its
+*.bot/*.out file. Checked against echopype on public NOAA and echopype files. The format
+and system ids (177, MB\_SYS\_SIMRADEK 43) are new. Contributed by Christian Ferreira.
+
+MBIO library, SEG-Y reading (src/mbio/mb\_segy.c, mbr\_segysegy.c,
+src/utilities/mbsegyinfo.cc, mbsegylist.cc, mbsegygrid.cc, mbsegypsd.cc): IBM floating
+point samples, the SEG-Y default, were decoded as IEEE floats and so were wrong; every
+sample format of SEG-Y rev 2 is now decoded. Little-endian files, the revision, extended
+textual headers, rev 2 additional trace headers and the file header's sample count and
+interval are now handled. Positions are read in the coordinate units the headers give, in
+double precision. mbsegyinfo reports the byte order, revision and sample format names.
+Contributed by Christian Ferreira.
+
+MBIO library, formats 132 and 133 (src/mbio/mbr\_edgjstar.c): EdgeTech Jstar sub-bottom
+pings followed by NMEA sentences the reader does not parse were returned two or three
+times, and an empty NMEA sentence crashed the reader. Both are fixed. Contributed by
+Christian Ferreira.
+
+MBIO library (src/mbio/mb\_proj.c): mb\_proj\_init() crashed when PROJ did not know the
+coordinate reference system given; it now returns MB\_ERROR\_BAD\_PROJECTION. Contributed
+by Christian Ferreira.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
+(Anthropic, model claude-opus-5-5), operating as Claude Code under developer
+supervision and review.
 
 ---
 

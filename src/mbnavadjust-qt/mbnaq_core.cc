@@ -1172,6 +1172,7 @@ void Session::resetSelections() {
 }
 
 bool Session::newProject(const std::string &path) {
+  dismissVisualization();
   notifyMessageOn(fmt("Creating new MBnavadjust project %s", path.c_str()).c_str());
   char name[MB_PATH_MAXLINE];
   snprintf(name, sizeof(name), "%s", path.c_str());
@@ -1184,6 +1185,7 @@ bool Session::newProject(const std::string &path) {
 }
 
 bool Session::openProject(const std::string &path) {
+  dismissVisualization();
   undoSteps_.clear();
   redoSteps_.clear();
   notifyMessageOn(fmt("Opening MBnavadjust project %s", path.c_str()).c_str());
@@ -1233,6 +1235,7 @@ void Session::closeProject(bool writeOutstanding) {
   int error = MB_ERROR_NO_ERROR;
   if (mbna_naverr_mode != MBNA_NAVERR_MODE_UNLOADED)
     dismissCrossingWindow();
+  dismissVisualization();
   if (writeOutstanding && project.open && project.save_count != 0) {
     mbnavadjust_write_project(mbna_verbose, &project, __FILE__, __LINE__, __FUNCTION__, &error);
     project.save_count = 0;
@@ -1263,10 +1266,7 @@ void Session::refreshAfterEdit(bool modelOutOfDate) {
     mbnavadjust_modelplot_plot(__FILE__, __LINE__);
     notifyPlots();
   }
-  if (project.visualization_status) {
-    mbnavadjust_reset_visualization_navties();
-    do_update_visualization_status();
-  }
+  refreshVisualization();
 }
 
 /*--------------------------------------------------------------------*/
@@ -2282,6 +2282,237 @@ void Session::applyNavigation() {
   mbnavadjust_applynav(mbna_verbose, &project);
   notifyMessageOff();
   updateStatus();
+}
+
+/*--------------------------------------------------------------------*/
+/* map view: mbview-qt draws the project grid with the navigation of the
+   sections and the ties as routes, as the Motif program does with mbview */
+
+void Session::onMapThread(const std::function<void()> &call) {
+  if (callbacks_.onMapThread)
+    callbacks_.onMapThread(call);
+  else
+    call();
+}
+
+bool Session::pickAllowed() const {
+  return project.open && project.visualization_status && !(callbacks_.busy && callbacks_.busy());
+}
+
+bool Session::canVisualize() const {
+  return project.open && project.num_files > 0 && project.grid_status != MBNA_GRID_NONE &&
+         !project.visualization_status;
+}
+
+bool Session::visualizationOpen() const { return project.visualization_status; }
+
+void Session::visualize() {
+  if (!canVisualize())
+    return;
+  int grid_id = MBNA_GRID_PROJECT;
+  if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select >= 0)
+    grid_id = mbna_survey_select;
+  onMapThread([grid_id] { mbnavadjust_open_visualization(grid_id); });
+  if (project.visualization_status)
+    updateVisualization();
+  updateStatus();
+}
+
+void Session::dismissVisualization() {
+  if (project.visualization_status)
+    onMapThread([] { mbnavadjust_dismiss_visualization(); });
+}
+
+/* the map view was closed */
+void Session::visualizationDismissed() {
+  mbnavadjust_dismiss_visualization();
+  updateStatus();
+}
+
+void Session::refreshVisualization() {
+  if (!project.visualization_status)
+    return;
+  onMapThread([this] {
+    if (project.visualization_status)
+      mbnavadjust_reset_visualization_navties();
+  });
+  updateVisualization();
+}
+
+/* the "Add and open new crossing" action of the map view (MBV_STATEMASK_16,
+   mbnaq_prog.c) */
+static void setAddCrossingAvailable(bool available) {
+  int error = MB_ERROR_NO_ERROR;
+  mbview_setstate(mbna_verbose, 0, MBV_STATEMASK_16, available ? 1 : 0, &error);
+}
+
+/* show the loaded crossing or section as picks in the map view (Motif
+   do_update_visualization_status) */
+void Session::updateVisualization() {
+  onMapThread([] {
+    if (!project.visualization_status)
+      return;
+    int error = MB_ERROR_NO_ERROR;
+    struct mbview_shareddata_struct *shareddata = nullptr;
+    mbview_getsharedptr(mbna_verbose, &shareddata, &error);
+    mb_path name = "";
+    if (mbna_naverr_mode == MBNA_NAVERR_MODE_CROSSING && mbna_crossing_select >= 0 &&
+        mbna_crossing_select < project.num_crossings) {
+      /* the sections of the loaded crossing, which has a crossing */
+      setAddCrossingAvailable(false);
+      struct mbna_crossing *crossing = &(project.crossings[mbna_crossing_select]);
+      mbview_clearnavpicks(0);
+      shareddata->nav_selected_mbnavadjust[0] = MBV_SELECT_NONE;
+      shareddata->nav_selected_mbnavadjust[1] = MBV_SELECT_NONE;
+      snprintf(name, sizeof(name), "%4.4d:%4.4d", crossing->file_id_1, crossing->section_1);
+      mbview_picknavbyname(mbna_verbose, 0, name, &error);
+      snprintf(name, sizeof(name), "%4.4d:%4.4d", crossing->file_id_2, crossing->section_2);
+      mbview_picknavbyname(mbna_verbose, 0, name, &error);
+
+      /* the route of the selected tie */
+      if (mbna_tie_select != MBNA_SELECT_NONE) {
+        struct mbna_file *file_1 = &project.files[crossing->file_id_1];
+        struct mbna_file *file_2 = &project.files[crossing->file_id_2];
+        snprintf(name, sizeof(name), "%4.4d:%1d %2.2d:%4.4d:%2.2d %2.2d:%4.4d:%2.2d", mbna_crossing_select,
+                 mbna_tie_select, file_1->block, crossing->file_id_1, crossing->section_1, file_2->block,
+                 crossing->file_id_2, crossing->section_2);
+      } else {
+        snprintf(name, sizeof(name), "MBNA_SELECT_NONE");
+      }
+      mbview_pick_routebyname(mbna_verbose, 0, name, &error);
+    } else if (mbna_naverr_mode == MBNA_NAVERR_MODE_SECTION && mbna_file_select != MBNA_SELECT_NONE &&
+               mbna_section_select != MBNA_SELECT_NONE) {
+      /* the loaded section */
+      shareddata->nav_selected_mbnavadjust[0] = MBV_SELECT_NONE;
+      shareddata->nav_selected_mbnavadjust[1] = MBV_SELECT_NONE;
+      mbview_clearnavpicks(0);
+      snprintf(name, sizeof(name), "%4.4d:%4.4d", mbna_file_select, mbna_section_select);
+      mbview_picknavbyname(mbna_verbose, 0, name, &error);
+    }
+    mbview_update(mbna_verbose, 0, &error);
+  });
+}
+
+static bool sectionList(int kind) {
+  return kind == MBNA_VIEW_LIST_FILESECTIONS || kind == MBNA_VIEW_LIST_GLOBALTIES ||
+         kind == MBNA_VIEW_LIST_GLOBALTIESSORTED;
+}
+
+static bool validSection(int file, int section) {
+  return file >= 0 && file < project.num_files && section >= 0 && section < project.files[file].num_sections;
+}
+
+/* a tie route was picked in the map view: load its crossing or section
+   (Motif do_pickroute_notify) */
+void Session::visualizationPickRoute() {
+  if (!pickAllowed())
+    return;
+  int error = MB_ERROR_NO_ERROR;
+  struct mbview_shareddata_struct *shareddata = nullptr;
+  mbview_getsharedptr(mbna_verbose, &shareddata, &error);
+  if (shareddata->route_selected == MBV_SELECT_NONE || shareddata->route_selected < 0 ||
+      shareddata->route_selected >= shareddata->nroute)
+    return;
+  const char *routename = shareddata->routes[shareddata->route_selected].name;
+  if (sectionList(mbna_view_list)) {
+    int block, file, section;
+    if (sscanf(routename, "%d:%d:%d", &block, &file, &section) == 3 && validSection(file, section)) {
+      mbna_survey_select = project.files[file].survey;
+      showSection(file, section);
+    }
+  } else {
+    int crossing, tie;
+    if (sscanf(routename, "%d:%d", &crossing, &tie) == 2 && crossing >= 0 && crossing < project.num_crossings) {
+      if (tie < 0 || tie >= project.crossings[crossing].num_ties)
+        tie = project.crossings[crossing].num_ties > 0 ? 0 : MBNA_SELECT_NONE;
+      showCrossing(crossing, tie);
+    }
+  }
+}
+
+/* the crossing of two sections, or -1 */
+static int findCrossing(int file1, int section1, int file2, int section2) {
+  for (int i = 0; i < project.num_crossings; i++) {
+    const struct mbna_crossing *crossing = &project.crossings[i];
+    if ((crossing->file_id_1 == file1 && crossing->section_1 == section1 && crossing->file_id_2 == file2 &&
+         crossing->section_2 == section2) ||
+        (crossing->file_id_1 == file2 && crossing->section_1 == section2 && crossing->file_id_2 == file1 &&
+         crossing->section_2 == section1))
+      return i;
+  }
+  return -1;
+}
+
+/* the two distinct sections picked in the map view, if there are two */
+static bool pickedSectionPair(const struct mbview_shareddata_struct *shareddata, int *file1, int *section1,
+                              int *file2, int *section2) {
+  const int nav1 = shareddata->nav_selected_mbnavadjust[0];
+  const int nav2 = shareddata->nav_selected_mbnavadjust[1];
+  if (nav1 < 0 || nav1 >= shareddata->nnav || nav2 < 0 || nav2 >= shareddata->nnav || nav1 == nav2)
+    return false;
+  return sscanf(shareddata->navs[nav1].name, "%d:%d", file1, section1) == 2 && validSection(*file1, *section1) &&
+         sscanf(shareddata->navs[nav2].name, "%d:%d", file2, section2) == 2 && validSection(*file2, *section2) &&
+         !(*file1 == *file2 && *section1 == *section2);
+}
+
+/* navigation was picked in the map view (Motif do_picknav_notify): two
+   sections load their crossing, or, without one, unload the analysis window
+   and offer "Add and open new crossing"; one section in the section lists
+   loads that section */
+void Session::visualizationPickNav() {
+  if (!pickAllowed())
+    return;
+  int error = MB_ERROR_NO_ERROR;
+  struct mbview_shareddata_struct *shareddata = nullptr;
+  mbview_getsharedptr(mbna_verbose, &shareddata, &error);
+  shareddata->nav_selected_mbnavadjust[0] = shareddata->nav_selected[0];
+  shareddata->nav_selected_mbnavadjust[1] = shareddata->nav_selected[1];
+
+  int file1, section1, file2, section2;
+  if (pickedSectionPair(shareddata, &file1, &section1, &file2, &section2)) {
+    const int crossing = findCrossing(file1, section1, file2, section2);
+    if (crossing >= 0) {
+      setAddCrossingAvailable(false);
+      showCrossing(crossing, project.crossings[crossing].num_ties > 0 ? 0 : MBNA_SELECT_NONE);
+    } else {
+      mbna_crossing_select = MBNA_SELECT_NONE;
+      mbna_tie_select = MBNA_SELECT_NONE;
+      if (mbna_naverr_mode != MBNA_NAVERR_MODE_UNLOADED)
+        dismissCrossingWindow();
+      else
+        refreshAfterEdit(false);
+      setAddCrossingAvailable(true);
+    }
+    return;
+  }
+
+  setAddCrossingAvailable(false);
+  const int nav1 = shareddata->nav_selected_mbnavadjust[0];
+  if (sectionList(mbna_view_list) && nav1 >= 0 && nav1 < shareddata->nnav &&
+      sscanf(shareddata->navs[nav1].name, "%d:%d", &file1, &section1) == 2 && validSection(file1, section1)) {
+    mbna_survey_select = project.files[file1].survey;
+    showSection(file1, section1);
+  }
+}
+
+/* the map view's "Add and open new crossing" action: a crossing of the two
+   picked sections (Motif do_mbnavadjust_addcrossing) */
+void Session::visualizationAddCrossing() {
+  if (!pickAllowed())
+    return;
+  int error = MB_ERROR_NO_ERROR;
+  struct mbview_shareddata_struct *shareddata = nullptr;
+  mbview_getsharedptr(mbna_verbose, &shareddata, &error);
+  int file1, section1, file2, section2;
+  if (!pickedSectionPair(shareddata, &file1, &section1, &file2, &section2) ||
+      findCrossing(file1, section1, file2, section2) >= 0)
+    return;
+  setAddCrossingAvailable(false);
+  /* not an undo step: undo does not remove crossings */
+  if (mbnavadjust_addcrossing(mbna_verbose, &project, file1, section1, file2, section2, &error) != MB_SUCCESS)
+    return;
+  project.modelplot_uptodate = false;
+  showCrossing(project.num_crossings - 1, MBNA_SELECT_NONE);
 }
 
 }  // namespace mbnaq

@@ -65,4 +65,8 @@
 #define ncolors mbnaq_prog_ncolors
 #define pixel_values mbnaq_prog_pixel_values
 
+/* "Add and open new crossing" follows a state that mbnaq_core.cc sets when two
+   sections without a crossing are picked in the map view */
+#define MBNA_ADDCROSSING_PICKMASK MBV_STATEMASK_16
+
 #include "mbnavadjust_prog.c"
