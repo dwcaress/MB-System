@@ -107,7 +107,7 @@ class WaterColumnFile {
   SingleBeamValue value = SingleBeamValue::Sv;
   std::vector<std::string> channels;       // channel ids
   std::vector<double> channel_frequency;   // Hz
-  std::vector<int> channel_fm_pings;       // FM pings of each channel: received power even as Sv
+  std::vector<int> channel_fm_pings;       // FM (broadband) pings of each channel
   std::string channel_label(size_t channel) const;  // "38 kHz WBT 739406-1 38-7"
 
   size_t size() const { return pings.size(); }

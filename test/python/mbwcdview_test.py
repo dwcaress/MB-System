@@ -372,7 +372,7 @@ class MbwcdviewTest(unittest.TestCase):
 
     out = subprocess.run([self.program, "--dump", "-I", ek80], capture_output=True, text=True, check=True).stdout
     self.assertIn("single beam echosounder, 4 channels, values Sv (dB re 1 m^-1), colour range -80.0 .. -30.0 dB", out)
-    self.assertIn("channel 0: 38 kHz WBT 999001-15 ES38-7 (FM: Pr), %d pings, %d bottom depths" % (SB.NPINGS, SB.NPINGS),
+    self.assertIn("channel 0: 38 kHz WBT 999001-15 ES38-7 (FM), %d pings, %d bottom depths" % (SB.NPINGS, SB.NPINGS),
                   out)
     self.assertIn("channel 2: 200 kHz GPT 0090720b1234-1 ES200-7C, %d pings" % SB.NPINGS, out)
     self.assertIn("curtain: beams 0 .. 0 of 4 per swath", out)

@@ -85,6 +85,14 @@ static void mbsys_simradek_free_arrays(int verbose, struct mbsys_simradek_struct
 				mb_freed(verbose, __FILE__, __LINE__, (void **)&store->channel[i].filter[k], error);
 			store->channel[i].filter_alloc[k] = 0;
 		}
+		if (store->channel[i].replica != NULL)
+			mb_freed(verbose, __FILE__, __LINE__, (void **)&store->channel[i].replica, error);
+		store->channel[i].replica_alloc = 0;
+		store->channel[i].nreplica = 0;
+		if (store->channel[i].par != NULL)
+			mb_freed(verbose, __FILE__, __LINE__, (void **)&store->channel[i].par, error);
+		store->channel[i].par_alloc = 0;
+		store->channel[i].npar = 0;
 	}
 }
 /*--------------------------------------------------------------------*/
@@ -701,8 +709,7 @@ int mbsys_simradek_extract_wcdimensions(int verbose, void *mbio_ptr, void *store
 	return (status);
 }
 /*--------------------------------------------------------------------*/
-/* Default receiver sampling frequency of a transceiver type (Hz). */
-static double mbsys_simradek_fs(const struct mbsys_simradek_channel *channel) {
+double mbsys_simradek_fs(const struct mbsys_simradek_channel *channel) {
 	if (channel->rx_sample_frequency > 0.0)
 		return channel->rx_sample_frequency;
 	const int n = (int)(sizeof(mbsys_simradek_default_fs) / sizeof(mbsys_simradek_default_fs[0]));
@@ -740,21 +747,22 @@ static int mbsys_simradek_filter_decimate(const double *x, int n, const float *h
 	return ny;
 }
 /*--------------------------------------------------------------------*/
-double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *channel, double pulse_duration,
-                                    double frequency_start, double frequency_end, double slope, double fs) {
+int mbsys_simradek_replica(int verbose, struct mbsys_simradek_channel *channel, double pulse_duration,
+                           double frequency_start, double frequency_end, double slope, double fs) {
 	if (channel->nfilter[0] < 1 || channel->nfilter[1] < 1 || channel->filter[0] == NULL || channel->filter[1] == NULL ||
 	    !(pulse_duration > 0.0) || !(fs > 0.0))
-		return 0.0;
-	if (channel->tau_cache > 0.0 && channel->tau_cache_key[0] == pulse_duration &&
-	    channel->tau_cache_key[1] == frequency_start && channel->tau_cache_key[2] == slope && channel->tau_cache_key[3] == fs)
-		return channel->tau_cache;
+		return 0;
+	if (channel->nreplica > 0 && channel->replica_key[0] == pulse_duration && channel->replica_key[1] == frequency_start &&
+	    channel->replica_key[2] == frequency_end && channel->replica_key[3] == slope && channel->replica_key[4] == fs)
+		return channel->nreplica;
+	channel->nreplica = 0;
 
 	/* the transmit pulse as in echopype (tapered_chirp, after Andersen, CRIMAC):
 	   floor(tau fs) samples of cos(a t^2 + b t) with Hann tapers of
 	   round(2 tau fs slope) samples in all, normalised to a maximum of 1 */
 	const int nsamples = (int)floor(pulse_duration * (double)(float)fs);
 	if (nsamples < 2 || nsamples > 10000000)
-		return 0.0;
+		return 0;
 	int error = MB_ERROR_NO_ERROR;
 	double *y = NULL;
 	double *y1 = NULL;
@@ -768,7 +776,7 @@ double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *
 			mb_freed(verbose, __FILE__, __LINE__, (void **)&y, &error);
 		if (y1 != NULL)
 			mb_freed(verbose, __FILE__, __LINE__, (void **)&y1, &error);
-		return 0.0;
+		return 0;
 	}
 	const double a = M_PI * (frequency_end - frequency_start) / pulse_duration;
 	const double b = 2.0 * M_PI * frequency_start;
@@ -799,15 +807,50 @@ double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *
 	                                              channel->decimation[0], y1);
 	const int m2 = mbsys_simradek_filter_decimate(y1, m1, channel->filter[1], channel->nfilter[1],
 	                                              channel->decimation[1], y2);
-	const double fs_deci = fs / ((channel->decimation[0] > 0 ? channel->decimation[0] : 1) *
-	                             (double)(channel->decimation[1] > 0 ? channel->decimation[1] : 1));
+	int n = 0;
+	if (m2 > 0 && (channel->replica_alloc >= 2 * m2 ||
+	               mb_reallocd(verbose, __FILE__, __LINE__, 2 * (size_t)m2 * sizeof(float), (void **)&channel->replica,
+	                           &error) == MB_SUCCESS)) {
+		if (channel->replica_alloc < 2 * m2)
+			channel->replica_alloc = 2 * m2;
+		for (int i = 0; i < 2 * m2; i++)
+			channel->replica[i] = (float)y2[i];
+		n = m2;
+	}
+	else {
+		channel->replica_alloc = 0;
+	}
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&y, &error);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&y1, &error);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&y2, &error);
+	channel->nreplica = n;
+	channel->replica_fs = fs / ((channel->decimation[0] > 0 ? channel->decimation[0] : 1) *
+	                            (double)(channel->decimation[1] > 0 ? channel->decimation[1] : 1));
+	channel->replica_key[0] = pulse_duration;
+	channel->replica_key[1] = frequency_start;
+	channel->replica_key[2] = frequency_end;
+	channel->replica_key[3] = slope;
+	channel->replica_key[4] = fs;
+	return n;
+}
+/*--------------------------------------------------------------------*/
+double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *channel, double pulse_duration,
+                                    double frequency_start, double frequency_end, double slope, double fs) {
+	if (channel->tau_cache > 0.0 && channel->tau_cache_key[0] == pulse_duration &&
+	    channel->tau_cache_key[1] == frequency_start && channel->tau_cache_key[2] == frequency_end &&
+	    channel->tau_cache_key[3] == slope && channel->tau_cache_key[4] == fs)
+		return channel->tau_cache;
+	const int m2 = mbsys_simradek_replica(verbose, channel, pulse_duration, frequency_start, frequency_end, slope, fs);
+	if (m2 < 1)
+		return 0.0;
+	const float *y2 = channel->replica;
 
 	/* CW: energy of the transmit signal; FM: of its normalised autocorrelation */
 	double sum = 0.0;
 	double pmax = 0.0;
 	if (frequency_end == frequency_start) {
 		for (int i = 0; i < m2; i++) {
-			const double p = y2[2 * i] * y2[2 * i] + y2[2 * i + 1] * y2[2 * i + 1];
+			const double p = (double)y2[2 * i] * y2[2 * i] + (double)y2[2 * i + 1] * y2[2 * i + 1];
 			sum += p;
 			if (p > pmax)
 				pmax = p;
@@ -816,7 +859,7 @@ double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *
 	else {
 		double norm = 0.0;
 		for (int i = 0; i < m2; i++)
-			norm += y2[2 * i] * y2[2 * i] + y2[2 * i + 1] * y2[2 * i + 1];
+			norm += (double)y2[2 * i] * y2[2 * i] + (double)y2[2 * i + 1] * y2[2 * i + 1];
 		for (int lag = -(m2 - 1); lag <= m2 - 1 && norm > 0.0; lag++) {
 			double re = 0.0;
 			double im = 0.0;
@@ -825,8 +868,8 @@ double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *
 				if (j < 0 || j >= m2)
 					continue;
 				/* y[i] conj(y[j]) */
-				re += y2[2 * i] * y2[2 * j] + y2[2 * i + 1] * y2[2 * j + 1];
-				im += y2[2 * i + 1] * y2[2 * j] - y2[2 * i] * y2[2 * j + 1];
+				re += (double)y2[2 * i] * y2[2 * j] + (double)y2[2 * i + 1] * y2[2 * j + 1];
+				im += (double)y2[2 * i + 1] * y2[2 * j] - (double)y2[2 * i] * y2[2 * j + 1];
 			}
 			const double p = (re * re + im * im) / (norm * norm);
 			sum += p;
@@ -834,17 +877,34 @@ double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *
 				pmax = p;
 		}
 	}
-	mb_freed(verbose, __FILE__, __LINE__, (void **)&y, &error);
-	mb_freed(verbose, __FILE__, __LINE__, (void **)&y1, &error);
-	mb_freed(verbose, __FILE__, __LINE__, (void **)&y2, &error);
-
-	const double tau = (pmax > 0.0 && fs_deci > 0.0) ? sum / (pmax * fs_deci) : 0.0;
+	const double tau = (pmax > 0.0 && channel->replica_fs > 0.0) ? sum / (pmax * channel->replica_fs) : 0.0;
 	channel->tau_cache = tau;
 	channel->tau_cache_key[0] = pulse_duration;
 	channel->tau_cache_key[1] = frequency_start;
-	channel->tau_cache_key[2] = slope;
-	channel->tau_cache_key[3] = fs;
+	channel->tau_cache_key[2] = frequency_end;
+	channel->tau_cache_key[3] = slope;
+	channel->tau_cache_key[4] = fs;
 	return tau;
+}
+/*--------------------------------------------------------------------*/
+int mbsys_simradek_par(const struct mbsys_simradek_channel *channel, int column, double f, double *value) {
+	const int n = channel->npar;
+	const double *par = channel->par;
+	if (n < 1 || par == NULL || column < 1 || column >= MBSYS_SIMRADEK_NPAR)
+		return false;
+	for (int i = 0; i + 1 < n; i++) {
+		const double f0 = par[i * MBSYS_SIMRADEK_NPAR], f1 = par[(i + 1) * MBSYS_SIMRADEK_NPAR];
+		if (f >= f0 && f <= f1 && f1 > f0) {
+			const double w = (f - f0) / (f1 - f0);
+			*value = par[i * MBSYS_SIMRADEK_NPAR + column] * (1.0 - w) + par[(i + 1) * MBSYS_SIMRADEK_NPAR + column] * w;
+			return true;
+		}
+	}
+	if (n == 1 && f == par[0]) {
+		*value = par[column];
+		return true;
+	}
+	return false;
 }
 /*--------------------------------------------------------------------*/
 /* True for channels with EK60 style hardware (EK60 files, GPT transceivers). */
@@ -863,9 +923,21 @@ static double mbsys_simradek_phase(double ar, double ai, double br, double bi) {
    False when the channel has no angles. */
 static bool mbsys_simradek_angles(const struct mbsys_simradek_channel *channel,
                                   const struct mbsys_simradek_ping_channel *ping, bool along, float *out) {
-	const double sensitivity = along ? channel->angle_sensitivity_alongship : channel->angle_sensitivity_athwartship;
-	const double offset = along ? channel->angle_offset_alongship : channel->angle_offset_athwartship;
-	if (ping->pulse_form != MBSYS_SIMRADEK_PULSE_CW || !(sensitivity > 0.0) || ping->count <= 0)
+	double sensitivity = along ? channel->angle_sensitivity_alongship : channel->angle_sensitivity_athwartship;
+	double offset = along ? channel->angle_offset_alongship : channel->angle_offset_athwartship;
+	if (ping->pulse_form != MBSYS_SIMRADEK_PULSE_CW) {
+		/* FM: the compressed sectors; the sensitivity scaled to the centre frequency, the offset
+		   from the broadband calibration there if the transducer has one (echopype) */
+		const double fc = 0.5 * (ping->frequency + ping->frequency_end);
+		if (!ping->compressed || !(fc > 0.0) || !(channel->frequency > 0.0))
+			return false;
+		sensitivity *= fc / channel->frequency;
+		double value;
+		if (mbsys_simradek_par(channel, along ? MBSYS_SIMRADEK_PAR_OFFSET_ALONG : MBSYS_SIMRADEK_PAR_OFFSET_ATHWART, fc,
+		                       &value))
+			offset = value;
+	}
+	if (!(sensitivity > 0.0) || ping->count <= 0)
 		return false;
 	if (ping->angle_count == ping->count && ping->angles != NULL) {
 		for (int k = 0; k < ping->count; k++)
@@ -961,11 +1033,68 @@ int mbsys_simradek_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int 
 					continue;
 				}
 
-				/* received power, or Sv or TS of CW pulses */
-				if (store->value == MBSYS_SIMRADEK_VALUE_PR || ping->pulse_form != MBSYS_SIMRADEK_PULSE_CW ||
-				    !(dt > 0.0) || !(ping->transmit_power > 0.0) || !(channel->frequency > 0.0)) {
+				/* received power, or Sv or TS of CW and pulse compressed FM pulses */
+				const bool fm = ping->pulse_form != MBSYS_SIMRADEK_PULSE_CW;
+				if (store->value == MBSYS_SIMRADEK_VALUE_PR || (fm && !ping->compressed) || !(dt > 0.0) ||
+				    !(ping->transmit_power > 0.0) || !(channel->frequency > 0.0)) {
 					for (int k = 0; k < ping->count; k++)
 						beam_amplitude[k] = ping->power[k];
+					continue;
+				}
+				if (fm) {
+					/* FM at the centre frequency, as echopype: the gain from the broadband calibration
+					   (else the table), less the beam pattern term B of the angle offsets and beam widths;
+					   the equivalent beam angle scaled to it; the effective pulse duration of the
+					   replica's autocorrelation; no Sa */
+					const double fc = 0.5 * (ping->frequency + ping->frequency_end);
+					double gain = 0.0;
+					if (!mbsys_simradek_par(channel, MBSYS_SIMRADEK_PAR_GAIN, fc, &gain)) {
+						double dmin = 0.0;
+						for (int j = 0; j < channel->ntable; j++) {
+							const double d = fabs(channel->pulse_table[j] - ping->pulse_duration);
+							if (j == 0 || d < dmin) {
+								dmin = d;
+								gain = channel->gain_table[j];
+							}
+						}
+					}
+					double bw_along, bw_athwart, off_along, off_athwart;
+					if (!mbsys_simradek_par(channel, MBSYS_SIMRADEK_PAR_BEAMWIDTH_ALONG, fc, &bw_along))
+						bw_along = channel->beamwidth_alongship * channel->frequency / fc;
+					if (!mbsys_simradek_par(channel, MBSYS_SIMRADEK_PAR_BEAMWIDTH_ATHWART, fc, &bw_athwart))
+						bw_athwart = channel->beamwidth_athwartship * channel->frequency / fc;
+					if (!mbsys_simradek_par(channel, MBSYS_SIMRADEK_PAR_OFFSET_ALONG, fc, &off_along))
+						off_along = channel->angle_offset_alongship;
+					if (!mbsys_simradek_par(channel, MBSYS_SIMRADEK_PAR_OFFSET_ATHWART, fc, &off_athwart))
+						off_athwart = channel->angle_offset_athwartship;
+					const double fa = bw_along > 0.0 ? pow(fabs(off_along) / (0.5 * bw_along), 2.0) : 0.0;
+					const double fb = bw_athwart > 0.0 ? pow(fabs(off_athwart) / (0.5 * bw_athwart), 2.0) : 0.0;
+					const double B = 0.5 * 6.0206 * (fa + fb - 0.18 * fa * fb);
+					const double tau = mbsys_simradek_tau_effective(verbose, channel, ping->pulse_duration, ping->frequency,
+					                                                ping->frequency_end, ping->slope,
+					                                                mbsys_simradek_fs(channel));
+					if (!(tau > 0.0)) {
+						for (int k = 0; k < ping->count; k++)
+							beam_amplitude[k] = ping->power[k];
+						continue;
+					}
+					const double lambda = c / fc;
+					const double psi = channel->equivalent_beam_angle + 20.0 * log10(channel->frequency / fc);
+					const bool ts = store->value == MBSYS_SIMRADEK_VALUE_TS;
+					const double constant =
+					    ts ? 10.0 * log10(ping->transmit_power * lambda * lambda / (16.0 * M_PI * M_PI)) + 2.0 * (gain - B)
+					       : 10.0 * log10(ping->transmit_power * lambda * lambda * c / (32.0 * M_PI * M_PI)) +
+					             2.0 * (gain - B) + 10.0 * log10(tau) + psi;
+					const double spreading = ts ? 40.0 : 20.0;
+					const double tvg_shift = 0.25 * c * ping->pulse_duration;
+					const double rmin = 0.25 * dt * c;
+					for (int k = 0; k < ping->count; k++) {
+						double r = (ping->offset + k) * 0.5 * dt * c - tvg_shift;
+						if (r < rmin)
+							r = rmin;
+						beam_amplitude[k] =
+						    (float)(ping->power[k] + spreading * log10(r) + 2.0 * ping->absorption * r - constant);
+					}
 					continue;
 				}
 
@@ -1083,6 +1212,10 @@ int mbsys_simradek_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
 	int sectors_alloc[MBSYS_SIMRADEK_MAXCHANNELS];
 	float *filter[MBSYS_SIMRADEK_MAXCHANNELS][2];
 	int filter_alloc[MBSYS_SIMRADEK_MAXCHANNELS][2];
+	float *replica[MBSYS_SIMRADEK_MAXCHANNELS];
+	int replica_alloc[MBSYS_SIMRADEK_MAXCHANNELS];
+	double *par[MBSYS_SIMRADEK_MAXCHANNELS];
+	int par_alloc[MBSYS_SIMRADEK_MAXCHANNELS];
 	for (int i = 0; i < MBSYS_SIMRADEK_MAXCHANNELS; i++) {
 		power[i] = copy->ping[i].power;
 		power_alloc[i] = copy->ping[i].power_alloc;
@@ -1094,6 +1227,10 @@ int mbsys_simradek_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
 			filter[i][k] = copy->channel[i].filter[k];
 			filter_alloc[i][k] = copy->channel[i].filter_alloc[k];
 		}
+		replica[i] = copy->channel[i].replica;
+		replica_alloc[i] = copy->channel[i].replica_alloc;
+		par[i] = copy->channel[i].par;
+		par_alloc[i] = copy->channel[i].par_alloc;
 	}
 	*copy = *store;
 	int status = MB_SUCCESS;
@@ -1109,6 +1246,12 @@ int mbsys_simradek_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
 			copy->channel[i].filter[k] = filter[i][k];
 			copy->channel[i].filter_alloc[k] = filter_alloc[i][k];
 		}
+		/* the copy makes its own replica when it needs one */
+		copy->channel[i].replica = replica[i];
+		copy->channel[i].replica_alloc = replica_alloc[i];
+		copy->channel[i].nreplica = 0;
+		copy->channel[i].par = par[i];
+		copy->channel[i].par_alloc = par_alloc[i];
 	}
 	for (int i = 0; i < MBSYS_SIMRADEK_MAXCHANNELS && status == MB_SUCCESS; i++) {
 		if (store->ping[i].present)
@@ -1132,6 +1275,18 @@ int mbsys_simradek_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
 		for (int k = 0; k < 2 && status == MB_SUCCESS; k++)
 			status = mbsys_simradek_copy_floats(verbose, store->channel[i].filter[k], 2 * store->channel[i].nfilter[k],
 			                                    &copy->channel[i].filter[k], &copy->channel[i].filter_alloc[k], error);
+		const int npar = store->channel[i].npar * MBSYS_SIMRADEK_NPAR;
+		if (status == MB_SUCCESS && npar > 0) {
+			if (copy->channel[i].par_alloc < npar) {
+				copy->channel[i].par_alloc = 0;
+				status = mb_reallocd(verbose, __FILE__, __LINE__, (size_t)npar * sizeof(double),
+				                     (void **)&copy->channel[i].par, error);
+				if (status == MB_SUCCESS)
+					copy->channel[i].par_alloc = npar;
+			}
+			if (status == MB_SUCCESS)
+				memcpy(copy->channel[i].par, store->channel[i].par, (size_t)npar * sizeof(double));
+		}
 	}
 	if (status != MB_SUCCESS)
 		copy->kind = MB_DATA_NONE;

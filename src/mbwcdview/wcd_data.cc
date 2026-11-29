@@ -538,7 +538,7 @@ std::string WaterColumnFile::channel_label(size_t channel) const {
     text[0] = '\0';
   std::string label = std::string(text) + channels[channel];
   if (channel < channel_fm_pings.size() && channel_fm_pings[channel] > 0)
-    label += is_angle(value) ? " (FM: no angles)" : (value == SingleBeamValue::Pr ? " (FM)" : " (FM: Pr)");
+    label += " (FM)";
   return label;
 }
 

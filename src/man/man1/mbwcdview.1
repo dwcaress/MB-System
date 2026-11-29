@@ -117,7 +117,10 @@ for split-beam channels (from the angle bytes of power data or the sector phases
 complex data); other channels have no samples for them, and the curtain averages
 angles as they are rather than as power. Sv is calculated with the
 calibration recorded in the file (see \fBmbio\fP(3), format 177). FM (broadband) pings
-are not pulse compressed and stay received power, which the channel's name says. The
+are pulse compressed with the replica of their transmit pulse and calibrated at their
+centre frequency, with the transducer's broadband calibration where the file has one
+(as echopype does); the channel's name says FM. Without the file's filters they cannot
+be compressed and stay received power. The
 depth cells of the curtain are as fine as the samples (at most 20000 per ping). With
 \fBBottom\fP (or \fB\-\-bottom\fP) the bottom depth of the channel is drawn over the
 curtain: the depth the echosounder detected, from its *.bot or *.out file or the *.raw

@@ -72,12 +72,12 @@ def absorption_fg(f, t, s, p, ph, c):
   return (a1 * f1 * f * f / (f * f + f1 * f1) + a2 * p2 * f2 * f * f / (f * f + f2 * f2) + a3 * p3 * f * f) / 1000.0
 
 
-def tau_effective(pulse, frequency, slope, fs):
-  """Effective pulse duration of a CW pulse through the synthetic filters (echopype
-  tapered_chirp, filter_decimate_chirp and get_tau_effective)."""
+def replica(pulse, f0, f1, slope, fs):
+  """The transmit pulse through the synthetic filters (echopype tapered_chirp and
+  filter_decimate_chirp) and its sampling frequency."""
   n = int(math.floor(pulse * float(np.float32(fs))))
   t = np.arange(n) / fs
-  y = np.cos(2 * np.pi * frequency * t)
+  y = np.cos(np.pi * (f1 - f0) / pulse * t * t + 2 * np.pi * f0 * t)
   L = int(round(pulse * fs * slope * 2.0))
   if L > 1:
     w = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(L) / (L - 1)))
@@ -89,8 +89,23 @@ def tau_effective(pulse, frequency, slope, fs):
   h2 = np.array([complex(*v) for v in S.FILTER2[0]])
   y1 = np.convolve(y, h1)[::S.FILTER1[1]]
   y2 = np.convolve(y1, h2)[::S.FILTER2[1]]
-  p = np.abs(y2) ** 2
-  return p.sum() / (p.max() * fs / (S.FILTER1[1] * S.FILTER2[1]))
+  return y2, fs / (S.FILTER1[1] * S.FILTER2[1])
+
+
+def tau_effective(pulse, frequency, slope, fs, f_end=None):
+  """Effective pulse duration (echopype get_tau_effective): of the transmit signal for CW,
+  of its normalised autocorrelation for FM."""
+  y2, fs_deci = replica(pulse, frequency, frequency if f_end is None else f_end, slope, fs)
+  if f_end is None or f_end == frequency:
+    p = np.abs(y2) ** 2
+  else:
+    p = np.abs(np.convolve(y2, np.flip(np.conj(y2))) / np.linalg.norm(y2) ** 2) ** 2
+  return p.sum() / (p.max() * fs_deci)
+
+
+def compress(x, r):
+  """Pulse compression as echopype compress_pulse: correlation with the replica / |replica|^2."""
+  return np.convolve(x, np.flip(np.conj(r)))[r.size - 1:] / np.sum(np.abs(r) ** 2)
 
 
 def ts(pr, offset, dt, c, frequency, power, gain, alpha, shift):
@@ -115,6 +130,29 @@ def sv(pr, offset, dt, c, frequency, power, tau, gain, sa, eba, alpha, shift):
   lam = c / frequency
   csv = 10 * np.log10(power * lam * lam * c * tau / (32 * np.pi ** 2)) + 2 * gain + eba + 2 * sa
   return pr + 20 * np.log10(r) + 2 * alpha * r - csv
+
+
+def fm_level(pr, c, spreading):
+  """Sv (spreading 20) or TS (40) of the synthetic FM ping of channel 0 from its received power."""
+  env = S.EK80_ENV
+  f0, f1 = S.EK80_FM
+  fc = 0.5 * (f0 + f1)
+  cw = env["SoundSpeed"]
+  alpha = absorption_fg(fc, env["Temperature"], env["Salinity"], env["Depth"], env["Acidity"], cw)
+  # the table gain less the beam pattern term B of the angle offsets and the beam widths scaled to fc
+  # (the synthetic broadband calibration has one row, at the nominal frequency, so it is not used)
+  bw = 7.0 * c["frequency"] / fc
+  fa, fb = (abs(c["angle"][1][0]) / (bw / 2)) ** 2, (abs(c["angle"][1][1]) / (bw / 2)) ** 2
+  gain = c["gain"][nearest(S.EK80_PULSE_TABLE, c["pulse"])] - 0.5 * 6.0206 * (fa + fb - 0.18 * fa * fb)
+  lam = cw / fc
+  k = np.arange(len(pr))
+  r = np.maximum(k * c["interval"] * cw / 2 - cw * c["pulse"] / 4, c["interval"] * cw / 4)
+  if spreading == 40:
+    return pr + 40 * np.log10(r) + 2 * alpha * r - 10 * np.log10(c["power"] * lam * lam / (16 * np.pi ** 2)) - 2 * gain
+  tau = tau_effective(c["pulse"], f0, c["slope"], 1500000.0, f1)
+  psi = c["eba"] + 20 * np.log10(c["frequency"] / fc)
+  return (pr + 20 * np.log10(r) + 2 * alpha * r - 10 * np.log10(lam * lam * c["power"] * cw / (32 * np.pi ** 2))
+          - 2 * gain - 10 * np.log10(tau) - psi)
 
 
 class SimradRawTest(unittest.TestCase):
@@ -225,16 +263,24 @@ class SimradRawTest(unittest.TestCase):
             if c["data_type"] & 0x04:  # float16 samples
               vals = [(float(np.float16(a)), float(np.float16(b))) for a, b in vals]
             y[k] = np.mean([complex(a, b) for a, b in vals])
+          if ci == 0 and p == S.EK80_FM_PING:
+            # FM: each sector compressed with the replica of the chirp, then their mean
+            r, _ = replica(c["pulse"], *S.EK80_FM, c["slope"], 1500000.0)
+            sec = np.array([[complex(*S.complex_sample(p, ci, k, j)) for k in range(n)] for j in range(nsectors)])
+            y = np.mean([compress(sec[j], r) for j in range(nsectors)], axis=0)
           prx = nsectors * np.abs(y) ** 2 / 8.0 * ((z_er + z_et) / z_er) ** 2 / z_et
-          expected = 10 * np.log10(prx)
+          # the reader's floor of -200 dB for empty samples (the last FM sample meets only the
+          # replica's first value, which the taper makes 0)
+          expected = 10 * np.log10(np.maximum(prx, 1e-20))
         else:
           expected = np.array([S.power_index(p, ci, k) for k in range(n)]) * S.POWER_STEP
         np.testing.assert_allclose(pr, expected, atol=2e-4, err_msg=c["id"])
 
         got = rs.water_column.amplitude[ci, :n]
         if ci == 0 and p == S.EK80_FM_PING:
-          # FM pings are not pulse compressed: received power also in Sv mode
-          np.testing.assert_allclose(got, expected, atol=2e-4)
+          # FM at the centre frequency: table gain (no broadband calibration there), beam pattern term
+          # 0 (no angle offsets), psi scaled, absorption at fc, tau of the autocorrelation, no Sa
+          np.testing.assert_allclose(got, fm_level(expected, c, 20), atol=2e-4)
           continue
         gpt = c["type"] == "GPT"
         fs = 187500.0 if c["id"].startswith("WBT HP") else 1500000.0
@@ -276,7 +322,7 @@ class SimradRawTest(unittest.TestCase):
         pr = recs[VALUE_PR][p].water_column.amplitude[ci, :n]
         got = recs[VALUE_TS][p].water_column.amplitude[ci, :n]
         if fm:
-          np.testing.assert_allclose(got, pr, atol=1e-5)
+          np.testing.assert_allclose(got, fm_level(pr, c, 40), atol=2e-4)
         else:
           gpt = c["type"] == "GPT"
           shift = c["interval"] * env["SoundSpeed"] if gpt else env["SoundSpeed"] * c["pulse"] / 4
@@ -288,13 +334,19 @@ class SimradRawTest(unittest.TestCase):
         for v, along in ((VALUE_ALONG, True), (VALUE_ATHWART, False)):
           wc = recs[v][p].water_column
           sens, off = c["angle"][0][0 if along else 1], c["angle"][1][0 if along else 1]
-          if fm or ci in (2, 3):
+          if ci in (2, 3):
             self.assertEqual(wc.nsamples[ci], 0, (c["id"], p))
             continue
-          if ci == 1:
+          if fm:
+            # the compressed sectors; the sensitivity scaled to the centre frequency
+            r, _ = replica(c["pulse"], *S.EK80_FM, c["slope"], 1500000.0)
+            sec = [compress(np.array([complex(*S.complex_sample(p, ci, k, j)) for k in range(n)]), r) for j in range(4)]
+            sens *= 0.5 * sum(S.EK80_FM) / c["frequency"]
+          elif ci == 1:
             e = angle_bytes(p, n, along, 5) * 180.0 / 128.0
-          else:
-            sec = [np.array([complex(*S.complex_sample(p, ci, k, j)) for k in range(n)], complex) for j in range(4)]
+          if ci != 1:
+            if not fm:
+              sec = [np.array([complex(*S.complex_sample(p, ci, k, j)) for k in range(n)], complex) for j in range(4)]
             if along:
               e = np.angle((sec[2] + sec[3]) * np.conj(sec[0] + sec[1]), deg=True)
             else:

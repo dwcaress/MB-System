@@ -51,8 +51,10 @@
  *      from the angle bytes of power data or from the phases of the sectors of
  *      complex data (4 sectors, or 3 with or without a centre element);
  *      channels without them have no samples for the angle values.
- *      FM (broadband) pings are not pulse compressed and are returned as Pr
- *      (and without angles).
+ *      FM (broadband) pings are pulse compressed with the replica of their
+ *      transmit pulse (through the file's filters) and calibrated at the centre
+ *      frequency, with the broadband calibration of the transducer where the
+ *      file has one; without the filters they stay uncompressed received power.
  *   4. Complex samples are converted to received power as by Kongsberg and
  *      echopype: the mean of the transducer sectors, the transceiver and
  *      transducer impedances, and for Sv the effective pulse duration of the
@@ -121,9 +123,29 @@ struct mbsys_simradek_channel {
 	int decimation[2];
 	float *filter[2];              /* nfilter complex coefficients (re, im) */
 	int filter_alloc[2];
-	double tau_cache_key[4];       /* pulse duration, frequency, slope, fs of tau_cache */
+	double tau_cache_key[5];       /* pulse duration, start and end frequency, slope, fs of tau_cache */
 	double tau_cache;              /* effective pulse duration (s), 0 = not computed */
+	/* the transmit pulse through the filters (replica for pulse compression), complex (re, im) */
+	float *replica;
+	int nreplica;
+	int replica_alloc;             /* floats */
+	double replica_key[5];         /* pulse duration, start and end frequency, slope, fs of the replica */
+	double replica_fs;             /* sampling frequency of the replica (Hz, after the decimations) */
+	/* broadband calibration (EK80 FrequencyPar): rows of MBSYS_SIMRADEK_NPAR values */
+	int npar;
+	double *par;
+	int par_alloc;                 /* doubles */
 };
+
+/* columns of the broadband calibration rows */
+#define MBSYS_SIMRADEK_PAR_FREQUENCY 0
+#define MBSYS_SIMRADEK_PAR_GAIN 1
+#define MBSYS_SIMRADEK_PAR_IMPEDANCE 2
+#define MBSYS_SIMRADEK_PAR_BEAMWIDTH_ALONG 3
+#define MBSYS_SIMRADEK_PAR_BEAMWIDTH_ATHWART 4
+#define MBSYS_SIMRADEK_PAR_OFFSET_ALONG 5
+#define MBSYS_SIMRADEK_PAR_OFFSET_ATHWART 6
+#define MBSYS_SIMRADEK_NPAR 7
 
 /* samples of one channel in a ping */
 struct mbsys_simradek_ping_channel {
@@ -150,6 +172,7 @@ struct mbsys_simradek_ping_channel {
 	int angles_alloc;
 	float *sectors;              /* complex samples (re, im) per sample and sector, when nsectors > 0 */
 	int sectors_alloc;           /* floats */
+	int compressed;              /* FM ping pulse compressed: power and sectors are matched filter output */
 	double bottom_depth;         /* m below the sea surface, 0 = none */
 };
 
@@ -242,6 +265,14 @@ int mbsys_simradek_channels(int verbose, void *mbio_ptr, void *store_ptr, int nc
    (internal, exposed for tests); 0 if it cannot be computed */
 double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *channel, double pulse_duration,
                                     double frequency_start, double frequency_end, double slope, double fs);
+/* the replica of a transmit pulse through the filters of a channel, kept in channel->replica
+   (internal, used by the reader); returns its number of complex values, 0 if it cannot be made */
+int mbsys_simradek_replica(int verbose, struct mbsys_simradek_channel *channel, double pulse_duration,
+                           double frequency_start, double frequency_end, double slope, double fs);
+/* receiver sampling frequency of a channel (Hz): recorded, else by transceiver type */
+double mbsys_simradek_fs(const struct mbsys_simradek_channel *channel);
+/* a broadband calibration value at frequency f by linear interpolation; false outside the table */
+int mbsys_simradek_par(const struct mbsys_simradek_channel *channel, int column, double f, double *value);
 
 #ifdef __cplusplus
 } /* extern "C" */

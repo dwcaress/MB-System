@@ -931,13 +931,22 @@ static void mbr_simekraw_parse_configuration(int verbose, struct mbsys_simradek_
 			}
 			current = store->nchannels++;
 			struct mbsys_simradek_channel *channel = &store->channel[current];
+			/* keep the arrays of the channel for reuse */
 			float *filter[2] = {channel->filter[0], channel->filter[1]};
 			int filter_alloc[2] = {channel->filter_alloc[0], channel->filter_alloc[1]};
+			float *replica = channel->replica;
+			const int replica_alloc = channel->replica_alloc;
+			double *par = channel->par;
+			const int par_alloc = channel->par_alloc;
 			memset(channel, 0, sizeof(struct mbsys_simradek_channel));
 			channel->filter[0] = filter[0];
 			channel->filter[1] = filter[1];
 			channel->filter_alloc[0] = filter_alloc[0];
 			channel->filter_alloc[1] = filter_alloc[1];
+			channel->replica = replica;
+			channel->replica_alloc = replica_alloc;
+			channel->par = par;
+			channel->par_alloc = par_alloc;
 			mbr_simekraw_xml_attr(tag, tag_end, "ChannelID", channel->channel_id, MBSYS_SIMRADEK_CHANNELID_LENGTH);
 			if (transceiver_type[0] != '\0')
 				strncpy(channel->transceiver_type, transceiver_type, MBSYS_SIMRADEK_NAME_LENGTH - 1);
@@ -975,7 +984,33 @@ static void mbr_simekraw_parse_configuration(int verbose, struct mbsys_simradek_
 					channel->ntable = 0;
 			}
 			mbr_simekraw_xml_double(tag, tag_end, "TransducerOffsetZ", &channel->offset_z);
-			current = -1;
+		}
+		else if (strcmp(name, "FrequencyPar") == 0 && !in_transducers && current >= 0) {
+			/* broadband calibration of the channel's transducer: a row per frequency */
+			struct mbsys_simradek_channel *channel = &store->channel[current];
+			const char *names[MBSYS_SIMRADEK_NPAR] = {"Frequency", "Gain", "Impedance", "BeamWidthAlongship",
+			                                          "BeamWidthAthwartship", "AngleOffsetAlongship",
+			                                          "AngleOffsetAthwartship"};
+			double row[MBSYS_SIMRADEK_NPAR];
+			bool ok = true;
+			for (int k = 0; k < MBSYS_SIMRADEK_NPAR && ok; k++)
+				ok = mbr_simekraw_xml_double(tag, tag_end, names[k], &row[k]);
+			if (!ok)
+				continue;
+			const int needed = (channel->npar + 1) * MBSYS_SIMRADEK_NPAR;
+			if (channel->par_alloc < needed) {
+				const int alloc = needed > 2 * channel->par_alloc ? needed + 64 * MBSYS_SIMRADEK_NPAR : 2 * channel->par_alloc;
+				int error = MB_ERROR_NO_ERROR;
+				if (mb_reallocd(verbose, __FILE__, __LINE__, (size_t)alloc * sizeof(double), (void **)&channel->par,
+				                &error) != MB_SUCCESS) {
+					channel->par_alloc = 0;
+					channel->npar = 0;
+					continue;
+				}
+				channel->par_alloc = alloc;
+			}
+			memcpy(&channel->par[(size_t)channel->npar * MBSYS_SIMRADEK_NPAR], row, sizeof(row));
+			channel->npar++;
 		}
 		else if (strcmp(name, "Transducers") == 0) {
 			in_transducers = true;
@@ -1089,6 +1124,7 @@ static int mbr_simekraw_parse_fil1(int verbose, struct mbsys_simradek_struct *st
 	channel->nfilter[k] = ncoefficients;
 	channel->decimation[k] = decimation;
 	channel->tau_cache = 0.0;
+	channel->nreplica = 0;
 	return MB_SUCCESS;
 }
 /*--------------------------------------------------------------------*/
@@ -1238,8 +1274,11 @@ static int mbr_simekraw_parse_raw3(int verbose, struct mbsys_simradek_struct *st
 	ping->sound_speed = store->env_sound_speed > 0.0
 	                        ? store->env_sound_speed
 	                        : (parameter->sound_velocity > 0.0 ? parameter->sound_velocity : 1500.0);
-	ping->absorption = mbr_simekraw_absorption(channel->frequency, store->env_temperature, store->env_salinity,
-	                                           store->env_depth, store->env_acidity, ping->sound_speed);
+	const double f_cal = ping->pulse_form == MBSYS_SIMRADEK_PULSE_CW ? channel->frequency
+	                                                                 : 0.5 * (ping->frequency + ping->frequency_end);
+	ping->absorption = mbr_simekraw_absorption(f_cal, store->env_temperature, store->env_salinity, store->env_depth,
+	                                           store->env_acidity, ping->sound_speed);
+	ping->compressed = false;
 	ping->transducer_depth = channel->offset_z - data->water_level_draft;
 	ping->heave = ping->roll = ping->pitch = ping->heading = 0.0;
 	ping->data_type = data_type;
@@ -1263,7 +1302,10 @@ static int mbr_simekraw_parse_raw3(int verbose, struct mbsys_simradek_struct *st
 	else {
 		/* received power from the mean of the sectors (Kongsberg, echopype):
 		   prx = n |mean|^2 / (2 sqrt 2)^2 ((z_er + z_et) / z_er)^2 / z_et */
-		const double z_et = MBF_SIMEKRAW_Z_TRANSDUCER;
+		/* the transducer impedance of the broadband calibration where there is one (echopype) */
+		double z_et = MBF_SIMEKRAW_Z_TRANSDUCER;
+		if (!mbsys_simradek_par(channel, MBSYS_SIMRADEK_PAR_IMPEDANCE, f_cal, &z_et) || !(z_et > 0.0))
+			z_et = MBF_SIMEKRAW_Z_TRANSDUCER;
 		const double z_er = channel->impedance_transceiver > 0.0 ? channel->impedance_transceiver : MBF_SIMEKRAW_Z_TRANSCEIVER;
 		const double factor = nsectors / 8.0 * ((z_er + z_et) / z_er) * ((z_er + z_et) / z_er) / z_et;
 		/* the samples of each sector are kept for the angles */
@@ -1278,8 +1320,6 @@ static int mbr_simekraw_parse_raw3(int verbose, struct mbsys_simradek_struct *st
 			ping->sectors_alloc = nfloats;
 		}
 		for (int k = 0; k < count; k++) {
-			double re = 0.0;
-			double im = 0.0;
 			for (int j = 0; j < nsectors; j++) {
 				const char *v = &s[((size_t)k * nsectors + j) * 2 * component];
 				float *keep = &ping->sectors[((size_t)k * nsectors + j) * 2];
@@ -1291,8 +1331,45 @@ static int mbr_simekraw_parse_raw3(int verbose, struct mbsys_simradek_struct *st
 					keep[0] = mbr_simekraw_half(v);
 					keep[1] = mbr_simekraw_half(v + 2);
 				}
-				re += keep[0];
-				im += keep[1];
+			}
+		}
+
+		/* FM: pulse compression of each sector with the replica of the transmit pulse, as
+		   echopype: y[n] = sum_q x[n + q] conj(r[q]) / sum_q |r[q]|^2 (zero beyond the last
+		   sample); in place, since y[n] needs only samples from n on */
+		if (ping->pulse_form != MBSYS_SIMRADEK_PULSE_CW) {
+			const int m = mbsys_simradek_replica(verbose, channel, ping->pulse_duration, ping->frequency,
+			                                     ping->frequency_end, ping->slope, mbsys_simradek_fs(channel));
+			const float *r = channel->replica;
+			double norm = 0.0;
+			for (int q = 0; q < m; q++)
+				norm += (double)r[2 * q] * r[2 * q] + (double)r[2 * q + 1] * r[2 * q + 1];
+			if (m > 0 && norm > 0.0) {
+				for (int j = 0; j < nsectors; j++) {
+					for (int k = 0; k < count; k++) {
+						double re = 0.0;
+						double im = 0.0;
+						const int qmax = count - k < m ? count - k : m;
+						for (int q = 0; q < qmax; q++) {
+							const float *x = &ping->sectors[((size_t)(k + q) * nsectors + j) * 2];
+							re += (double)x[0] * r[2 * q] + (double)x[1] * r[2 * q + 1];
+							im += (double)x[1] * r[2 * q] - (double)x[0] * r[2 * q + 1];
+						}
+						float *y = &ping->sectors[((size_t)k * nsectors + j) * 2];
+						y[0] = (float)(re / norm);
+						y[1] = (float)(im / norm);
+					}
+				}
+				ping->compressed = true;
+			}
+		}
+
+		for (int k = 0; k < count; k++) {
+			double re = 0.0;
+			double im = 0.0;
+			for (int j = 0; j < nsectors; j++) {
+				re += ping->sectors[((size_t)k * nsectors + j) * 2];
+				im += ping->sectors[((size_t)k * nsectors + j) * 2 + 1];
 			}
 			re /= nsectors;
 			im /= nsectors;
