@@ -10688,6 +10688,12 @@ int mbnavadjust_modelplot_plot_tieoffsets() {
 
 /*--------------------------------------------------------------------*/
 
+/* when the "Add and open new crossing" action of the map view is available:
+   any picked navigation here; mbnavadjust-qt sets its own (mbnaq_prog.c) */
+#ifndef MBNA_ADDCROSSING_PICKMASK
+#define MBNA_ADDCROSSING_PICKMASK MBV_PICKMASK_NAVANY
+#endif
+
 int mbnavadjust_open_visualization(int which_grid) {
   if (mbna_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -10995,8 +11001,8 @@ int mbnavadjust_open_visualization(int which_grid) {
 
     /* add action button */
     if (status == MB_SUCCESS) {
-      mbview_addaction(mbna_verbose, instance, do_mbnavadjust_addcrossing, "Add and open new crossing", MBV_PICKMASK_NAVANY,
-                       &error);
+      mbview_addaction(mbna_verbose, instance, do_mbnavadjust_addcrossing, "Add and open new crossing",
+                       MBNA_ADDCROSSING_PICKMASK, &error);
     }
 
     /* set visualization status */

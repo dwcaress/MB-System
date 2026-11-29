@@ -67,13 +67,37 @@ void do_update_modelplot_status(void) {
     Session::current()->updateModelPlotStatus();
 }
 
-/* The map view arrives with mbview-qt. */
-void do_update_visualization_status(void) {}
-int do_visualize_dismiss_notify(size_t) { return MB_SUCCESS; }
+/* The map view (mbview-qt). */
+void do_update_visualization_status(void) {
+  if (Session::current() != nullptr)
+    Session::current()->updateVisualization();
+}
+
+int do_visualize_dismiss_notify(size_t) {
+  if (Session::current() != nullptr)
+    Session::current()->visualizationDismissed();
+  return MB_SUCCESS;
+}
+
+/* The Motif program sets the Visualize Survey button here. Session::visualize()
+   and Session::visualizationDismissed() update the actions instead: mbview also
+   calls this on its picks, which may come while a background step runs. */
 void do_visualize_sensitivity(void) {}
-void do_pickroute_notify(size_t) {}
-void do_picknav_notify(size_t) {}
-void do_mbnavadjust_addcrossing(Widget, XtPointer, XtPointer) {}
+
+void do_pickroute_notify(size_t) {
+  if (Session::current() != nullptr)
+    Session::current()->visualizationPickRoute();
+}
+
+void do_picknav_notify(size_t) {
+  if (Session::current() != nullptr)
+    Session::current()->visualizationPickNav();
+}
+
+void do_mbnavadjust_addcrossing(Widget, XtPointer, XtPointer) {
+  if (Session::current() != nullptr)
+    Session::current()->visualizationAddCrossing();
+}
 
 void do_naverr_init(int mode) {
   if (Session::current() != nullptr)

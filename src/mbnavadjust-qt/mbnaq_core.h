@@ -139,6 +139,11 @@ struct Callbacks {
   std::function<void(const std::string &, const std::string &, const std::string &)> error;
   std::function<void()> statusChanged;
   std::function<void()> crossingChanged;
+  /* runs a call on the thread of the map view and waits for it: the program
+     logic updates the map view from the background steps too */
+  std::function<void(const std::function<void()> &)> onMapThread;
+  /* true while a background step works on the project */
+  std::function<bool()> busy;
 };
 
 class Session {
@@ -263,6 +268,12 @@ class Session {
   /* one line with the counts of what each plot has drawn */
   std::string drawCounts() const;
 
+  /* map view (mbview-qt), on the thread of the windows */
+  bool canVisualize() const;
+  bool visualizationOpen() const;
+  void visualize();
+  void dismissVisualization();
+
   /* main window actions */
   void setFileNav(FileNav value);
   void setTieSetting(TieSetting value);
@@ -285,6 +296,11 @@ class Session {
   void notifyMessageUpdate(const char *message);
   void notifyMessageOff();
   void notifyError(const char *s1, const char *s2, const char *s3);
+  void updateVisualization();
+  void visualizationDismissed();
+  void visualizationPickRoute();
+  void visualizationPickNav();
+  void visualizationAddCrossing();
 
  private:
   Session();
@@ -310,6 +326,9 @@ class Session {
   void applyStep(struct UndoStep &step);
   void takeStep(struct UndoStep &step) const;
   void resetSelections();
+  void onMapThread(const std::function<void()> &call);
+  void refreshVisualization();
+  bool pickAllowed() const;
 
   Callbacks callbacks_;
   ListView list_;
