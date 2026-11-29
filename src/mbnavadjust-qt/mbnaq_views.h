@@ -43,12 +43,18 @@ class PlotView : public QWidget {
   explicit PlotView(PlotSet &plots, QWidget *parent = nullptr);
 
  protected:
-  /* 1 left, 2 middle, 3 right; Alt with the left button counts as middle */
-  static int buttonNumber(const QMouseEvent *event);
+  /* 1 left, 2 middle, 3 right. For trackpads without middle and right
+     buttons the left button pressed with Shift (or Alt) counts as middle
+     and pressed with Control (Command on macOS) as right, Control winning;
+     the button a left press chose holds until the left button's release. */
+  int buttonNumber(const QMouseEvent *event);
   /* shown instead of the plot when no crossing is loaded */
   void paintOffline(QPainter &painter, bool withExplanation);
 
   PlotSet &plots_;
+
+ private:
+  int left_button_ = 1;  // the button the left button stands for, set at each left press
 };
 
 /* The contours of the two sections. Left drags the section, middle zooms, right picks tie points. */

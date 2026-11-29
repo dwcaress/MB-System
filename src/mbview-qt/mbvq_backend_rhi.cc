@@ -335,11 +335,9 @@ int RhiView::reported_buttons(QEvent *qevent, int buttons) {
   case QEvent::MouseButtonPress:
   case QEvent::MouseButtonDblClick:
   case QEvent::MouseButtonRelease:
-  case QEvent::MouseMove: {
-    const Qt::MouseButtons down = static_cast<QMouseEvent *>(qevent)->buttons();
-    return (down.testFlag(Qt::LeftButton) ? 1 : 0) | (down.testFlag(Qt::MiddleButton) ? 2 : 0) |
-           (down.testFlag(Qt::RightButton) ? 4 : 0);
-  }
+  case QEvent::MouseMove:
+    /* the left button as the button it stands for (Shift or Control) */
+    return buttons_down(static_cast<QMouseEvent *>(qevent));
   default:
     return buttons;
   }

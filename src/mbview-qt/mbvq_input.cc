@@ -30,10 +30,32 @@
 
 namespace mbvq {
 
-static int button_number(Qt::MouseButton button) {
-  switch (button) {
+/* The core's button (1, 2 or 3) that the left button stands for, set by
+   each left press. The release goes to the view of the press (Qt's
+   implicit grab), and there is one pointer, so one value serves the
+   process. */
+static int left_button = 1;
+
+/* the button a left press with these modifiers stands for */
+static int left_button_for(Qt::KeyboardModifiers modifiers) {
+  if (modifiers.testFlag(Qt::ControlModifier))
+    return 3;
+  if (modifiers.testFlag(Qt::ShiftModifier))
+    return 2;
+  return 1;
+}
+
+static bool left_press(const QMouseEvent *mouse) {
+  return (mouse->type() == QEvent::MouseButtonPress || mouse->type() == QEvent::MouseButtonDblClick) &&
+         mouse->button() == Qt::LeftButton;
+}
+
+static int button_number(const QMouseEvent *mouse) {
+  switch (mouse->button()) {
   case Qt::LeftButton:
-    return 1;
+    if (left_press(mouse))
+      left_button = left_button_for(mouse->modifiers());
+    return left_button;
   case Qt::MiddleButton:
     return 2;
   case Qt::RightButton:
@@ -57,7 +79,7 @@ bool translate_event(const QEvent *qevent, double device_pixel_ratio, struct mbv
       event->type = MBV_INPUT_MOTION;
     }
     else {
-      event->button = button_number(mouse->button());
+      event->button = button_number(mouse);
       if (event->button == 0)
         return false;
       event->type = qevent->type() == QEvent::MouseButtonPress ? MBV_INPUT_PRESS : MBV_INPUT_RELEASE;
@@ -65,6 +87,14 @@ bool translate_event(const QEvent *qevent, double device_pixel_ratio, struct mbv
     event->x = static_cast<int>(std::lround(mouse->position().x() * device_pixel_ratio));
     event->y = static_cast<int>(std::lround(mouse->position().y() * device_pixel_ratio));
     return true;
+  }
+  case QEvent::MouseButtonDblClick: {
+    /* not passed on, but the release that follows is: the button it stands
+       for is chosen here as at a press */
+    const auto *mouse = static_cast<const QMouseEvent *>(qevent);
+    if (left_press(mouse))
+      left_button = left_button_for(mouse->modifiers());
+    return false;
   }
   case QEvent::KeyPress:
   case QEvent::KeyRelease: {
@@ -78,6 +108,14 @@ bool translate_event(const QEvent *qevent, double device_pixel_ratio, struct mbv
   default:
     return false;
   }
+}
+
+int buttons_down(const QMouseEvent *mouse) {
+  const Qt::MouseButtons down = mouse->buttons();
+  int buttons = (down.testFlag(Qt::MiddleButton) ? 2 : 0) | (down.testFlag(Qt::RightButton) ? 4 : 0);
+  if (down.testFlag(Qt::LeftButton))
+    buttons |= 1 << ((left_press(mouse) ? left_button_for(mouse->modifiers()) : left_button) - 1);
+  return buttons;
 }
 
 }  // namespace mbvq

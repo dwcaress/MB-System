@@ -1,4 +1,4 @@
-.TH mbeditviz-qt 1 "20 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbeditviz-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbeditviz-qt\fP \- Bathymetry editor and patch test tool (Qt6 version).
 
@@ -172,6 +172,15 @@ all of them would be too slow for 60 frames a second; all are drawn again
 when the button is released. Editing with the left button always draws all
 of them, and so does an exaggeration on Vulkan and Direct3D 12, which writes
 their positions again at every step.
+
+.SH MOUSE BUTTONS ON LAPTOPS
+Where a trackpad has no middle or right button, the left button (a click or a
+tap) pressed with Shift acts as the middle button and pressed with Control as
+the right button, on macOS, Linux and Windows; on macOS Control is the Command
+key. The button chosen at the press holds until the release, so the key can be
+let go during a drag. The real middle and right buttons and the platform's own
+right click (a two-finger click or tap, or Control-click on macOS) work as
+well. This applies to the map windows and the 3D soundings window.
 
 .SH DIFFERENCES FROM MBEDITVIZ
 The program name in lock files and edit save files is mbeditviz-qt.

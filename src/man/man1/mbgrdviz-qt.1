@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "19 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -97,6 +97,15 @@ qt6-base-private-dev). Where QRhi cannot draw (for example in a virtual machine
 without Metal), each view shows a message instead of the
 drawing and one line goes to the stderr stream; the program does not change
 to the legacy OpenGL drawing by itself.
+
+.SH MOUSE BUTTONS ON LAPTOPS
+Where a trackpad has no middle or right button, the left button (a click or a
+tap) pressed with Shift acts as the middle button and pressed with Control as
+the right button, on macOS, Linux and Windows; on macOS Control is the Command
+key. The button chosen at the press holds until the release, so the key can be
+let go during a drag. The real middle and right buttons and the platform's own
+right click (a two-finger click or tap, or Control-click on macOS) work as
+well. This applies to the map windows.
 
 .SH OTHER PROGRAMS
 The Action menu items "Open Selected Nav in MBedit", "Open Selected Nav in

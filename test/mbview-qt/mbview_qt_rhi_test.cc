@@ -8731,6 +8731,32 @@ void widgets_soundings_press(QWidget *view) {
         "(a hidden view draws nothing); shown again, a middle click asks for one again (hidden " +
             std::string(gone ? "yes" : "no") + ", shown again " + (back ? "yes" : "no") + "; " + hiding + ")");
 
+  /* A trackpad without middle and right buttons: the left button with Shift
+     is the middle button and with Control (Command on macOS) the right one,
+     a camera press like theirs; its release ends it whatever the modifiers
+     are by then. */
+  std::string emulated;
+  const auto send_left = [&](QEvent::Type type, Qt::MouseButtons down, Qt::KeyboardModifiers modifiers) {
+    QMouseEvent event(type, centre, view->mapToGlobal(centre), Qt::LeftButton, down, modifiers);
+    QApplication::sendEvent(view, &event);
+  };
+  send_left(pressed, Qt::LeftButton, Qt::ShiftModifier);
+  const bool shift_held = state_after("Shift+L", 2, true, 0, &emulated);
+  send_left(released, Qt::NoButton, Qt::NoModifier);
+  const bool shift_released = state_after("L up", 0, false, 1, &emulated);
+  send_left(pressed, Qt::LeftButton, Qt::ControlModifier);
+  const bool control_held = state_after("Control+L", 4, true, 0, &emulated);
+  send_left(released, Qt::NoButton, Qt::ShiftModifier);
+  const bool control_released = state_after("Shift+L up", 0, false, 1, &emulated);
+  send_left(pressed, Qt::LeftButton, Qt::NoModifier);
+  const bool plain_held = state_after("L", 1, false, 0, &emulated);
+  send_left(released, Qt::NoButton, Qt::NoModifier);
+  const bool plain_released = state_after("L up", 0, false, 0, &emulated);
+  check(shift_held && shift_released && control_held && control_released && plain_held && plain_released,
+        "7c: in the 3D soundings view, the left button with Shift is a middle-button camera press and with Control "
+        "a right-button one, each ended by its release whatever the modifiers then; a plain left click is no camera "
+        "press again (" + emulated + ")");
+
   check(maps_up, "7c: the 3D soundings view's buttons stay out of the state of the process that every map's fill "
                  "fallback reads: no map button down before or after any of its " +
                      std::to_string(steps) + " steps (rhi::map_buttons_down)");
