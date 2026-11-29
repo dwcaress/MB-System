@@ -32,6 +32,8 @@ Version 5.0
 .br
 \fB\-\-curtain\fP=\fBbelow\fP|\fBbeside\fP|\fBoff\fP
 .br
+\fB\-\-curtain-axis\fP=\fBauto\fP|\fBdistance\fP|\fBping\fP
+.br
 \fB\-\-exaggeration\fP=\fIvalue\fP
 .br
 \fB\-\-export\fP=\fIimage.png\fP
@@ -165,6 +167,11 @@ hollow flagged) and of the bottom detections recorded in the water column itself
 arrow keys, one swath per step), a replay at a given rate, saving the image at
 twice the screen resolution with the file name and ping information, and
 picking positions in the image (\fBPick\fP) into a table that can be saved as text.
+With \fBPick\fP on, a click in the curtain picks the cell there (a drag still moves
+the curtain): the ping, time, position of the ship, depth of the cell centre and the
+cell's value, without across-track distance (0 for single beam data). The table's last
+column, \fBValue\fP, holds the value of the picked sample or cell (dB, or degrees for
+single beam angles).
 The image is drawn on the graphics card through Qt's QRhi (Metal on macOS,
 Direct3D 11 on Windows, OpenGL on Linux), or with OpenGL where \fBmbwcdview\fP
 was built with Qt older than 6.8, so stepping through the pings is fast.
@@ -172,7 +179,12 @@ was built with Qt older than 6.8, so stepping through the pings is fast.
 Below the swath (or beside it) the window shows the curtain: the water column of the
 whole file seen from the side, as an echogram of a single beam echosounder shows it.
 Each water column ping is a column at its along-track distance (summed between the
-positions of successive pings) reaching half way to the pings before and after it;
+positions of successive pings), or at its ping index, reaching half way to the pings
+before and after it. \fBAxis\fP (or \fB\-\-curtain-axis\fP) chooses: \fBAuto\fP (the
+default) uses the distance unless the ship hardly moves (a median distance between pings
+under 0.1 m, as on station), \fBDistance\fP and \fBPing\fP; without positions it is
+always the ping index. A change of the axis clears the curtain's lasso polygons, whose
+positions are in its units, and shows the whole curtain;
 all swaths of a ping go into its column. A column combines by depth the samples of
 the beams in the range of the \fBBeams\fP controls (beam numbers counted from 0 within
 each swath, the same range in every swath), at the depths the swath view gives them
@@ -341,6 +353,12 @@ The colour palette of the amplitudes. Default: \fBviridis\fP.
 .B \-\-curtain\fP=\fBbelow\fP|\fBbeside\fP|\fBoff\fP
 .br
 Where the window shows the curtain. Default: \fBbelow\fP.
+.TP
+.B \-\-curtain-axis\fP=\fBauto\fP|\fBdistance\fP|\fBping\fP
+.br
+The curtain's along axis (see DESCRIPTION), also of \fB\-\-export-curtain\fP, whose
+image shows the whole curtain on a ping axis unless \fB\-\-exaggeration\fP is given,
+and of the lasso of \fB\-\-export-3d\fP. Default: \fBauto\fP.
 .TP
 .B \-\-exaggeration\fP=\fIvalue\fP
 .br

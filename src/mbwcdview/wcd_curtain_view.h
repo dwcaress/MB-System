@@ -56,6 +56,7 @@ class CurtainPlot {
   const Curtain *curtain() const { return curtain_.get(); }
   std::shared_ptr<const Curtain> sharedCurtain() const { return curtain_; }
   void setMaxMode(bool max);         // the strongest value instead of the mean
+  bool maxMode() const { return max_; }
   void setPalette(Palette palette);
   void setColorRange(double vmin, double vmax);
   void setDepthWindow(double dmin, double dmax);
@@ -124,11 +125,14 @@ class CurtainView : public QWidget {
   /* in lasso mode the left button draws the lasso (see LassoEditor) instead of moving the curtain */
   void setLassoMode(bool on);
   bool lassoMode() const { return lasso_mode_; }
+  /* in pick mode a click (not a drag) emits cellClicked instead of pingClicked */
+  void setPickMode(bool on);
   LassoEditor &lasso() { return lasso_; }
   const LassoEditor &lasso() const { return lasso_; }
 
  signals:
   void pingClicked(int ping);
+  void cellClicked(double along, double depth);
   void exaggerationChanged(double exaggeration);
   void lassoChanged();
 
@@ -146,6 +150,7 @@ class CurtainView : public QWidget {
   bool dragging_ = false, pressed_ = false;
   LassoEditor lasso_;
   bool lasso_mode_ = false;
+  bool pick_mode_ = false;
 };
 
 }  // namespace wcd

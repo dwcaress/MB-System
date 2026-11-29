@@ -705,7 +705,7 @@ bool count_all(const Line &line, const Export3dOptions &o, Export3dResult &resul
   if (curtain != nullptr)
     along = curtain->along;
   else
-    along_track(line, along);
+    curtain_along(line, o.beams.axis, along);
   const std::vector<size_t> pings = selected_pings(line, o);
   auto counter = [](Export3dCount &c) {
     return [&c](const Point &p) {

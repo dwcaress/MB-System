@@ -408,6 +408,18 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertIn("channel 1: 120 kHz GPT 120 kHz 00907205a6d0 4-1 ES120-7C, %d pings, %d bottom depths"
                   % (SB.NPINGS - 1, SB.NPINGS - 1), out)
 
+    # the curtain's axis: distance for the moving line, the ping index for a ship that stays put
+    # (Auto), and as chosen
+    still = SB.write_ek60(directory, name="synth_ek60_still-D20231114-T221320", moving=False)
+    for path, axis, unit in ((ek60, "auto", "m"), (still, "auto", "pings"), (ek60, "ping", "pings"),
+                             (still, "distance", "pings")):
+      out = subprocess.run([self.program, "--dump", "-I", path, "--curtain-axis=" + axis], capture_output=True,
+                           text=True, check=True).stdout
+      self.assertRegex(out, r"along track [0-9.]+ %s\n" % unit, (path, axis))
+    result = subprocess.run([self.program, "--dump", "-I", ek60, "--curtain-axis=time"], capture_output=True,
+                            text=True)
+    self.assertNotEqual(result.returncode, 0)
+
     # the curtain image with the bottom
     image = os.path.join(directory, "curtain.png")
     subprocess.run([self.program, "-I", ek60, "--channel=1", "--bottom", "--export-curtain=" + image,

@@ -142,8 +142,8 @@ def lat_lon_fields(t):
     return dm(lat, 2), "N" if lat >= 0 else "S", dm(lon, 3), "E" if lon >= 0 else "W"
 
 
-def gga(t, talker="GP"):
-    la, ns, lo, ew = lat_lon_fields(t)
+def gga(t, talker="GP", moving=True):
+    la, ns, lo, ew = lat_lon_fields(t if moving else T0)
     return nmea("%sGGA,000000.00,%s,%s,%s,%s,1,10,0.9,10.0,M,40.0,M,," % (talker, la, ns, lo, ew))
 
 
@@ -157,8 +157,9 @@ def text(s, n):
     return b + b"\0" * (n - len(b))
 
 
-def write_ek60(directory, name="synth_ek60-D20231114-T221320"):
-    """The EK60 *.raw file and its *.bot file; returns the *.raw path."""
+def write_ek60(directory, name="synth_ek60-D20231114-T221320", moving=True):
+    """The EK60 *.raw file and its *.bot file; returns the *.raw path. moving=False: the ship
+    stays at the first position."""
     raw = os.path.join(directory, name + ".raw")
     bot = os.path.join(directory, name + ".bot")
     con0 = text("survey", 128) + text("transect", 128) + text("ER60", 128) + text("2.4.3", 30) + b"\0" * 98
@@ -178,7 +179,7 @@ def write_ek60(directory, name="synth_ek60-D20231114-T221320"):
     bots = [datagram("CON0", T0, con0)]
     for s in range(NPINGS + 2):
         t = T0 + s
-        out.append(datagram("NME0", t, gga(t).encode("ascii")))
+        out.append(datagram("NME0", t, gga(t, moving=moving).encode("ascii")))
         out.append(datagram("NME0", t + 0.1, nmea("HEHDT,%.1f,T" % HEADING).encode("ascii")))
     # a sentence with a wrong checksum is not used
     out.insert(3, datagram("NME0", T0 + 0.2, b"$GPGGA,000000.00,0000.000000,N,00000.000000,E,1,10,0.9,10.0,M,40.0,M,,*00\r\n"))

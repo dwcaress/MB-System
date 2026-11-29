@@ -626,7 +626,7 @@ int main(int argc, char **argv) {
     CHECK(shown(channel) && shown(value) && value->currentText() == "Sv");
     CHECK(!shown(raytrace) && !raytrace->isChecked() && !shown(save_image) && !shown(replay_button));
     CHECK(!shown(spins[4]) && !shown(window.findChild<QSpinBox *>()));  // across-track maximum, beam range
-    CHECK(!shown(box(window, "WC bottom")) && !shown(box(window, "Pick")) && shown(box(window, "Bottom")));
+    CHECK(!shown(box(window, "WC bottom")) && shown(box(window, "Pick")) && shown(box(window, "Bottom")));
     CHECK(shown(box(window, "Heave")) && w.heave() && w.curtain() != nullptr);
     /* without the heave (0.1 m, positive down) the samples move up by half a cell: the cells
        of the first column change, and come back with it */
@@ -664,6 +664,47 @@ int main(int argc, char **argv) {
     CHECK(channel->currentIndex() == 0 && w.curtain() != nullptr && w.curtain()->first_beam == 0);
     w.setChannel(1);
     w.waitUntilIdle();
+
+    /* Pick in the curtain: the cell under a position, with its value; nothing in an empty cell */
+    {
+      const wcd::Curtain *k = w.curtain();
+      int filled = -1;
+      for (int z = k != nullptr ? k->nz - 1 : -1; z >= 0 && filled < 0; z--)
+        if (std::isfinite(k->mean[(size_t)2 * k->nz + z]))
+          filled = z;
+      CHECK(filled >= 0);
+      if (filled >= 0) {
+        const QStringList row = w.pickCurtain(k->along[2], (filled + 0.5) * k->dz);
+        CHECK(row.size() == wcd::PickTable::columns.size() && wcd::PickTable::columns.last() == "Value");
+        CHECK(row.size() > 9 && row[0].endsWith("(3)") && row[2] == "0.00" &&
+              std::fabs(row[3].toDouble() - (filled + 0.5) * k->dz) < 0.006 &&
+              std::fabs(row[9].toDouble() - k->mean[(size_t)2 * k->nz + filled]) < 0.006);
+        CHECK(w.pickCurtain(k->along[2], (k->nz + 5) * k->dz).isEmpty());
+      }
+    }
+
+    /* the curtain's axis: the moving synthetic line has a distance axis; Ping makes it the ping
+       index and clears the curtain's lasso polygons */
+    {
+      auto *axis = window.findChild<QComboBox *>("axis");
+      CHECK(axis != nullptr && axis->currentText() == "Auto" && w.curtain() != nullptr &&
+            w.curtain()->along_is_distance);
+      wcd::Lasso with_curtain;
+      wcd::LassoPolygon polygon;
+      polygon.curtain = true;
+      polygon.x = {0.0, 5.0, 5.0};
+      polygon.z = {1.0, 1.0, 30.0};
+      with_curtain.polygons.push_back(polygon);
+      w.setLasso(with_curtain);
+      CHECK(w.lasso().has(true));
+      w.setCurtainAxis(wcd::CurtainAxis::Ping);
+      w.waitUntilIdle();
+      CHECK(axis->currentText() == "Ping" && !w.lasso().has(true) && w.curtain() != nullptr &&
+            !w.curtain()->along_is_distance && w.curtain()->along[3] == 3.0);
+      axis->setCurrentIndex(0);
+      w.waitUntilIdle();
+      CHECK(w.curtainAxis() == wcd::CurtainAxis::Auto && w.curtain()->along_is_distance);
+    }
 
     /* the bottom line in the curtain */
     box(window, "Bottom")->setChecked(true);
@@ -724,7 +765,17 @@ int main(int argc, char **argv) {
     CHECK(w.openFile(kmall));
     w.waitUntilIdle();
     CHECK(!w.singleBeam() && shown(view) && shown(raytrace) && !shown(channel) && shown(save_image));
-    CHECK(w.channel() == -1);
+    CHECK(w.channel() == -1 && shown(box(window, "Pick")));
+    /* a swath file's curtain picks too, without across-track distance */
+    if (w.curtain() != nullptr) {
+      const wcd::Curtain *k = w.curtain();
+      int filled = -1;
+      for (int z = 0; z < k->nz && filled < 0; z++)
+        if (std::isfinite(k->mean[(size_t)1 * k->nz + z]))
+          filled = z;
+      const QStringList row = filled >= 0 ? w.pickCurtain(k->along[1], (filled + 0.5) * k->dz) : QStringList();
+      CHECK(row.size() == wcd::PickTable::columns.size() && row[2].isEmpty());
+    }
     if (dialog != nullptr) {
       /* fans of the current ping again, and no bottom */
       w.showExport3dDialog();

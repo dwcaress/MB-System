@@ -169,10 +169,15 @@ class WaterColumnWidget : public QWidget {
   void setPalette(Palette palette);
   void setCombineMax(bool max);  // the strongest value instead of the mean in the curtain
   void setCurtainLayout(CurtainLayout layout);
+  /* the curtain's along axis; a change clears the curtain's lasso polygons (their positions are in its units) */
+  void setCurtainAxis(CurtainAxis axis);
+  CurtainAxis curtainAxis() const;
   void setCurtainExaggeration(double exaggeration);  // 1: 1:1
   const Curtain *curtain() const;  // nullptr until it is made
   CurtainView *curtainView() const { return curtain_view_; }
   QStringList pick(double across, double depth);  // for tests: pick the cell nearest to a point
+  /* pick the curtain cell at an along-track position (the curtain's axis units) and depth; empty if none */
+  QStringList pickCurtain(double along, double depth);
 
   /* the lasso: polygons drawn in the swath view (across track, depth) and in the curtain (along
      track, depth) that choose the samples of a 3D export. In lasso mode the left button draws
@@ -262,7 +267,7 @@ class WaterColumnWidget : public QWidget {
   std::vector<Toggle> toggles_;
   bool single_beam_ = false;
   SingleBeamValue sbes_value_ = SingleBeamValue::Sv;
-  QComboBox *channel_, *value_;
+  QComboBox *channel_, *value_, *axis_;
   QString current_path_;
   int current_format_ = 0;
   wcd::Line line_;
@@ -299,7 +304,7 @@ class WaterColumnWidget : public QWidget {
   QTimer *curtain_timer_;
   QThread *curtain_worker_ = nullptr;
   std::shared_ptr<std::atomic<bool>> curtain_cancel_;
-  bool curtain_again_ = false, curtain_stale_ = false, curtain_first_ = true;
+  bool curtain_again_ = false, curtain_stale_ = false, curtain_first_ = true, curtain_fit_ = false;
   QTimer *replay_timer_;
   PickTable *pick_table_ = nullptr;
   bool pick_table_taken_ = false;

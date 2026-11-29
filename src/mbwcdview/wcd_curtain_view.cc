@@ -282,7 +282,7 @@ void CurtainPlot::draw(QPainter &p, const QSize &size, double dpr, const QString
     const QString xlabel = QString("%1 - %2 - %3")
                                .arg(curtain_->along_is_distance ? "Along-track distance (m)" : "Ping")
                                .arg(what)
-                               .arg(curtain_->along_is_distance ? exaggeration : QString("no positions"));
+                               .arg(curtain_->along_is_distance ? exaggeration : QString("ping axis"));
     p.drawText(QPointF(r.center().x() - fm.horizontalAdvance(xlabel) / 2, r.bottom() + 8 + 2 * fm.height()), xlabel);
     p.save();
     const QString ylabel = "Depth (m)";
@@ -351,10 +351,16 @@ void CurtainView::setLassoMode(bool on) {
     lasso_.cancel();
     update();
   }
-  if (on)
+  if (on || pick_mode_)
     setCursor(Qt::CrossCursor);
   else
     unsetCursor();
+}
+
+void CurtainView::setPickMode(bool on) {
+  pick_mode_ = on;
+  if (!lasso_mode_)
+    setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
 }
 
 void CurtainView::mousePressEvent(QMouseEvent *event) {
@@ -418,8 +424,17 @@ void CurtainView::mouseReleaseEvent(QMouseEvent *event) {
   }
   if (event->button() == Qt::LeftButton && pressed_) {
     pressed_ = false;
-    unsetCursor();
-    if (!dragging_) {
+    if (pick_mode_)
+      setCursor(Qt::CrossCursor);
+    else
+      unsetCursor();
+    if (!dragging_ && pick_mode_ && plot_.curtain() != nullptr &&
+        plot_.plotRect(size()).contains(event->position())) {
+      double along, depth;
+      plot_.toDataClamped(event->position(), size(), along, depth);
+      emit cellClicked(along, depth);
+    }
+    else if (!dragging_) {
       const int ping = plot_.pingAt(event->position(), size());
       if (ping >= 0)
         emit pingClicked(ping);

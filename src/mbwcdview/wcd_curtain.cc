@@ -43,6 +43,7 @@ namespace {
 
 constexpr float NaNf = std::numeric_limits<float>::quiet_NaN();
 constexpr int CELLS_TARGET = 1000;   // about this many depth cells over the deepest sample
+constexpr double CURTAIN_AXIS_MIN_STEP = 0.1;  // m, median distance between pings for a distance axis
 /* single beam data: cells as fine as the samples, but at most this many per ping and in all */
 constexpr int SBES_CELLS_MAX = 20000;
 constexpr double SBES_CURTAIN_CELLS_MAX = 3.2e7;
@@ -198,6 +199,23 @@ bool along_track(const Line &line, std::vector<double> &along) {
   return false;
 }
 
+bool curtain_along(const Line &line, CurtainAxis axis, std::vector<double> &along) {
+  bool distance = axis != CurtainAxis::Ping && along_track(line, along);
+  if (distance && axis == CurtainAxis::Auto && along.size() > 1) {
+    std::vector<double> steps(along.size() - 1);
+    for (size_t i = 1; i < along.size(); i++)
+      steps[i - 1] = along[i] - along[i - 1];
+    std::nth_element(steps.begin(), steps.begin() + steps.size() / 2, steps.end());
+    distance = steps[steps.size() / 2] >= CURTAIN_AXIS_MIN_STEP;
+  }
+  if (!distance) {
+    along.resize(line.wc.size());
+    for (size_t i = 0; i < along.size(); i++)
+      along[i] = (double)i;
+  }
+  return distance;
+}
+
 int beams_per_swath_max(const WaterColumnFile &wc) {
   int most = 0;
   std::map<int, int> count;
@@ -221,7 +239,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
   const WaterColumnFile &wc = line.wc;
   const size_t n = wc.size();
   c.ncols = (int)n;
-  c.along_is_distance = along_track(line, c.along);
+  c.along_is_distance = curtain_along(line, options.axis, c.along);
   c.beams_max = beams_per_swath_max(wc);
   c.first_beam = std::max(0, options.first_beam);
   c.last_beam = options.last_beam < 0 ? c.beams_max - 1 : std::min(options.last_beam, c.beams_max - 1);

@@ -349,8 +349,8 @@ int main(int argc, char **argv) {
       wait_for({b});
       CHECK(b->loaded() && b->singleBeam());
       CHECK(!curtain->isHidden() && b->findChild<wcd::WcdView *>()->isHidden());
-      CHECK(!action_of("Replay")->isVisible() && !action_of("Ray trace")->isVisible() && !action_of("Pick")->isVisible());
-      CHECK(action_of("Bottom")->isVisible());
+      CHECK(!action_of("Replay")->isVisible() && !action_of("Ray trace")->isVisible());
+      CHECK(action_of("Bottom")->isVisible() && action_of("Pick")->isVisible());  // Pick works in the curtain
       CHECK(form->isRowVisible(channel) && form->isRowVisible(b->findChild<QComboBox *>("value")));
       b->waitUntilIdle();
       CHECK(b->curtain() != nullptr && b->curtain()->first_beam == 0 && b->curtain()->last_beam == 0);

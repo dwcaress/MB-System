@@ -84,6 +84,7 @@ constexpr char usage_message[] =
     "mbwcdview [--input=file -Ifile --format=format -Fformat --ping=index --swath=index\n"
     "           --bottom --wc-bottom --straight --beams=first/last --combine=mean|max\n"
     "           --palette=viridis|haxby|grayscale|rainbow --curtain=below|beside|off\n"
+    "           --curtain-axis=auto|distance|ping\n"
     "           --exaggeration=value --export=image.png --export-curtain=image.png\n"
     "           --size=widthxheight --range=min/max\n"
     "           --export-3d=fan|curtain|both|bottom[,...] --export-3d-name=name\n"
@@ -118,6 +119,7 @@ int main(int argc, char **argv) {
                                     {"channel", required_argument, nullptr, 'K'},
                                     {"value", required_argument, nullptr, 'A'},
                                     {"heave", no_argument, nullptr, 1001},
+                                    {"curtain-axis", required_argument, nullptr, 1003},
                                     {"no-heave", no_argument, nullptr, 1002},
                                     {"dump", no_argument, nullptr, 'D'},
                                     {"verbose", no_argument, nullptr, 'V'},
@@ -136,7 +138,7 @@ int main(int argc, char **argv) {
   double range_min = 0.0, range_max = 0.0;
   bool export_3d = false, pings_current = true;
   int channel = -1;
-  bool has_beams = false, pings_given = false, apply_heave = true;
+  bool has_beams = false, pings_given = false, apply_heave = true, has_exaggeration = false;
   wcd::SingleBeamValue value = wcd::SingleBeamValue::Sv;
   wcd::Export3dOptions export3d;
   int c, option_index;
@@ -187,6 +189,16 @@ int main(int argc, char **argv) {
         channel = (int)v;
       break;
     }
+    case 1003:
+      if (strcmp(optarg, "auto") == 0)
+        curtain.axis = wcd::CurtainAxis::Auto;
+      else if (strcmp(optarg, "distance") == 0)
+        curtain.axis = wcd::CurtainAxis::Distance;
+      else if (strcmp(optarg, "ping") == 0)
+        curtain.axis = wcd::CurtainAxis::Ping;
+      else
+        errflg = true;
+      break;
     case 1001:
     case 1002:
       apply_heave = c == 1001;
@@ -226,6 +238,7 @@ int main(int argc, char **argv) {
         errflg = true;
       break;
     case 'X':
+      has_exaggeration = true;
       if (sscanf(optarg, "%lf", &exaggeration) != 1 || !(exaggeration > 0.0))
         errflg = true;
       break;
@@ -499,7 +512,8 @@ int main(int argc, char **argv) {
                             .arg(QString::fromStdString(line.wc.channel_label((size_t)made->first_beam)))
                             .arg(QString::fromStdString(wcd::value_label(value))));
     const QSize size(width, height);
-    plot.setExaggeration(exaggeration, size);
+    /* a ping axis has no scale of its own: the whole curtain unless --exaggeration is given */
+    plot.setExaggeration(!made->along_is_distance && !has_exaggeration ? plot.fitExaggeration(size) : exaggeration, size);
     plot.showStart();
     if (ping >= 0 && ping < made->ncols) {
       plot.setCurrent(ping);
@@ -567,6 +581,7 @@ int main(int argc, char **argv) {
   editor->setCurtainLayout(layout);
   editor->setSingleBeamValue(value);
   editor->setHeave(apply_heave);
+  editor->setCurtainAxis(curtain.axis);
   window.show();
   if (!input.empty()) {
     editor->openFile(QString::fromStdString(input));

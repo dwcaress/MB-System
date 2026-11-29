@@ -170,7 +170,7 @@ void RangeSlider::mouseReleaseEvent(QMouseEvent *) { handle_ = -1; }
 
 /*--------------------------------------------------------------------*/
 const QStringList PickTable::columns = {"Ping", "UTC", "AcrossTrack_m", "Depth_m", "ShipLat",
-                                         "ShipLon", "PointLat", "PointLon", "Azimuth"};
+                                         "ShipLon", "PointLat", "PointLon", "Azimuth", "Value"};
 
 PickTable::PickTable(QWidget *parent) : QWidget(parent) {
   table_ = new QTableWidget(0, columns.size(), this);
@@ -318,7 +318,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   pick_ = new QCheckBox("Pick");
   connect(pick_, &QCheckBox::clicked, this, &WaterColumnWidget::showPickDialog);
   connect(pick_, &QCheckBox::toggled, this, &WaterColumnWidget::togglePick);
-  swath_only(pick_, to_header(pick_));
+  to_header(pick_);
   lasso_button_ = new QToolButton;
   lasso_button_->setText("Lasso");
   lasso_button_->setCheckable(true);
@@ -442,6 +442,12 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   palette_ = new QComboBox;
   palette_->addItems(palette_names());
   palette_->setToolTip("Colour palette of the amplitudes");
+  axis_ = new QComboBox;
+  axis_->setObjectName("axis");
+  axis_->addItems({"Auto", "Distance", "Ping"});  // in the order of CurtainAxis
+  axis_->setToolTip("Along axis of the curtain: the distance along the track, the ping, or the distance unless the "
+                    "ship hardly moves (median distance between pings under 0.1 m)");
+  connect(axis_, &QComboBox::currentIndexChanged, this, [this](int index) { setCurtainAxis((CurtainAxis)index); });
   curtain_layout_ = new QComboBox;
   curtain_layout_->addItems({"Below", "Beside", "Off"});
   curtain_layout_->setToolTip("Where the curtain (side view) is shown");
@@ -474,6 +480,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     form->addRow("Combine:", combine_);
     form->addRow("Palette:", palette_);
     form->addRow("Curtain:", curtain_layout_);
+    form->addRow("Axis:", axis_);
     toggles_.push_back({nullptr, nullptr, form, beams});
     for (QWidget *field : {(QWidget *)beam_angles_, (QWidget *)combine_, (QWidget *)curtain_layout_})
       toggles_.push_back({field, nullptr, form});
@@ -521,6 +528,8 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     curtain_row->addWidget(new QLabel("Palette:"));
     curtain_row->addWidget(palette_);
     group("Curtain:", {curtain_layout_}, false);
+    curtain_row->addWidget(new QLabel("Axis:"));
+    curtain_row->addWidget(axis_);
     curtain_row->addWidget(new QLabel("Vertical exaggeration:"));
     curtain_row->addWidget(exaggeration_);
     curtain_row->addWidget(fit);
@@ -566,6 +575,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   connect(view_, &WcdView::lassoChanged, this, &WaterColumnWidget::onLassoChanged);
   curtain_view_ = new CurtainView;
   connect(curtain_view_, &CurtainView::pingClicked, this, &WaterColumnWidget::onCurtainPing);
+  connect(curtain_view_, &CurtainView::cellClicked, this, [this](double along, double depth) { pickCurtain(along, depth); });
   connect(curtain_view_, &CurtainView::lassoChanged, this, &WaterColumnWidget::onLassoChanged);
   connect(curtain_view_, &CurtainView::exaggerationChanged, this, [this](double value) {
     exaggeration_->blockSignals(true);
@@ -1142,6 +1152,7 @@ Export3dDialog *WaterColumnWidget::showExport3dDialog() {
     o.beams.first_beam = first_beam_->value();
     o.beams.last_beam = last_beam_->value();
     o.beams.raytrace = raytrace_->isChecked();
+    o.beams.axis = (CurtainAxis)axis_->currentIndex();
     o.combine_max = combine_->currentIndex() == 1;
     o.color_min = amin_->value();
     o.color_max = amax_->value();
@@ -1180,7 +1191,10 @@ Export3dDialog *WaterColumnWidget::showExport3dDialog() {
   return export3d_dialog_;
 }
 
-void WaterColumnWidget::togglePick(bool on) { view_->setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor); }
+void WaterColumnWidget::togglePick(bool on) {
+  view_->setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+  curtain_view_->setPickMode(on);
+}
 
 PickTable *WaterColumnWidget::takePickTable() {
   pick_table_ = new PickTable(this);
@@ -1216,6 +1230,52 @@ void WaterColumnWidget::showPickDialog() {
 void WaterColumnWidget::onClicked(double across, double depth) {
   if (pick_->isChecked())
     pick(across, depth);
+}
+
+QStringList WaterColumnWidget::pickCurtain(double along, double depth) {
+  const Curtain *c = curtain();
+  const int col = c != nullptr ? c->column(along) : -1;
+  const int k = c != nullptr && depth >= 0.0 ? (int)std::floor(depth / c->dz) : -1;
+  if (c == nullptr || col < 0 || col >= (int)line_.wc.size() || k < 0 || k >= c->nz) {
+    showStatus("Nothing to pick (no curtain cell).", 3000);
+    return QStringList();
+  }
+  const std::vector<float> &values = curtain_view_->plot().maxMode() ? c->max : c->mean;
+  const float value = values[(size_t)col * c->nz + (size_t)k];
+  if (!std::isfinite(value)) {
+    showStatus("Nothing to pick (an empty curtain cell).", 3000);
+    return QStringList();
+  }
+  /* the cell centre below the ping's position: the curtain has no across-track distance */
+  const WcPing &p = line_.wc.pings[(size_t)col];
+  double lon, lat, sog, cog;
+  line_.nav_at(p.time_d, lon, lat, sog, cog);
+  const double heading = line_.heading_at(p.time_d);
+  const double azimuth = std::isfinite(heading) ? heading : cog;
+  const QString source = std::isfinite(heading) ? "Heading" : (std::isfinite(cog) ? "COG" : "None");
+  int step = 0;
+  while (step + 1 < (int)steps_.size() && steps_[(size_t)step].first < col)
+    step++;
+  const QStringList row = {QString("%1 (%2)").arg(step).arg(p.ping_number),
+                           utc_text(p.time_d),
+                           single_beam_ ? QString("0.00") : QString(),
+                           QString::number((k + 0.5) * c->dz, 'f', 2),
+                           number_or_empty(lat, 6),
+                           number_or_empty(lon, 6),
+                           number_or_empty(lat, 6),
+                           number_or_empty(lon, 6),
+                           std::isfinite(azimuth) ? source : QString("None"),
+                           QString::number(value, 'f', 2)};
+  showPickDialog();
+  pick_table_->addRow(row);
+  emit pickAdded(row);
+  showStatus(QString("Picked ping %1 at %2 m: %3 %4")
+                 .arg(p.ping_number)
+                 .arg((k + 0.5) * c->dz, 0, 'f', 2)
+                 .arg(value, 0, 'f', 2)
+                 .arg(single_beam_ ? QString(value_unit(line_.wc.value)) : QString("dB")),
+             5000);
+  return row;
 }
 
 QStringList WaterColumnWidget::pick(double across, double depth) {
@@ -1269,7 +1329,8 @@ QStringList WaterColumnWidget::pick(double across, double depth) {
                            number_or_empty(lon, 6),
                            number_or_empty(pt_lat, 6),
                            number_or_empty(pt_lon, 6),
-                           source};
+                           source,
+                           QString::number(d.amplitude[best], 'f', 2)};
   showPickDialog();
   pick_table_->addRow(row);
   emit pickAdded(row);
@@ -1381,6 +1442,22 @@ void WaterColumnWidget::setCombineMax(bool max) {
 
 void WaterColumnWidget::setCurtainExaggeration(double exaggeration) { exaggeration_->setValue(exaggeration); }
 
+CurtainAxis WaterColumnWidget::curtainAxis() const { return (CurtainAxis)axis_->currentIndex(); }
+
+void WaterColumnWidget::setCurtainAxis(CurtainAxis axis) {
+  if (axis_->currentIndex() != (int)axis) {
+    axis_->setCurrentIndex((int)axis);  // comes back here
+    return;
+  }
+  if (!curtain_view_->lasso().empty()) {
+    curtain_view_->lasso().clear();
+    curtain_view_->update();
+    onLassoChanged();
+  }
+  curtain_fit_ = true;  // the scale of the other axis does not apply
+  requestCurtain();
+}
+
 void WaterColumnWidget::setCurtainLayout(CurtainLayout layout) {
   if (curtain_layout_->currentIndex() != (int)layout) {
     curtain_layout_->setCurrentIndex((int)layout);
@@ -1409,7 +1486,6 @@ void WaterColumnWidget::applySingleBeam(bool on) {
   }
   if (on) {
     replay_->setChecked(false);
-    pick_->setChecked(false);
     raytrace_->setChecked(false);
   }
   view_->setVisible(!on);
@@ -1500,6 +1576,7 @@ void WaterColumnWidget::startCurtain() {
   options.first_beam = first_beam_->value();
   options.last_beam = last_beam_->value();
   options.raytrace = raytrace_->isChecked();
+  options.axis = (CurtainAxis)axis_->currentIndex();
   auto cancel = std::make_shared<std::atomic<bool>>(false);
   auto result = std::make_shared<Curtain>();
   auto ok = std::make_shared<bool>(false);
@@ -1524,10 +1601,16 @@ void WaterColumnWidget::startCurtain() {
       return;
     CurtainPlot &plot = curtain_view_->plot();
     plot.setCurtain(result);
-    if (curtain_first_) {
-      curtain_first_ = false;
-      curtain_view_->setExaggeration(exaggeration_->value());
-      plot.showStart();
+    if (curtain_first_ || curtain_fit_) {
+      /* a ping axis has no scale of its own: the whole curtain */
+      if (curtain_fit_ || !result->along_is_distance) {
+        curtain_view_->fit();
+      }
+      else {
+        curtain_view_->setExaggeration(exaggeration_->value());
+        plot.showStart();
+      }
+      curtain_first_ = curtain_fit_ = false;
     }
     curtain_view_->followCurrent();
   });
