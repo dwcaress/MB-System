@@ -143,6 +143,7 @@ set(SRC
     mbr_sburicen.c
     mbr_sburivax.c
     mbr_segysegy.c
+    mbr_simekraw.c
     mbr_soirovnv.c
     mbr_soiusbln.c
     mbr_swplssxi.c
@@ -185,6 +186,7 @@ set(SRC
     mbsys_simrad.c
     mbsys_simrad2.c
     mbsys_simrad3.c
+    mbsys_simradek.c
     mbsys_singlebeam.c
     mbsys_stereopair.c
     mbsys_surf.c
