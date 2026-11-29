@@ -861,19 +861,10 @@ int main(int argc, char **argv) {
 						traceok = false;
 				}
 				else if (plotmode == MBSEGYGRID_PLOTBYDISTANCE) {
-					const double factor =
-						traceheader.coord_scalar < 0
-						? 1.0 / ((float)(-traceheader.coord_scalar)) / 3600.0
-						: (float)traceheader.coord_scalar / 3600.0;
-					// TODO(schwehr): Why cast to float when doing to a double?
-					double navlon =
-						traceheader.src_long != 0
-						? factor * ((float)traceheader.src_long)
-						: factor * ((float)traceheader.grp_long);
-					double navlat =
-						traceheader.src_lat != 0
-						? factor * ((float)traceheader.src_lat)
-						: factor * ((float)traceheader.grp_lat);
+					int coordinate_type;
+					double navlon;
+					double navlat;
+					mb_segy_get_position(verbose, &traceheader, &coordinate_type, &navlon, &navlat, &error);
 					if (lonflip < 0) {
 						if (navlon > 0.)
 							navlon = navlon - 360.;
@@ -896,7 +887,7 @@ int main(int argc, char **argv) {
 					dy = (navlat - startlat) / mtodeglat;
 					trace_x = dx * line_dx + dy * line_dy;
 					ix = ((int)((trace_x - 0.5 * distancebin) / distancebin)) / decimatex;
-					if (ix >= 0 && ix < ngridx)
+					if (ix >= 0 && ix < ngridx && coordinate_type == MB_SEGY_COORDINATES_GEOGRAPHIC)
 						traceok = true;
 					else
 						traceok = false;
@@ -906,7 +897,7 @@ int main(int argc, char **argv) {
 				double factor =
 					traceheader.elev_scalar < 0
 					? 1.0 / ((float)(-traceheader.elev_scalar))
-					: (float)traceheader.elev_scalar;
+					: traceheader.elev_scalar > 0 ? (double)traceheader.elev_scalar : 1.0;
 				double btime;
 				double dtime;
 				if (traceheader.src_depth > 0) {

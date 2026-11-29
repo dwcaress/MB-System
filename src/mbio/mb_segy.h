@@ -42,10 +42,18 @@
 #ifndef MB_SEGY_H_
 #define MB_SEGY_H_
 
+#include <stdbool.h>
+#include <stdio.h>
+
 /* Standard SEGY format sizes */
 #define MB_SEGY_ASCIIHEADER_LENGTH 3200
 #define MB_SEGY_FILEHEADER_LENGTH 400
 #define MB_SEGY_TRACEHEADER_LENGTH 240
+
+/* Coordinate types returned by mb_segy_get_position() */
+#define MB_SEGY_COORDINATES_NONE 0
+#define MB_SEGY_COORDINATES_GEOGRAPHIC 1
+#define MB_SEGY_COORDINATES_PROJECTED 2
 
 /* Flags used to specify desired data type in mb_extract_segy() calls */
 #define MB_SEGY_SAMPLEFORMAT_NONE 1
@@ -71,9 +79,18 @@ struct mb_segyfileheader_struct {
 	           2 32 bit integer
 	           3 16 bit integer
 	           5 IEEE 32 bit floating point
-	           6 IEEE 32 bit floating point
+	           6 IEEE 64 bit floating point (SEG-Y rev 2;
+	             read as IEEE 32 bit floating point in older files)
+	           7 24 bit integer (SEG-Y rev 2)
 	           8 8 bit integer
-	           11 Little-endian IEEE 32 bit floating point */
+	           9 64 bit integer (SEG-Y rev 2)
+	           10 32 bit unsigned integer (SEG-Y rev 2)
+	           11 16 bit unsigned integer (SEG-Y rev 2;
+	             little-endian IEEE 32 bit floating point in older
+	             files, a SIOSEIS convention)
+	           12 64 bit unsigned integer (SEG-Y rev 2)
+	           15 24 bit unsigned integer (SEG-Y rev 2)
+	           16 8 bit unsigned integer (SEG-Y rev 2) */
 	unsigned short cdp_fold;
 	unsigned short trace_sort;
 	unsigned short vertical_sum;
@@ -193,6 +210,11 @@ struct mb_segyio_struct {
 	struct mb_segytraceheader_struct traceheader;
 	size_t tracealloc;
 	float *trace;
+	bool swapped;           /* true if the file is little-endian */
+	int rev_major;          /* SEG-Y revision of the file (0, 1 or 2) */
+	bool fixed_length;      /* all traces have the file header's number of samples (rev 1 and later) */
+	int additional_headers; /* maximum number of additional 240 byte trace headers (rev 2 and later) */
+	bool rev2_codes;        /* sample format codes 6 and 11 have their rev 2 meanings */
 };
 
 #ifdef __cplusplus
@@ -208,6 +230,8 @@ int mb_segy_close(int verbose, void **mbsegyio_ptr, int *error);
 int mb_segy_read_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheader_struct *traceheaderptr, float **traceptr,
                        int *error);
 int mb_segy_write_trace(int verbose, void *mbsegyio_ptr, struct mb_segytraceheader_struct *traceheader, float *trace, int *error);
+int mb_segy_get_position(int verbose, const struct mb_segytraceheader_struct *traceheader, int *coordinate_type,
+                         double *x, double *y, int *error);
 void hilbert(int n, double delta[], double kappa[]);
 void hilbert2(int n, double data[]);
 
