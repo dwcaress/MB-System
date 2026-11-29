@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+#--------------------------------------------------------------------
+#    The MB-system:  synth_segy.py  29/11/2026
+#
+#    Copyright (c) 2026 by
+#    Christian dos Santos Ferreira
+#      MARUM
+#      University of Bremen
+#      Bremen Germany
+#    David W. Caress (caress@mbari.org)
+#      Monterey Bay Aquarium Research Institute
+#      Moss Landing, California, USA
+#    Dale N. Chayes
+#      Center for Coastal and Ocean Mapping
+#      University of New Hampshire
+#      Durham, New Hampshire, USA
+#
+#    See README.md file for copying and redistribution conditions.
+#--------------------------------------------------------------------
+"""Synthetic sub-bottom profiler SEG-Y files (format 160) for the tests: signed traces of a
+seafloor echo and a weaker reflector below it (cosine-modulated Gaussian pulses), written as
+SEG-Y rev 1 big-endian IBM floating point or little-endian IEEE floating point, with the
+positions in seconds of arc, decimal degrees or projected UTM coordinates. Values are
+deterministic, so that the tests can recompute them."""
+
+import math
+import struct
+
+NTRACES = 12
+NSAMPS = 2000
+DT_US = 50                 # sample interval (us)
+DELAY_MS = 100             # delay recording time (ms)
+SOURCE_DEPTH = 4.0         # m (elevation scalar -100)
+SOUND_SPEED = 1500.0
+T0 = (2024, 152, 10, 20, 30)  # year, day of year, hour, minute, second of the first trace
+TRACE_DT = 2               # s between traces
+LON0, LAT0 = 8.25, 54.5    # first position (degrees)
+DLAT = 1.0e-4              # per trace (northward, about 11 m; decimal degrees with scalar -10000 hold it)
+UTM_ZONE = 32              # the projected positions: UTM zone 32 north (EPSG:32632)
+FREQUENCY = 3500.0         # Hz, pulse carrier
+SIGMA = 0.0004             # s, pulse width (Gaussian standard deviation)
+REFLECTOR_BELOW = 6.0      # m below the seafloor
+REFLECTOR_RATIO = 0.1      # amplitude of the reflector against the seafloor echo
+
+
+def water_depth(trace):
+  """Depth (m below the surface) of the seafloor under a trace: a gentle slope."""
+  return 120.0 + 0.5 * trace
+
+
+def position(trace):
+  return LON0, LAT0 + DLAT * trace
+
+
+def echo_time(trace, depth):
+  """Two-way time (s) from the source at SOURCE_DEPTH to a depth."""
+  return 2.0 * (depth - SOURCE_DEPTH) / SOUND_SPEED
+
+
+def samples(trace):
+  """The signed samples of a trace."""
+  out = []
+  for k in range(NSAMPS):
+    t = 0.001 * DELAY_MS + k * DT_US * 1.0e-6
+    v = 0.0
+    for depth, a in ((water_depth(trace), 1000.0), (water_depth(trace) + REFLECTOR_BELOW, 1000.0 * REFLECTOR_RATIO)):
+      tau = t - echo_time(trace, depth)
+      v += a * math.exp(-0.5 * (tau / SIGMA) ** 2) * math.cos(2.0 * math.pi * FREQUENCY * tau)
+    out.append(v + 0.01 * math.sin(0.37 * k + trace))  # a little noise, so that no sample is zero
+  return out
+
+
+def ibm(value):
+  """IBM System/360 single precision word of a float."""
+  if value == 0.0:
+    return 0
+  sign = 0x80000000 if value < 0.0 else 0
+  value = abs(value)
+  exponent = 64
+  while value >= 1.0:
+    value /= 16.0
+    exponent += 1
+  while value < 1.0 / 16.0:
+    value *= 16.0
+    exponent -= 1
+  fraction = int(round(value * (1 << 24)))
+  if fraction >= 1 << 24:
+    fraction >>= 4
+    exponent += 1
+  return sign | (exponent << 24) | fraction
+
+
+def ibm_value(word):
+  """The float of an IBM word, as a reader decodes it."""
+  fraction = word & 0xffffff
+  exponent = ((word >> 24) & 0x7f) - 64
+  value = fraction * 16.0 ** exponent / float(1 << 24)
+  return -value if word & 0x80000000 else value
+
+
+def utm(lon, lat):
+  """UTM zone 32 north easting and northing (m) of a position, WGS84 (Krueger series to 4th order)."""
+  a, f = 6378137.0, 1.0 / 298.257223563
+  k0, lon0 = 0.9996, math.radians(6.0 * UTM_ZONE - 183.0)
+  n = f / (2.0 - f)
+  big_a = a / (1.0 + n) * (1.0 + n * n / 4.0 + n ** 4 / 64.0)
+  alpha = [n / 2.0 - 2.0 * n * n / 3.0 + 5.0 * n ** 3 / 16.0, 13.0 * n * n / 48.0 - 3.0 * n ** 3 / 5.0,
+           61.0 * n ** 3 / 240.0]
+  phi, lam = math.radians(lat), math.radians(lon) - lon0
+  e = math.sqrt(f * (2.0 - f))
+  t = math.sinh(math.atanh(math.sin(phi)) - e * math.atanh(e * math.sin(phi)))
+  xi, eta = math.atan2(t, math.cos(lam)), math.atanh(math.sin(lam) / math.sqrt(1.0 + t * t))
+  x, y = eta, xi
+  for j, al in enumerate(alpha, start=1):
+    x += al * math.cos(2 * j * xi) * math.sinh(2 * j * eta)
+    y += al * math.sin(2 * j * xi) * math.cosh(2 * j * eta)
+  return 500000.0 + k0 * big_a * x, k0 * big_a * y
+
+
+def write(path, little=False, sample_format=1, coordinates="arcsec"):
+  """A SEG-Y file of NTRACES traces. sample_format 1 (IBM float) or 5 (IEEE float); coordinates
+  "arcsec" (units 2, scalar -100), "degrees" (units 3, scalar -10000) or "utm" (units 1, scalar
+  -100, UTM zone 32 north)."""
+  e = "<" if little else ">"
+  text = bytearray(b" " * 3200)
+  text[0:30] = b"C 1 SYNTHETIC SUB-BOTTOM LINE "
+  fh = bytearray(400)
+  struct.pack_into(e + "hhhhhh", fh, 12, 1, 0, DT_US, DT_US, NSAMPS, NSAMPS)
+  struct.pack_into(e + "h", fh, 24, sample_format)
+  struct.pack_into(e + "h", fh, 54, 1)          # metres
+  struct.pack_into(e + "H", fh, 300, 0x0100)    # rev 1
+  struct.pack_into(e + "h", fh, 302, 1)         # fixed length traces
+  out = bytearray(text + fh)
+  for t in range(NTRACES):
+    lon, lat = position(t)
+    if coordinates == "arcsec":
+      units, scalar, x, y = 2, -100, round(lon * 360000.0), round(lat * 360000.0)
+    elif coordinates == "degrees":
+      units, scalar, x, y = 3, -10000, round(lon * 10000.0), round(lat * 10000.0)
+    else:
+      easting, northing = utm(lon, lat)
+      units, scalar, x, y = 1, -100, round(easting * 100.0), round(northing * 100.0)
+    th = bytearray(240)
+    struct.pack_into(e + "iiii", th, 0, t + 1, t + 1, 500 + t, 1)
+    struct.pack_into(e + "i", th, 48, round(SOURCE_DEPTH * 100.0))
+    struct.pack_into(e + "i", th, 60, round(water_depth(t) * 100.0))
+    struct.pack_into(e + "hh", th, 68, -100, scalar)
+    struct.pack_into(e + "iiii", th, 72, x, y, x, y)
+    struct.pack_into(e + "h", th, 88, units)
+    struct.pack_into(e + "h", th, 108, DELAY_MS)
+    struct.pack_into(e + "HH", th, 114, NSAMPS, DT_US)
+    year, day, hour, minute, second = T0
+    second += t * TRACE_DT
+    struct.pack_into(e + "hhhhh", th, 156, year, day, hour, minute + second // 60, second % 60)
+    out += th
+    for v in samples(t):
+      if sample_format == 1:
+        out += struct.pack(e + "I", ibm(v))
+      else:
+        out += struct.pack(e + "f", v)
+  with open(path, "wb") as f:
+    f.write(out)
+  return path
+
+
+def stored(trace, sample_format=1):
+  """The samples of a trace as a reader gets them from the file (IBM rounding, or float32)."""
+  if sample_format == 1:
+    return [ibm_value(ibm(v)) for v in samples(trace)]
+  return [struct.unpack("f", struct.pack("f", v))[0] for v in samples(trace)]

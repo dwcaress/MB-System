@@ -314,7 +314,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   heave_->setToolTip("Single beam data: place the samples with the heave at the ping time, as the echosounder places "
                      "its bottom depths");
   connect(heave_, &QCheckBox::toggled, this, &WaterColumnWidget::setHeave);
-  toggles_.push_back({heave_, to_header(heave_), nullptr, nullptr, true});
+  toggles_.push_back({heave_, to_header(heave_), nullptr, nullptr, true, true});
   pick_ = new QCheckBox("Pick");
   connect(pick_, &QCheckBox::clicked, this, &WaterColumnWidget::showPickDialog);
   connect(pick_, &QCheckBox::toggled, this, &WaterColumnWidget::togglePick);
@@ -430,12 +430,15 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   });
   value_ = new QComboBox;
   value_->setObjectName("value");
-  value_->addItems({"Sv", "Pr", "TS", "Along angle", "Athwart angle"});  // in the order of SingleBeamValue
+  fillValues(false);
   value_->setToolTip("Single beam echosounder: volume backscattering strength Sv (dB re 1 m^-1), received power Pr "
                      "(dB re 1 W), target strength TS (dB re 1 m^2) or the split-beam alongship or athwartship angle "
-                     "(deg); changing it reads the file again");
-  connect(value_, &QComboBox::currentIndexChanged, this,
-          [this](int index) { setSingleBeamValue((SingleBeamValue)index); });
+                     "(deg); sub-bottom profiler (SEG-Y): the envelope or the amplitude of the traces (dB re 1 unit "
+                     "of the samples); changing it reads the file again");
+  connect(value_, &QComboBox::currentIndexChanged, this, [this](int index) {
+    if (index >= 0)
+      setSingleBeamValue((SingleBeamValue)value_->itemData(index).toInt());
+  });
   combine_ = new QComboBox;
   combine_->addItems({"Mean (linear)", "Max"});
   combine_->setToolTip("Samples of one depth cell: the mean of their linear power, or the strongest");
@@ -730,6 +733,7 @@ bool WaterColumnWidget::loadFile(const QString &path, int format) {
   auto load = std::make_shared<Load>();
   const std::string file = path.toStdString();
   const SingleBeamValue value = sbes_value_;
+  load->line.segy = segy_;
   worker_ = QThread::create([this, load, file, format, value] {
     int last = -1;
     const wcd::Progress progress = [this, &last](int npings, double fraction) {
@@ -837,7 +841,7 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
   beam_count_->setText(QString("of 0-%1").arg(beams - 1));
   view_->plot().setBeamRange(first_beam_->value(), last_beam_->value());
   showFiles();
-  applySingleBeam(wc.single_beam);
+  applySingleBeam(wc.single_beam, wc.sub_bottom);
   line_.setHeave(heave_->isChecked());
   if (single_beam_)
     fillChannels();
@@ -1471,10 +1475,10 @@ void WaterColumnWidget::setCurtainLayout(CurtainLayout layout) {
 
 /*--------------------------------------------------------------------*/
 /* single beam data: the curtain alone, a channel instead of the beam range */
-void WaterColumnWidget::applySingleBeam(bool on) {
+void WaterColumnWidget::applySingleBeam(bool on, bool sub_bottom) {
   single_beam_ = on;
   for (const Toggle &t : toggles_) {
-    const bool visible = t.sbes ? on : !on;
+    const bool visible = t.sbes ? on && !(sub_bottom && t.no_sub_bottom) : !on;
     if (t.action != nullptr)
       t.action->setVisible(visible);
     else if (t.form != nullptr && t.widget != nullptr)
@@ -1506,10 +1510,33 @@ void WaterColumnWidget::fillChannels() {
     index = 0;
   channel_->setCurrentIndex(index);
   channel_->blockSignals(false);
+  /* the values of the kind of file, and the one it was read with */
+  fillValues(line_.wc.sub_bottom);
+  sbes_value_ = line_.wc.value;
   value_->blockSignals(true);
-  value_->setCurrentIndex((int)sbes_value_);
+  value_->setCurrentIndex(std::max(value_->findData((int)sbes_value_), 0));
   value_->blockSignals(false);
   setBeamRange(index, index);
+}
+
+void WaterColumnWidget::fillValues(bool sub_bottom) {
+  const bool was = value_->count() > 0 && is_sub_bottom_value((SingleBeamValue)value_->itemData(0).toInt());
+  if (value_->count() > 0 && was == sub_bottom)
+    return;
+  value_->blockSignals(true);
+  value_->clear();
+  if (sub_bottom) {
+    value_->addItem("Envelope", (int)SingleBeamValue::Envelope);
+    value_->addItem("Amplitude", (int)SingleBeamValue::Amplitude);
+  }
+  else {
+    value_->addItem("Sv", (int)SingleBeamValue::Sv);
+    value_->addItem("Pr", (int)SingleBeamValue::Pr);
+    value_->addItem("TS", (int)SingleBeamValue::Ts);
+    value_->addItem("Along angle", (int)SingleBeamValue::Along);
+    value_->addItem("Athwart angle", (int)SingleBeamValue::Athwart);
+  }
+  value_->blockSignals(false);
 }
 
 int WaterColumnWidget::channel() const { return single_beam_ ? channel_->currentIndex() : -1; }
@@ -1545,7 +1572,8 @@ void WaterColumnWidget::setSingleBeamValue(SingleBeamValue value) {
     return;
   sbes_value_ = value;
   value_->blockSignals(true);
-  value_->setCurrentIndex((int)value);
+  fillValues(is_sub_bottom_value(value));
+  value_->setCurrentIndex(std::max(value_->findData((int)value), 0));
   value_->blockSignals(false);
   /* the values are made while reading */
   if (single_beam_ && !current_path_.isEmpty() && worker_ == nullptr) {

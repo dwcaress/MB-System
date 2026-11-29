@@ -195,8 +195,9 @@ class WaterColumnWidget : public QWidget {
   bool exporting() const;  // the dialog counts or writes in the background
   QString title() const;
 
-  /* single beam echosounder files (format 177): no swath view, a channel instead of the beam
-     range, and Sv or received power (changing it reads the file again) */
+  /* single beam echosounder files (format 177) and sub-bottom profiler SEG-Y files (format 160): no
+     swath view, a channel instead of the beam range, and the value (Sv, received power, ...; the
+     envelope or amplitude of SEG-Y traces), changing which reads the file again */
   bool singleBeam() const { return single_beam_; }
   int channel() const;
   void setChannel(int channel);
@@ -204,6 +205,9 @@ class WaterColumnWidget : public QWidget {
   void setSingleBeamValue(SingleBeamValue value);
   bool heave() const;
   void setHeave(bool on);  // the transducer depths with the heave (default) or without
+  /* how SEG-Y files are read (coordinate units and scalar, sound speed), for the next file opened */
+  void setSegyOptions(const wcd::SegyOptions &options) { segy_ = options; }
+  const wcd::SegyOptions &segyOptions() const { return segy_; }
 
   /* For a window that shows the table of picks itself, for example in a dock. It then gets
      pickTableWanted when the table should be shown, and calls pickTableClosed when the user closes it. */
@@ -253,8 +257,9 @@ class WaterColumnWidget : public QWidget {
   void toggleReplay(bool on);
   void updateReplayInterval();
   void replayTick();
-  void applySingleBeam(bool on);
+  void applySingleBeam(bool on, bool sub_bottom = false);
   void fillChannels();
+  void fillValues(bool sub_bottom);  // the Value list of single beam (false) or sub-bottom data
   /* a control shown only for single beam data (sbes) or only for other data */
   struct Toggle {
     QWidget *widget = nullptr;
@@ -262,11 +267,13 @@ class WaterColumnWidget : public QWidget {
     QFormLayout *form = nullptr;    // a row of a form of the panel (widget or layout as its field)
     QLayout *row_layout = nullptr;
     bool sbes = false;
+    bool no_sub_bottom = false;     // a single beam control that sub-bottom data do not use
   };
 
   std::vector<Toggle> toggles_;
   bool single_beam_ = false;
   SingleBeamValue sbes_value_ = SingleBeamValue::Sv;
+  wcd::SegyOptions segy_;
   QComboBox *channel_, *value_, *axis_;
   QString current_path_;
   int current_format_ = 0;

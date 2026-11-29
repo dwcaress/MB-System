@@ -70,6 +70,11 @@ constexpr char help_message[] =
     "swath view: the curtain shows the --channel, as Sv, received power, TS or a\n"
     "split-beam angle (--value),\n"
     "placed with the heave unless --no-heave.\n"
+    "Sub-bottom profiler SEG-Y files (*.sgy, *.segy, *.seg, format 160) are shown the\n"
+    "same way, as the envelope or amplitude of the traces in dB (--value), with depths\n"
+    "from a sound speed of 1500 m/s or --sound-speed; --segy-coordinates and\n"
+    "--segy-scalar replace the coordinate units and scalar of the trace headers where\n"
+    "these are wrong.\n"
     "The curtain shows the water column from the side: each ping is a column at its\n"
     "along-track position, combining by depth the samples of the beams in the range of\n"
     "--beams (counted within each swath), which the swath view dims outside of.\n"
@@ -90,7 +95,9 @@ constexpr char usage_message[] =
     "           --export-3d=fan|curtain|both|bottom[,...] --export-3d-name=name\n"
     "           --pings=current|first/last[/step]\n"
     "           --format-3d=vec,ply,las --budget=points --lasso=file\n"
-    "           --channel=index --value=sv|pr|ts|along|athwart --heave --no-heave\n"
+    "           --channel=index --value=sv|pr|ts|along|athwart|envelope|amplitude\n"
+    "           --heave --no-heave --sound-speed=m/s\n"
+    "           --segy-coordinates=auto|arcsec|degrees|dms|projection --segy-scalar=scalar\n"
     "           --dump --verbose -V --help -H]";
 
 int main(int argc, char **argv) {
@@ -121,6 +128,9 @@ int main(int argc, char **argv) {
                                     {"heave", no_argument, nullptr, 1001},
                                     {"curtain-axis", required_argument, nullptr, 1003},
                                     {"no-heave", no_argument, nullptr, 1002},
+                                    {"sound-speed", required_argument, nullptr, 1004},
+                                    {"segy-coordinates", required_argument, nullptr, 1005},
+                                    {"segy-scalar", required_argument, nullptr, 1006},
                                     {"dump", no_argument, nullptr, 'D'},
                                     {"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},
@@ -140,6 +150,7 @@ int main(int argc, char **argv) {
   int channel = -1;
   bool has_beams = false, pings_given = false, apply_heave = true, has_exaggeration = false;
   wcd::SingleBeamValue value = wcd::SingleBeamValue::Sv;
+  wcd::SegyOptions segy;
   wcd::Export3dOptions export3d;
   int c, option_index;
   while ((c = getopt_long(argc, argv, "VvHhI:i:F:f:P:p:S:", options, &option_index)) != -1) {
@@ -214,9 +225,34 @@ int main(int argc, char **argv) {
         value = wcd::SingleBeamValue::Along;
       else if (strcmp(optarg, "athwart") == 0)
         value = wcd::SingleBeamValue::Athwart;
+      else if (strcmp(optarg, "envelope") == 0)
+        value = wcd::SingleBeamValue::Envelope;
+      else if (strcmp(optarg, "amplitude") == 0)
+        value = wcd::SingleBeamValue::Amplitude;
       else
         errflg = true;
       break;
+    case 1004: {
+      char *end = nullptr;
+      const double v = strtod(optarg, &end);
+      if (end == optarg || *end != '\0' || !(v >= 1000.0 && v <= 2000.0))
+        errflg = true;
+      else
+        segy.sound_speed = v;
+      break;
+    }
+    case 1005:
+      segy.coordinates = optarg;
+      break;
+    case 1006: {
+      char *end = nullptr;
+      const long v = strtol(optarg, &end, 10);
+      if (end == optarg || *end != '\0' || v < -32768 || v > 32767)
+        errflg = true;
+      segy.scalar_set = true;
+      segy.coord_scalar = (int)v;
+      break;
+    }
     case 'M':
       if (strcmp(optarg, "max") == 0)
         combine_max = true;
@@ -341,6 +377,13 @@ int main(int argc, char **argv) {
     fprintf(stderr, "%s: --channel and --beams exclude each other\n", program_name);
     errflg = true;
   }
+  {
+    std::string message;
+    if (!errflg && !segy.valid(&message)) {
+      fprintf(stderr, "%s: --segy-coordinates: %s\n", program_name, message.c_str());
+      errflg = true;
+    }
+  }
 
   if (errflg) {
     fprintf(stderr, "usage: %s\n", usage_message);
@@ -377,7 +420,7 @@ int main(int argc, char **argv) {
       fprintf(stderr, "usage: %s\n", usage_message);
       return MB_ERROR_BAD_USAGE;
     }
-    return wcd::dump(input, format, ping, curtain, value, channel, apply_heave);
+    return wcd::dump(input, format, ping, curtain, value, channel, apply_heave, segy);
   }
 
   /* single beam data: the curtain of one channel (the first by default); --channel only for them */
@@ -385,7 +428,8 @@ int main(int argc, char **argv) {
     line.setHeave(apply_heave);
     if (!line.wc.single_beam) {
       if (channel >= 0) {
-        fprintf(stderr, "%s: --channel is for single beam echosounder files; use --beams\n", program_name);
+        fprintf(stderr, "%s: --channel is for single beam echosounder and sub-bottom files; use --beams\n",
+                program_name);
         return false;
       }
       return true;
@@ -404,6 +448,7 @@ int main(int argc, char **argv) {
   /* write the fans and/or the curtain as 3D points without a window */
   if (export_3d) {
     wcd::Line line;
+    line.segy = segy;
     std::string message;
     if (input.empty() || !line.load(input, wcd::Progress(), &message, format, false, value) || !line.has_wc) {
       fprintf(stderr, "%s: no water column data in %s %s\n", program_name, input.c_str(), message.c_str());
@@ -412,11 +457,13 @@ int main(int argc, char **argv) {
     if (!single_beam_channel(line))
       return MB_ERROR_BAD_USAGE;
     if (line.wc.single_beam && export3d.fan) {
-      fprintf(stderr, "%s: single beam echosounder data have no fans: use --export-3d=curtain\n", program_name);
+      fprintf(stderr, "%s: single beam echosounder and sub-bottom data have no fans: use --export-3d=curtain\n",
+              program_name);
       return MB_ERROR_BAD_USAGE;
     }
     if (!line.wc.single_beam && export3d.bottom) {
-      fprintf(stderr, "%s: the bottom is exported for single beam echosounder data only\n", program_name);
+      fprintf(stderr, "%s: the bottom is exported for single beam echosounder and sub-bottom data only\n",
+              program_name);
       return MB_ERROR_BAD_USAGE;
     }
     /* single beam data: the whole echogram unless --pings says otherwise */
@@ -487,6 +534,7 @@ int main(int argc, char **argv) {
   /* write the curtain to an image without a window */
   if (!export_curtain.empty()) {
     wcd::Line line;
+    line.segy = segy;
     std::string message;
     if (input.empty() || !line.load(input, wcd::Progress(), &message, format, false, value) || !line.has_wc) {
       fprintf(stderr, "%s: no water column data in %s %s\n", program_name, input.c_str(), message.c_str());
@@ -510,7 +558,7 @@ int main(int argc, char **argv) {
     if (line.wc.single_beam)
       plot.setDataLabel(QString("%1, %2")
                             .arg(QString::fromStdString(line.wc.channel_label((size_t)made->first_beam)))
-                            .arg(QString::fromStdString(wcd::value_label(value))));
+                            .arg(QString::fromStdString(wcd::value_label(line.wc.value))));
     const QSize size(width, height);
     /* a ping axis has no scale of its own: the whole curtain unless --exaggeration is given */
     plot.setExaggeration(!made->along_is_distance && !has_exaggeration ? plot.fitExaggeration(size) : exaggeration, size);
@@ -536,6 +584,7 @@ int main(int argc, char **argv) {
   /* write one swath to an image without a window */
   if (!export_file.empty()) {
     wcd::Line line;
+    line.segy = segy;
     std::string message;
     if (input.empty() || !line.load(input, wcd::Progress(), &message, format, false, value) || !line.has_wc) {
       fprintf(stderr, "%s: no water column data in %s %s\n", program_name, input.c_str(), message.c_str());
@@ -579,6 +628,7 @@ int main(int argc, char **argv) {
   editor->setPalette(palette);
   editor->setCombineMax(combine_max);
   editor->setCurtainLayout(layout);
+  editor->setSegyOptions(segy);
   editor->setSingleBeamValue(value);
   editor->setHeave(apply_heave);
   editor->setCurtainAxis(curtain.axis);
@@ -589,7 +639,8 @@ int main(int argc, char **argv) {
     if (channel >= 0)
       QObject::connect(editor, &wcd::WaterColumnWidget::fileOpened, editor, [editor, channel]() {
         if (!editor->singleBeam())
-          fprintf(stderr, "%s: --channel is for single beam echosounder files; use --beams\n", program_name);
+          fprintf(stderr, "%s: --channel is for single beam echosounder and sub-bottom files; use --beams\n",
+                  program_name);
         else
           editor->setChannel(channel);
       }, Qt::SingleShotConnection);

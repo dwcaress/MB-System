@@ -1,4 +1,4 @@
-.TH mbwcdview 1 "28 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbwcdview 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbwcdview\fP \- Display water column data, one swath at a time and as a curtain.
 
@@ -58,9 +58,15 @@ Version 5.0
 .br
 \fB\-\-channel\fP=\fIindex\fP
 .br
-\fB\-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP
+\fB\-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP|\fBenvelope\fP|\fBamplitude\fP
 .br
 \fB\-\-heave\fP | \fB\-\-no-heave\fP
+.br
+\fB\-\-sound-speed\fP=\fIm/s\fP
+.br
+\fB\-\-segy-coordinates\fP=\fBauto\fP|\fBarcsec\fP|\fBdegrees\fP|\fBdms\fP|\fIprojection\fP
+.br
+\fB\-\-segy-scalar\fP=\fIscalar\fP
 .br
 \fB\-\-dump\fP
 .br
@@ -135,6 +141,28 @@ rising, typically somewhat above the strongest echo. The swath controls (ray tra
 range, replay, Pick, Save Image) are hidden; the lasso, Save Curtain and Export 3D work
 on the curtain. Their 3D export is the curtain and the detected bottom, of all pings
 unless others are chosen. Opening a swath file brings the swath view back.
+
+A sub-bottom profiler SEG-Y file (*.sgy, *.segy, or *.seg as Kongsberg TOPAS writes
+it; MBIO format 160, read with the SEG-Y functions of \fBmbio\fP(3)) is shown the same
+way, as one channel of traces. \fBValue\fP (or \fB\-\-value\fP) is the envelope
+(the default) or the amplitude of the samples, both in dB re 1 unit of the samples
+(20 log10); the envelope is the samples themselves where none of the file is negative
+(an envelope already), else the modulus of each trace's analytic signal (Hilbert
+transform). The colour range is the 5 % and 99.9 % levels of the values. A sample's
+depth is the source depth of the trace header plus half the sound speed times the
+delay recording time plus the sample's time: the sound speed is \fB\-\-sound-speed\fP,
+else the one MB-System's own SEG-Y files (\fBmbextractsegy\fP) record, else 1500 m/s.
+Its value matters: a profiler that found its water depth with another sound speed
+puts its echo elsewhere. The water depth of the trace headers, where given, is the
+bottom line, and the positions come from the trace coordinates in the units the
+headers state (seconds of arc, decimal degrees, or degrees, minutes and seconds).
+Vendors often get these wrong: \fB\-\-segy-coordinates\fP and
+\fB\-\-segy-scalar\fP replace the units and the coordinate scalar of every trace,
+for projected X/Y coordinates with the projection to read them in (as
+\fBmb_proj_init\fP takes it, for example UTM31N or EPSG:32631). Projected coordinates
+without it give no positions, and the curtain is drawn by ping. SEG-Y files have no
+heave, so the \fBHeave\fP box is hidden for them. The depth window starts a little
+above the shallowest sample.
 
 The water column samples are ray traced through the sound velocity profile
 logged with the data (\fBmb_rt\fP(3), as \fBmbprocess\fP traces soundings), from
@@ -429,15 +457,32 @@ exported, counted from 0 as \fB\-\-dump\fP lists them (default: the first). It i
 the beam range \fIindex\fP/\fIindex\fP; with \fB\-\-beams\fP the channels of a
 range are combined instead. Not allowed for other files.
 .TP
-.B \-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP
+.B \-\-value\fP=\fBsv\fP|\fBpr\fP|\fBts\fP|\fBalong\fP|\fBathwart\fP|\fBenvelope\fP|\fBamplitude\fP
 For single beam echosounder files: the volume backscattering strength Sv (default),
 the received power Pr, the target strength TS, or the alongship or athwartship
-split-beam angle. The swath image of \fB\-\-export\fP and the fans of
+split-beam angle. For sub-bottom profiler SEG-Y files: the envelope (default) or the
+amplitude of the traces, in dB. A value of the other kind of file gives that file's
+default. The swath image of \fB\-\-export\fP and the fans of
 \fB\-\-export-3d\fP are refused for these files, which have no swath view.
 .TP
 .B \-\-heave\fP | \fB\-\-no-heave
 For single beam echosounder files: place the samples with the heave recorded with
 each ping (default) or without it.
+.TP
+.B \-\-sound-speed\fP=\fIm/s\fP
+For sub-bottom profiler SEG-Y files: the sound speed (1000 to 2000 m/s) that turns
+the times of the samples into depths, in place of the one of MB-System's own SEG-Y
+files or 1500 m/s.
+.TP
+.B \-\-segy-coordinates\fP=\fBauto\fP|\fBarcsec\fP|\fBdegrees\fP|\fBdms\fP|\fIprojection\fP
+For SEG-Y files: the units of the trace coordinates, in place of those the trace
+headers state (\fBauto\fP, the default): seconds of arc, decimal degrees, degrees,
+minutes and seconds (+-DDDMMSS.ss), or projected X/Y coordinates in the given
+projection (UTM31N, EPSG:32631, ...), turned into longitude and latitude.
+.TP
+.B \-\-segy-scalar\fP=\fIscalar\fP
+For SEG-Y files: the coordinate scalar of every trace, in place of the one of the
+trace headers (a multiplier if positive, a divisor if negative, 1 if 0).
 .TP
 .B \-\-dump
 Print a summary of the survey line and exit: the files found, the numbers of
@@ -520,6 +565,12 @@ received power with the detected bottom:
 To write the echogram of an EK60 line and its detected bottom as LAS files for QGIS:
 .br
 	mbwcdview \-I EX1404L1_EK60_\-D20140815\-T003903.raw \-\-export-3d=curtain,bottom \-\-range=\-80/\-20 \-\-format-3d=las
+.br
+
+To show a Kongsberg TOPAS SEG-Y line whose headers hold UTM zone 31 north coordinates
+in metres while saying seconds of arc, with the sound speed its water depths were found with:
+.br
+	mbwcdview \-I N20071022055901.seg \-\-segy-coordinates=UTM31N \-\-segy-scalar=1 \-\-sound-speed=1510
 .br
 
 To go through the lines of a datalist:
