@@ -74,11 +74,33 @@ struct NavSeries {
 
 using Progress = std::function<void(int npings, double fraction)>;
 
+/* how SEG-Y files are read (sub-bottom profiler data) */
+struct SegyOptions {
+  /* the units of the trace coordinates: "auto" (those of the trace headers), "arcsec", "degrees",
+     "dms", or a projected coordinate system for X/Y, as mb_proj_init() takes it (UTM31N, EPSG:32631) */
+  std::string coordinates = "auto";
+  bool scalar_set = false;   // coord_scalar replaces the coordinate scalar of the trace headers
+  int coord_scalar = 1;
+  double source_depth = -1.0;  // m; >= 0 replaces the source depth of the trace headers
+  /* the water depth of the trace headers is below the source (as Atlas PARASOUND and Kongsberg TOPAS
+     SEG-Y exports write it) rather than below the surface */
+  bool water_depth_below_source = false;
+  /* a navigation file whose positions, interpolated in time, replace those of the traces: lines of
+     ISO 8601 time (2026-05-30T04:06:00.93Z, R2R navigation), lon, lat; of year month day hour minute
+     second, epoch seconds, lon, lat (MB-System navigation); or of epoch seconds, lon, lat */
+  std::string nav_file;
+  double sound_speed = 0.0;  // m/s; 0 = from the file where it gives one, else 1500
+  /* the coordinates option: false (message set) if not one of the names above */
+  bool valid(std::string *message) const;
+};
+
 /* the water column value of single beam echosounder files (format 177): volume backscattering
    strength Sv (dB re 1 m^-1), received power Pr (dB re 1 W), target strength TS (dB re 1 m^2), or
-   the split-beam alongship or athwartship angle (deg) */
-enum class SingleBeamValue { Sv = 0, Pr = 1, Ts = 2, Along = 3, Athwart = 4 };
+   the split-beam alongship or athwartship angle (deg); of sub-bottom profiler traces (SEG-Y): the
+   envelope or the amplitude (dB re 1 unit of the samples) */
+enum class SingleBeamValue { Sv = 0, Pr = 1, Ts = 2, Along = 3, Athwart = 4, Envelope = 5, Amplitude = 6 };
 bool is_angle(SingleBeamValue value);
+bool is_sub_bottom_value(SingleBeamValue value);  // Envelope or Amplitude
 std::string value_label(SingleBeamValue value);  // e.g. "Sv (dB re 1 m^-1)"
 const char *value_unit(SingleBeamValue value);    // "dB" or "deg"
 
@@ -108,6 +130,11 @@ class WaterColumnFile {
   std::vector<std::string> channels;       // channel ids
   std::vector<double> channel_frequency;   // Hz
   std::vector<int> channel_fm_pings;       // FM (broadband) pings of each channel
+  /* sub-bottom profiler traces (SEG-Y, format 160): single beam data with one channel, the trace;
+     the values are Envelope or Amplitude */
+  bool sub_bottom = false;
+  double sound_speed = 0.0;                // m/s used for the sample depths (sub-bottom data)
+  std::string sub_bottom_source;           // "SEG-Y", "PARASOUND PS3" or "MBIO format <id>"
   std::string channel_label(size_t channel) const;  // "38 kHz WBT 739406-1 38-7"
 
   size_t size() const { return pings.size(); }
@@ -138,7 +165,8 @@ struct SurveyPings {
 bool load_survey(const std::string &path, int format, SurveyPings &survey, std::string *message,
                  bool travel_times = false);
 
-/* MBIO format of a file name (0 if unknown); *.kmwcd gives 261, *.wcd 58 */
+/* MBIO format of a file name (0 if unknown); *.kmwcd gives 261, *.wcd 58, *.seg 160; PARASOUND
+   *.ps3 files, which MBIO does not read, give 0 and are read by name */
 int get_format(const std::string &path);
 
 /* The *.kmwcd of a *.kmall, the *.wcd of a *.all or the reverse: same line number,
@@ -165,6 +193,7 @@ class Line {
 
   std::string kmall, kmwcd;
   bool has_wc = false, has_survey = false;
+  SegyOptions segy;  // for SEG-Y files, set before load()
   WaterColumnFile wc;
   SurveyPings survey;
 
@@ -172,7 +201,8 @@ class Line {
   int matched() const;
   /* top of the default depth window: the surface, or for a sonar deeper than its longest
      slant range (on a vehicle) a tenth of that range above its shallowest depth, so that its
-     swath fills the view */
+     swath fills the view; for sub-bottom data a fiftieth of the depth span of the traces above
+     their shallowest first sample */
   double default_depth_min() const;
   /* lon, lat, speed over ground (knots), course over ground (deg); NaN if unavailable */
   void nav_at(double time_d, double &lon, double &lat, double &sog_kn, double &cog) const;

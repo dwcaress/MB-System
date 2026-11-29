@@ -36,6 +36,8 @@ import synth_all as A  # noqa: E402
 import synth_kmall as S  # noqa: E402
 import synth_simrad_raw as SB  # noqa: E402
 import synth_s7k as R  # noqa: E402
+import synth_segy as G  # noqa: E402
+import synth_jsf as J  # noqa: E402
 
 
 def read_png(path):
@@ -367,7 +369,8 @@ class MbwcdviewTest(unittest.TestCase):
     os.makedirs(directory, exist_ok=True)
     ek60, ek80 = SB.write_ek60(directory), SB.write_ek80(directory)
     usage = subprocess.run([self.program, "-H"], capture_output=True, text=True)
-    self.assertIn("--channel=index --value=sv|pr|ts|along|athwart --heave --no-heave", usage.stderr)
+    self.assertIn("--channel=index --value=sv|pr|ts|along|athwart|envelope|amplitude", usage.stderr)
+    self.assertIn("--heave --no-heave --sound-speed=m/s", usage.stderr)
     self.assertIn("--export-3d=fan|curtain|both|bottom[,...]", usage.stderr)
 
     out = subprocess.run([self.program, "--dump", "-I", ek80], capture_output=True, text=True, check=True).stdout
@@ -459,7 +462,7 @@ class MbwcdviewTest(unittest.TestCase):
     for args, text in (([ek60, "--export=" + image], "no swath view"),
                        ([ek60, "--export-3d=fan"], "no fans"),
                        ([ek60, "--export-3d=both"], "no fans"),
-                       ([self.kmall, "--export-3d=bottom"], "single beam echosounder data only"),
+                       ([self.kmall, "--export-3d=bottom"], "single beam echosounder and sub-bottom data only"),
                        ([ek60, "--export-3d=curtain,bottoms"], "usage: mbwcdview"),
                        ([ek60, "--channel=2", "--export-curtain=" + image], "no channel 2: the file has 2 channels"),
                        ([self.kmall, "--channel=1", "--export-curtain=" + image], "--channel is for single beam"),
@@ -469,6 +472,293 @@ class MbwcdviewTest(unittest.TestCase):
       result = subprocess.run([self.program, "-I"] + args, capture_output=True, text=True, timeout=60)
       self.assertNotEqual(result.returncode, 0, args)
       self.assertIn(text, result.stderr, args)
+
+  def test_sub_bottom(self):
+    """Sub-bottom profiler SEG-Y files (format 160): IBM and IEEE samples, both byte orders, the positions in
+    each coordinate unit and through a projection, the envelope and amplitude in the curtain's 3D export
+    against numpy, the depths with the sound speed, the bottom of the trace headers, and the refusals."""
+    import numpy as np  # the python tests run only where numpy is installed
+    directory = os.path.join(self.tmp.name, "sub_bottom")
+    os.makedirs(directory, exist_ok=True)
+    ibm = G.write(os.path.join(directory, "line_ibm.sgy"))
+    ieee = G.write(os.path.join(directory, "line_ieee_le.segy"), little=True, sample_format=5, coordinates="degrees")
+    projected = G.write(os.path.join(directory, "line_utm.seg"), coordinates="utm")
+    usage = subprocess.run([self.program, "-H"], capture_output=True, text=True).stderr
+    self.assertIn("--segy-coordinates=auto|arcsec|degrees|dms|projection --segy-scalar=scalar", usage)
+
+    lat1 = G.position(1)[1]
+    for path, args in ((ibm, []), (ieee, []), (projected, ["--segy-coordinates=EPSG:32632"]),
+                       (projected, ["--segy-coordinates=UTM32N"])):
+      out = subprocess.run([self.program, "--dump", "-I", path, "--ping=1"] + args, capture_output=True, text=True,
+                           check=True).stdout
+      self.assertIn("water column pings %d, matched %d, samples %d" % (G.NTRACES, G.NTRACES, G.NTRACES * G.NSAMPS),
+                    out)
+      self.assertIn("sub-bottom profiler (SEG-Y), 1 channels, values envelope (dB re 1 sample unit)", out)
+      self.assertIn("sound speed 1500.0 m/s", out)
+      self.assertIn("channel 0: SEG-Y traces, %d pings, %d bottom depths" % (G.NTRACES, G.NTRACES), out)
+      self.assertIn("lat %.6f lon %.6f" % (lat1, G.LON0), out, path)
+      self.assertIn("transducer depth %.3f m" % G.SOURCE_DEPTH, out)
+    # UTM coordinates in headers that claim seconds of arc (as the TOPAS file of PANGAEA 973669): wrong positions
+    # as read, right ones with the projection, which replaces the units
+    claimed = G.write(os.path.join(directory, "line_utm_as_arcsec.sgy"), coordinates="utm", claimed_units=2)
+    out = subprocess.run([self.program, "--dump", "-I", claimed, "--ping=1"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertNotIn("lat %.6f lon %.6f" % (lat1, G.LON0), out)
+    out = subprocess.run([self.program, "--dump", "-I", claimed, "--ping=1", "--segy-coordinates=EPSG:32632"],
+                         capture_output=True, text=True, check=True).stdout
+    self.assertIn("lat %.6f lon %.6f" % (lat1, G.LON0), out)
+    # the depth window: a fiftieth of the traces' depth span above their first sample
+    top = G.SOURCE_DEPTH + 0.5 * G.SOUND_SPEED * 1e-3 * G.DELAY_MS
+    span = 0.5 * G.SOUND_SPEED * G.NSAMPS * G.DT_US * 1e-6
+    self.assertIn("depth window from %.1f m" % (top - 0.02 * span), out)
+    # projected coordinates without a projection: no positions, the curtain by ping
+    out = subprocess.run([self.program, "--dump", "-I", projected], capture_output=True, text=True, check=True).stdout
+    self.assertIn("lat nan lon nan", out)
+    self.assertRegex(out, r"along track [0-9.]+ pings\n")
+    # the coordinate units and scalar as given: the IBM file's seconds of arc read as degrees / 360000
+    out = subprocess.run([self.program, "--dump", "-I", ibm, "--segy-coordinates=degrees", "--segy-scalar=-360000"],
+                         capture_output=True, text=True)
+    self.assertNotEqual(out.returncode, 0)  # the scalar must fit in 16 bits
+    out = subprocess.run([self.program, "--dump", "-I", ieee, "--segy-coordinates=arcsec", "--segy-scalar=-10000"],
+                         capture_output=True, text=True, check=True).stdout
+    self.assertIn("lat %.6f lon %.6f" % (G.LAT0 / 3600.0, G.LON0 / 3600.0), out)
+
+    def envelope_db(trace, amplitude=False):
+      """The envelope (or |amplitude|) in dB of a stored trace, as numpy computes it."""
+      x = np.array(G.stored(trace))
+      if amplitude:
+        return 20.0 * np.log10(np.maximum(np.abs(x), 1e-30))
+      n = len(x)
+      nfft = 1 << (n - 1).bit_length()
+      h = np.zeros(nfft)
+      h[0] = 1.0
+      h[1:nfft // 2] = 2.0
+      h[nfft // 2] = 1.0
+      return 20.0 * np.log10(np.maximum(np.abs(np.fft.ifft(np.fft.fft(x, nfft) * h))[:n], 1e-30))
+
+    def curtain(path, name, *args):
+      prefix = os.path.join(directory, name)
+      subprocess.run([self.program, "-I", path, "--export-3d=curtain,bottom", "--format-3d=vec", "--range=-1000/1000",
+                      "--export-3d-name=" + prefix] + list(args), check=True, timeout=120)
+      points = np.array([p for seg in read_vec(prefix + "_curtain.vec")[1] for p in seg])
+      bottom = [p for seg in read_vec(prefix + "_bottom.vec")[1] for p in seg]
+      return points, bottom
+
+    sample_depth = G.SOURCE_DEPTH + 0.5 * G.SOUND_SPEED * (1e-3 * G.DELAY_MS + np.arange(G.NSAMPS) * G.DT_US * 1e-6)
+    results = {}
+    for path, name, args, amplitude in ((ibm, "ibm", [], False), (ieee, "ieee", [], False),
+                                        (ibm, "amp", ["--value=amplitude", "--combine=max"], True)):
+      points, bottom = curtain(path, name, *args)
+      results[name] = points
+      # the bottom of the trace headers, one point per trace
+      self.assertEqual([round(-p[2], 2) for p in bottom], [G.water_depth(t) for t in range(G.NTRACES)])
+      for t in (0, G.NTRACES - 1):
+        cells = points[np.abs(points[:, 1] - G.position(t)[1]) < 1e-7]
+        self.assertGreater(len(cells), 1000)
+        if amplitude:
+          # |amplitude| changes from sample to sample: the strongest sample in each cell (--combine=max)
+          db = envelope_db(t, True)
+          cell = float(re.search(r"cells of ([0-9.]+) m", subprocess.run(
+              [self.program, "--dump", "-I", path], capture_output=True, text=True, check=True).stdout).group(1))
+          pairs = []
+          for z, value in zip(-cells[:, 2], cells[:, 3]):
+            inside = np.abs(sample_depth - z) <= 0.5 * cell + 1e-6
+            if inside.any():
+              pairs.append((value, db[inside].max()))
+          self.assertGreater(len(pairs), 1000)
+          difference = np.abs(np.diff(np.array(pairs), axis=1))
+        else:
+          reference = np.interp(-cells[:, 2], sample_depth, envelope_db(t))
+          difference = np.abs(cells[:, 3] - reference)
+        self.assertLess(np.median(difference), 0.05, (name, t))
+        if not amplitude:
+          # the seafloor echo at its depth, the reflector below it, within a cell
+          strongest = -cells[np.argmax(cells[:, 3]), 2]
+          self.assertAlmostEqual(strongest, G.water_depth(t), delta=0.06)
+    # the two files hold the same traces (IBM rounding apart)
+    self.assertEqual(results["ibm"].shape, results["ieee"].shape)
+    self.assertLess(np.max(np.abs(results["ibm"][:, 3] - results["ieee"][:, 3])[results["ibm"][:, 3] > 0.0]), 0.11)
+    # another sound speed moves the echo
+    points, _ = curtain(ibm, "fast", "--sound-speed=1600")
+    cells = points[np.abs(points[:, 1] - G.position(0)[1]) < 1e-7]
+    strongest = -cells[np.argmax(cells[:, 3]), 2]
+    self.assertAlmostEqual(strongest, G.SOURCE_DEPTH + (G.water_depth(0) - G.SOURCE_DEPTH) * 1600.0 / 1500.0,
+                           delta=0.06)
+
+    # the curtain's cells from a little above the first sample, not from the surface; every cell a sample
+    # covers (half way to its neighbours) is filled, the first sample's too
+    out = subprocess.run([self.program, "--dump", "-I", ibm], capture_output=True, text=True, check=True).stdout
+    found = re.search(r"cells of ([0-9.]+) m from ([0-9.]+) m, filled (\d+)", out)
+    self.assertIsNotNone(found, out)
+    dz, step = float(found.group(1)), 0.5 * G.SOUND_SPEED * G.DT_US * 1e-6
+    first, last = sample_depth[0] - 0.5 * step, sample_depth[-1] + 0.5 * step
+    self.assertEqual(int(found.group(3)), G.NTRACES * (math.ceil(last / dz - 1e-9) - math.floor(first / dz + 1e-9)))
+    self.assertLessEqual(float(found.group(2)), top)
+    self.assertGreater(float(found.group(2)), top - 2.0 * float(found.group(1)) - 0.04)
+
+    # the water depth below the source, as PARASOUND and TOPAS exports write it, and the source depth
+    below = G.write(os.path.join(directory, "line_below.sgy"), water_depth_below_source=True, source_depth=False)
+    for args, offset in (([], -G.SOURCE_DEPTH), (["--segy-water-depth=transducer"], -G.SOURCE_DEPTH),
+                         (["--segy-water-depth=transducer", "--segy-source-depth=%g" % G.SOURCE_DEPTH], 0.0)):
+      _, bottom = curtain(below, "below", *args)
+      self.assertEqual([round(-p[2], 2) for p in bottom], [round(G.water_depth(t) + offset, 2)
+                                                          for t in range(G.NTRACES)], args)
+    out = subprocess.run([self.program, "--dump", "-I", below, "--segy-source-depth=%g" % G.SOURCE_DEPTH],
+                         capture_output=True, text=True, check=True).stdout
+    self.assertIn("transducer depth %.3f m" % G.SOURCE_DEPTH, out)
+
+    # traces that share their time keep their own positions
+    same = G.write(os.path.join(directory, "line_same_time.sgy"), trace_dt=0)
+    points, _ = curtain(same, "same")
+    self.assertEqual(len(np.unique(np.round(points[:, 1], 7))), G.NTRACES)
+    out = subprocess.run([self.program, "--dump", "-I", same, "--ping=1"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("lat %.6f lon %.6f" % (lat1, G.LON0), out)
+
+    # positions from a navigation file, by time, for traces without (Knudsen SEG-Y): three kinds of file
+    unplaced = G.write(os.path.join(directory, "line_no_positions.sgy"), positions=False)
+    out = subprocess.run([self.program, "--dump", "-I", unplaced, "--ping=1"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("lat nan lon nan", out)
+    for kind in ("r2r", "mbsystem", "epoch"):
+      nav = G.write_nav(os.path.join(directory, "line_%s.nav" % kind), kind)
+      out = subprocess.run([self.program, "--dump", "-I", unplaced, "--ping=1", "--nav=" + nav], capture_output=True,
+                           text=True, check=True).stdout
+      found = re.search(r"lat ([-0-9.]+) lon ([-0-9.]+)", out)
+      self.assertAlmostEqual(float(found.group(1)), lat1, delta=1e-7, msg=kind)
+      self.assertAlmostEqual(float(found.group(2)), G.LON0, delta=1e-7, msg=kind)
+      self.assertIn("position records %d" % G.NTRACES, out)
+    # traces outside the navigation file's times get no position
+    short = os.path.join(directory, "line_short.nav")
+    with open(short, "w") as f:
+      f.write("%.3f %.9f %.9f\n%.3f %.9f %.9f\n" % (G.trace_time(5), G.LON0, G.LAT0, G.trace_time(6), G.LON0, G.LAT0))
+    out = subprocess.run([self.program, "--dump", "-I", unplaced, "--ping=1", "--nav=" + short], capture_output=True,
+                         text=True, check=True).stdout
+    self.assertIn("lat nan lon nan", out)
+    self.assertIn("survey pings %d, position records 2," % G.NTRACES, out)
+
+    # PARASOUND PS3: the same traces in compressed words (gain step, sign, mantissa), no source depth
+    ps3 = G.write_ps3(os.path.join(directory, "line.ps3"))
+    out = subprocess.run([self.program, "--dump", "-I", ps3, "--ping=1"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("sub-bottom profiler (PARASOUND PS3), 1 channels, values envelope", out)
+    self.assertIn("water column pings %d, matched %d, samples %d" % (G.NTRACES, G.NTRACES, G.NTRACES * G.NSAMPS),
+                  out)
+    found = re.search(r"lat ([-0-9.]+) lon ([-0-9.]+)", out)  # 0.1 seconds of arc in the file
+    self.assertAlmostEqual(float(found.group(1)), lat1, delta=3e-5)
+    self.assertAlmostEqual(float(found.group(2)), G.LON0, delta=3e-5)
+    self.assertIn("transducer depth 0.000 m", out)
+    self.assertIn("0 bottom depths", out)  # the water depths of PS3 trace headers are not used
+    cell = float(re.search(r"cells of ([0-9.]+) m", out).group(1))
+    half = 0.25 * G.SOUND_SPEED * G.DT_US * 1e-6
+
+    def ps3_curtain(path, name, *args):
+      prefix = os.path.join(directory, name)
+      subprocess.run([self.program, "-I", path, "--export-3d=curtain", "--format-3d=vec", "--range=-1000/1000",
+                      "--segy-source-depth=%g" % G.SOURCE_DEPTH, "--combine=max", "--export-3d-name=" + prefix]
+                     + list(args), check=True, timeout=120)
+      return np.array([p for seg in read_vec(prefix + "_curtain.vec")[1] for p in seg])
+
+    # magnitudes (an envelope already): each cell the largest of its samples, decoded, in dB
+    points = ps3_curtain(ps3, "ps3")
+    for t in (0, G.NTRACES - 1):
+      lats = np.unique(np.round(points[:, 1], 7))  # one per trace, northward
+      cells = points[np.abs(points[:, 1] - lats[t]) < 5e-8]
+      db = 20.0 * np.log10(np.maximum(np.abs(np.array(G.ps3_stored(t), dtype=float)), 1e-30))
+      pairs = []
+      for z, value in zip(-cells[:, 2], cells[:, 3]):
+        top_cell = math.floor(z / cell) * cell
+        inside = (sample_depth + half > top_cell) & (sample_depth - half < top_cell + cell)
+        if inside.any() and db[inside].max() > 20.0:  # the echoes, written with every gain step
+          pairs.append((value, db[inside].max()))
+      self.assertGreater(len(pairs), 40)
+      self.assertLess(np.max(np.abs(np.diff(np.array(pairs), axis=1))), 0.06, t)
+
+    # a carrier (signed words): its envelope, as that of the SEG-Y file of the same samples, 12 dB up (scale 4)
+    carrier = G.write_ps3(os.path.join(directory, "carrier.ps3"), carrier=True)
+    ieee = G.write(os.path.join(directory, "line_ieee.sgy"), sample_format=5)
+    a = ps3_curtain(carrier, "carrier")
+    b = ps3_curtain(ieee, "ieee")
+    self.assertEqual(a.shape, b.shape)
+    strong = b[:, 3] > 20.0  # the echoes
+    self.assertGreater(int(strong.sum()), 100)
+    self.assertLess(np.max(np.abs(a[strong, 3] - b[strong, 3] - 20.0 * math.log10(4.0))), 0.06)
+    out = subprocess.run([self.program, "--dump", "-I", carrier, "--value=amplitude"], capture_output=True,
+                         text=True, check=True).stdout
+    self.assertIn("values amplitude", out)
+
+    # gain steps without a known factor: those samples are set to zero, with a warning
+    unknown = G.write_ps3(os.path.join(directory, "unknown.ps3"), unknown_steps=7)
+    result = subprocess.run([self.program, "--dump", "-I", unknown], capture_output=True, text=True, check=True)
+    self.assertIn("7 samples with a PS3 gain step of 4 to 7, whose factor is not known, were set to zero",
+                  result.stderr)
+    self.assertNotIn("gain step", subprocess.run([self.program, "--dump", "-I", ps3], capture_output=True, text=True,
+                                                 check=True).stderr)
+
+    image = os.path.join(directory, "curtain.png")
+    subprocess.run([self.program, "-I", ibm, "--bottom", "--export-curtain=" + image, "--size=500x300"], check=True)
+    self.assertTrue(os.path.getsize(image) > 0)
+    for args, text in (([ibm, "--export=" + image], "no swath view"),
+                       ([ibm, "--export-3d=fan"], "no fans"),
+                       ([ibm, "--segy-coordinates=nowhere", "--dump"], "unknown coordinate units or projection"),
+                       ([ibm, "--sound-speed=10", "--dump"], "usage: mbwcdview"),
+                       ([ibm, "--value=loud", "--dump"], "usage: mbwcdview"),
+                       ([ibm, "--segy-water-depth=seafloor", "--dump"], "usage: mbwcdview"),
+                       ([ibm, "--segy-source-depth=-1", "--dump"], "usage: mbwcdview"),
+                       ([ibm, "--nav=" + os.path.join(directory, "missing.nav"), "--dump"],
+                        "cannot open the navigation file")):
+      result = subprocess.run([self.program, "-I"] + args, capture_output=True, text=True, timeout=60)
+      self.assertNotEqual(result.returncode, 0, args)
+      self.assertIn(text, result.stderr, args)
+
+  def test_sub_bottom_jsf(self):
+    """Sub-bottom pings of EdgeTech *.jsf files (format 132), read with mb_extract_segy(): envelope and analytic
+    data, the depths with the exact sample interval (46.875 us), the bottom from the sonar depth and altitude, the
+    positions and the values against the samples written."""
+    import numpy as np  # the python tests run only where numpy is installed
+    directory = os.path.join(self.tmp.name, "jsf")
+    os.makedirs(directory, exist_ok=True)
+    dt = J.SAMPLE_INTERVAL_NS * 1e-9
+    for data_format in (0, 1):
+      path = J.write(os.path.join(directory, "line%d.jsf" % data_format), data_format)
+      out = subprocess.run([self.program, "--dump", "-I", path], capture_output=True, text=True, check=True).stdout
+      self.assertIn("water column pings %d, matched %d, samples %d" % (J.NPINGS, J.NPINGS, J.NPINGS * J.NSAMPS), out)
+      self.assertIn("sub-bottom profiler (MBIO format 132), 1 channels, values envelope", out)
+      self.assertIn("channel 0: sub-bottom traces, %d pings, %d bottom depths" % (J.NPINGS, J.NPINGS), out)
+      self.assertIn("transducer depth %.3f m" % J.SONAR_DEPTH, out)
+      found = re.search(r"lat ([-0-9.]+) lon ([-0-9.]+)", out)
+      # MBIO keeps the positions of these files in 0.01 seconds of arc (truncated)
+      self.assertAlmostEqual(float(found.group(1)), J.LAT0, delta=1e-5)
+      self.assertAlmostEqual(float(found.group(2)), J.LON0, delta=1e-5)
+      prefix = os.path.join(directory, "jsf%d" % data_format)
+      subprocess.run([self.program, "-I", path, "--export-3d=curtain,bottom", "--format-3d=vec", "--range=-1000/1000",
+                      "--combine=max", "--export-3d-name=" + prefix], check=True, timeout=120)
+      bottom = [p for seg in read_vec(prefix + "_bottom.vec")[1] for p in seg]
+      self.assertEqual([round(-p[2], 2) for p in bottom], [round(J.SONAR_DEPTH + J.altitude(i), 2)
+                                                          for i in range(J.NPINGS)])
+      points = np.array([p for seg in read_vec(prefix + "_curtain.vec")[1] for p in seg])
+      cell = float(re.search(r"cells of ([0-9.]+) m", out).group(1))
+      depth = J.SONAR_DEPTH + 0.5 * J.SOUND_SPEED * dt * np.arange(J.NSAMPS)
+      lons = np.unique(np.round(points[:, 0], 7))  # one per ping, eastward
+      self.assertEqual(len(lons), J.NPINGS)
+      for i in (0, J.NPINGS - 1):
+        cells = points[np.abs(points[:, 0] - lons[i]) < 5e-8]
+        self.assertGreater(len(cells), 500)
+        # the strongest cell at the seafloor echo: the exact sample interval, not 46 us (1.9 % shallower)
+        self.assertAlmostEqual(-cells[np.argmax(cells[:, 3]), 2], J.SONAR_DEPTH + J.altitude(i), delta=cell + 0.02)
+        db = np.array([20.0 * math.log10(J.stored_envelope(i, k, data_format)) for k in range(J.NSAMPS)])
+        pairs = []
+        for z, value in zip(-cells[:, 2], cells[:, 3]):
+          top = math.floor(z / cell) * cell
+          inside = (depth + 0.5 * 0.5 * J.SOUND_SPEED * dt > top) & (depth - 0.5 * 0.5 * J.SOUND_SPEED * dt < top + cell)
+          if inside.any():
+            pairs.append((value, db[inside].max()))
+        difference = np.abs(np.diff(np.array(pairs), axis=1))
+        self.assertLess(np.median(difference), 0.06, (data_format, i))
+    # the amplitude of analytic data: the real part
+    out = subprocess.run([self.program, "--dump", "-I", os.path.join(directory, "line1.jsf"), "--value=amplitude"],
+                         capture_output=True, text=True, check=True).stdout
+    self.assertIn("values amplitude (dB re 1 sample unit)", out)
 
   def test_curtain_options(self):
     image = os.path.join(self.tmp.name, "curtain.png")
@@ -685,7 +975,8 @@ class MbwcdviewTest(unittest.TestCase):
   def test_window(self):
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     raw = SB.write_ek60(self.tmp.name)  # single beam data
-    result = subprocess.run([os.environ["MBWCDVIEW_WINDOW_TEST"], self.kmall, self.tmp.name, raw],
+    segy = G.write(os.path.join(self.tmp.name, "window_line.sgy"))  # sub-bottom profiler data
+    result = subprocess.run([os.environ["MBWCDVIEW_WINDOW_TEST"], self.kmall, self.tmp.name, raw, segy],
                             capture_output=True, text=True, cwd=self.tmp.name, env=env, timeout=300)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn(" 0 failed", result.stdout)
@@ -699,7 +990,8 @@ class MbwcdviewTest(unittest.TestCase):
     file_b = S.write_line(b)[0]
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     raw = SB.write_ek60(b)  # single beam data
-    result = subprocess.run([os.environ["MBWCDVIEW_EMBED_TEST"], file_a, file_b, self.tmp.name, raw],
+    segy = G.write(os.path.join(b, "embed_line.sgy"))  # sub-bottom profiler data
+    result = subprocess.run([os.environ["MBWCDVIEW_EMBED_TEST"], file_a, file_b, self.tmp.name, raw, segy],
                             capture_output=True, text=True, cwd=self.tmp.name, env=env, timeout=300)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn(" 0 failed", result.stdout)

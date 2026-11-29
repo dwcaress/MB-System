@@ -138,12 +138,13 @@ std::vector<QPointF> box_corners(const QRectF &r, double fx0, double fx1, double
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3 && argc != 4) {
-    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory [single_beam.raw]\n");
+  if (argc < 3 || argc > 5) {
+    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory [single_beam.raw [sub_bottom.sgy]]\n");
     return 2;
   }
   QApplication app(argc, argv);
-  const QString kmall = argv[1], dir = argv[2], raw = argc == 4 ? argv[3] : QString();
+  const QString kmall = argv[1], dir = argv[2], raw = argc >= 4 ? argv[3] : QString();
+  const QString segy = argc >= 5 ? argv[4] : QString();  // sub-bottom profiler data
 
   wcd::WaterColumnWindow window;
   wcd::WaterColumnWidget &w = *window.editor();
@@ -759,6 +760,31 @@ int main(int argc, char **argv) {
       QString why;
       CHECK(!dialog->options(o, &why) && why.startsWith("Single beam"));
       dialog->close();
+    }
+
+    /* sub-bottom profiler data (SEG-Y): the curtain alone, the envelope or amplitude, no heave */
+    if (!segy.isEmpty()) {
+      CHECK(w.openFile(segy));
+      w.waitUntilIdle();
+      CHECK(w.loaded() && w.singleBeam() && !shown(view) && shown(curtain_view));
+      CHECK(shown(channel) && channel->count() == 1 && channel->currentText() == "SEG-Y traces");
+      CHECK(shown(value) && value->count() == 2 && value->itemText(0) == "Envelope" &&
+            value->itemText(1) == "Amplitude" && value->currentText() == "Envelope");
+      CHECK(w.singleBeamValue() == wcd::SingleBeamValue::Envelope && has_label(window, "Amp Min (dB):"));
+      CHECK(!shown(box(window, "Heave")) && shown(box(window, "Pick")) && shown(box(window, "Bottom")));
+      CHECK(!shown(raytrace) && !shown(save_image) && w.curtain() != nullptr);
+      const double envelope_max = spins[3]->value();
+      value->setCurrentIndex(1);
+      CHECK(w.busy());
+      w.waitUntilIdle();
+      CHECK(w.loaded() && w.singleBeamValue() == wcd::SingleBeamValue::Amplitude &&
+            value->currentText() == "Amplitude" && value->count() == 2);
+      CHECK(spins[3]->value() != envelope_max);
+      /* the single beam file again: its own values, Sv as it is read */
+      CHECK(w.openFile(raw));
+      w.waitUntilIdle();
+      CHECK(w.loaded() && w.singleBeam() && value->count() == 5 && value->currentText() == "Sv" &&
+            w.singleBeamValue() == wcd::SingleBeamValue::Sv && shown(box(window, "Heave")));
     }
 
     /* a multibeam file again: the swath view and the beam range are back */

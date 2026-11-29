@@ -59,8 +59,9 @@ double median(std::vector<double> v) {
 }  // namespace
 
 int dump(const std::string &path, int format, int ping_index, const CurtainOptions &options, SingleBeamValue value,
-         int channel, bool heave) {
+         int channel, bool heave, const SegyOptions &segy) {
   Line line;
+  line.segy = segy;
   std::string message;
   if (!line.load(path, Progress(), &message, format, true, value)) {
     fprintf(stderr, "mbwcdview: %s\n", message.c_str());
@@ -89,12 +90,17 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
       heave_min = j == 0 ? line.survey.heave[j] : std::min(heave_min, line.survey.heave[j]);
       heave_max = j == 0 ? line.survey.heave[j] : std::max(heave_max, line.survey.heave[j]);
     }
-    printf("single beam echosounder, %zu channels, values %s, colour range %.1f .. %.1f %s\n", wc.channels.size(),
+    const std::string kind =
+        !wc.sub_bottom ? "single beam echosounder" : "sub-bottom profiler (" + wc.sub_bottom_source + ")";
+    printf("%s, %zu channels, values %s, colour range %.1f .. %.1f %s\n", kind.c_str(), wc.channels.size(),
            wc.value == SingleBeamValue::Pr ? "received power Pr (dB re 1 W)" : value_label(wc.value).c_str(),
            wc.display_min,
            wc.display_max, value_unit(wc.value));
-    printf("heave %.2f .. %.2f m (positive up), %s\n", heave_min, heave_max,
-           heave ? "applied to the transducer depths" : "not applied");
+    if (wc.sub_bottom)
+      printf("sound speed %.1f m/s\n", wc.sound_speed);
+    else
+      printf("heave %.2f .. %.2f m (positive up), %s\n", heave_min, heave_max,
+             heave ? "applied to the transducer depths" : "not applied");
     for (size_t c = 0; c < wc.channels.size(); c++) {
       size_t npings = 0, nbottom = 0;
       for (size_t i = 0; i < wc.size(); i++) {
@@ -134,9 +140,12 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
       size_t filled = 0;
       for (const float v : curtain.mean)
         filled += std::isfinite(v) ? 1 : 0;
-      printf("curtain: beams %d .. %d of %d per swath, %s, %d columns x %d cells of %g m, filled %zu, "
+      char from[48] = "";
+      if (curtain.z0 > 0.0)
+        snprintf(from, sizeof(from), " from %.2f m", curtain.z0);
+      printf("curtain: beams %d .. %d of %d per swath, %s, %d columns x %d cells of %g m%s, filled %zu, "
              "along track %.1f %s\n", curtain.first_beam, curtain.last_beam, curtain.beams_max,
-             curtain.traced ? "ray traced" : "straight rays", curtain.ncols, curtain.nz, curtain.dz, filled,
+             curtain.traced ? "ray traced" : "straight rays", curtain.ncols, curtain.nz, curtain.dz, from, filled,
              curtain.along.empty() ? 0.0 : curtain.along.back(), curtain.along_is_distance ? "m" : "pings");
       if (getenv("MBWCDVIEW_TIMING") != nullptr)
         printf("curtain time %.3f s\n", seconds);

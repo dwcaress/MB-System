@@ -79,7 +79,9 @@ add_library(
   wcd_export3d.cc
   wcd_export3d.h
   wcd_raytrace.cc
-  wcd_raytrace.h)
+  wcd_raytrace.h
+  wcd_segy.cc
+  wcd_segy.h)
 
 target_include_directories(mbwcdview-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
