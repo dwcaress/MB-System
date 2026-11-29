@@ -276,7 +276,7 @@ bool visit_curtain(const Line &line, const Export3dOptions &o, const std::vector
     const double x = i < c.along.size() ? c.along[i] : (double)i;
     for (int k = 0; k < c.nz; k++) {
       const float v = values[i * (size_t)c.nz + (size_t)k];
-      const double depth = (k + 0.5) * c.dz;
+      const double depth = c.cell_centre(k);
       if (!in_window(o, v) || (o.lasso_only && !o.lasso.contains(true, x, depth)))
         continue;
       Point pt;
@@ -314,7 +314,7 @@ bool visit_bottom(const Line &line, const Export3dOptions &o, const std::vector<
       continue;
     npings++;
     const double depth = c.bottom[i];
-    const int k = (int)std::floor(depth / c.dz);
+    const int k = c.cell(depth);
     const float v = k >= 0 && k < c.nz ? values[i * (size_t)c.nz + (size_t)k] : std::numeric_limits<float>::quiet_NaN();
     const double x = i < c.along.size() ? c.along[i] : (double)i;
     if (!std::isfinite(v) || (o.lasso_only && !o.lasso.contains(true, x, depth)))

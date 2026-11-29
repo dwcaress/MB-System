@@ -27,6 +27,8 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 
@@ -82,7 +84,7 @@ double scalar_factor(int scalar) {
    hold the sample interval in seconds as that layout has it; other writers use these bytes otherwise */
 double file_sound_speed(const mb_segytraceheader_struct &h) {
   const double dt = 1.0e-6 * h.si_micros;
-  if (h.si_micros > 0 && std::fabs(h.si_secs - dt) <= 1.0e-3 * dt && h.soundspeed >= 1300.0 &&
+  if (h.si_micros > 0 && std::fabs(h.si_secs - dt) < 1.0e-6 && h.soundspeed >= 1300.0 &&
       h.soundspeed <= 1700.0)
     return h.soundspeed;
   return 0.0;
@@ -176,36 +178,245 @@ void hilbert_envelope(const std::vector<float> &trace, std::vector<float> &envel
 }
 
 /*--------------------------------------------------------------------*/
+SubBottomBuilder::SubBottomBuilder(const std::string &path, int format, const SegyOptions &options,
+                                   SingleBeamValue value, WaterColumnFile &wc, SurveyPings &survey)
+    : options_(options), wc_(wc), survey_(survey) {
+  survey_ = SurveyPings();
+  survey_.format = format;
+  wc_ = WaterColumnFile();
+  wc_.path = path;
+  wc_.format = format;
+  wc_.single_beam = wc_.sub_bottom = true;
+  wc_.value = is_sub_bottom_value(value) ? value : SingleBeamValue::Envelope;
+  wc_.channels = {is_segy_format(format) ? "SEG-Y traces" : "sub-bottom traces"};
+  wc_.sub_bottom_source = is_segy_format(format) ? "SEG-Y" : "MBIO format " + std::to_string(format);
+  wc_.channel_frequency = {0.0};
+  wc_.channel_fm_pings = {0};
+}
+
+SubBottomBuilder::~SubBottomBuilder() {
+  if (projection_ != nullptr) {
+    int error = MB_ERROR_NO_ERROR;
+    mb_proj_free(0, &projection_, &error);
+  }
+}
+
+bool SubBottomBuilder::init(std::string *message) {
+  if (!options_.valid(message))
+    return false;
+  if (options_.coordinates != "auto" && options_.coordinates != "arcsec" && options_.coordinates != "degrees" &&
+      options_.coordinates != "dms") {
+    std::vector<char> crs(options_.coordinates.begin(), options_.coordinates.end());
+    crs.push_back('\0');
+    int error = MB_ERROR_NO_ERROR;
+    mb_proj_init(0, crs.data(), &projection_, &error);
+  }
+  return true;
+}
+
+void SubBottomBuilder::add(const mb_segytraceheader_struct &h, const float *samples, int nsamples, bool hilbert,
+                           double fallback_dt) {
+  /* the sample interval in whole microseconds, or in seconds where the MB-System layout of bytes 192-195
+     has it (mb_extract_segy() of EdgeTech files: intervals such as 46.875 us) */
+  double dt = h.si_micros > 0 ? 1.0e-6 * h.si_micros : fallback_dt;
+  if (h.si_micros > 0 && h.si_secs > 0.0f && std::fabs(h.si_secs - dt) < 1.0e-6)
+    dt = h.si_secs;
+  if (!(dt > 0.0) || nsamples <= 0)
+    return;
+  double c = options_.sound_speed > 0.0 ? options_.sound_speed : file_sound_speed(h);
+  if (!(c > 0.0))
+    c = DEFAULT_SOUND_SPEED;
+  wc_.sound_speed = c;
+  const unsigned int number = (unsigned int)(wc_.pings.size() + 1);
+
+  const double elev = scalar_factor(h.elev_scalar);
+  const double source_depth = options_.source_depth >= 0.0 ? options_.source_depth : elev * (double)h.src_depth;
+  const double water_depth =
+      h.src_wbd != 0 ? elev * (double)h.src_wbd + (options_.water_depth_below_source ? source_depth : 0.0) : 0.0;
+  const double delay = 0.001 * (double)h.delay_mils;
+
+  int time_j[5] = {h.year, h.day_of_yr, 60 * h.hour + h.min, h.sec, 1000 * h.mils};
+  int time_i[7];
+  double time_d = 0.0;
+  mb_get_itime(0, time_j, time_i);
+  mb_get_time(0, time_i, &time_d);
+  double lon, lat;
+  trace_position(h, options_, projection_, lon, lat);
+
+  WcPing ping;
+  ping.time_d = time_d;
+  ping.ping_number = number;
+  ping.swath = {0};
+  ping.angle_across = {0.0};
+  ping.angle_along = {0.0};
+  ping.sample_interval = {dt};
+  ping.soundspeed = {c};
+  ping.start_sample = {(int)std::lround(delay / dt)};
+  ping.nsamples = {nsamples};
+  ping.detect_sample = {water_depth > source_depth ? 2.0 * (water_depth - source_depth) / (c * dt) : 0.0};
+  ping.amp_offset = wc_.amp.size();
+
+  const float *values = samples;
+  if (hilbert) {
+    trace_.assign(samples, samples + nsamples);
+    hilbert_envelope(trace_, envelope_);
+    values = envelope_.data();
+  }
+  for (int k = 0; k < nsamples; k++) {
+    const double db = 20.0 * std::log10(std::max((double)std::fabs(values[k]), FLOOR));
+    wc_.amp.push_back((int16_t)std::max(-32768.0, std::min(32767.0, std::round(10.0 * db))));
+  }
+  wc_.range_max_m = std::max(wc_.range_max_m, 0.5 * (ping.start_sample[0] + ping.nsamples[0]) * dt * c);
+  wc_.pings.push_back(std::move(ping));
+
+  survey_.time_d.push_back(time_d);
+  survey_.navlon.push_back(std::isfinite(lon) ? lon : 0.0);
+  survey_.navlat.push_back(std::isfinite(lat) ? lat : 0.0);
+  survey_.speed.push_back(0.0);
+  survey_.heading.push_back(NaN);
+  survey_.sensordepth.push_back(source_depth);
+  survey_.ping_number.push_back(number);
+  survey_.beamflag.push_back({(char)(water_depth > 0.0 ? MB_FLAG_NONE : MB_FLAG_NULL)});
+  survey_.bath.push_back({water_depth > 0.0 ? water_depth : 0.0});
+  survey_.bathacrosstrack.push_back({0.0});
+  survey_.detects.push_back({MB_DETECT_UNKNOWN});
+}
+
+bool SubBottomBuilder::finish(std::string *message) {
+  /* the times of the traces strictly increasing, as the positions are found by time: traces that
+     share a time (trace headers give whole seconds, or none) are spread evenly up to the next
+     time, or one second apart after the last one; each trace then keeps its own position */
+  const size_t n = wc_.pings.size();
+  for (size_t i = 0; i < n;) {
+    size_t j = i + 1;
+    while (j < n && wc_.pings[j].time_d == wc_.pings[i].time_d)
+      j++;
+    const double t0 = wc_.pings[i].time_d;
+    const double t1 = j < n && wc_.pings[j].time_d > t0 ? wc_.pings[j].time_d : t0 + (double)(j - i);
+    for (size_t k = i + 1; k < j; k++)
+      wc_.pings[k].time_d = t0 + (t1 - t0) * (double)(k - i) / (double)(j - i);
+    i = j;
+  }
+  wc_.nav = NavSeries();
+  for (size_t i = 0; i < n; i++) {
+    survey_.time_d[i] = wc_.pings[i].time_d;
+    if (survey_.navlon[i] != 0.0 || survey_.navlat[i] != 0.0) {
+      wc_.nav.time_d.push_back(survey_.time_d[i]);
+      wc_.nav.lon.push_back(survey_.navlon[i]);
+      wc_.nav.lat.push_back(survey_.navlat[i]);
+    }
+  }
+  survey_.nav = wc_.nav;
+  /* value range, and the colour range of the 5 % and 99.9 % levels */
+  if (!wc_.amp.empty()) {
+    std::vector<int16_t> sorted(wc_.amp);
+    std::sort(sorted.begin(), sorted.end());
+    wc_.amp_min = 0.1 * sorted.front();
+    wc_.amp_max = 0.1 * sorted.back();
+    wc_.display_min = 0.1 * sorted[sorted.size() / 20];
+    wc_.display_max =
+        std::max(0.1 * sorted[std::min(sorted.size() - 1, sorted.size() * 999 / 1000)], wc_.display_min);
+  }
+  if (wc_.pings.empty() && message != nullptr && message->empty())
+    *message = "no sub-bottom traces in " + wc_.path;
+  return !wc_.pings.empty();
+}
+
+/*--------------------------------------------------------------------*/
+bool is_ps3_file(const std::string &path) {
+  std::string ext = std::filesystem::path(path).extension().string();
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+  return ext == ".ps3";
+}
+
+namespace {
+
+/* little-endian integers of a PS3 trace header */
+int32_t le32(const unsigned char *p) {
+  return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24);
+}
+int16_t le16(const unsigned char *p) { return (int16_t)(uint16_t)(p[0] | p[1] << 8); }
+
+/* the SEG-Y fields of a PS3 trace header that the curtain uses (as Atlas PARASOUND files from RV Maria S.
+   Merian in PANGAEA hold them) */
+void ps3_header(const unsigned char *b, mb_segytraceheader_struct &h) {
+  std::memset(&h, 0, sizeof(h));
+  h.seq_num = le32(b);
+  h.shot_num = le32(b + 8);
+  h.src_depth = le32(b + 48);
+  /* the two water depths of bytes 60-67 are left out: they jump from trace to trace and agree
+     neither with each other nor with the SEG-Y export of the same line */
+  h.elev_scalar = le16(b + 68);
+  h.coord_scalar = le16(b + 70);
+  h.src_long = le32(b + 72);
+  h.src_lat = le32(b + 76);
+  h.grp_long = le32(b + 80);
+  h.grp_lat = le32(b + 84);
+  h.coord_units = le16(b + 88);
+  h.laga = le16(b + 104);
+  h.lagb = le16(b + 106);
+  h.delay_mils = le16(b + 108);
+  h.nsamps = (unsigned short)le16(b + 114);
+  h.si_micros = (unsigned short)le16(b + 116);
+  h.year = le16(b + 156);
+  h.day_of_yr = le16(b + 158);
+  h.hour = le16(b + 160);
+  h.min = le16(b + 162);
+  h.sec = le16(b + 164);
+  h.mils = le16(b + 166);
+}
+
+}  // namespace
+
+bool load_ps3(const std::string &path, const SegyOptions &options, SingleBeamValue value, WaterColumnFile &wc,
+              SurveyPings &survey, const Progress &progress, std::string *message) {
+  SubBottomBuilder builder(path, 0, options, value, wc, survey);
+  if (!builder.init(message))
+    return false;
+  wc.channels = {"PS3 traces"};
+  wc.sub_bottom_source = "PARASOUND PS3";
+  FILE *fp = std::fopen(path.c_str(), "rb");
+  if (fp == nullptr) {
+    if (message != nullptr)
+      *message = "cannot open " + path;
+    return false;
+  }
+  std::error_code ec;
+  const double file_size = (double)std::max<std::uintmax_t>(std::filesystem::file_size(path, ec), 1);
+  /* the samples are unsigned, an envelope already; a trace cut short at the end of the file is left out */
+  std::vector<unsigned char> raw;
+  std::vector<float> samples;
+  unsigned char b[MB_SEGY_TRACEHEADER_LENGTH];
+  double bytes_read = 0.0;
+  for (size_t t = 0; std::fread(b, 1, sizeof(b), fp) == sizeof(b); t++) {
+    mb_segytraceheader_struct h;
+    ps3_header(b, h);
+    raw.resize(2 * (size_t)h.nsamps);
+    if (std::fread(raw.data(), 1, raw.size(), fp) != raw.size())
+      break;
+    bytes_read += sizeof(b) + raw.size();
+    samples.resize(h.nsamps);
+    for (size_t k = 0; k < samples.size(); k++)  // unsigned, big-endian (unlike the headers)
+      samples[k] = (float)(uint16_t)(raw[2 * k] << 8 | raw[2 * k + 1]);
+    builder.add(h, samples.data(), h.nsamps, false, 0.0);
+    if (progress && (t & 63) == 0)
+      progress((int)wc.pings.size(), std::min(1.0, bytes_read / file_size));
+  }
+  std::fclose(fp);
+  return builder.finish(message);
+}
+
+/*--------------------------------------------------------------------*/
 bool load_segy(const std::string &path, const SegyOptions &options, SingleBeamValue value, WaterColumnFile &wc,
                SurveyPings &survey, const Progress &progress, std::string *message) {
-  survey = SurveyPings();
-  survey.format = MBF_SEGYSEGY;
-  wc = WaterColumnFile();
-  wc.path = path;
-  wc.format = MBF_SEGYSEGY;
-  wc.single_beam = wc.sub_bottom = true;
-  wc.value = is_sub_bottom_value(value) ? value : SingleBeamValue::Envelope;
-  wc.channels = {"SEG-Y traces"};
-  wc.channel_frequency = {0.0};
-  wc.channel_fm_pings = {0};
-
-  if (!options.valid(message))
+  SubBottomBuilder builder(path, MBF_SEGYSEGY, options, value, wc, survey);
+  if (!builder.init(message))
     return false;
-  void *projection = nullptr;
-  int error = MB_ERROR_NO_ERROR;
-  if (options.coordinates != "auto" && options.coordinates != "arcsec" && options.coordinates != "degrees" &&
-      options.coordinates != "dms") {
-    std::vector<char> crs(options.coordinates.begin(), options.coordinates.end());
-    crs.push_back('\0');
-    mb_proj_init(0, crs.data(), &projection, &error);
-  }
 
   std::vector<char> file(path.begin(), path.end());
   file.push_back('\0');
   std::error_code ec;
   const double file_size = (double)std::max<std::uintmax_t>(std::filesystem::file_size(path, ec), 1);
-
-  double sound_speed_used = 0.0;
 
   /* the file is read twice: first to find whether its samples are an envelope already (none
      negative), then for the values, so that no more than one trace is held as read */
@@ -215,18 +426,16 @@ bool load_segy(const std::string &path, const SegyOptions &options, SingleBeamVa
     void *segyio = nullptr;
     mb_segyasciiheader_struct asciiheader;
     mb_segyfileheader_struct fileheader;
+    int error = MB_ERROR_NO_ERROR;
     if (mb_segy_read_init(0, file.data(), &segyio, &asciiheader, &fileheader, &error) != MB_SUCCESS) {
       if (message != nullptr)
         *message = "cannot open the SEG-Y file " + path;
       if (segyio != nullptr)
         mb_segy_close(0, &segyio, &error);
-      if (projection != nullptr)
-        mb_proj_free(0, &projection, &error);
       return false;
     }
     if (pass == 1)
       wc.amp.reserve((size_t)file_size / 2);
-    std::vector<float> envelope;
     double bytes_read = 3600.0;
     for (size_t t = 0;; t++) {
       mb_segytraceheader_struct h;
@@ -244,90 +453,14 @@ bool load_segy(const std::string &path, const SegyOptions &options, SingleBeamVa
           progress(0, 0.3 * std::min(1.0, bytes_read / file_size));
         continue;
       }
-      const std::vector<float> trace(samples, samples + h.nsamps);
-      const double dt = 1.0e-6 * (h.si_micros > 0 ? h.si_micros : fileheader.sample_interval);
-      if (!(dt > 0.0) || trace.empty())
-        continue;
-      double c = options.sound_speed > 0.0 ? options.sound_speed : file_sound_speed(h);
-      if (!(c > 0.0))
-        c = DEFAULT_SOUND_SPEED;
-      sound_speed_used = c;
-
-      const double elev = scalar_factor(h.elev_scalar);
-      const double source_depth = elev * (double)h.src_depth;
-      const double water_depth = elev * (double)h.src_wbd;
-      const double delay = 0.001 * (double)h.delay_mils;
-
-      int time_j[5] = {h.year, h.day_of_yr, 60 * h.hour + h.min, h.sec, 1000 * h.mils};
-      int time_i[7];
-      double time_d = 0.0;
-      mb_get_itime(0, time_j, time_i);
-      mb_get_time(0, time_i, &time_d);
-      double lon, lat;
-      trace_position(h, options, projection, lon, lat);
-
-      WcPing ping;
-      ping.time_d = time_d;
-      ping.ping_number = (unsigned int)(t + 1);
-      ping.swath = {0};
-      ping.angle_across = {0.0};
-      ping.angle_along = {0.0};
-      ping.sample_interval = {dt};
-      ping.soundspeed = {c};
-      ping.start_sample = {(int)std::lround(delay / dt)};
-      ping.nsamples = {(int)trace.size()};
-      ping.detect_sample = {water_depth > source_depth ? 2.0 * (water_depth - source_depth) / (c * dt) : 0.0};
-      ping.amp_offset = wc.amp.size();
-
-      const bool envelope_given = !signed_samples;
-      if (wc.value == SingleBeamValue::Envelope && !envelope_given)
-        hilbert_envelope(trace, envelope);
-      const std::vector<float> &values = wc.value == SingleBeamValue::Envelope && !envelope_given ? envelope : trace;
-      for (const float v : values) {
-        const double db = 20.0 * std::log10(std::max((double)std::fabs(v), FLOOR));
-        wc.amp.push_back((int16_t)std::max(-32768.0, std::min(32767.0, std::round(10.0 * db))));
-      }
-      wc.range_max_m = std::max(wc.range_max_m, 0.5 * (ping.start_sample[0] + ping.nsamples[0]) * dt * c);
-      wc.pings.push_back(std::move(ping));
-
-      if (std::isfinite(lon) && std::isfinite(lat)) {
-        wc.nav.time_d.push_back(time_d);
-        wc.nav.lon.push_back(lon);
-        wc.nav.lat.push_back(lat);
-      }
-      survey.time_d.push_back(time_d);
-      survey.navlon.push_back(std::isfinite(lon) ? lon : 0.0);
-      survey.navlat.push_back(std::isfinite(lat) ? lat : 0.0);
-      survey.speed.push_back(0.0);
-      survey.heading.push_back(NaN);
-      survey.sensordepth.push_back(source_depth);
-      survey.ping_number.push_back((unsigned int)(t + 1));
-      survey.beamflag.push_back({(char)(water_depth > 0.0 ? MB_FLAG_NONE : MB_FLAG_NULL)});
-      survey.bath.push_back({water_depth > 0.0 ? water_depth : 0.0});
-      survey.bathacrosstrack.push_back({0.0});
-      survey.detects.push_back({MB_DETECT_UNKNOWN});
+      builder.add(h, samples, h.nsamps, wc.value == SingleBeamValue::Envelope && signed_samples,
+                  1.0e-6 * fileheader.sample_interval);
       if (progress && (t & 63) == 0)
         progress((int)wc.pings.size(), 0.3 + 0.7 * std::min(1.0, bytes_read / file_size));
     }
     mb_segy_close(0, &segyio, &error);
   }
-  survey.nav = wc.nav;
-  wc.sound_speed = sound_speed_used;
-  if (projection != nullptr)
-    mb_proj_free(0, &projection, &error);
-
-  /* value range, and the colour range of the 5 % and 99.9 % levels */
-  if (!wc.amp.empty()) {
-    std::vector<int16_t> sorted(wc.amp);
-    std::sort(sorted.begin(), sorted.end());
-    wc.amp_min = 0.1 * sorted.front();
-    wc.amp_max = 0.1 * sorted.back();
-    wc.display_min = 0.1 * sorted[sorted.size() / 20];
-    wc.display_max = std::max(0.1 * sorted[std::min(sorted.size() - 1, sorted.size() * 999 / 1000)], wc.display_min);
-  }
-  if (wc.pings.empty() && message != nullptr && message->empty())
-    *message = "no traces in " + path;
-  return !wc.pings.empty();
+  return builder.finish(message);
 }
 
 }  // namespace wcd

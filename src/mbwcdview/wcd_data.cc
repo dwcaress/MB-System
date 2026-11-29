@@ -263,6 +263,46 @@ bool interp(const std::vector<double> &t, const std::vector<double> &y, double t
   return true;
 }
 
+/* the sub-bottom traces of a file that MBIO extracts as SEG-Y traces (mb_extract_segy(): EdgeTech
+   Jstar *.jsf, Reson 7k *.s7k) into wc and survey; false (message set) if it has none */
+bool load_sub_bottom_mbio(const std::string &path, int format, const SegyOptions &options, SingleBeamValue value,
+                          WaterColumnFile &wc, SurveyPings &survey, const Progress &progress, std::string *message) {
+  SubBottomBuilder builder(path, format, options, value, wc, survey);
+  MbioReader reader;
+  if (!builder.init(message) || !reader.open(path, format, message))
+    return false;
+  std::error_code ec;
+  const double file_size = (double)std::max<std::uintmax_t>(std::filesystem::file_size(path, ec), 1);
+  std::vector<float> samples;
+  size_t bytes = 0;
+  while (reader.next(message)) {
+    if (reader.kind != MB_DATA_SUBBOTTOM_MCS && reader.kind != MB_DATA_SUBBOTTOM_CNTRBEAM &&
+        reader.kind != MB_DATA_SUBBOTTOM_SUBBOTTOM)
+      continue;
+    mb_segytraceheader_struct header;
+    int kind = reader.kind, error = MB_ERROR_NO_ERROR;
+    if (mb_extract_segytraceheader(0, reader.mbio(), reader.store, &kind, &header, &error) != MB_SUCCESS ||
+        header.nsamps == 0)
+      continue;
+    /* the envelope where MBIO makes it from the data (analytic or envelope data), else the trace;
+       analytic samples take two values each */
+    samples.assign(2 * (size_t)header.nsamps, 0.0f);
+    int sampleformat =
+        wc.value == SingleBeamValue::Envelope ? MB_SEGY_SAMPLEFORMAT_ENVELOPE : MB_SEGY_SAMPLEFORMAT_TRACE;
+    if (mb_extract_segy(0, reader.mbio(), reader.store, &sampleformat, &kind, &header, samples.data(), &error) !=
+        MB_SUCCESS)
+      continue;
+    const bool hilbert = wc.value == SingleBeamValue::Envelope && sampleformat != MB_SEGY_SAMPLEFORMAT_ENVELOPE;
+    builder.add(header, samples.data(), header.nsamps, hilbert, 0.0);
+    bytes += 4 * (size_t)header.nsamps;
+    if (progress && (wc.pings.size() & 63) == 0)
+      progress((int)wc.pings.size(), std::min(1.0, bytes / file_size));
+  }
+  if (message != nullptr && !wc.pings.empty())
+    message->clear();
+  return builder.finish(message);
+}
+
 }  // namespace
 
 /*--------------------------------------------------------------------*/
@@ -636,10 +676,25 @@ bool load_survey(const std::string &path, int format, SurveyPings &survey, std::
 /*--------------------------------------------------------------------*/
 bool Line::load(const std::string &path, const Progress &progress, std::string *message, int format,
                 bool travel_times, SingleBeamValue value) {
-  /* SEG-Y files (sub-bottom profiler data): their traces and positions */
-  if (is_segy_format(format != 0 ? format : get_format(path))) {
+  /* SEG-Y and PARASOUND PS3 files (sub-bottom profiler data): their traces and positions */
+  const bool ps3 = format == 0 && is_ps3_file(path);
+  if (ps3 || is_segy_format(format != 0 ? format : get_format(path))) {
     kmall = kmwcd = path;
-    has_wc = load_segy(path, segy, value, wc, survey, progress, message) && wc.size() > 0;
+    has_wc = (ps3 ? load_ps3(path, segy, value, wc, survey, progress, message)
+                  : load_segy(path, segy, value, wc, survey, progress, message)) &&
+             wc.size() > 0;
+    has_survey = has_wc && survey.size() > 0;
+    match_.assign(has_wc ? wc.size() : 0, -1);
+    for (size_t i = 0; i < match_.size() && i < survey.size(); i++)
+      match_[i] = (int)i;
+    make_drafts();
+    return has_wc;
+  }
+  /* EdgeTech Jstar files: their sub-bottom traces */
+  const int file_format = format != 0 ? format : get_format(path);
+  if (file_format == MBF_EDGJSTAR || file_format == MBF_EDGJSTR2) {
+    kmall = kmwcd = path;
+    has_wc = load_sub_bottom_mbio(path, file_format, segy, value, wc, survey, progress, message) && wc.size() > 0;
     has_survey = has_wc && survey.size() > 0;
     match_.assign(has_wc ? wc.size() : 0, -1);
     for (size_t i = 0; i < match_.size() && i < survey.size(); i++)
@@ -673,6 +728,22 @@ bool Line::load(const std::string &path, const Progress &progress, std::string *
           break;
         }
       }
+    }
+  }
+  /* a Reson 7k file without water column records: its sub-bottom traces, where it has them */
+  if (!has_wc && file_format == MBF_RESON7KR) {
+    WaterColumnFile sbp_wc;
+    SurveyPings sbp_survey;
+    std::string sbp_message;
+    if (load_sub_bottom_mbio(path, file_format, segy, value, sbp_wc, sbp_survey, progress, &sbp_message)) {
+      wc = std::move(sbp_wc);
+      survey = std::move(sbp_survey);
+      has_wc = has_survey = true;
+      match_.assign(wc.size(), -1);
+      for (size_t i = 0; i < match_.size() && i < survey.size(); i++)
+        match_[i] = (int)i;
+      if (message != nullptr)
+        message->clear();
     }
   }
   /* transducer depths by time, for water column pings without a survey ping */

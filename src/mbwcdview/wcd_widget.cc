@@ -655,10 +655,11 @@ void WaterColumnWidget::showStatus(const QString &message, int timeout_ms) { emi
 
 /*--------------------------------------------------------------------*/
 void WaterColumnWidget::openDialog() {
-  const QString path = QFileDialog::getOpenFileName(this, "Open .kmwcd/.kmall/.wcd/.all/.s7k/.raw or datalist", "",
-                                                    "Swath files and datalists (*.kmwcd *.kmall *.wcd *.all *.s7k *.raw "
-                                                    "*.mb-1);;"
-                                                    "Datalists (*.mb-1);;All files (*)");
+  const QString path = QFileDialog::getOpenFileName(
+      this, "Open .kmwcd/.kmall/.wcd/.all/.s7k/.raw, a sub-bottom file or datalist", "",
+      "Swath, echosounder and sub-bottom files and datalists (*.kmwcd *.kmall *.wcd *.all *.s7k *.raw *.sgy *.segy "
+      "*.seg *.ps3 *.jsf *.mb-1);;"
+      "Sub-bottom files (*.sgy *.segy *.seg *.ps3 *.jsf *.s7k);;Datalists (*.mb-1);;All files (*)");
   if (!path.isEmpty())
     openFile(path);
 }
@@ -1239,7 +1240,7 @@ void WaterColumnWidget::onClicked(double across, double depth) {
 QStringList WaterColumnWidget::pickCurtain(double along, double depth) {
   const Curtain *c = curtain();
   const int col = c != nullptr ? c->column(along) : -1;
-  const int k = c != nullptr && depth >= 0.0 ? (int)std::floor(depth / c->dz) : -1;
+  const int k = c != nullptr && depth >= 0.0 ? c->cell(depth) : -1;
   if (c == nullptr || col < 0 || col >= (int)line_.wc.size() || k < 0 || k >= c->nz) {
     showStatus("Nothing to pick (no curtain cell).", 3000);
     return QStringList();
@@ -1263,7 +1264,7 @@ QStringList WaterColumnWidget::pickCurtain(double along, double depth) {
   const QStringList row = {QString("%1 (%2)").arg(step).arg(p.ping_number),
                            utc_text(p.time_d),
                            single_beam_ ? QString("0.00") : QString(),
-                           QString::number((k + 0.5) * c->dz, 'f', 2),
+                           QString::number(c->cell_centre(k), 'f', 2),
                            number_or_empty(lat, 6),
                            number_or_empty(lon, 6),
                            number_or_empty(lat, 6),
@@ -1275,7 +1276,7 @@ QStringList WaterColumnWidget::pickCurtain(double along, double depth) {
   emit pickAdded(row);
   showStatus(QString("Picked ping %1 at %2 m: %3 %4")
                  .arg(p.ping_number)
-                 .arg((k + 0.5) * c->dz, 0, 'f', 2)
+                 .arg(c->cell_centre(k), 0, 'f', 2)
                  .arg(value, 0, 'f', 2)
                  .arg(single_beam_ ? QString(value_unit(line_.wc.value)) : QString("dB")),
              5000);

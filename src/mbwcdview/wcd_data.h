@@ -81,6 +81,10 @@ struct SegyOptions {
   std::string coordinates = "auto";
   bool scalar_set = false;   // coord_scalar replaces the coordinate scalar of the trace headers
   int coord_scalar = 1;
+  double source_depth = -1.0;  // m; >= 0 replaces the source depth of the trace headers
+  /* the water depth of the trace headers is below the source (as Atlas PARASOUND and Kongsberg TOPAS
+     SEG-Y exports write it) rather than below the surface */
+  bool water_depth_below_source = false;
   double sound_speed = 0.0;  // m/s; 0 = from the file where it gives one, else 1500
   /* the coordinates option: false (message set) if not one of the names above */
   bool valid(std::string *message) const;
@@ -126,6 +130,7 @@ class WaterColumnFile {
      the values are Envelope or Amplitude */
   bool sub_bottom = false;
   double sound_speed = 0.0;                // m/s used for the sample depths (sub-bottom data)
+  std::string sub_bottom_source;           // "SEG-Y", "PARASOUND PS3" or "MBIO format <id>"
   std::string channel_label(size_t channel) const;  // "38 kHz WBT 739406-1 38-7"
 
   size_t size() const { return pings.size(); }
@@ -156,7 +161,8 @@ struct SurveyPings {
 bool load_survey(const std::string &path, int format, SurveyPings &survey, std::string *message,
                  bool travel_times = false);
 
-/* MBIO format of a file name (0 if unknown); *.kmwcd gives 261, *.wcd 58 */
+/* MBIO format of a file name (0 if unknown); *.kmwcd gives 261, *.wcd 58, *.seg 160; PARASOUND
+   *.ps3 files, which MBIO does not read, give 0 and are read by name */
 int get_format(const std::string &path);
 
 /* The *.kmwcd of a *.kmall, the *.wcd of a *.all or the reverse: same line number,

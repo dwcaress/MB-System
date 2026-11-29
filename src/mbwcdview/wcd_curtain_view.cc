@@ -54,7 +54,7 @@ void CurtainPlot::setCurtain(std::shared_ptr<const Curtain> curtain) {
       const float *col = &curtain_->mean[(size_t)i * curtain_->nz];
       for (int k = curtain_->nz - 1; k >= 0; k--) {
         if (std::isfinite(col[k])) {
-          depth_bottom_ = std::max(depth_bottom_, (k + 1) * curtain_->dz);
+          depth_bottom_ = std::max(depth_bottom_, curtain_->z0 + (k + 1) * curtain_->dz);
           break;
         }
       }
@@ -184,7 +184,7 @@ void CurtainPlot::draw(QPainter &p, const QSize &size, double dpr, const QString
       std::vector<int> cell(h);
       for (int y = 0; y < h; y++) {
         const double z = z0 + (y + 0.5) / h * (z1 - z0);
-        const int k = (int)std::floor(z / c.dz);
+        const int k = c.cell(z);
         cell[y] = k >= 0 && k < c.nz ? k : -1;
       }
       cache_ = QImage(w, h, QImage::Format_RGB32);

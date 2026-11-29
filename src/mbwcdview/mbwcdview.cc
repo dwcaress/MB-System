@@ -70,11 +70,14 @@ constexpr char help_message[] =
     "swath view: the curtain shows the --channel, as Sv, received power, TS or a\n"
     "split-beam angle (--value),\n"
     "placed with the heave unless --no-heave.\n"
-    "Sub-bottom profiler SEG-Y files (*.sgy, *.segy, *.seg, format 160) are shown the\n"
-    "same way, as the envelope or amplitude of the traces in dB (--value), with depths\n"
-    "from a sound speed of 1500 m/s or --sound-speed; --segy-coordinates and\n"
-    "--segy-scalar replace the coordinate units and scalar of the trace headers where\n"
-    "these are wrong.\n"
+    "Sub-bottom profiler SEG-Y files (*.sgy, *.segy, *.seg, format 160), PARASOUND\n"
+    "*.ps3 files, and the sub-bottom pings of EdgeTech *.jsf files and of Reson 7k *.s7k\n"
+    "files without water column (as MBIO extracts them) are shown the same way, as the\n"
+    "envelope or amplitude of the traces in dB (--value), with depths from a sound speed\n"
+    "of 1500 m/s or --sound-speed; --segy-coordinates, --segy-scalar and\n"
+    "--segy-source-depth replace the coordinate units, the coordinate scalar and the\n"
+    "source depth of the trace headers where these are wrong, and with\n"
+    "--segy-water-depth=transducer their water depth is taken below the source.\n"
     "The curtain shows the water column from the side: each ping is a column at its\n"
     "along-track position, combining by depth the samples of the beams in the range of\n"
     "--beams (counted within each swath), which the swath view dims outside of.\n"
@@ -98,6 +101,7 @@ constexpr char usage_message[] =
     "           --channel=index --value=sv|pr|ts|along|athwart|envelope|amplitude\n"
     "           --heave --no-heave --sound-speed=m/s\n"
     "           --segy-coordinates=auto|arcsec|degrees|dms|projection --segy-scalar=scalar\n"
+    "           --segy-source-depth=m --segy-water-depth=surface|transducer\n"
     "           --dump --verbose -V --help -H]";
 
 int main(int argc, char **argv) {
@@ -131,6 +135,8 @@ int main(int argc, char **argv) {
                                     {"sound-speed", required_argument, nullptr, 1004},
                                     {"segy-coordinates", required_argument, nullptr, 1005},
                                     {"segy-scalar", required_argument, nullptr, 1006},
+                                    {"segy-source-depth", required_argument, nullptr, 1007},
+                                    {"segy-water-depth", required_argument, nullptr, 1008},
                                     {"dump", no_argument, nullptr, 'D'},
                                     {"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},
@@ -253,6 +259,23 @@ int main(int argc, char **argv) {
       segy.coord_scalar = (int)v;
       break;
     }
+    case 1007: {
+      char *end = nullptr;
+      const double v = strtod(optarg, &end);
+      if (end == optarg || *end != '\0' || !(v >= 0.0 && v <= 12000.0))
+        errflg = true;
+      else
+        segy.source_depth = v;
+      break;
+    }
+    case 1008:
+      if (strcmp(optarg, "surface") == 0)
+        segy.water_depth_below_source = false;
+      else if (strcmp(optarg, "transducer") == 0)
+        segy.water_depth_below_source = true;
+      else
+        errflg = true;
+      break;
     case 'M':
       if (strcmp(optarg, "max") == 0)
         combine_max = true;

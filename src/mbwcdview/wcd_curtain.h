@@ -36,6 +36,7 @@
 #define MBWCDVIEW_WCD_CURTAIN_H
 
 #include <atomic>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -57,7 +58,12 @@ struct CurtainOptions {
 struct Curtain {
   int ncols = 0;                 // water column pings
   int nz = 0;                    // depth cells
-  double dz = 1.0;               // m, cell height; cell k covers depths [k dz, (k + 1) dz)
+  double dz = 1.0;               // m, cell height; cell k covers depths [z0 + k dz, z0 + (k + 1) dz)
+  /* m, top of cell 0: 0, but for sub-bottom data a whole number of cells above their shallowest
+     sample, so that the cells cover the traces rather than the water above them */
+  double z0 = 0.0;
+  int cell(double depth) const { return (int)std::floor((depth - z0) / dz); }  // may be outside 0 .. nz - 1
+  double cell_centre(int k) const { return z0 + (k + 0.5) * dz; }
   std::vector<double> along;     // per ping: along-track distance (m) or, without positions, the ping index
   bool along_is_distance = false;
   std::vector<float> mean, max;  // dB, ncols x nz (column by column), NaN = no sample

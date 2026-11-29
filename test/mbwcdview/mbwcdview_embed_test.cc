@@ -145,12 +145,13 @@ QCheckBox *box(WaterColumnWidget *v, const QString &text) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 4 && argc != 5) {
-    fprintf(stderr, "usage: mbwcdview_embed_test file1.kmall file2.kmall directory [single_beam.raw]\n");
+  if (argc < 4 || argc > 6) {
+    fprintf(stderr, "usage: mbwcdview_embed_test file1.kmall file2.kmall directory [single_beam.raw [sub_bottom.sgy]]\n");
     return 2;
   }
   QApplication app(argc, argv);
-  const QString a_path = argv[1], b_path = argv[2], dir = argv[3], raw = argc == 5 ? argv[4] : QString();
+  const QString a_path = argv[1], b_path = argv[2], dir = argv[3], raw = argc >= 5 ? argv[4] : QString();
+  const QString segy = argc >= 6 ? argv[5] : QString();  // sub-bottom profiler data
 
   /* what a program with several tools has to do */
   int error = MB_ERROR_NO_ERROR;
@@ -354,6 +355,22 @@ int main(int argc, char **argv) {
       CHECK(form->isRowVisible(channel) && form->isRowVisible(b->findChild<QComboBox *>("value")));
       b->waitUntilIdle();
       CHECK(b->curtain() != nullptr && b->curtain()->first_beam == 0 && b->curtain()->last_beam == 0);
+      CHECK(action_of("Heave") != nullptr && action_of("Heave")->isVisible());
+      /* sub-bottom profiler data: the same, with the envelope or amplitude, and no heave */
+      if (!segy.isEmpty()) {
+        auto *value = b->findChild<QComboBox *>("value");
+        CHECK(b->openFile(segy));
+        wait_for({b});
+        CHECK(b->loaded() && b->singleBeam() && !curtain->isHidden() && b->findChild<wcd::WcdView *>()->isHidden());
+        CHECK(!action_of("Replay")->isVisible() && !action_of("Heave")->isVisible() && action_of("Bottom")->isVisible());
+        CHECK(form->isRowVisible(channel) && form->isRowVisible(value) && value->count() == 2 &&
+              value->currentText() == "Envelope" && channel->currentText() == "SEG-Y traces");
+        b->waitUntilIdle();
+        CHECK(b->curtain() != nullptr && b->curtain()->first_beam == 0 && b->curtain()->last_beam == 0);
+        CHECK(b->openFile(raw));
+        wait_for({b});
+        CHECK(b->singleBeam() && action_of("Heave")->isVisible() && value->count() == 5);
+      }
       /* back to the multibeam line: the panel's default without a curtain again */
       CHECK(b->openFile(b_path));
       wait_for({b});

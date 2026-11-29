@@ -117,10 +117,13 @@ def utm(lon, lat):
   return 500000.0 + k0 * big_a * x, k0 * big_a * y
 
 
-def write(path, little=False, sample_format=1, coordinates="arcsec"):
+def write(path, little=False, sample_format=1, coordinates="arcsec", claimed_units=None, trace_dt=TRACE_DT,
+          water_depth_below_source=False, source_depth=True):
   """A SEG-Y file of NTRACES traces. sample_format 1 (IBM float) or 5 (IEEE float); coordinates
   "arcsec" (units 2, scalar -100), "degrees" (units 3, scalar -10000) or "utm" (units 1, scalar
-  -100, UTM zone 32 north)."""
+  -100, UTM zone 32 north); claimed_units replaces the coordinate units written (a vendor error); trace_dt
+  the seconds between the traces' times (0: all the same); water_depth_below_source writes the water depth
+  below the source (as PARASOUND and TOPAS exports do); source_depth False writes none."""
   e = "<" if little else ">"
   text = bytearray(b" " * 3200)
   text[0:30] = b"C 1 SYNTHETIC SUB-BOTTOM LINE "
@@ -142,15 +145,16 @@ def write(path, little=False, sample_format=1, coordinates="arcsec"):
       units, scalar, x, y = 1, -100, round(easting * 100.0), round(northing * 100.0)
     th = bytearray(240)
     struct.pack_into(e + "iiii", th, 0, t + 1, t + 1, 500 + t, 1)
-    struct.pack_into(e + "i", th, 48, round(SOURCE_DEPTH * 100.0))
-    struct.pack_into(e + "i", th, 60, round(water_depth(t) * 100.0))
+    struct.pack_into(e + "i", th, 48, round(SOURCE_DEPTH * 100.0) if source_depth else 0)
+    wd = water_depth(t) - (SOURCE_DEPTH if water_depth_below_source else 0.0)
+    struct.pack_into(e + "i", th, 60, round(wd * 100.0))
     struct.pack_into(e + "hh", th, 68, -100, scalar)
     struct.pack_into(e + "iiii", th, 72, x, y, x, y)
-    struct.pack_into(e + "h", th, 88, units)
+    struct.pack_into(e + "h", th, 88, units if claimed_units is None else claimed_units)
     struct.pack_into(e + "h", th, 108, DELAY_MS)
     struct.pack_into(e + "HH", th, 114, NSAMPS, DT_US)
     year, day, hour, minute, second = T0
-    second += t * TRACE_DT
+    second += t * trace_dt
     struct.pack_into(e + "hhhhh", th, 156, year, day, hour, minute + second // 60, second % 60)
     out += th
     for v in samples(t):
@@ -168,3 +172,34 @@ def stored(trace, sample_format=1):
   if sample_format == 1:
     return [ibm_value(ibm(v)) for v in samples(trace)]
   return [struct.unpack("f", struct.pack("f", v))[0] for v in samples(trace)]
+
+
+def write_ps3(path):
+  """An Atlas PARASOUND *.ps3 file of the traces: SEG-Y trace headers without the file headers, little-endian,
+  each followed by 16 bit unsigned samples, big-endian (|sample| here), with no source depth, positions in
+  seconds of arc (units 0, scalar -10)."""
+  out = bytearray()
+  for t in range(NTRACES):
+    lon, lat = position(t)
+    th = bytearray(240)
+    struct.pack_into("<ii", th, 0, t + 1, 1)
+    struct.pack_into("<ii", th, 60, round(water_depth(t) * 10.0), round(water_depth(t) * 9.0))  # not used
+    struct.pack_into("<hh", th, 68, -10, -10)
+    struct.pack_into("<iiii", th, 72, round(lon * 36000.0), round(lat * 36000.0), round(lon * 36000.0),
+                     round(lat * 36000.0))
+    struct.pack_into("<h", th, 108, DELAY_MS)
+    struct.pack_into("<HH", th, 114, NSAMPS, DT_US)
+    year, day, hour, minute, second = T0
+    second += t * TRACE_DT
+    struct.pack_into("<hhhhh", th, 156, year, day, hour, minute + second // 60, second % 60)
+    out += th
+    for v in samples(t):
+      out += struct.pack(">H", min(65535, round(abs(v))))
+  with open(path, "wb") as f:
+    f.write(out)
+  return path
+
+
+def ps3_stored(trace):
+  """The samples of a trace as the PS3 file holds them."""
+  return [min(65535, round(abs(v))) for v in samples(trace)]

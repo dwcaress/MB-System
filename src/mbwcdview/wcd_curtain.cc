@@ -265,11 +265,24 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
         }
     if (range_max > 0.0) {
       depth_max = range_max + draft_max;
+      /* sub-bottom traces start after a delay: the cells from their shallowest sample */
+      double top = 0.0;
+      if (wc.sub_bottom) {
+        top = depth_max;
+        for (size_t i = 0; i < n; i++) {
+          const WcPing &p = wc.pings[i];
+          for (int b = c.first_beam; b <= c.last_beam && b < p.nbeams(); b++)
+            if (p.nsamples[b] > 0)
+              top = std::min(top, drafts[i] + 0.5 * p.sample_interval[b] * p.soundspeed[b] * p.start_sample[b]);
+        }
+        top = std::max(0.0, top - spacing);  // a sample covers half way to the sample before it
+      }
       const double cells_max = std::min((double)SBES_CELLS_MAX, SBES_CURTAIN_CELLS_MAX / std::max<size_t>(n, 1));
-      c.dz = nice_step(std::max(spacing, depth_max / cells_max));
+      c.dz = nice_step(std::max(spacing, (depth_max - top) / cells_max));
+      c.z0 = std::floor(top / c.dz) * c.dz;
     }
   }
-  c.nz = std::max(1, (int)std::ceil(depth_max / c.dz) + 1);
+  c.nz = std::max(1, (int)std::ceil((depth_max - c.z0) / c.dz) + 1);
   c.mean.assign((size_t)c.ncols * c.nz, NaNf);
   c.max.assign((size_t)c.ncols * c.nz, NaNf);
 
@@ -390,11 +403,11 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
           const bool after = k + 1 < ns && std::isfinite(z[k + 1]);
           const double half_up = before ? 0.5 * (z[k] - z[k - 1]) : (after ? 0.5 * (z[k + 1] - z[k]) : 0.0);
           const double half_down = after ? 0.5 * (z[k + 1] - z[k]) : half_up;
-          int c0 = (int)std::floor((z[k] - std::fabs(half_up)) / c.dz);
-          int c1 = (int)std::floor((z[k] + std::fabs(half_down)) / c.dz);
+          int c0 = c.cell(z[k] - std::fabs(half_up));
+          int c1 = c.cell(z[k] + std::fabs(half_down));
           c0 = std::max(c0, 0);
           c1 = std::min(c1, c.nz - 1);
-          if (c1 > c0 && (z[k] + std::fabs(half_down)) == (c1 * c.dz))
+          if (c1 > c0 && (z[k] + std::fabs(half_down)) == (c.z0 + c1 * c.dz))
             c1--;  // a range ending exactly on a cell boundary does not reach into the cell below
           const float pw = linear ? 0.1f * a[k] : power[(size_t)(a[k] + 32768)];
           for (int cell = c0; cell <= c1; cell++) {
