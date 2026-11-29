@@ -34,6 +34,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import synth_all as A  # noqa: E402
 import synth_kmall as S  # noqa: E402
+import synth_simrad_raw as SB  # noqa: E402
 import synth_s7k as R  # noqa: E402
 
 
@@ -76,6 +77,63 @@ def read_png(path):
     rows.append(line)
     prev = line
   return width, height, bpp, rows
+
+
+def read_vec(path):
+  """Header lines and segments (lists of lon, lat, z, value) of an mbgrdviz vector file."""
+  header, segments = [], [[]]
+  with open(path) as f:
+    for line in f:
+      if line.startswith("##"):
+        header.append(line.strip())
+      elif line.startswith(">"):
+        segments.append([])
+      else:
+        segments[-1].append(tuple(float(v) for v in line.split()))
+  return header, [seg for seg in segments if seg]
+
+
+def read_ply(path):
+  """Header lines and records (x, y, z, r, g, b, amplitude, ping) of a PLY file written by mbwcdview."""
+  with open(path, "rb") as f:
+    data = f.read()
+  end = data.index(b"end_header\n") + len(b"end_header\n")
+  header = data[:end].decode().splitlines()
+  size = struct.calcsize("<fffBBBfI")
+  records = [struct.unpack_from("<fffBBBfI", data, end + i * size) for i in range((len(data) - end) // size)]
+  return header, records, (len(data) - end) % size
+
+
+def read_las(path):
+  """Header fields, variable length records and points (x, y, z, intensity, gps time, r, g, b, amplitude, ping)
+  of a LAS 1.4 point format 7 file with two extra attributes."""
+  with open(path, "rb") as f:
+    data = f.read()
+  h = {"signature": data[0:4], "encoding": struct.unpack_from("<H", data, 6)[0],
+       "version": struct.unpack_from("<BB", data, 24), "header_size": struct.unpack_from("<H", data, 94)[0]}
+  h["offset"], h["nvlr"], h["format"], h["length"] = struct.unpack_from("<IIBH", data, 96)
+  h["scale"] = struct.unpack_from("<3d", data, 131)
+  h["origin"] = struct.unpack_from("<3d", data, 155)
+  h["bounds"] = struct.unpack_from("<6d", data, 179)  # max x, min x, max y, min y, max z, min z
+  h["count"] = struct.unpack_from("<Q", data, 247)[0]
+  vlrs, pos = [], h["header_size"]
+  for _ in range(h["nvlr"]):
+    user, record, length = struct.unpack_from("<16sHH", data, pos + 2)
+    vlrs.append((user.rstrip(b"\0").decode(), record, data[pos + 54:pos + 54 + length]))
+    pos += 54 + length
+  points = []
+  for i in range(h["count"]):
+    o = h["offset"] + i * h["length"]
+    x, y, z, intensity = struct.unpack_from("<iiiH", data, o)
+    gps, r, g, b, amplitude, ping = struct.unpack_from("<dHHHfI", data, o + 22)
+    points.append((h["origin"][0] + x * h["scale"][0], h["origin"][1] + y * h["scale"][1],
+                   h["origin"][2] + z * h["scale"][2], intensity, gps, r, g, b, amplitude, ping))
+  return h, vlrs, points, len(data) - h["offset"] - h["count"] * h["length"]
+
+
+def local_metres(lon, lat, lon0, lat0):
+  """East and north (m) of lon, lat from lon0, lat0 on a sphere, good over a few hundred metres."""
+  return (lon - lon0) * 111194.9 * math.cos(math.radians(lat0)), (lat - lat0) * 111194.9
 
 
 class MbwcdviewTest(unittest.TestCase):
@@ -131,6 +189,316 @@ class MbwcdviewTest(unittest.TestCase):
         if max(r, g, b) - min(r, g, b) > 16:
           colours.add((r, g, b))
     self.assertGreater(len(colours), 20)
+
+  def export_3d(self, name, *options):
+    """Run a 3D export of the synthetic line into the temporary directory; the prefix of its files."""
+    prefix = os.path.join(self.tmp.name, name)
+    result = subprocess.run([self.program, "-I", self.kmall, "--export-3d-name=" + prefix] + list(options),
+                            capture_output=True, text=True, timeout=120)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    return prefix, result.stderr
+
+  def test_export_3d_formats(self):
+    """The fans of all water column pings and the curtain in the three formats agree point for point."""
+    prefix, _ = self.export_3d("all3d", "--export-3d=both", "--pings=0/%d" % (S.NPINGS - 2),
+                               "--format-3d=vec,ply,las")
+    for kind in ("fan", "curtain"):
+      header, segments = read_vec(prefix + "_%s.vec" % kind)
+      self.assertIn("## Vector File Version 1.0", header)
+      self.assertIn("## MIN -55.0", header)
+      self.assertIn("## MAX -10.0", header)
+      points = [p for seg in segments for p in seg]
+      self.assertGreater(len(points), 100)
+      # one segment per ping for the fans; the fill value (-94 dB) is no data before the first echo of a beam, and
+      # data within it, as in the swath view: sample INNER_FILL of beam 1 of the first ping, in both swaths
+      self.assertEqual(len(segments), S.NPINGS - 1 if kind == "fan" else 1)
+      inner_fill = [p for p in points if p[3] == -94.0]
+      self.assertEqual(len(inner_fill), 2 if kind == "fan" else 0)
+      self.assertTrue(all(-55.0 <= p[3] <= -10.0 for p in points if p[3] != -94.0))
+      self.assertTrue(all(p[2] < 0.0 for p in points))
+      ply_header, records, rest = read_ply(prefix + "_%s.ply" % kind)
+      self.assertEqual(rest, 0)
+      self.assertIn("element vertex %d" % len(points), ply_header)
+      self.assertEqual(len(records), len(points))
+      h, vlrs, las, rest = read_las(prefix + "_%s.las" % kind)
+      self.assertEqual((h["signature"], h["version"], h["format"], h["length"], h["header_size"]),
+                       (b"LASF", (1, 4), 7, 44, 375))
+      self.assertEqual(h["encoding"], 0x11)
+      self.assertEqual(rest, 0)
+      self.assertEqual(h["count"], len(points))
+      self.assertEqual([(u, r) for u, r, _ in vlrs], [("LASF_Projection", 2112), ("LASF_Spec", 4)])
+      wkt = vlrs[0][2].decode()
+      self.assertIn("UTM zone", wkt)
+      ply_offset = [line for line in ply_header if line.startswith("comment offset")][0].split()
+      self.assertEqual((float(ply_offset[2]), float(ply_offset[3])), h["origin"][:2])
+      for c, (hi, lo) in enumerate(((0, 1), (2, 3), (4, 5))):
+        values = [p[c] for p in las]
+        self.assertAlmostEqual(max(values), h["bounds"][hi], delta=0.001)
+        self.assertAlmostEqual(min(values), h["bounds"][lo], delta=0.001)
+      lon0, lat0 = points[0][0], points[0][1]
+      for v, r, l in zip(points, records, las):
+        self.assertAlmostEqual(v[2], r[2], delta=0.006)
+        self.assertAlmostEqual(v[2], l[2], delta=0.006)
+        self.assertAlmostEqual(v[3], l[8], delta=0.051)
+        self.assertEqual(r[7], l[9])
+        self.assertEqual((r[3] * 257, r[4] * 257, r[5] * 257), l[5:8])
+        self.assertAlmostEqual(r[0] + h["origin"][0], l[0], delta=0.002)
+        self.assertAlmostEqual(r[1] + h["origin"][1], l[1], delta=0.002)
+      # the projected distances are those of the longitudes and latitudes (UTM scale within 0.1 %)
+      far = max(range(len(points)), key=lambda i: math.hypot(*local_metres(points[i][0], points[i][1], lon0, lat0)))
+      d_geo = math.hypot(*local_metres(points[far][0], points[far][1], lon0, lat0))
+      d_utm = math.hypot(las[far][0] - las[0][0], las[far][1] - las[0][1])
+      self.assertGreater(d_geo, 5.0)
+      self.assertAlmostEqual(d_utm / d_geo, 1.0, delta=0.002)
+      # the ping numbers and the times of the pings
+      pings = sorted(set(l[9] for l in las))
+      self.assertEqual(pings, list(range(S.PING0 + 1, S.PING0 + S.NPINGS)))
+      for l in las[:20]:
+        # adjusted standard GPS time: 18 leap seconds in 2025
+        self.assertAlmostEqual(l[4] + 1.0e9 + 315964800.0 - 18.0, S.ping_time(l[9]), delta=0.05)
+
+  def test_export_3d_fan_geometry(self):
+    """A fan stands across the track at its ping's position, starboard to the right of the heading."""
+    lasso = os.path.join(self.tmp.name, "sides.lasso")
+    sides = {}
+    for side, x0, x1 in (("starboard", 0.5, 1.0e5), ("port", -1.0e5, -0.5)):
+      with open(lasso, "w") as f:
+        f.write("# one side of the fans\nfan\n%g 0\n%g 0\n%g 1e5\n%g 1e5\n" % (x0, x1, x1, x0))
+      prefix, _ = self.export_3d("side_" + side, "--export-3d=fan", "--ping=0", "--lasso=" + lasso)
+      _, segments = read_vec(prefix + "_fan.vec")
+      sides[side] = segments[0]
+    lat0, lon0 = S.position(S.ping_time(S.PING0 + 1))
+    h = math.radians(S.HEADING)
+    for side, sign in (("starboard", 1.0), ("port", -1.0)):
+      self.assertGreater(len(sides[side]), 20)
+      for p in sides[side]:
+        e, n = local_metres(p[0], p[1], lon0, lat0)
+        across, along = e * math.cos(h) - n * math.sin(h), e * math.sin(h) + n * math.cos(h)
+        self.assertGreater(sign * across, 0.4, (side, p))
+        self.assertLess(abs(along), 0.05 * abs(across) + 0.5, (side, p))
+
+  def test_export_3d_range_budget(self):
+    prefix, _ = self.export_3d("range3d", "--export-3d=fan", "--pings=0/3", "--range=-30/-20")
+    header, segments = read_vec(prefix + "_fan.vec")
+    points = [p for seg in segments for p in seg]
+    self.assertIn("## MIN -30.0", header)
+    self.assertGreater(len(points), 20)
+    self.assertTrue(all(-30.0 <= p[3] <= -20.0 for p in points))
+    _, all_segments = read_vec(self.export_3d("range3d_all", "--export-3d=fan", "--pings=0/3")[0] + "_fan.vec")
+    n = sum(len(seg) for seg in all_segments)
+    self.assertLess(len(points), n)
+    budget = n // 7
+    prefix, err = self.export_3d("budget3d", "--export-3d=fan", "--pings=0/3", "--budget=%d" % budget, "-V")
+    _, segments = read_vec(prefix + "_fan.vec")
+    stride = -(-n // budget)
+    self.assertEqual(sum(len(seg) for seg in segments), -(-n // stride))
+    self.assertIn("fan: %d points of 4 pings" % n, err)
+    self.assertIn("(stride %d)" % stride, err)
+    # every second ping: two segments
+    _, segments = read_vec(self.export_3d("step3d", "--export-3d=fan", "--pings=0/3/2")[0] + "_fan.vec")
+    self.assertEqual(len(segments), 2)
+
+  def test_export_3d_lasso(self):
+    """Fan polygons select by across track distance and depth, curtain polygons by along track distance and depth."""
+    lasso = os.path.join(self.tmp.name, "depth.lasso")
+    depth = S.DRAFT + 0.5 * S.BOTTOM_BELOW_TX
+    with open(lasso, "w") as f:
+      f.write("fan\n-1e5 0\n1e5 0\n1e5 %g\n-1e5 %g\n" % (depth, depth))
+    prefix, _ = self.export_3d("lasso3d", "--export-3d=both", "--pings=0/3", "--lasso=" + lasso)
+    _, segments = read_vec(prefix + "_fan.vec")
+    points = [p for seg in segments for p in seg]
+    self.assertGreater(len(points), 20)
+    self.assertTrue(all(p[2] >= -depth for p in points))
+    # no curtain polygon: no curtain cells
+    self.assertFalse(os.path.exists(prefix + "_curtain.vec"))
+    # a curtain polygon over the first metres of the track and the upper water: fans of the first ping only
+    with open(lasso, "w") as f:
+      f.write("curtain\n-1 0\n1 0\n1 %g\n-1 %g\n" % (depth, depth))
+    prefix, err = self.export_3d("lasso3d_curtain", "--export-3d=both", "--pings=0/3", "--lasso=" + lasso, "-V")
+    _, fan = read_vec(prefix + "_fan.vec")
+    _, curtain = read_vec(prefix + "_curtain.vec")
+    self.assertEqual(len(fan), 1)
+    self.assertIn("fan: %d points of 4 pings" % len(fan[0]), err)
+    self.assertTrue(all(p[2] >= -depth for p in fan[0] + curtain[0]))
+    self.assertEqual(len(set((p[0], p[1]) for p in curtain[0])), 1)
+    for bad in ("fan\n0 0\n1 1\n", "0 0\n", "fan\n0 zero\n"):
+      with open(lasso, "w") as f:
+        f.write(bad)
+      result = subprocess.run([self.program, "-I", self.kmall, "--export-3d=fan", "--lasso=" + lasso,
+                               "--export-3d-name=" + os.path.join(self.tmp.name, "bad3d")], capture_output=True,
+                              text=True, timeout=60)
+      self.assertNotEqual(result.returncode, 0, bad)
+
+  def test_export_3d_options(self):
+    for bad in ("--export-3d=side", "--format-3d=vec,xyz", "--pings=3/1", "--pings=0/2/0", "--range=-10/-30",
+                "--budget=-5", "--range=low"):
+      result = subprocess.run([self.program, "-I", self.kmall, bad], capture_output=True, text=True, timeout=60)
+      self.assertNotEqual(result.returncode, 0, bad)
+      self.assertIn("usage: mbwcdview", result.stderr, bad)
+
+  def test_dump_curtain(self):
+    """The curtain of the line: one column per water column ping at its along-track distance
+    (the synthetic line moves 1e-5 deg in latitude and longitude per second)."""
+    out = subprocess.run([self.program, "--dump", "-I", self.kmwcd, "--beams=4/11"], capture_output=True, text=True,
+                         check=True).stdout
+    found = re.search(r"curtain: beams (\d+) \.\. (\d+) of (\d+) per swath, (ray traced|straight rays), (\d+) columns x "
+                      r"(\d+) cells of ([0-9.e-]+) m, filled (\d+), along track ([0-9.]+) m", out)
+    self.assertIsNotNone(found, out)
+    self.assertEqual(found.group(1, 2, 3), ("4", "11", str(S.NBEAMS)))
+    self.assertEqual(int(found.group(5)), S.NPINGS - 1)
+    self.assertGreater(int(found.group(8)), 0)
+    # first to last water column ping (fan 0 times), flat earth as the curtain computes it
+    t0, t1 = S.ping_time(S.PING0 + 1), S.ping_time(S.PING0 + S.NPINGS - 1)
+    (lat0, lon0), (lat1, lon1) = S.position(t0), S.position(t1)
+    dn = (lat1 - lat0) * 111320.0
+    de = (lon1 - lon0) * 111320.0 * math.cos(math.radians(0.5 * (lat0 + lat1)))
+    self.assertAlmostEqual(float(found.group(9)), math.hypot(dn, de), delta=0.05)
+    # the deepest sample is within the cells
+    self.assertGreater(int(found.group(6)) * float(found.group(7)), S.DRAFT + S.BOTTOM_BELOW_TX)
+    all_beams = subprocess.run([self.program, "--dump", "-I", self.kmwcd], capture_output=True, text=True,
+                               check=True).stdout
+    self.assertIn("curtain: beams 0 .. %d of %d per swath" % (S.NBEAMS - 1, S.NBEAMS), all_beams)
+
+  def test_single_beam(self):
+    """Single beam echosounder files (format 177): the channels in --dump, the curtain of one
+    channel (--channel) at the sample resolution, Sv or received power (--value), the curtain
+    image and its 3D export, and the swath outputs refused."""
+    directory = os.path.join(self.tmp.name, "single_beam")
+    os.makedirs(directory, exist_ok=True)
+    ek60, ek80 = SB.write_ek60(directory), SB.write_ek80(directory)
+    usage = subprocess.run([self.program, "-H"], capture_output=True, text=True)
+    self.assertIn("--channel=index --value=sv|pr|ts|along|athwart --heave --no-heave", usage.stderr)
+    self.assertIn("--export-3d=fan|curtain|both|bottom[,...]", usage.stderr)
+
+    out = subprocess.run([self.program, "--dump", "-I", ek80], capture_output=True, text=True, check=True).stdout
+    self.assertIn("single beam echosounder, 4 channels, values Sv (dB re 1 m^-1), colour range -80.0 .. -30.0 dB", out)
+    self.assertIn("channel 0: 38 kHz WBT 999001-15 ES38-7 (FM), %d pings, %d bottom depths" % (SB.NPINGS, SB.NPINGS),
+                  out)
+    self.assertIn("channel 2: 200 kHz GPT 0090720b1234-1 ES200-7C, %d pings" % SB.NPINGS, out)
+    self.assertIn("curtain: beams 0 .. 0 of 4 per swath", out)
+    # one channel, in cells of about its sample spacing (16 us at 1495.5 m/s: 0.012 m)
+    out = subprocess.run([self.program, "--dump", "-I", ek80, "--channel=1"], capture_output=True, text=True,
+                         check=True).stdout
+    found = re.search(r"curtain: beams 1 \.\. 1 of 4 per swath, straight rays, (\d+) columns x (\d+) cells of "
+                      r"([0-9.e-]+) m", out)
+    self.assertIsNotNone(found, out)
+    self.assertEqual((int(found.group(1)), float(found.group(3))), (SB.NPINGS, 0.02))
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=pr"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("values received power Pr (dB re 1 W)", out)
+    # TS and the split-beam angles (the EK60 file has angle bytes)
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=ts"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("values TS (dB re 1 m^2), colour range", out)
+    for name, label in (("along", "alongship"), ("athwart", "athwartship")):
+      out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=" + name], capture_output=True, text=True,
+                           check=True).stdout
+      found = re.search(r"values %s angle \(deg\), colour range (-?[0-9.]+) \.\. ([0-9.]+) deg" % label, out)
+      self.assertIsNotNone(found, out)
+      self.assertEqual(float(found.group(1)), -float(found.group(2)))
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=pr"], capture_output=True, text=True,
+                         check=True).stdout
+    # the heave (recorded positive down) in the transducer depth, unless --no-heave
+    self.assertIn("heave -%.2f .. -%.2f m (positive up), applied" % (SB.EK60_HEAVE, SB.EK60_HEAVE), out)
+    self.assertIn("transducer depth %.3f m" % (SB.EK60_DRAFT + SB.EK60_HEAVE), out)
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--no-heave"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("not applied", out)
+    self.assertIn("transducer depth %.3f m" % SB.EK60_DRAFT, out)
+    self.assertIn("channel 1: 120 kHz GPT 120 kHz 00907205a6d0 4-1 ES120-7C, %d pings, %d bottom depths"
+                  % (SB.NPINGS - 1, SB.NPINGS - 1), out)
+
+    # the curtain's axis: distance for the moving line, the ping index for a ship that stays put
+    # (Auto), and as chosen
+    still = SB.write_ek60(directory, name="synth_ek60_still-D20231114-T221320", moving=False)
+    for path, axis, unit in ((ek60, "auto", "m"), (still, "auto", "pings"), (ek60, "ping", "pings"),
+                             (still, "distance", "pings")):
+      out = subprocess.run([self.program, "--dump", "-I", path, "--curtain-axis=" + axis], capture_output=True,
+                           text=True, check=True).stdout
+      self.assertRegex(out, r"along track [0-9.]+ %s\n" % unit, (path, axis))
+    result = subprocess.run([self.program, "--dump", "-I", ek60, "--curtain-axis=time"], capture_output=True,
+                            text=True)
+    self.assertNotEqual(result.returncode, 0)
+
+    # the curtain image with the bottom
+    image = os.path.join(directory, "curtain.png")
+    subprocess.run([self.program, "-I", ek60, "--channel=1", "--bottom", "--export-curtain=" + image,
+                    "--size=500x300"], check=True)
+    self.assertTrue(os.path.getsize(image) > 0)
+
+    # the curtain as 3D points (all pings by default): cells at the ping positions, depths below
+    # the surface; the bottom: one point per ping at the depth of the *.bot file
+    prefix = os.path.join(directory, "ek60")
+    subprocess.run([self.program, "-I", ek60, "--export-3d=curtain,bottom", "--format-3d=vec,las", "--range=-200/200",
+                    "--export-3d-name=" + prefix], check=True)
+    header, bottom = read_vec(prefix + "_bottom.vec")
+    self.assertEqual(len(bottom), 1)  # one vector
+    self.assertEqual([round(-p[2], 3) for p in bottom[0]], [SB.ek60_bottom(p, 0) for p in range(SB.NPINGS)])
+    self.assertEqual([round(p[1], 7) for p in bottom[0]],
+                     [round(SB.position(SB.PING_T0 + SB.PING_DT * p)[1], 7) for p in range(SB.NPINGS)])
+    h, vlrs, las_points, rest = read_las(prefix + "_bottom.las")
+    self.assertEqual((h["count"], rest), (SB.NPINGS, 0))
+    self.assertEqual([p[9] for p in las_points], list(range(1, SB.NPINGS + 1)))  # ping numbers
+    # the second channel has no samples in one ping, so no bottom point there
+    subprocess.run([self.program, "-I", ek60, "--channel=1", "--export-3d=bottom", "--export-3d-name=" + prefix + "1"],
+                   check=True)
+    self.assertEqual(len(read_vec(prefix + "1_bottom.vec")[1][0]), SB.NPINGS - 1)
+    self.assertFalse(os.path.exists(prefix + "1_curtain.vec"))
+    header, segments = read_vec(prefix + "_curtain.vec")
+    points = [p for seg in segments for p in seg]
+    self.assertGreater(len(points), 0)
+    for lon, lat, z, value in points[::97]:
+      self.assertLess(z, -SB.EK60_DRAFT + 0.2)
+      self.assertTrue(-200.0 <= value <= 200.0)
+    lons = sorted(set(round(p[0], 7) for p in points))
+    self.assertEqual(len(lons), SB.NPINGS)
+    h, vlrs, las_points, rest = read_las(prefix + "_curtain.las")
+    self.assertEqual((h["count"], rest), (len(points), 0))
+
+    # what single beam data cannot do, and --channel elsewhere
+    for args, text in (([ek60, "--export=" + image], "no swath view"),
+                       ([ek60, "--export-3d=fan"], "no fans"),
+                       ([ek60, "--export-3d=both"], "no fans"),
+                       ([self.kmall, "--export-3d=bottom"], "single beam echosounder data only"),
+                       ([ek60, "--export-3d=curtain,bottoms"], "usage: mbwcdview"),
+                       ([ek60, "--channel=2", "--export-curtain=" + image], "no channel 2: the file has 2 channels"),
+                       ([self.kmall, "--channel=1", "--export-curtain=" + image], "--channel is for single beam"),
+                       ([ek60, "--channel=1", "--beams=0/1", "--dump"], "exclude each other"),
+                       ([ek60, "--value=db", "--dump"], "usage: mbwcdview"),
+                       ([ek60, "--channel=x", "--dump"], "usage: mbwcdview")):
+      result = subprocess.run([self.program, "-I"] + args, capture_output=True, text=True, timeout=60)
+      self.assertNotEqual(result.returncode, 0, args)
+      self.assertIn(text, result.stderr, args)
+
+  def test_curtain_options(self):
+    image = os.path.join(self.tmp.name, "curtain.png")
+    subprocess.run([self.program, "-I", self.kmall, "--beams=2/13", "--combine=max", "--palette=haxby",
+                    "--exaggeration=2", "--export-curtain=" + image, "--size=800x400"], check=True)
+    width, height, bpp, rows = read_png(image)
+    self.assertEqual((width, height), (800, 400))
+    for bad in ("--beams=5", "--beams=9/3", "--combine=sum", "--palette=jet", "--curtain=above",
+                "--exaggeration=0"):
+      result = subprocess.run([self.program, "-I", self.kmall, bad, "--export-curtain=" + image], capture_output=True,
+                              text=True)
+      self.assertNotEqual(result.returncode, 0, bad)
+      self.assertIn("usage: mbwcdview", result.stderr, bad)
+
+  def test_export_palette(self):
+    # the swath in another palette: Grayscale has no colours, only greys
+    image = os.path.join(self.tmp.name, "gray.png")
+    subprocess.run([self.program, "-I", self.kmall, "--ping=1", "--palette=grayscale", "--export=" + image,
+                    "--size=400x300"], check=True)
+    self.assertEqual(len(self.plot_colours(image)), 0)
+
+  def test_dump_datalist(self):
+    """A datalist stands for its first file without a window; the two files of the line count once."""
+    datalist = os.path.join(self.tmp.name, "lines.mb-1")
+    with open(datalist, "w") as f:
+      f.write("%s 261\n%s 261\n" % (self.kmall, self.kmwcd))
+    out = subprocess.run([self.program, "--dump", "-I", datalist], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("datalist %s: 1 files, the first shown" % datalist, out)
+    self.assertIn("water column pings %d, matched %d" % (S.NPINGS - 1, S.NPINGS - 1), out)
 
   def test_dump_wcd(self):
     wcd = A.write(os.path.join(self.tmp.name, A.WCD_NAME))
@@ -316,8 +684,9 @@ class MbwcdviewTest(unittest.TestCase):
 
   def test_window(self):
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    result = subprocess.run([os.environ["MBWCDVIEW_WINDOW_TEST"], self.kmall, self.tmp.name], capture_output=True,
-                            text=True, cwd=self.tmp.name, env=env, timeout=300)
+    raw = SB.write_ek60(self.tmp.name)  # single beam data
+    result = subprocess.run([os.environ["MBWCDVIEW_WINDOW_TEST"], self.kmall, self.tmp.name, raw],
+                            capture_output=True, text=True, cwd=self.tmp.name, env=env, timeout=300)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn(" 0 failed", result.stdout)
 
@@ -329,8 +698,9 @@ class MbwcdviewTest(unittest.TestCase):
     file_a = S.write_line(a)[0]
     file_b = S.write_line(b)[0]
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    result = subprocess.run([os.environ["MBWCDVIEW_EMBED_TEST"], file_a, file_b, self.tmp.name], capture_output=True,
-                            text=True, cwd=self.tmp.name, env=env, timeout=300)
+    raw = SB.write_ek60(b)  # single beam data
+    result = subprocess.run([os.environ["MBWCDVIEW_EMBED_TEST"], file_a, file_b, self.tmp.name, raw],
+                            capture_output=True, text=True, cwd=self.tmp.name, env=env, timeout=300)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn(" 0 failed", result.stdout)
 

@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -57,13 +58,15 @@ double median(std::vector<double> v) {
 
 }  // namespace
 
-int dump(const std::string &path, int format, int ping_index) {
+int dump(const std::string &path, int format, int ping_index, const CurtainOptions &options, SingleBeamValue value,
+         int channel, bool heave) {
   Line line;
   std::string message;
-  if (!line.load(path, Progress(), &message, format, true)) {
+  if (!line.load(path, Progress(), &message, format, true, value)) {
     fprintf(stderr, "mbwcdview: %s\n", message.c_str());
     return 1;
   }
+  line.setHeave(heave);
   printf("survey file: %s\nwater column file: %s\n", line.kmall.empty() ? "-" : line.kmall.c_str(),
          line.kmwcd.empty() ? "-" : line.kmwcd.c_str());
   printf("survey pings %zu, position records %zu, profiles %zu\n", line.has_survey ? line.survey.size() : 0,
@@ -78,6 +81,37 @@ int dump(const std::string &path, int format, int ping_index) {
   printf("fill value %s%.1f dB, amplitude %.1f .. %.1f dB, longest slant range %.1f m, depth window from %.1f m\n",
          wc.has_fill ? "" : "none ", wc.fill_value, wc.amp_min, wc.amp_max, wc.range_max_m, line.default_depth_min());
 
+  /* single beam data: the channels, and the curtain of one of them */
+  CurtainOptions curtain_options = options;
+  if (wc.single_beam) {
+    double heave_min = 0.0, heave_max = 0.0;
+    for (size_t j = 0; j < line.survey.heave.size(); j++) {
+      heave_min = j == 0 ? line.survey.heave[j] : std::min(heave_min, line.survey.heave[j]);
+      heave_max = j == 0 ? line.survey.heave[j] : std::max(heave_max, line.survey.heave[j]);
+    }
+    printf("single beam echosounder, %zu channels, values %s, colour range %.1f .. %.1f %s\n", wc.channels.size(),
+           wc.value == SingleBeamValue::Pr ? "received power Pr (dB re 1 W)" : value_label(wc.value).c_str(),
+           wc.display_min,
+           wc.display_max, value_unit(wc.value));
+    printf("heave %.2f .. %.2f m (positive up), %s\n", heave_min, heave_max,
+           heave ? "applied to the transducer depths" : "not applied");
+    for (size_t c = 0; c < wc.channels.size(); c++) {
+      size_t npings = 0, nbottom = 0;
+      for (size_t i = 0; i < wc.size(); i++) {
+        if ((int)c < wc.pings[i].nbeams() && wc.pings[i].nsamples[c] > 0)
+          npings++;
+        const int j = line.survey_index(i);
+        if (j >= 0 && c < line.survey.bath[j].size() && mb_beam_ok(line.survey.beamflag[j][c]))
+          nbottom++;
+      }
+      printf("channel %zu: %s, %zu pings, %zu bottom depths\n", c, wc.channel_label(c).c_str(), npings, nbottom);
+    }
+    if (channel >= 0)
+      curtain_options.first_beam = curtain_options.last_beam = channel;
+    else if (curtain_options.first_beam == 0 && curtain_options.last_beam < 0)
+      curtain_options.last_beam = 0;
+  }
+
   const size_t i0 = std::min((size_t)std::max(ping_index, 0), wc.size() - 1);
   const WcPing &p0 = wc.pings[i0];
   double lon, lat, sog, cog;
@@ -89,6 +123,28 @@ int dump(const std::string &path, int format, int ping_index) {
   bool interpolated0 = false;
   if (line.draft(i0, draft0, &interpolated0))
     printf("transducer depth %.3f m%s\n", draft0, interpolated0 ? " (interpolated)" : "");
+
+  /* the curtain of the file */
+  {
+    Curtain curtain;
+    std::string curtain_message;
+    const auto start = std::chrono::steady_clock::now();
+    if (build_curtain(line, curtain_options, curtain, nullptr, &curtain_message)) {
+      const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+      size_t filled = 0;
+      for (const float v : curtain.mean)
+        filled += std::isfinite(v) ? 1 : 0;
+      printf("curtain: beams %d .. %d of %d per swath, %s, %d columns x %d cells of %g m, filled %zu, "
+             "along track %.1f %s\n", curtain.first_beam, curtain.last_beam, curtain.beams_max,
+             curtain.traced ? "ray traced" : "straight rays", curtain.ncols, curtain.nz, curtain.dz, filled,
+             curtain.along.empty() ? 0.0 : curtain.along.back(), curtain.along_is_distance ? "m" : "pings");
+      if (getenv("MBWCDVIEW_TIMING") != nullptr)
+        printf("curtain time %.3f s\n", seconds);
+    }
+    else {
+      printf("curtain: %s\n", curtain_message.c_str());
+    }
+  }
 
   if (!line.has_survey)
     return 0;

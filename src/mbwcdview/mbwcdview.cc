@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -48,8 +49,12 @@
 
 #include "mb_define.h"
 #include "mb_status.h"
+#include "wcd_curtain.h"
+#include "wcd_curtain_view.h"
 #include "wcd_data.h"
 #include "wcd_dump.h"
+#include "wcd_export3d.h"
+#include "wcd_palette.h"
 #include "wcd_plot.h"
 #include "wcd_scene.h"
 #include "wcd_window.h"
@@ -59,12 +64,33 @@ constexpr char help_message[] =
     "MBWCDVIEW displays water column data, one swath at a time, read through MBIO.\n"
     "Opening a Kongsberg *.kmwcd, *.kmall, *.wcd or *.all finds the other file of the survey\n"
     "line, so that its soundings and navigation are shown with the water column; Reson 7k\n"
-    "*.s7k files hold both.\n"
-    "--dump prints a summary of the line and --export writes an image of one swath,\n"
-    "both without opening a window.";
+    "*.s7k files hold both. A datalist opens its first file, and Previous/Next file go\n"
+    "through the others.\n"
+    "Single beam echosounder *.raw files (Simrad EK60, EK80, Kongsberg EA640, ...) have no\n"
+    "swath view: the curtain shows the --channel, as Sv, received power, TS or a\n"
+    "split-beam angle (--value),\n"
+    "placed with the heave unless --no-heave.\n"
+    "The curtain shows the water column from the side: each ping is a column at its\n"
+    "along-track position, combining by depth the samples of the beams in the range of\n"
+    "--beams (counted within each swath), which the swath view dims outside of.\n"
+    "--dump prints a summary of the line, --export writes an image of one swath and\n"
+    "--export-curtain one of the curtain, all without opening a window.\n"
+    "--export-3d writes the fans of the --pings and/or the curtain as 3D points, the samples\n"
+    "in --range (dB) and, with --lasso, in its polygons: --format-3d mbgrdviz vector files\n"
+    "(lon lat z value), PLY and LAS 1.4 (UTM), as <name>_fan.<ext> and <name>_curtain.<ext>;\n"
+    "for single beam data the curtain of all pings by default, and the detected bottom\n"
+    "(--export-3d=curtain,bottom) as <name>_bottom.<ext>.";
 constexpr char usage_message[] =
     "mbwcdview [--input=file -Ifile --format=format -Fformat --ping=index --swath=index\n"
-    "           --bottom --wc-bottom --straight --export=image.png --size=widthxheight\n"
+    "           --bottom --wc-bottom --straight --beams=first/last --combine=mean|max\n"
+    "           --palette=viridis|haxby|grayscale|rainbow --curtain=below|beside|off\n"
+    "           --curtain-axis=auto|distance|ping\n"
+    "           --exaggeration=value --export=image.png --export-curtain=image.png\n"
+    "           --size=widthxheight --range=min/max\n"
+    "           --export-3d=fan|curtain|both|bottom[,...] --export-3d-name=name\n"
+    "           --pings=current|first/last[/step]\n"
+    "           --format-3d=vec,ply,las --budget=points --lasso=file\n"
+    "           --channel=index --value=sv|pr|ts|along|athwart --heave --no-heave\n"
     "           --dump --verbose -V --help -H]";
 
 int main(int argc, char **argv) {
@@ -76,16 +102,45 @@ int main(int argc, char **argv) {
                                     {"wc-bottom", no_argument, nullptr, 'w'},
                                     {"straight", no_argument, nullptr, 's'},
                                     {"export", required_argument, nullptr, 'E'},
+                                    {"export-curtain", required_argument, nullptr, 'C'},
+                                    {"beams", required_argument, nullptr, 'B'},
+                                    {"combine", required_argument, nullptr, 'M'},
+                                    {"palette", required_argument, nullptr, 'L'},
+                                    {"curtain", required_argument, nullptr, 'U'},
+                                    {"exaggeration", required_argument, nullptr, 'X'},
                                     {"size", required_argument, nullptr, 'Z'},
+                                    {"range", required_argument, nullptr, 'R'},
+                                    {"export-3d", required_argument, nullptr, 'T'},
+                                    {"export-3d-name", required_argument, nullptr, 'N'},
+                                    {"pings", required_argument, nullptr, 'G'},
+                                    {"format-3d", required_argument, nullptr, 'Y'},
+                                    {"budget", required_argument, nullptr, 'Q'},
+                                    {"lasso", required_argument, nullptr, 'O'},
+                                    {"channel", required_argument, nullptr, 'K'},
+                                    {"value", required_argument, nullptr, 'A'},
+                                    {"heave", no_argument, nullptr, 1001},
+                                    {"curtain-axis", required_argument, nullptr, 1003},
+                                    {"no-heave", no_argument, nullptr, 1002},
                                     {"dump", no_argument, nullptr, 'D'},
                                     {"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},
                                     {nullptr, 0, nullptr, 0}};
 
-  std::string input, export_file;
+  std::string input, export_file, export_curtain, export_3d_name, lasso_file;
   int format = 0, ping = 0, swath = -1, verbose = 0, width = 1400, height = 900;
-  bool help = false, dump = false, errflg = false;
+  bool help = false, dump = false, errflg = false, combine_max = false;
   wcd::SceneOptions scene;
+  wcd::CurtainOptions curtain;
+  wcd::Palette palette = wcd::Palette::Viridis;
+  wcd::CurtainLayout layout = wcd::CurtainLayout::Below;
+  double exaggeration = 1.0;
+  bool has_range = false;
+  double range_min = 0.0, range_max = 0.0;
+  bool export_3d = false, pings_current = true;
+  int channel = -1;
+  bool has_beams = false, pings_given = false, apply_heave = true, has_exaggeration = false;
+  wcd::SingleBeamValue value = wcd::SingleBeamValue::Sv;
+  wcd::Export3dOptions export3d;
   int c, option_index;
   while ((c = getopt_long(argc, argv, "VvHhI:i:F:f:P:p:S:", options, &option_index)) != -1) {
     switch (c) {
@@ -116,9 +171,154 @@ int main(int argc, char **argv) {
     case 'E':
       export_file = optarg;
       break;
+    case 'C':
+      export_curtain = optarg;
+      break;
+    case 'B':
+      if (sscanf(optarg, "%d/%d", &curtain.first_beam, &curtain.last_beam) != 2 || curtain.first_beam < 0 ||
+          curtain.last_beam < curtain.first_beam)
+        errflg = true;
+      has_beams = true;
+      break;
+    case 'K': {
+      char *end = nullptr;
+      const long v = strtol(optarg, &end, 10);
+      if (end == optarg || *end != '\0' || v < 0 || v > 1000)
+        errflg = true;
+      else
+        channel = (int)v;
+      break;
+    }
+    case 1003:
+      if (strcmp(optarg, "auto") == 0)
+        curtain.axis = wcd::CurtainAxis::Auto;
+      else if (strcmp(optarg, "distance") == 0)
+        curtain.axis = wcd::CurtainAxis::Distance;
+      else if (strcmp(optarg, "ping") == 0)
+        curtain.axis = wcd::CurtainAxis::Ping;
+      else
+        errflg = true;
+      break;
+    case 1001:
+    case 1002:
+      apply_heave = c == 1001;
+      break;
+    case 'A':
+      if (strcmp(optarg, "sv") == 0 || strcmp(optarg, "Sv") == 0)
+        value = wcd::SingleBeamValue::Sv;
+      else if (strcmp(optarg, "pr") == 0 || strcmp(optarg, "Pr") == 0)
+        value = wcd::SingleBeamValue::Pr;
+      else if (strcmp(optarg, "ts") == 0 || strcmp(optarg, "TS") == 0)
+        value = wcd::SingleBeamValue::Ts;
+      else if (strcmp(optarg, "along") == 0)
+        value = wcd::SingleBeamValue::Along;
+      else if (strcmp(optarg, "athwart") == 0)
+        value = wcd::SingleBeamValue::Athwart;
+      else
+        errflg = true;
+      break;
+    case 'M':
+      if (strcmp(optarg, "max") == 0)
+        combine_max = true;
+      else if (strcmp(optarg, "mean") != 0)
+        errflg = true;
+      break;
+    case 'L':
+      if (!wcd::palette_from_name(QString::fromLocal8Bit(optarg), palette))
+        errflg = true;
+      break;
+    case 'U':
+      if (strcmp(optarg, "below") == 0)
+        layout = wcd::CurtainLayout::Below;
+      else if (strcmp(optarg, "beside") == 0)
+        layout = wcd::CurtainLayout::Beside;
+      else if (strcmp(optarg, "off") == 0)
+        layout = wcd::CurtainLayout::Off;
+      else
+        errflg = true;
+      break;
+    case 'X':
+      has_exaggeration = true;
+      if (sscanf(optarg, "%lf", &exaggeration) != 1 || !(exaggeration > 0.0))
+        errflg = true;
+      break;
     case 'Z':
       if (sscanf(optarg, "%dx%d", &width, &height) != 2 || width < 200 || height < 150)
         errflg = true;
+      break;
+    case 'R':
+      if (sscanf(optarg, "%lf/%lf", &range_min, &range_max) != 2 || !(range_min < range_max))
+        errflg = true;
+      has_range = true;
+      break;
+    case 'T': {
+      /* a list of fan, curtain, bottom; both = fan,curtain */
+      export_3d = true;
+      export3d.fan = export3d.curtain = export3d.bottom = false;
+      const std::string list = optarg;
+      size_t start = 0;
+      while (start <= list.size()) {
+        const size_t end = std::min(list.find(',', start), list.size());
+        const std::string what = list.substr(start, end - start);
+        if (what == "fan" || what == "both")
+          export3d.fan = true;
+        if (what == "curtain" || what == "both")
+          export3d.curtain = true;
+        if (what == "bottom")
+          export3d.bottom = true;
+        if (what != "fan" && what != "curtain" && what != "both" && what != "bottom")
+          errflg = true;
+        start = end + 1;
+      }
+      break;
+    }
+    case 'N':
+      export_3d_name = optarg;
+      break;
+    case 'G':
+      pings_given = true;
+      if (strcmp(optarg, "current") == 0) {
+        pings_current = true;
+      }
+      else {
+        const int n = sscanf(optarg, "%d/%d/%d", &export3d.first_ping, &export3d.last_ping, &export3d.ping_step);
+        if (n == 2)
+          export3d.ping_step = 1;
+        if (n < 2 || export3d.first_ping < 0 || export3d.last_ping < export3d.first_ping || export3d.ping_step < 1)
+          errflg = true;
+        pings_current = false;
+      }
+      break;
+    case 'Y': {
+      export3d.vec = export3d.ply = export3d.las = false;
+      const std::string list = optarg;
+      size_t start = 0;
+      while (start <= list.size()) {
+        const size_t end = std::min(list.find(',', start), list.size());
+        const std::string f = list.substr(start, end - start);
+        if (f == "vec")
+          export3d.vec = true;
+        else if (f == "ply")
+          export3d.ply = true;
+        else if (f == "las")
+          export3d.las = true;
+        else
+          errflg = true;
+        start = end + 1;
+      }
+      break;
+    }
+    case 'Q': {
+      char *end = nullptr;
+      const long long n = strtoll(optarg, &end, 10);
+      if (end == optarg || *end != '\0' || n < 0)
+        errflg = true;
+      else
+        export3d.budget = (size_t)n;
+      break;
+    }
+    case 'O':
+      lasso_file = optarg;
       break;
     case 'D':
       dump = true;
@@ -137,6 +337,10 @@ int main(int argc, char **argv) {
   }
   if (input.empty() && optind < argc)
     input = argv[optind];
+  if (channel >= 0 && has_beams) {
+    fprintf(stderr, "%s: --channel and --beams exclude each other\n", program_name);
+    errflg = true;
+  }
 
   if (errflg) {
     fprintf(stderr, "usage: %s\n", usage_message);
@@ -153,24 +357,196 @@ int main(int argc, char **argv) {
     return MB_ERROR_NO_ERROR;
   }
 
+  /* without a window, a datalist stands for its first file */
+  if ((dump || !export_file.empty() || !export_curtain.empty() || export_3d) && !input.empty() &&
+      wcd::is_datalist(input, format)) {
+    std::vector<std::pair<std::string, int>> files;
+    std::string message;
+    if (!wcd::read_datalist(input, files, &message) || files.empty()) {
+      fprintf(stderr, "%s: cannot read datalist %s: %s\n", program_name, input.c_str(), message.c_str());
+      return MB_ERROR_OPEN_FAIL;
+    }
+    if (dump)
+      printf("datalist %s: %zu files, the first shown\n", input.c_str(), files.size());
+    input = files.front().first;
+    format = files.front().second;
+  }
+
   if (dump) {
     if (input.empty()) {
       fprintf(stderr, "usage: %s\n", usage_message);
       return MB_ERROR_BAD_USAGE;
     }
-    return wcd::dump(input, format, ping);
+    return wcd::dump(input, format, ping, curtain, value, channel, apply_heave);
+  }
+
+  /* single beam data: the curtain of one channel (the first by default); --channel only for them */
+  const auto single_beam_channel = [&](wcd::Line &line) {
+    line.setHeave(apply_heave);
+    if (!line.wc.single_beam) {
+      if (channel >= 0) {
+        fprintf(stderr, "%s: --channel is for single beam echosounder files; use --beams\n", program_name);
+        return false;
+      }
+      return true;
+    }
+    const int nchannels = wcd::beams_per_swath_max(line.wc);
+    if (channel >= nchannels) {
+      fprintf(stderr, "%s: no channel %d: the file has %d channels (0 .. %d)\n", program_name, channel, nchannels,
+              nchannels - 1);
+      return false;
+    }
+    if (!has_beams)
+      curtain.first_beam = curtain.last_beam = std::max(channel, 0);
+    return true;
+  };
+
+  /* write the fans and/or the curtain as 3D points without a window */
+  if (export_3d) {
+    wcd::Line line;
+    std::string message;
+    if (input.empty() || !line.load(input, wcd::Progress(), &message, format, false, value) || !line.has_wc) {
+      fprintf(stderr, "%s: no water column data in %s %s\n", program_name, input.c_str(), message.c_str());
+      return MB_ERROR_OPEN_FAIL;
+    }
+    if (!single_beam_channel(line))
+      return MB_ERROR_BAD_USAGE;
+    if (line.wc.single_beam && export3d.fan) {
+      fprintf(stderr, "%s: single beam echosounder data have no fans: use --export-3d=curtain\n", program_name);
+      return MB_ERROR_BAD_USAGE;
+    }
+    if (!line.wc.single_beam && export3d.bottom) {
+      fprintf(stderr, "%s: the bottom is exported for single beam echosounder data only\n", program_name);
+      return MB_ERROR_BAD_USAGE;
+    }
+    /* single beam data: the whole echogram unless --pings says otherwise */
+    if (line.wc.single_beam && !pings_given) {
+      export3d.first_ping = 0;
+      export3d.last_ping = (int)line.wc.size() - 1;
+      export3d.ping_step = 1;
+    }
+    else if (pings_current)
+      export3d.first_ping = export3d.last_ping = std::min(std::max(ping, 0), (int)line.wc.size() - 1);
+    export3d.beams = curtain;
+    export3d.beams.raytrace = scene.raytrace;
+    export3d.combine_max = combine_max;
+    export3d.color_min = has_range ? range_min : line.wc.display_min;
+    export3d.color_max = has_range ? range_max : line.wc.display_max;
+    if (has_range) {
+      export3d.value_min = range_min;
+      export3d.value_max = range_max;
+    }
+    for (int i = 0; i < 256; i++) {
+      const QRgb rgb = wcd::palette_color(palette, i);
+      export3d.colors[(size_t)i * 3] = (uint8_t)qRed(rgb);
+      export3d.colors[(size_t)i * 3 + 1] = (uint8_t)qGreen(rgb);
+      export3d.colors[(size_t)i * 3 + 2] = (uint8_t)qBlue(rgb);
+    }
+    if (!lasso_file.empty()) {
+      if (!wcd::read_lasso(lasso_file, export3d.lasso, &message)) {
+        fprintf(stderr, "%s: %s\n", program_name, message.c_str());
+        return MB_ERROR_OPEN_FAIL;
+      }
+      export3d.lasso_only = true;
+    }
+    if (export_3d_name.empty()) {
+      /* the input file name without directory and extension, in the current directory */
+      std::string base = input.substr(input.find_last_of("/\\") + 1);
+      const size_t dot = base.find_last_of('.');
+      export_3d_name = dot == std::string::npos || dot == 0 ? base : base.substr(0, dot);
+    }
+    export3d.prefix = export_3d_name;
+    wcd::Export3dResult result;
+    if (!wcd::export_3d(line, export3d, result, nullptr, nullptr, wcd::Export3dProgress(), &message)) {
+      fprintf(stderr, "%s: 3D export failed: %s\n", program_name, message.c_str());
+      return MB_ERROR_WRITE_FAIL;
+    }
+    for (int object = 0; object < 3; object++) {
+      const bool fan = object == 0, bottom = object == 2;
+      if ((fan && !export3d.fan) || (object == 1 && !export3d.curtain) || (bottom && !export3d.bottom))
+        continue;
+      const wcd::Export3dCount &n = fan ? result.fan : (bottom ? result.bottom : result.curtain);
+      const char *what = fan ? "fan" : (bottom ? "bottom" : "curtain");
+      if (n.written == 0)
+        fprintf(stderr, "%s: %s: no points selected, nothing written\n", program_name, what);
+      else if (verbose > 0)
+        fprintf(stderr, "%s: %s: %zu points of %d pings (%.1f .. %.1f dB), %zu written (stride %zu)\n",
+                program_name, what, n.points, n.pings, n.value_min, n.value_max, n.written, n.stride);
+    }
+    if (verbose > 0)
+      for (const std::string &f : result.files) {
+        const bool vec = f.size() > 4 && f.compare(f.size() - 4, 4, ".vec") == 0;
+        fprintf(stderr, "%s: wrote %s%s%s\n", program_name, f.c_str(), vec ? "" : ", ", vec ? "" : result.crs.c_str());
+      }
+    if (export_file.empty() && export_curtain.empty())
+      return MB_ERROR_NO_ERROR;
   }
 
   QApplication app(argc, argv);
+
+  /* write the curtain to an image without a window */
+  if (!export_curtain.empty()) {
+    wcd::Line line;
+    std::string message;
+    if (input.empty() || !line.load(input, wcd::Progress(), &message, format, false, value) || !line.has_wc) {
+      fprintf(stderr, "%s: no water column data in %s %s\n", program_name, input.c_str(), message.c_str());
+      return MB_ERROR_OPEN_FAIL;
+    }
+    if (!single_beam_channel(line))
+      return MB_ERROR_BAD_USAGE;
+    curtain.raytrace = scene.raytrace;
+    auto made = std::make_shared<wcd::Curtain>();
+    if (!wcd::build_curtain(line, curtain, *made, nullptr, &message)) {
+      fprintf(stderr, "%s: no curtain: %s\n", program_name, message.c_str());
+      return MB_ERROR_OPEN_FAIL;
+    }
+    wcd::CurtainPlot plot;
+    plot.setCurtain(made);
+    plot.setMaxMode(combine_max);
+    plot.setPalette(palette);
+    plot.setColorRange(has_range ? range_min : line.wc.display_min, has_range ? range_max : line.wc.display_max);
+    plot.setDepthWindow(line.default_depth_min(), 1.0e5);
+    plot.setShowBottom(scene.bottom);
+    if (line.wc.single_beam)
+      plot.setDataLabel(QString("%1, %2")
+                            .arg(QString::fromStdString(line.wc.channel_label((size_t)made->first_beam)))
+                            .arg(QString::fromStdString(wcd::value_label(value))));
+    const QSize size(width, height);
+    /* a ping axis has no scale of its own: the whole curtain unless --exaggeration is given */
+    plot.setExaggeration(!made->along_is_distance && !has_exaggeration ? plot.fitExaggeration(size) : exaggeration, size);
+    plot.showStart();
+    if (ping >= 0 && ping < made->ncols) {
+      plot.setCurrent(ping);
+      plot.setLabel(QString("ping %1").arg(line.wc.pings[ping].ping_number));
+      plot.followCurrent(size);
+    }
+    const QString caption = QString::fromStdString(input.substr(input.find_last_of("/\\") + 1));
+    if (!plot.render(size, 1.0, caption).save(QString::fromStdString(export_curtain))) {
+      fprintf(stderr, "%s: cannot write %s\n", program_name, export_curtain.c_str());
+      return MB_ERROR_WRITE_FAIL;
+    }
+    if (verbose > 0)
+      fprintf(stderr, "%s: curtain of beams %d .. %d, %d pings x %d cells of %g m, %s, written to %s\n", program_name,
+              made->first_beam, made->last_beam, made->ncols, made->nz, made->dz,
+              made->traced ? "ray traced" : "straight rays", export_curtain.c_str());
+    if (export_file.empty())
+      return MB_ERROR_NO_ERROR;
+  }
 
   /* write one swath to an image without a window */
   if (!export_file.empty()) {
     wcd::Line line;
     std::string message;
-    if (input.empty() || !line.load(input, wcd::Progress(), &message, format) || !line.has_wc) {
+    if (input.empty() || !line.load(input, wcd::Progress(), &message, format, false, value) || !line.has_wc) {
       fprintf(stderr, "%s: no water column data in %s %s\n", program_name, input.c_str(), message.c_str());
       return MB_ERROR_OPEN_FAIL;
     }
+    if (line.wc.single_beam) {
+      fprintf(stderr, "%s: single beam echosounder data have no swath view: use --export-curtain\n", program_name);
+      return MB_ERROR_BAD_USAGE;
+    }
+    if (!single_beam_channel(line))
+      return MB_ERROR_BAD_USAGE;
     const size_t i = (size_t)std::min(std::max(ping, 0), (int)line.wc.size() - 1);
     const std::vector<int> swaths = line.wc.swaths(i);
     const int s = (swath >= 0 && std::find(swaths.begin(), swaths.end(), swath) != swaths.end()) ? swath
@@ -180,7 +556,9 @@ int main(int argc, char **argv) {
     wcd::SceneInfo info;
     wcd::build_scene(line, i, s, scene, data, info);
     wcd::WcdPlot plot;
-    plot.setColorRange(line.wc.amp_min, line.wc.amp_max);
+    plot.setPalette(palette);
+    plot.setBeamRange(curtain.first_beam, curtain.last_beam);
+    plot.setColorRange(has_range ? range_min : line.wc.display_min, has_range ? range_max : line.wc.display_max);
     plot.setDepthWindow(line.default_depth_min(), 1.0e5);
     plot.setData(std::move(data));
     const QString caption = QString::fromStdString(input.substr(input.find_last_of("/\\") + 1)) + " | " +
@@ -197,10 +575,31 @@ int main(int argc, char **argv) {
   }
 
   wcd::WaterColumnWindow window;
+  wcd::WaterColumnWidget *editor = window.editor();
+  editor->setPalette(palette);
+  editor->setCombineMax(combine_max);
+  editor->setCurtainLayout(layout);
+  editor->setSingleBeamValue(value);
+  editor->setHeave(apply_heave);
+  editor->setCurtainAxis(curtain.axis);
   window.show();
   if (!input.empty()) {
-    window.editor()->openFile(QString::fromStdString(input));
-    window.editor()->showPing(ping);
+    editor->openFile(QString::fromStdString(input));
+    editor->showPing(ping);
+    if (channel >= 0)
+      QObject::connect(editor, &wcd::WaterColumnWidget::fileOpened, editor, [editor, channel]() {
+        if (!editor->singleBeam())
+          fprintf(stderr, "%s: --channel is for single beam echosounder files; use --beams\n", program_name);
+        else
+          editor->setChannel(channel);
+      }, Qt::SingleShotConnection);
+    if (curtain.first_beam != 0 || curtain.last_beam >= 0 || exaggeration != 1.0) {
+      /* the beam range and scale once the file is in */
+      QObject::connect(editor, &wcd::WaterColumnWidget::fileOpened, editor, [editor, curtain, exaggeration]() {
+        editor->setBeamRange(curtain.first_beam, curtain.last_beam);
+        editor->setCurtainExaggeration(exaggeration);
+      }, Qt::SingleShotConnection);
+    }
   }
   return app.exec();
 }

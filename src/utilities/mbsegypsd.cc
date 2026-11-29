@@ -644,7 +644,7 @@ int main(int argc, char **argv) {
 				const double factor =
 					traceheader.elev_scalar < 0
 					? 1.0 / (float)(-traceheader.elev_scalar)
-					: (float)traceheader.elev_scalar;
+					: traceheader.elev_scalar > 0 ? (double)traceheader.elev_scalar : 1.0;
 				double dtime;
 				double dtimesave = 0.0;
 				if (traceheader.src_depth > 0) {

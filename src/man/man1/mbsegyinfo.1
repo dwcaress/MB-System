@@ -1,4 +1,4 @@
-.TH mbsegyinfo 1 "7 September 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbsegyinfo 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbsegyinfo\fP \- Output some basic statistics of segy format seismic data files.
 
@@ -24,6 +24,26 @@ or files and outputting some basic statistics.  The table generated
 shows the filename, data counts, navigation totals, time and navigation
 of the first and last data records, minimum and maximum
 data values, and the geographic bounding box of the data.
+
+The file may be big-endian, as the SEG-Y standard requires, or
+little-endian; the byte order is taken from the SEG-Y rev 2 byte
+order constant, or else from the sample format code, and is
+reported with the SEG-Y revision of the file. All sample formats
+of SEG-Y rev 2 are read, among them IBM floating point (code 1);
+codes 6 and 11 have their rev 2 meanings (64 bit floating point,
+16 bit unsigned integer) only in files of revision 2 or later,
+and otherwise the meanings MB-System has always given them
+(32 bit floating point, little-endian 32 bit floating point); where a file of fixed
+length traces fits only one of the two sample sizes, that size decides. The number of
+samples of the file header is used for files of fixed length traces (SEG-Y rev 1) and
+for traces whose header gives none, and the additional trace headers of SEG-Y rev 2
+are skipped.
+Trace positions are taken in the coordinate units of the trace
+headers: seconds of arc (units 2, also assumed for 0), decimal
+degrees (3) or degrees, minutes and seconds (4). Projected
+coordinates (units 1, length) have no geographic position: for
+these the positions and limits are reported as X and Y in the
+units of the file.
 
 An important function of \fBmbsegyinfo\fP is to generate segy
 information, or ".sinf"
@@ -97,7 +117,9 @@ and returns the following output:
  	  Sample Interval (usec):           64
  	  Number of Samples in Trace:     8330
           Trace length (sec):         0.533120
- 	  Data Format:                IEEE 32 bit integer
+ 	  Data Format:                IEEE 32 bit floating point
+ 	  Byte Order:                 big-endian
+ 	  SEG-Y Revision:                    0
  	  CDP Fold:                          0
 
  	Data Totals:
