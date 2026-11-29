@@ -331,6 +331,10 @@ static int mb_proj6_init(int verbose, char *source_crs, char *target_crs, void *
       }
       sprintf(source, "EPSG:%4.4d", epsg_id);
     }
+    else {
+      strncpy(source, source_crs, sizeof(mb_path)-1);
+      source[sizeof(mb_path)-1] = 0;
+    }
   }
   else if (strncmp(source_crs, "LTM", 3) == 0) {
     double lon_origin, lat_origin;
@@ -340,10 +344,13 @@ static int mb_proj6_init(int verbose, char *source_crs, char *target_crs, void *
     }
     else {
       fprintf(stderr, "Bad definition of a local transverse mercator projection: %s\n", source_crs);
+      strncpy(source, source_crs, sizeof(mb_path)-1);
+      source[sizeof(mb_path)-1] = 0;
     }
   }
   else {
     strncpy(source, source_crs, sizeof(mb_path)-1);
+    source[sizeof(mb_path)-1] = 0;
   }
   mb_path target;
   if (strncmp(target_crs, "epsg:", 5) == 0 || strncmp(target_crs, "EPSG:", 5) == 0) {
@@ -367,6 +374,10 @@ static int mb_proj6_init(int verbose, char *source_crs, char *target_crs, void *
       }
       sprintf(target, "EPSG:%4.4d", epsg_id);
     }
+    else {
+      strncpy(target, target_crs, sizeof(mb_path)-1);
+      target[sizeof(mb_path)-1] = 0;
+    }
   }
   else if (strncmp(target_crs, "LTM", 3) == 0) {
     double lon_origin, lat_origin;
@@ -376,16 +387,23 @@ static int mb_proj6_init(int verbose, char *source_crs, char *target_crs, void *
     }
     else {
       fprintf(stderr, "Bad definition of a local transverse mercator projection: %s\n", target_crs);
+      strncpy(target, target_crs, sizeof(mb_path)-1);
+      target[sizeof(mb_path)-1] = 0;
     }
   }
   else {
     strncpy(target, target_crs, sizeof(mb_path)-1);
+    target[sizeof(mb_path)-1] = 0;
   }
 
-  /* initialize the geodetic operation */
+  /* initialize the geodetic operation; an unknown coordinate reference
+     system gives no operation */
   PJ *p = proj_create_crs_to_crs(PJ_DEFAULT_CTX, source, target, 0);
-  *pjptr = (void *) proj_normalize_for_visualization(PJ_DEFAULT_CTX, p);
-  proj_destroy(p);
+  *pjptr = NULL;
+  if (p != NULL) {
+    *pjptr = (void *) proj_normalize_for_visualization(PJ_DEFAULT_CTX, p);
+    proj_destroy(p);
+  }
 
   /* check success */
   if (*pjptr == NULL) {
