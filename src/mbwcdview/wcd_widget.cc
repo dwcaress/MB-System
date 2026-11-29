@@ -170,7 +170,7 @@ void RangeSlider::mouseReleaseEvent(QMouseEvent *) { handle_ = -1; }
 
 /*--------------------------------------------------------------------*/
 const QStringList PickTable::columns = {"Ping", "UTC", "AcrossTrack_m", "Depth_m", "ShipLat",
-                                         "ShipLon", "PointLat", "PointLon", "Azimuth"};
+                                         "ShipLon", "PointLat", "PointLon", "Azimuth", "Value"};
 
 PickTable::PickTable(QWidget *parent) : QWidget(parent) {
   table_ = new QTableWidget(0, columns.size(), this);
@@ -262,20 +262,21 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   const bool panel = presentation_ == Presentation::Panel;
   QToolBar *bar = panel ? new QToolBar : nullptr;
   QHBoxLayout *header = panel ? nullptr : new QHBoxLayout;
-  const auto to_header = [bar, header](QWidget *widget) {
+  const auto to_header = [bar, header](QWidget *widget) -> QAction * {
     if (bar != nullptr) {
       widget->setFocusPolicy(Qt::NoFocus);
-      bar->addWidget(widget);
+      return bar->addWidget(widget);
     }
-    else {
-      header->addWidget(widget);
-    }
+    header->addWidget(widget);
+    return nullptr;
   };
+  /* controls of the swath view, not shown for single beam data */
+  const auto swath_only = [this](QWidget *widget, QAction *action) { toggles_.push_back({widget, action}); };
   if (bar != nullptr) {
     bar->setObjectName("panel_bar");
     bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
   }
-  auto *open = new QPushButton(panel ? "Open" : "Open .kmwcd/.kmall/.wcd/.all/.s7k/datalist");
+  auto *open = new QPushButton(panel ? "Open" : "Open .kmwcd/.kmall/.wcd/.all/.s7k/.raw/datalist");
   connect(open, &QPushButton::clicked, this, &WaterColumnWidget::openDialog);
   to_header(open);
   file_name_ = new QLabel("No file loaded");
@@ -294,7 +295,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   to_header(next_file_);
   auto *save = new QPushButton("Save Image");
   connect(save, &QPushButton::clicked, this, &WaterColumnWidget::saveImageDialog);
-  to_header(save);
+  swath_only(save, to_header(save));
   QAction *scales_place = panel ? bar->addSeparator() : nullptr;
   bottom_ = new QCheckBox("Bottom");
   wc_bottom_ = new QCheckBox("WC bottom");
@@ -303,9 +304,17 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
                         "straight rays with the sound speed at the transducer");
   for (QCheckBox *box : {bottom_, wc_bottom_, raytrace_}) {
     connect(box, &QCheckBox::toggled, this, &WaterColumnWidget::redraw);
-    to_header(box);
+    QAction *action = to_header(box);
+    if (box != bottom_)
+      swath_only(box, action);
   }
   connect(raytrace_, &QCheckBox::toggled, this, &WaterColumnWidget::requestCurtain);
+  heave_ = new QCheckBox("Heave");
+  heave_->setChecked(true);
+  heave_->setToolTip("Single beam data: place the samples with the heave at the ping time, as the echosounder places "
+                     "its bottom depths");
+  connect(heave_, &QCheckBox::toggled, this, &WaterColumnWidget::setHeave);
+  toggles_.push_back({heave_, to_header(heave_), nullptr, nullptr, true});
   pick_ = new QCheckBox("Pick");
   connect(pick_, &QCheckBox::clicked, this, &WaterColumnWidget::showPickDialog);
   connect(pick_, &QCheckBox::toggled, this, &WaterColumnWidget::togglePick);
@@ -343,6 +352,8 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   amin_ = spin_box(-200, 200, 0.5, 2);
   amax_ = spin_box(-200, 200, 0.5, 2);
   xmax_ = spin_box(0, 1.0e6, 10.0, 2);
+  amin_label_ = new QLabel("Amp Min (dB):");
+  amax_label_ = new QLabel("Amp Max (dB):");
   replay_rate_ = spin_box(0.1, 10.0, 0.1, 1);
   replay_rate_->setValue(2.0);
   replay_ = new QPushButton("Replay");
@@ -354,10 +365,12 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     auto *form = new QFormLayout(scales);
     form->addRow("Depth Min (m):", dmin_);
     form->addRow("Depth Max (m):", dmax_);
-    form->addRow("Amp Min (dB):", amin_);
-    form->addRow("Amp Max (dB):", amax_);
+    form->addRow(amin_label_, amin_);
+    form->addRow(amax_label_, amax_);
     form->addRow("Across-track Max (m):", xmax_);
     form->addRow("Replay (pings/s):", replay_rate_);
+    toggles_.push_back({xmax_, nullptr, form});
+    toggles_.push_back({replay_rate_, nullptr, form});
     auto *scales_menu = new QMenu(this);
     auto *scales_action = new QWidgetAction(scales_menu);
     scales_action->setDefaultWidget(scales);
@@ -369,7 +382,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     scales_button->setPopupMode(QToolButton::InstantPopup);
     scales_button->setFocusPolicy(Qt::NoFocus);
     bar->insertWidget(scales_place, scales_button);
-    to_header(replay_);
+    swath_only(replay_, to_header(replay_));
   }
   else {
     auto *depth_row = new QHBoxLayout;
@@ -379,18 +392,21 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     depth_row->addWidget(dmax_);
     layout->addLayout(depth_row);
     auto *amp_row = new QHBoxLayout;
-    amp_row->addWidget(new QLabel("Amp Min (dB):"));
+    amp_row->addWidget(amin_label_);
     amp_row->addWidget(amin_);
-    amp_row->addWidget(new QLabel("Amp Max (dB):"));
+    amp_row->addWidget(amax_label_);
     amp_row->addWidget(amax_);
     layout->addLayout(amp_row);
-    auto *x_row = new QHBoxLayout;
+    auto *x_widget = new QWidget;
+    auto *x_row = new QHBoxLayout(x_widget);
+    x_row->setContentsMargins(0, 0, 0, 0);
     x_row->addWidget(new QLabel("Across-track Max (m):"));
     x_row->addWidget(xmax_);
     x_row->addWidget(new QLabel("Replay (pings/s):"));
     x_row->addWidget(replay_rate_);
     x_row->addWidget(replay_);
-    layout->addLayout(x_row);
+    layout->addWidget(x_widget);
+    swath_only(x_widget, nullptr);
   }
   /* curtain: beam range, combination, palette, layout and scale */
   first_beam_ = new QSpinBox;
@@ -405,12 +421,33 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   beam_slider_ = new RangeSlider;
   beam_count_ = new QLabel("of 0-0");
   beam_angles_ = new QLabel;
+  channel_ = new QComboBox;
+  channel_->setObjectName("channel");
+  channel_->setToolTip("The channel (frequency) of the single beam echosounder shown in the curtain");
+  connect(channel_, &QComboBox::currentIndexChanged, this, [this](int index) {
+    if (single_beam_ && index >= 0)
+      setBeamRange(index, index);
+  });
+  value_ = new QComboBox;
+  value_->setObjectName("value");
+  value_->addItems({"Sv", "Pr", "TS", "Along angle", "Athwart angle"});  // in the order of SingleBeamValue
+  value_->setToolTip("Single beam echosounder: volume backscattering strength Sv (dB re 1 m^-1), received power Pr "
+                     "(dB re 1 W), target strength TS (dB re 1 m^2) or the split-beam alongship or athwartship angle "
+                     "(deg); changing it reads the file again");
+  connect(value_, &QComboBox::currentIndexChanged, this,
+          [this](int index) { setSingleBeamValue((SingleBeamValue)index); });
   combine_ = new QComboBox;
   combine_->addItems({"Mean (linear)", "Max"});
   combine_->setToolTip("Samples of one depth cell: the mean of their linear power, or the strongest");
   palette_ = new QComboBox;
   palette_->addItems(palette_names());
   palette_->setToolTip("Colour palette of the amplitudes");
+  axis_ = new QComboBox;
+  axis_->setObjectName("axis");
+  axis_->addItems({"Auto", "Distance", "Ping"});  // in the order of CurtainAxis
+  axis_->setToolTip("Along axis of the curtain: the distance along the track, the ping, or the distance unless the "
+                    "ship hardly moves (median distance between pings under 0.1 m)");
+  connect(axis_, &QComboBox::currentIndexChanged, this, [this](int index) { setCurtainAxis((CurtainAxis)index); });
   curtain_layout_ = new QComboBox;
   curtain_layout_->addItems({"Below", "Beside", "Off"});
   curtain_layout_->setToolTip("Where the curtain (side view) is shown");
@@ -438,9 +475,17 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     beams->addWidget(beam_count_);
     form->addRow("Beams:", beams);
     form->addRow("", beam_angles_);
+    form->addRow("Channel:", channel_);
+    form->addRow("Value:", value_);
     form->addRow("Combine:", combine_);
     form->addRow("Palette:", palette_);
     form->addRow("Curtain:", curtain_layout_);
+    form->addRow("Axis:", axis_);
+    toggles_.push_back({nullptr, nullptr, form, beams});
+    for (QWidget *field : {(QWidget *)beam_angles_, (QWidget *)combine_, (QWidget *)curtain_layout_})
+      toggles_.push_back({field, nullptr, form});
+    for (QWidget *field : {(QWidget *)channel_, (QWidget *)value_})
+      toggles_.push_back({field, nullptr, form, nullptr, true});
     auto *scale = new QHBoxLayout;
     scale->addWidget(exaggeration_);
     scale->addWidget(fit);
@@ -464,18 +509,27 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   }
   else {
     auto *curtain_row = new QHBoxLayout;
-    curtain_row->addWidget(new QLabel("Beams:"));
-    curtain_row->addWidget(first_beam_);
-    curtain_row->addWidget(beam_slider_, 1);
-    curtain_row->addWidget(last_beam_);
-    curtain_row->addWidget(beam_count_);
-    curtain_row->addWidget(beam_angles_);
-    curtain_row->addWidget(new QLabel("Combine:"));
-    curtain_row->addWidget(combine_);
+    /* groups of a label and its controls, shown for one kind of data */
+    const auto group = [this, curtain_row](const QString &label, std::initializer_list<QWidget *> widgets, bool sbes,
+                                           int stretch = 0) {
+      auto *box = new QWidget;
+      auto *row = new QHBoxLayout(box);
+      row->setContentsMargins(0, 0, 0, 0);
+      row->addWidget(new QLabel(label));
+      for (QWidget *w : widgets)
+        row->addWidget(w, w == beam_slider_ ? 1 : 0);
+      curtain_row->addWidget(box, stretch);
+      toggles_.push_back({box, nullptr, nullptr, nullptr, sbes});
+    };
+    group("Beams:", {first_beam_, beam_slider_, last_beam_, beam_count_, beam_angles_}, false, 1);
+    group("Channel:", {channel_}, true);
+    group("Value:", {value_}, true);
+    group("Combine:", {combine_}, false);
     curtain_row->addWidget(new QLabel("Palette:"));
     curtain_row->addWidget(palette_);
-    curtain_row->addWidget(new QLabel("Curtain:"));
-    curtain_row->addWidget(curtain_layout_);
+    group("Curtain:", {curtain_layout_}, false);
+    curtain_row->addWidget(new QLabel("Axis:"));
+    curtain_row->addWidget(axis_);
     curtain_row->addWidget(new QLabel("Vertical exaggeration:"));
     curtain_row->addWidget(exaggeration_);
     curtain_row->addWidget(fit);
@@ -521,6 +575,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   connect(view_, &WcdView::lassoChanged, this, &WaterColumnWidget::onLassoChanged);
   curtain_view_ = new CurtainView;
   connect(curtain_view_, &CurtainView::pingClicked, this, &WaterColumnWidget::onCurtainPing);
+  connect(curtain_view_, &CurtainView::cellClicked, this, [this](double along, double depth) { pickCurtain(along, depth); });
   connect(curtain_view_, &CurtainView::lassoChanged, this, &WaterColumnWidget::onLassoChanged);
   connect(curtain_view_, &CurtainView::exaggerationChanged, this, [this](double value) {
     exaggeration_->blockSignals(true);
@@ -572,6 +627,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     setFocusProxy(view_);
   }
   showFiles();
+  applySingleBeam(false);
 
   /* the panel is a part of another program's window: no curtain until asked for */
   if (panel)
@@ -596,8 +652,9 @@ void WaterColumnWidget::showStatus(const QString &message, int timeout_ms) { emi
 
 /*--------------------------------------------------------------------*/
 void WaterColumnWidget::openDialog() {
-  const QString path = QFileDialog::getOpenFileName(this, "Open .kmwcd/.kmall/.wcd/.all/.s7k or datalist", "",
-                                                    "Swath files and datalists (*.kmwcd *.kmall *.wcd *.all *.s7k *.mb-1);;"
+  const QString path = QFileDialog::getOpenFileName(this, "Open .kmwcd/.kmall/.wcd/.all/.s7k/.raw or datalist", "",
+                                                    "Swath files and datalists (*.kmwcd *.kmall *.wcd *.all *.s7k *.raw "
+                                                    "*.mb-1);;"
                                                     "Datalists (*.mb-1);;All files (*)");
   if (!path.isEmpty())
     openFile(path);
@@ -658,6 +715,8 @@ bool WaterColumnWidget::loadFile(const QString &path, int format) {
   showFiles();
   file_label_ = QFileInfo(path).fileName();
   file_name_->setText(file_label_);
+  current_path_ = path;
+  current_format_ = format;
   showStatus("Reading survey file (navigation, bathymetry)...");
   line_ = wcd::Line();
   steps_.clear();
@@ -670,7 +729,8 @@ bool WaterColumnWidget::loadFile(const QString &path, int format) {
   };
   auto load = std::make_shared<Load>();
   const std::string file = path.toStdString();
-  worker_ = QThread::create([this, load, file, format] {
+  const SingleBeamValue value = sbes_value_;
+  worker_ = QThread::create([this, load, file, format, value] {
     int last = -1;
     const wcd::Progress progress = [this, &last](int npings, double fraction) {
       const int pct = (int)(100.0 * fraction);
@@ -680,7 +740,7 @@ bool WaterColumnWidget::loadFile(const QString &path, int format) {
             this, [this, pct, npings] { showStatus(QString("Loading pings... %1% (%2 pings)").arg(pct).arg(npings)); }, Qt::QueuedConnection);
       }
     };
-    load->ok = load->line.load(file, progress, &load->message, format);
+    load->ok = load->line.load(file, progress, &load->message, format, false, value);
   });
   worker_->setParent(this);
   connect(worker_, &QThread::finished, this, [this, load, path] {
@@ -725,10 +785,16 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
   const wcd::WaterColumnFile &wc = line_.wc;
   for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_})
     box->blockSignals(true);
-  amin_->setRange(wc.amp_min, wc.amp_max);
-  amax_->setRange(wc.amp_min, wc.amp_max);
-  amin_->setValue(wc.amp_min);
-  amax_->setValue(wc.amp_max);
+  /* the default colour range may reach beyond the data (single beam angles: symmetric about 0) */
+  const double range_min = std::min(wc.amp_min, wc.display_min), range_max = std::max(wc.amp_max, wc.display_max);
+  amin_->setRange(range_min, range_max);
+  amax_->setRange(range_min, range_max);
+  amin_->setValue(wc.display_min);
+  amax_->setValue(wc.display_max);
+  /* single beam angles are in degrees */
+  const QString unit = wc.single_beam ? QString(value_unit(wc.value)) : QString("dB");
+  amin_label_->setText(QString("Amp Min (%1):").arg(unit));
+  amax_label_->setText(QString("Amp Max (%1):").arg(unit));
   double draft_max = 0.0;
   for (const double d : line_.survey.sensordepth)
     draft_max = std::max(draft_max, d);
@@ -771,6 +837,10 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
   beam_count_->setText(QString("of 0-%1").arg(beams - 1));
   view_->plot().setBeamRange(first_beam_->value(), last_beam_->value());
   showFiles();
+  applySingleBeam(wc.single_beam);
+  line_.setHeave(heave_->isChecked());
+  if (single_beam_)
+    fillChannels();
 
   updatePlotSettings();
   if (!curtain_view_->lasso().empty()) {
@@ -817,15 +887,19 @@ void WaterColumnWidget::redraw() {
     return;
   current_ = std::min(std::max(current_, 0), (int)steps_.size() - 1);
   const auto [ping, swath] = steps_[current_];
-  wcd::SceneOptions options;
-  options.raytrace = raytrace_->isChecked();
-  options.bottom = bottom_->isChecked();
-  options.wc_bottom = wc_bottom_->isChecked();
-  wcd::PlotData data;
   wcd::SceneInfo info;
-  wcd::build_scene(line_, ping, swath, options, data, info);
-  view_->plot().setData(std::move(data));
-  view_->redraw();
+  if (!single_beam_) {
+    wcd::SceneOptions options;
+    options.raytrace = raytrace_->isChecked();
+    options.bottom = bottom_->isChecked();
+    options.wc_bottom = wc_bottom_->isChecked();
+    wcd::PlotData data;
+    wcd::build_scene(line_, ping, swath, options, data, info);
+    view_->plot().setData(std::move(data));
+    view_->redraw();
+  }
+  curtain_view_->plot().setShowBottom(bottom_->isChecked());
+  curtain_view_->update();
   curtain_view_->plot().setCurrent(ping);
   curtain_view_->plot().setLabel(QString("ping %1").arg(line_.wc.pings[ping].ping_number));
   curtain_view_->followCurrent();
@@ -1078,6 +1152,7 @@ Export3dDialog *WaterColumnWidget::showExport3dDialog() {
     o.beams.first_beam = first_beam_->value();
     o.beams.last_beam = last_beam_->value();
     o.beams.raytrace = raytrace_->isChecked();
+    o.beams.axis = (CurtainAxis)axis_->currentIndex();
     o.combine_max = combine_->currentIndex() == 1;
     o.color_min = amin_->value();
     o.color_max = amax_->value();
@@ -1097,12 +1172,18 @@ Export3dDialog *WaterColumnWidget::showExport3dDialog() {
     const QString path = QString::fromStdString(line_.kmall.empty() ? line_.kmwcd : line_.kmall);
     const QFileInfo info(path);
     c.default_name = info.dir().filePath(info.completeBaseName());
-    c.settings = QString("Beams %1 to %2 of each swath, %3 rays, curtain %4, %5 palette")
-                     .arg(o.beams.first_beam)
-                     .arg(o.beams.last_beam)
-                     .arg(o.beams.raytrace ? "ray traced" : "straight")
-                     .arg(o.combine_max ? "max" : "mean")
-                     .arg(palette_name(palette));
+    if (single_beam_)
+      c.settings = QString("Channel %1, %2, %3 palette")
+                       .arg(channel_->currentText())
+                       .arg(QString::fromStdString(value_label(sbes_value_)))
+                       .arg(palette_name(palette));
+    else
+      c.settings = QString("Beams %1 to %2 of each swath, %3 rays, curtain %4, %5 palette")
+                       .arg(o.beams.first_beam)
+                       .arg(o.beams.last_beam)
+                       .arg(o.beams.raytrace ? "ray traced" : "straight")
+                       .arg(o.combine_max ? "max" : "mean")
+                       .arg(palette_name(palette));
     export3d_dialog_->setContext(c);
   }
   export3d_dialog_->show();
@@ -1110,7 +1191,10 @@ Export3dDialog *WaterColumnWidget::showExport3dDialog() {
   return export3d_dialog_;
 }
 
-void WaterColumnWidget::togglePick(bool on) { view_->setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor); }
+void WaterColumnWidget::togglePick(bool on) {
+  view_->setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+  curtain_view_->setPickMode(on);
+}
 
 PickTable *WaterColumnWidget::takePickTable() {
   pick_table_ = new PickTable(this);
@@ -1146,6 +1230,52 @@ void WaterColumnWidget::showPickDialog() {
 void WaterColumnWidget::onClicked(double across, double depth) {
   if (pick_->isChecked())
     pick(across, depth);
+}
+
+QStringList WaterColumnWidget::pickCurtain(double along, double depth) {
+  const Curtain *c = curtain();
+  const int col = c != nullptr ? c->column(along) : -1;
+  const int k = c != nullptr && depth >= 0.0 ? (int)std::floor(depth / c->dz) : -1;
+  if (c == nullptr || col < 0 || col >= (int)line_.wc.size() || k < 0 || k >= c->nz) {
+    showStatus("Nothing to pick (no curtain cell).", 3000);
+    return QStringList();
+  }
+  const std::vector<float> &values = curtain_view_->plot().maxMode() ? c->max : c->mean;
+  const float value = values[(size_t)col * c->nz + (size_t)k];
+  if (!std::isfinite(value)) {
+    showStatus("Nothing to pick (an empty curtain cell).", 3000);
+    return QStringList();
+  }
+  /* the cell centre below the ping's position: the curtain has no across-track distance */
+  const WcPing &p = line_.wc.pings[(size_t)col];
+  double lon, lat, sog, cog;
+  line_.nav_at(p.time_d, lon, lat, sog, cog);
+  const double heading = line_.heading_at(p.time_d);
+  const double azimuth = std::isfinite(heading) ? heading : cog;
+  const QString source = std::isfinite(heading) ? "Heading" : (std::isfinite(cog) ? "COG" : "None");
+  int step = 0;
+  while (step + 1 < (int)steps_.size() && steps_[(size_t)step].first < col)
+    step++;
+  const QStringList row = {QString("%1 (%2)").arg(step).arg(p.ping_number),
+                           utc_text(p.time_d),
+                           single_beam_ ? QString("0.00") : QString(),
+                           QString::number((k + 0.5) * c->dz, 'f', 2),
+                           number_or_empty(lat, 6),
+                           number_or_empty(lon, 6),
+                           number_or_empty(lat, 6),
+                           number_or_empty(lon, 6),
+                           std::isfinite(azimuth) ? source : QString("None"),
+                           QString::number(value, 'f', 2)};
+  showPickDialog();
+  pick_table_->addRow(row);
+  emit pickAdded(row);
+  showStatus(QString("Picked ping %1 at %2 m: %3 %4")
+                 .arg(p.ping_number)
+                 .arg((k + 0.5) * c->dz, 0, 'f', 2)
+                 .arg(value, 0, 'f', 2)
+                 .arg(single_beam_ ? QString(value_unit(line_.wc.value)) : QString("dB")),
+             5000);
+  return row;
 }
 
 QStringList WaterColumnWidget::pick(double across, double depth) {
@@ -1199,7 +1329,8 @@ QStringList WaterColumnWidget::pick(double across, double depth) {
                            number_or_empty(lon, 6),
                            number_or_empty(pt_lat, 6),
                            number_or_empty(pt_lon, 6),
-                           source};
+                           source,
+                           QString::number(d.amplitude[best], 'f', 2)};
   showPickDialog();
   pick_table_->addRow(row);
   emit pickAdded(row);
@@ -1221,6 +1352,11 @@ void WaterColumnWidget::setBeamRange(int first, int last) {
   for (QSpinBox *box : {first_beam_, last_beam_})
     box->blockSignals(false);
   beam_slider_->setValues(first, last);
+  if (single_beam_ && first == last && channel_->currentIndex() != first) {
+    channel_->blockSignals(true);
+    channel_->setCurrentIndex(first);
+    channel_->blockSignals(false);
+  }
   applyBeamRange();
 }
 
@@ -1248,6 +1384,11 @@ void WaterColumnWidget::beamsFromSlider(int lower, int upper) {
 }
 
 void WaterColumnWidget::applyBeamRange() {
+  curtain_view_->plot().setDataLabel(
+      single_beam_ ? QString("%1, %2")
+                         .arg(QString::fromStdString(line_.wc.channel_label((size_t)first_beam_->value())))
+                         .arg(QString::fromStdString(value_label(sbes_value_)))
+                   : QString());
   view_->plot().setBeamRange(first_beam_->value(), last_beam_->value());
   view_->redraw();
   updateBeamAngles();
@@ -1301,15 +1442,117 @@ void WaterColumnWidget::setCombineMax(bool max) {
 
 void WaterColumnWidget::setCurtainExaggeration(double exaggeration) { exaggeration_->setValue(exaggeration); }
 
+CurtainAxis WaterColumnWidget::curtainAxis() const { return (CurtainAxis)axis_->currentIndex(); }
+
+void WaterColumnWidget::setCurtainAxis(CurtainAxis axis) {
+  if (axis_->currentIndex() != (int)axis) {
+    axis_->setCurrentIndex((int)axis);  // comes back here
+    return;
+  }
+  if (!curtain_view_->lasso().empty()) {
+    curtain_view_->lasso().clear();
+    curtain_view_->update();
+    onLassoChanged();
+  }
+  curtain_fit_ = true;  // the scale of the other axis does not apply
+  requestCurtain();
+}
+
 void WaterColumnWidget::setCurtainLayout(CurtainLayout layout) {
   if (curtain_layout_->currentIndex() != (int)layout) {
     curtain_layout_->setCurrentIndex((int)layout);
     return;
   }
-  curtain_view_->setVisible(layout != CurtainLayout::Off);
+  curtain_view_->setVisible(single_beam_ || layout != CurtainLayout::Off);
   splitter_->setOrientation(layout == CurtainLayout::Beside ? Qt::Horizontal : Qt::Vertical);
-  if (layout != CurtainLayout::Off && curtain_stale_)
+  if ((single_beam_ || layout != CurtainLayout::Off) && curtain_stale_)
     startCurtain();
+}
+
+/*--------------------------------------------------------------------*/
+/* single beam data: the curtain alone, a channel instead of the beam range */
+void WaterColumnWidget::applySingleBeam(bool on) {
+  single_beam_ = on;
+  for (const Toggle &t : toggles_) {
+    const bool visible = t.sbes ? on : !on;
+    if (t.action != nullptr)
+      t.action->setVisible(visible);
+    else if (t.form != nullptr && t.widget != nullptr)
+      t.form->setRowVisible(t.widget, visible);
+    else if (t.form != nullptr && t.row_layout != nullptr)
+      t.form->setRowVisible(t.row_layout, visible);
+    else if (t.widget != nullptr)
+      t.widget->setVisible(visible);
+  }
+  if (on) {
+    replay_->setChecked(false);
+    raytrace_->setChecked(false);
+  }
+  view_->setVisible(!on);
+  setCurtainLayout((CurtainLayout)curtain_layout_->currentIndex());
+}
+
+void WaterColumnWidget::fillChannels() {
+  /* keep the channel of the file before where this file has it */
+  const QString before = channel_->currentData().toString();
+  const int nbeams = first_beam_->maximum() + 1;
+  channel_->blockSignals(true);
+  channel_->clear();
+  for (int c = 0; c < nbeams; c++)
+    channel_->addItem(QString::fromStdString(line_.wc.channel_label((size_t)c)),
+                      c < (int)line_.wc.channels.size() ? QString::fromStdString(line_.wc.channels[(size_t)c]) : QString());
+  int index = before.isEmpty() ? -1 : channel_->findData(before);
+  if (index < 0)
+    index = 0;
+  channel_->setCurrentIndex(index);
+  channel_->blockSignals(false);
+  value_->blockSignals(true);
+  value_->setCurrentIndex((int)sbes_value_);
+  value_->blockSignals(false);
+  setBeamRange(index, index);
+}
+
+int WaterColumnWidget::channel() const { return single_beam_ ? channel_->currentIndex() : -1; }
+
+bool WaterColumnWidget::heave() const { return heave_->isChecked(); }
+
+void WaterColumnWidget::setHeave(bool on) {
+  /* the curtain and the export read the line in the background */
+  if (exporting()) {
+    showStatus("A 3D export is running", 3000);
+    on = line_.heave();
+  }
+  if (heave_->isChecked() != on) {
+    heave_->blockSignals(true);
+    heave_->setChecked(on);
+    heave_->blockSignals(false);
+  }
+  if (on == line_.heave())
+    return;
+  stopCurtain();
+  line_.setHeave(on);
+  redraw();
+  requestCurtain();
+}
+
+void WaterColumnWidget::setChannel(int channel) {
+  if (single_beam_ && channel >= 0 && channel < channel_->count())
+    channel_->setCurrentIndex(channel);  // the beam range follows
+}
+
+void WaterColumnWidget::setSingleBeamValue(SingleBeamValue value) {
+  if (value == sbes_value_)
+    return;
+  sbes_value_ = value;
+  value_->blockSignals(true);
+  value_->setCurrentIndex((int)value);
+  value_->blockSignals(false);
+  /* the values are made while reading */
+  if (single_beam_ && !current_path_.isEmpty() && worker_ == nullptr) {
+    const int ping = current_ >= 0 && current_ < (int)steps_.size() ? steps_[(size_t)current_].first : -1;
+    if (loadFile(current_path_, current_format_) && ping >= 0)
+      pending_ping_ = ping;
+  }
 }
 
 /*--------------------------------------------------------------------*/
@@ -1333,6 +1576,7 @@ void WaterColumnWidget::startCurtain() {
   options.first_beam = first_beam_->value();
   options.last_beam = last_beam_->value();
   options.raytrace = raytrace_->isChecked();
+  options.axis = (CurtainAxis)axis_->currentIndex();
   auto cancel = std::make_shared<std::atomic<bool>>(false);
   auto result = std::make_shared<Curtain>();
   auto ok = std::make_shared<bool>(false);
@@ -1357,10 +1601,16 @@ void WaterColumnWidget::startCurtain() {
       return;
     CurtainPlot &plot = curtain_view_->plot();
     plot.setCurtain(result);
-    if (curtain_first_) {
-      curtain_first_ = false;
-      curtain_view_->setExaggeration(exaggeration_->value());
-      plot.showStart();
+    if (curtain_first_ || curtain_fit_) {
+      /* a ping axis has no scale of its own: the whole curtain */
+      if (curtain_fit_ || !result->along_is_distance) {
+        curtain_view_->fit();
+      }
+      else {
+        curtain_view_->setExaggeration(exaggeration_->value());
+        plot.showStart();
+      }
+      curtain_first_ = curtain_fit_ = false;
     }
     curtain_view_->followCurrent();
   });

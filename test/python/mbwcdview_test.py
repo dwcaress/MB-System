@@ -34,6 +34,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import synth_all as A  # noqa: E402
 import synth_kmall as S  # noqa: E402
+import synth_simrad_raw as SB  # noqa: E402
 import synth_s7k as R  # noqa: E402
 
 
@@ -358,6 +359,117 @@ class MbwcdviewTest(unittest.TestCase):
                                check=True).stdout
     self.assertIn("curtain: beams 0 .. %d of %d per swath" % (S.NBEAMS - 1, S.NBEAMS), all_beams)
 
+  def test_single_beam(self):
+    """Single beam echosounder files (format 177): the channels in --dump, the curtain of one
+    channel (--channel) at the sample resolution, Sv or received power (--value), the curtain
+    image and its 3D export, and the swath outputs refused."""
+    directory = os.path.join(self.tmp.name, "single_beam")
+    os.makedirs(directory, exist_ok=True)
+    ek60, ek80 = SB.write_ek60(directory), SB.write_ek80(directory)
+    usage = subprocess.run([self.program, "-H"], capture_output=True, text=True)
+    self.assertIn("--channel=index --value=sv|pr|ts|along|athwart --heave --no-heave", usage.stderr)
+    self.assertIn("--export-3d=fan|curtain|both|bottom[,...]", usage.stderr)
+
+    out = subprocess.run([self.program, "--dump", "-I", ek80], capture_output=True, text=True, check=True).stdout
+    self.assertIn("single beam echosounder, 4 channels, values Sv (dB re 1 m^-1), colour range -80.0 .. -30.0 dB", out)
+    self.assertIn("channel 0: 38 kHz WBT 999001-15 ES38-7 (FM), %d pings, %d bottom depths" % (SB.NPINGS, SB.NPINGS),
+                  out)
+    self.assertIn("channel 2: 200 kHz GPT 0090720b1234-1 ES200-7C, %d pings" % SB.NPINGS, out)
+    self.assertIn("curtain: beams 0 .. 0 of 4 per swath", out)
+    # one channel, in cells of about its sample spacing (16 us at 1495.5 m/s: 0.012 m)
+    out = subprocess.run([self.program, "--dump", "-I", ek80, "--channel=1"], capture_output=True, text=True,
+                         check=True).stdout
+    found = re.search(r"curtain: beams 1 \.\. 1 of 4 per swath, straight rays, (\d+) columns x (\d+) cells of "
+                      r"([0-9.e-]+) m", out)
+    self.assertIsNotNone(found, out)
+    self.assertEqual((int(found.group(1)), float(found.group(3))), (SB.NPINGS, 0.02))
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=pr"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("values received power Pr (dB re 1 W)", out)
+    # TS and the split-beam angles (the EK60 file has angle bytes)
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=ts"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("values TS (dB re 1 m^2), colour range", out)
+    for name, label in (("along", "alongship"), ("athwart", "athwartship")):
+      out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=" + name], capture_output=True, text=True,
+                           check=True).stdout
+      found = re.search(r"values %s angle \(deg\), colour range (-?[0-9.]+) \.\. ([0-9.]+) deg" % label, out)
+      self.assertIsNotNone(found, out)
+      self.assertEqual(float(found.group(1)), -float(found.group(2)))
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--value=pr"], capture_output=True, text=True,
+                         check=True).stdout
+    # the heave (recorded positive down) in the transducer depth, unless --no-heave
+    self.assertIn("heave -%.2f .. -%.2f m (positive up), applied" % (SB.EK60_HEAVE, SB.EK60_HEAVE), out)
+    self.assertIn("transducer depth %.3f m" % (SB.EK60_DRAFT + SB.EK60_HEAVE), out)
+    out = subprocess.run([self.program, "--dump", "-I", ek60, "--no-heave"], capture_output=True, text=True,
+                         check=True).stdout
+    self.assertIn("not applied", out)
+    self.assertIn("transducer depth %.3f m" % SB.EK60_DRAFT, out)
+    self.assertIn("channel 1: 120 kHz GPT 120 kHz 00907205a6d0 4-1 ES120-7C, %d pings, %d bottom depths"
+                  % (SB.NPINGS - 1, SB.NPINGS - 1), out)
+
+    # the curtain's axis: distance for the moving line, the ping index for a ship that stays put
+    # (Auto), and as chosen
+    still = SB.write_ek60(directory, name="synth_ek60_still-D20231114-T221320", moving=False)
+    for path, axis, unit in ((ek60, "auto", "m"), (still, "auto", "pings"), (ek60, "ping", "pings"),
+                             (still, "distance", "pings")):
+      out = subprocess.run([self.program, "--dump", "-I", path, "--curtain-axis=" + axis], capture_output=True,
+                           text=True, check=True).stdout
+      self.assertRegex(out, r"along track [0-9.]+ %s\n" % unit, (path, axis))
+    result = subprocess.run([self.program, "--dump", "-I", ek60, "--curtain-axis=time"], capture_output=True,
+                            text=True)
+    self.assertNotEqual(result.returncode, 0)
+
+    # the curtain image with the bottom
+    image = os.path.join(directory, "curtain.png")
+    subprocess.run([self.program, "-I", ek60, "--channel=1", "--bottom", "--export-curtain=" + image,
+                    "--size=500x300"], check=True)
+    self.assertTrue(os.path.getsize(image) > 0)
+
+    # the curtain as 3D points (all pings by default): cells at the ping positions, depths below
+    # the surface; the bottom: one point per ping at the depth of the *.bot file
+    prefix = os.path.join(directory, "ek60")
+    subprocess.run([self.program, "-I", ek60, "--export-3d=curtain,bottom", "--format-3d=vec,las", "--range=-200/200",
+                    "--export-3d-name=" + prefix], check=True)
+    header, bottom = read_vec(prefix + "_bottom.vec")
+    self.assertEqual(len(bottom), 1)  # one vector
+    self.assertEqual([round(-p[2], 3) for p in bottom[0]], [SB.ek60_bottom(p, 0) for p in range(SB.NPINGS)])
+    self.assertEqual([round(p[1], 7) for p in bottom[0]],
+                     [round(SB.position(SB.PING_T0 + SB.PING_DT * p)[1], 7) for p in range(SB.NPINGS)])
+    h, vlrs, las_points, rest = read_las(prefix + "_bottom.las")
+    self.assertEqual((h["count"], rest), (SB.NPINGS, 0))
+    self.assertEqual([p[9] for p in las_points], list(range(1, SB.NPINGS + 1)))  # ping numbers
+    # the second channel has no samples in one ping, so no bottom point there
+    subprocess.run([self.program, "-I", ek60, "--channel=1", "--export-3d=bottom", "--export-3d-name=" + prefix + "1"],
+                   check=True)
+    self.assertEqual(len(read_vec(prefix + "1_bottom.vec")[1][0]), SB.NPINGS - 1)
+    self.assertFalse(os.path.exists(prefix + "1_curtain.vec"))
+    header, segments = read_vec(prefix + "_curtain.vec")
+    points = [p for seg in segments for p in seg]
+    self.assertGreater(len(points), 0)
+    for lon, lat, z, value in points[::97]:
+      self.assertLess(z, -SB.EK60_DRAFT + 0.2)
+      self.assertTrue(-200.0 <= value <= 200.0)
+    lons = sorted(set(round(p[0], 7) for p in points))
+    self.assertEqual(len(lons), SB.NPINGS)
+    h, vlrs, las_points, rest = read_las(prefix + "_curtain.las")
+    self.assertEqual((h["count"], rest), (len(points), 0))
+
+    # what single beam data cannot do, and --channel elsewhere
+    for args, text in (([ek60, "--export=" + image], "no swath view"),
+                       ([ek60, "--export-3d=fan"], "no fans"),
+                       ([ek60, "--export-3d=both"], "no fans"),
+                       ([self.kmall, "--export-3d=bottom"], "single beam echosounder data only"),
+                       ([ek60, "--export-3d=curtain,bottoms"], "usage: mbwcdview"),
+                       ([ek60, "--channel=2", "--export-curtain=" + image], "no channel 2: the file has 2 channels"),
+                       ([self.kmall, "--channel=1", "--export-curtain=" + image], "--channel is for single beam"),
+                       ([ek60, "--channel=1", "--beams=0/1", "--dump"], "exclude each other"),
+                       ([ek60, "--value=db", "--dump"], "usage: mbwcdview"),
+                       ([ek60, "--channel=x", "--dump"], "usage: mbwcdview")):
+      result = subprocess.run([self.program, "-I"] + args, capture_output=True, text=True, timeout=60)
+      self.assertNotEqual(result.returncode, 0, args)
+      self.assertIn(text, result.stderr, args)
+
   def test_curtain_options(self):
     image = os.path.join(self.tmp.name, "curtain.png")
     subprocess.run([self.program, "-I", self.kmall, "--beams=2/13", "--combine=max", "--palette=haxby",
@@ -572,8 +684,9 @@ class MbwcdviewTest(unittest.TestCase):
 
   def test_window(self):
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    result = subprocess.run([os.environ["MBWCDVIEW_WINDOW_TEST"], self.kmall, self.tmp.name], capture_output=True,
-                            text=True, cwd=self.tmp.name, env=env, timeout=300)
+    raw = SB.write_ek60(self.tmp.name)  # single beam data
+    result = subprocess.run([os.environ["MBWCDVIEW_WINDOW_TEST"], self.kmall, self.tmp.name, raw],
+                            capture_output=True, text=True, cwd=self.tmp.name, env=env, timeout=300)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn(" 0 failed", result.stdout)
 
@@ -585,8 +698,9 @@ class MbwcdviewTest(unittest.TestCase):
     file_a = S.write_line(a)[0]
     file_b = S.write_line(b)[0]
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    result = subprocess.run([os.environ["MBWCDVIEW_EMBED_TEST"], file_a, file_b, self.tmp.name], capture_output=True,
-                            text=True, cwd=self.tmp.name, env=env, timeout=300)
+    raw = SB.write_ek60(b)  # single beam data
+    result = subprocess.run([os.environ["MBWCDVIEW_EMBED_TEST"], file_a, file_b, self.tmp.name, raw],
+                            capture_output=True, text=True, cwd=self.tmp.name, env=env, timeout=300)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn(" 0 failed", result.stdout)
 

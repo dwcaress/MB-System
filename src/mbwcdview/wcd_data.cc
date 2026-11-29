@@ -37,6 +37,7 @@
 #include "mb_define.h"
 #include "mb_format.h"
 #include "mb_status.h"
+#include "mbsys_simradek.h"
 
 namespace wcd {
 
@@ -113,6 +114,17 @@ class MbioReader {
   }
 
   bool ok() const { return status == MB_SUCCESS; }
+  void *mbio() const { return mbio_; }
+
+  /* heave (m, positive up) of the current survey record, 0 if unknown */
+  double heave() {
+    int nav_kind, nav_time_i[7], err = MB_ERROR_NO_ERROR;
+    double nav_time_d, lon, lat, nav_speed, nav_heading, draft, roll, pitch, h = 0.0;
+    if (mb_extract_nav(0, mbio_, store, &nav_kind, nav_time_i, &nav_time_d, &lon, &lat, &nav_speed, &nav_heading,
+                       &draft, &roll, &pitch, &h, &err) != MB_SUCCESS || !std::isfinite(h))
+      return 0.0;
+    return h;
+  }
 
   unsigned int ping_number() {
     unsigned int ping = 0;
@@ -344,13 +356,19 @@ std::string find_companion(const std::string &path, double max_offset_s) {
 }
 
 /*--------------------------------------------------------------------*/
-bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &progress, std::string *message) {
+bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &progress, std::string *message,
+                           SingleBeamValue sbes_value) {
   path = file;
   format = fmt != 0 ? fmt : get_format(file);
   pings.clear();
   amp.clear();
   nav = NavSeries();
   svps.clear();
+  single_beam = format == MBF_SIMEKRAW;
+  value = sbes_value;
+  channels.clear();
+  channel_frequency.clear();
+  channel_fm_pings.clear();
   if (format == 0) {
     if (message != nullptr)
       *message = "unknown format: " + file;
@@ -362,6 +380,15 @@ bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &pro
   MbioReader reader;
   if (!reader.open(file, format, message))
     return false;
+  if (single_beam) {
+    int err = MB_ERROR_NO_ERROR;
+    const int values[5] = {MBSYS_SIMRADEK_VALUE_SV, MBSYS_SIMRADEK_VALUE_PR, MBSYS_SIMRADEK_VALUE_TS,
+                           MBSYS_SIMRADEK_VALUE_ALONG, MBSYS_SIMRADEK_VALUE_ATHWART};
+    mbsys_simradek_set_value(0, reader.mbio(), values[(int)value], &err);
+  }
+  std::vector<char> channel_ids;
+  std::vector<double> frequencies;
+  std::vector<int> pulse_forms;
   std::vector<float> amplitude;
   int nsamples_alloc = 0;
   size_t samples_read = 0;
@@ -389,6 +416,27 @@ bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &pro
       continue;
     ping.ping_number = reader.ping_number();
     ping.amp_offset = amp.size();
+    if (single_beam) {
+      /* the channels of the file, and the FM pings of each */
+      channel_ids.assign((size_t)MBSYS_SIMRADEK_MAXCHANNELS * MBSYS_SIMRADEK_CHANNELID_LENGTH, '\0');
+      frequencies.assign(MBSYS_SIMRADEK_MAXCHANNELS, 0.0);
+      pulse_forms.assign(MBSYS_SIMRADEK_MAXCHANNELS, MBSYS_SIMRADEK_PULSE_CW);
+      int nchannels = 0, err = MB_ERROR_NO_ERROR;
+      if (mbsys_simradek_channels(0, reader.mbio(), reader.store, MBSYS_SIMRADEK_MAXCHANNELS, &nchannels,
+                                  channel_ids.data(), frequencies.data(), pulse_forms.data(), &err) == MB_SUCCESS) {
+        nchannels = std::min(nchannels, (int)MBSYS_SIMRADEK_MAXCHANNELS);
+        if (channels.empty()) {
+          for (int c = 0; c < nchannels; c++) {
+            channels.emplace_back(&channel_ids[(size_t)c * MBSYS_SIMRADEK_CHANNELID_LENGTH]);
+            channel_frequency.push_back(frequencies[c]);
+          }
+          channel_fm_pings.assign(channels.size(), 0);
+        }
+        for (int c = 0; c < nchannels && c < ping.nbeams() && c < (int)channels.size(); c++)
+          if (ping.nsamples[c] > 0 && pulse_forms[c] == MBSYS_SIMRADEK_PULSE_FM)
+            channel_fm_pings[c]++;
+      }
+    }
     for (int i = 0; i < ping.nbeams(); i++) {
       const float *a = &amplitude[(size_t)i * nsamples_alloc];
       for (int k = 0; k < ping.nsamples[i]; k++) {
@@ -425,7 +473,73 @@ bool WaterColumnFile::load(const std::string &file, int fmt, const Progress &pro
     amp_min = 0.1 * (present[first] - 32768);
     amp_max = 0.1 * (present.back() - 32768);
   }
+  display_min = amp_min;
+  display_max = amp_max;
+  if (single_beam && !amp.empty()) {
+    if (value == SingleBeamValue::Sv || value == SingleBeamValue::Ts) {
+      /* a usual echogram range, as far as the data reach into it (else all of them) */
+      display_min = std::max(value == SingleBeamValue::Sv ? -80.0 : -70.0, amp_min);
+      display_max = std::min(value == SingleBeamValue::Sv ? -30.0 : -20.0, amp_max);
+      if (display_max - display_min < 10.0) {
+        display_min = amp_min;
+        display_max = amp_max;
+      }
+    }
+    else if (is_angle(value)) {
+      /* symmetric about 0 over the 99 % level of the angles' size */
+      std::vector<int16_t> size(amp.size());
+      for (size_t k = 0; k < amp.size(); k++)
+        size[k] = (int16_t)std::abs((int)amp[k]);
+      const size_t q = std::min(size.size() - 1, size.size() * 99 / 100);
+      std::nth_element(size.begin(), size.begin() + q, size.end());
+      display_max = std::max(0.1 * size[q], 0.1);
+      display_min = -display_max;
+    }
+    else {
+      /* received power spans the noise and the transmit pulse: the 5 % and 99.9 % levels */
+      std::vector<int16_t> sorted(amp);
+      const size_t lo = sorted.size() / 20, hi = std::min(sorted.size() - 1, sorted.size() * 999 / 1000);
+      std::nth_element(sorted.begin(), sorted.begin() + lo, sorted.end());
+      display_min = 0.1 * sorted[lo];
+      std::nth_element(sorted.begin(), sorted.begin() + hi, sorted.end());
+      display_max = std::max(0.1 * sorted[hi], display_min);
+    }
+  }
   return !pings.empty() || message == nullptr || message->empty();
+}
+
+bool is_angle(SingleBeamValue value) { return value == SingleBeamValue::Along || value == SingleBeamValue::Athwart; }
+
+std::string value_label(SingleBeamValue value) {
+  switch (value) {
+  case SingleBeamValue::Pr:
+    return "Pr (dB re 1 W)";
+  case SingleBeamValue::Ts:
+    return "TS (dB re 1 m^2)";
+  case SingleBeamValue::Along:
+    return "alongship angle (deg)";
+  case SingleBeamValue::Athwart:
+    return "athwartship angle (deg)";
+  default:
+    return "Sv (dB re 1 m^-1)";
+  }
+}
+
+const char *value_unit(SingleBeamValue value) { return is_angle(value) ? "deg" : "dB"; }
+
+std::string WaterColumnFile::channel_label(size_t channel) const {
+  if (channel >= channels.size())
+    return "channel " + std::to_string(channel);
+  char text[64];
+  const double f = channel_frequency[channel];
+  if (f >= 1000.0)
+    snprintf(text, sizeof(text), "%g kHz ", f / 1000.0);
+  else
+    text[0] = '\0';
+  std::string label = std::string(text) + channels[channel];
+  if (channel < channel_fm_pings.size() && channel_fm_pings[channel] > 0)
+    label += " (FM)";
+  return label;
 }
 
 /*--------------------------------------------------------------------*/
@@ -492,6 +606,8 @@ bool load_survey(const std::string &path, int format, SurveyPings &survey, std::
       survey.speed.push_back(reader.speed);
       survey.heading.push_back(reader.heading);
       survey.sensordepth.push_back(reader.sensordepth);
+      if (format == MBF_SIMEKRAW)
+        survey.heave.push_back(reader.heave());
       survey.ping_number.push_back(reader.ping_number());
       survey.beamflag.emplace_back(reader.beamflag, reader.beamflag + reader.nbath);
       survey.bath.emplace_back(reader.bath, reader.bath + reader.nbath);
@@ -509,7 +625,7 @@ bool load_survey(const std::string &path, int format, SurveyPings &survey, std::
 
 /*--------------------------------------------------------------------*/
 bool Line::load(const std::string &path, const Progress &progress, std::string *message, int format,
-                bool travel_times) {
+                bool travel_times, SingleBeamValue value) {
   const std::string ext = lower_extension(path);
   const bool is_kmwcd = ext == ".kmwcd" || ext == ".wcd";
   const bool is_kmall = ext == ".kmall" || ext == ".all";
@@ -521,7 +637,7 @@ bool Line::load(const std::string &path, const Progress &progress, std::string *
   /* a file that opens but holds no survey pings (empty or not of this format) has no survey */
   has_survey = !kmall.empty() && load_survey(kmall, kmall == path ? format : 0, survey, message, travel_times)
                && survey.size() > 0;
-  has_wc = !kmwcd.empty() && wc.load(kmwcd, kmwcd == path ? format : 0, progress, message) && wc.size() > 0;
+  has_wc = !kmwcd.empty() && wc.load(kmwcd, kmwcd == path ? format : 0, progress, message, value) && wc.size() > 0;
 
   match_.assign(has_wc ? wc.size() : 0, -1);
   if (has_wc && has_survey) {
@@ -539,14 +655,7 @@ bool Line::load(const std::string &path, const Progress &progress, std::string *
     }
   }
   /* transducer depths by time, for water column pings without a survey ping */
-  drafts_.clear();
-  for (size_t j = 0; has_survey && j < survey.size(); j++)
-    if (std::isfinite(survey.time_d[j]) && std::isfinite(survey.sensordepth[j]))
-      drafts_.emplace_back(survey.time_d[j], survey.sensordepth[j]);
-  std::stable_sort(drafts_.begin(), drafts_.end(),
-                   [](const std::pair<double, double> &a, const std::pair<double, double> &b) {
-                     return a.first < b.first;
-                   });
+  make_drafts();
   if (!has_wc && !has_survey && message != nullptr && message->empty())
     *message = "no water column or survey data in " + path;
   return has_wc || has_survey;
@@ -637,12 +746,37 @@ const Svp *Line::svp(double time_d) const {
 }
 
 /*--------------------------------------------------------------------*/
+double Line::survey_draft(int j) const {
+  /* the sensor depth of single beam data includes the heave (positive up) */
+  if (!apply_heave_ && wc.single_beam && j < (int)survey.heave.size())
+    return survey.sensordepth[j] + survey.heave[j];
+  return survey.sensordepth[j];
+}
+
+void Line::make_drafts() {
+  drafts_.clear();
+  for (size_t j = 0; has_survey && j < survey.size(); j++)
+    if (std::isfinite(survey.time_d[j]) && std::isfinite(survey.sensordepth[j]))
+      drafts_.emplace_back(survey.time_d[j], survey_draft((int)j));
+  std::stable_sort(drafts_.begin(), drafts_.end(),
+                   [](const std::pair<double, double> &a, const std::pair<double, double> &b) {
+                     return a.first < b.first;
+                   });
+}
+
+void Line::setHeave(bool apply) {
+  if (apply == apply_heave_)
+    return;
+  apply_heave_ = apply;
+  make_drafts();
+}
+
 bool Line::draft(size_t i, double &sensordepth, bool *interpolated) const {
   if (interpolated != nullptr)
     *interpolated = false;
   const int j = survey_index(i);
   if (j >= 0) {
-    sensordepth = survey.sensordepth[j];
+    sensordepth = survey_draft(j);
     return true;
   }
   if (drafts_.empty() || i >= wc.size())

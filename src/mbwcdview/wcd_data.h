@@ -74,11 +74,20 @@ struct NavSeries {
 
 using Progress = std::function<void(int npings, double fraction)>;
 
+/* the water column value of single beam echosounder files (format 177): volume backscattering
+   strength Sv (dB re 1 m^-1), received power Pr (dB re 1 W), target strength TS (dB re 1 m^2), or
+   the split-beam alongship or athwartship angle (deg) */
+enum class SingleBeamValue { Sv = 0, Pr = 1, Ts = 2, Along = 3, Athwart = 4 };
+bool is_angle(SingleBeamValue value);
+std::string value_label(SingleBeamValue value);  // e.g. "Sv (dB re 1 m^-1)"
+const char *value_unit(SingleBeamValue value);    // "dB" or "deg"
+
 /* All water column pings of one file. Amplitudes are kept as int16 in 0.1 dB
    (exact for data in 0.5 dB steps) without padding. */
 class WaterColumnFile {
  public:
-  bool load(const std::string &path, int format, const Progress &progress, std::string *message);
+  bool load(const std::string &path, int format, const Progress &progress, std::string *message,
+            SingleBeamValue value = SingleBeamValue::Sv);
 
   std::string path;
   int format = 0;
@@ -90,6 +99,16 @@ class WaterColumnFile {
   double range_max_m = 0.0;     // longest slant range of any sample (straight rays)
   NavSeries nav;                // the file's own position records
   std::vector<Svp> svps;
+  double display_min = 0.0, display_max = 0.0;  // dB, default colour range (amp_min .. amp_max but for single beam data)
+
+  /* single beam echosounder data (format 177): one beam per channel (frequency), beam number =
+     channel index in every ping; no fans */
+  bool single_beam = false;
+  SingleBeamValue value = SingleBeamValue::Sv;
+  std::vector<std::string> channels;       // channel ids
+  std::vector<double> channel_frequency;   // Hz
+  std::vector<int> channel_fm_pings;       // FM (broadband) pings of each channel
+  std::string channel_label(size_t channel) const;  // "38 kHz WBT 739406-1 38-7"
 
   size_t size() const { return pings.size(); }
   std::vector<int> swaths(size_t i) const;
@@ -102,6 +121,7 @@ class WaterColumnFile {
 struct SurveyPings {
   int format = 0;            // MBIO format of the file
   std::vector<double> time_d, navlon, navlat, speed, heading, sensordepth;
+  std::vector<double> heave;  // m, positive up; single beam data (format 177) only, else empty
   std::vector<unsigned int> ping_number;
   std::vector<std::vector<char>> beamflag;
   std::vector<std::vector<double>> bath, bathacrosstrack;
@@ -141,7 +161,7 @@ class Line {
   /* path: either file of a line; format 0 = from the file name (applies to path only);
      travel_times: also the two-way travel times and beam angles of the soundings */
   bool load(const std::string &path, const Progress &progress, std::string *message, int format = 0,
-            bool travel_times = false);
+            bool travel_times = false, SingleBeamValue value = SingleBeamValue::Sv);
 
   std::string kmall, kmwcd;
   bool has_wc = false, has_survey = false;
@@ -162,10 +182,17 @@ class Line {
      time between the survey pings around it, beyond them the nearest one (*interpolated set);
      false without survey pings */
   bool draft(size_t i, double &sensordepth, bool *interpolated = nullptr) const;
+  /* single beam data: the transducer depths with the heave (the default, as the echosounder
+     compensates its bottom depths) or without it; no effect on other data */
+  void setHeave(bool apply);
+  bool heave() const { return apply_heave_; }
 
  private:
   std::vector<int> match_;
   std::vector<std::pair<double, double>> drafts_;  // (time, transducer depth) of the survey pings, by time
+  bool apply_heave_ = true;
+  double survey_draft(int j) const;  // transducer depth of survey ping j, heave as chosen
+  void make_drafts();
 };
 
 }  // namespace wcd

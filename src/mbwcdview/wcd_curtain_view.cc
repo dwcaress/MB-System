@@ -29,6 +29,7 @@
 
 #include <QMouseEvent>
 #include <QPaintEvent>
+#include <QPainterPath>
 #include <QWheelEvent>
 
 #include "wcd_plot.h"
@@ -202,8 +203,33 @@ void CurtainPlot::draw(QPainter &p, const QSize &size, double dpr, const QString
     p.drawImage(r, cache_);
   }
 
-  /* the ping of the swath view */
+  /* the bottom of single beam data, through the centre of each column */
   p.setRenderHint(QPainter::Antialiasing, true);
+  if (show_bottom_ && curtain_ != nullptr && !curtain_->bottom.empty()) {
+    QPainterPath path;
+    bool open = false;
+    for (int i = 0; i < curtain_->ncols && i < (int)curtain_->bottom.size(); i++) {
+      const float z = curtain_->bottom[i];
+      if (!std::isfinite(z)) {
+        open = false;
+        continue;
+      }
+      const QPointF q(px(curtain_->along[i]), pz(z));
+      if (open)
+        path.lineTo(q);
+      else
+        path.moveTo(q);
+      open = true;
+    }
+    p.save();
+    p.setClipRect(r);
+    p.setPen(QPen(QColor(255, 165, 0), 1.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(path);
+    p.restore();
+  }
+
+  /* the ping of the swath view */
   const QFontMetricsF fm(p.font());
   if (curtain_ != nullptr && current_ >= 0 && current_ < curtain_->ncols) {
     const double x = px(curtain_->along[current_]);
@@ -247,12 +273,16 @@ void CurtainPlot::draw(QPainter &p, const QSize &size, double dpr, const QString
     }
     const QString exaggeration =
         std::fabs(exaggeration_ - 1.0) < 1.0e-6 ? QString("1:1") : QString("exaggeration %1").arg(exaggeration_, 0, 'g', 3);
-    const QString xlabel = QString("%1 - beams %2-%3, %4 - %5")
+    const QString what = !data_label_.isEmpty()
+                             ? data_label_
+                             : QString("beams %1-%2, %3")
+                                   .arg(curtain_->first_beam)
+                                   .arg(curtain_->last_beam)
+                                   .arg(max_ ? "strongest value" : "mean of linear power");
+    const QString xlabel = QString("%1 - %2 - %3")
                                .arg(curtain_->along_is_distance ? "Along-track distance (m)" : "Ping")
-                               .arg(curtain_->first_beam)
-                               .arg(curtain_->last_beam)
-                               .arg(max_ ? "strongest value" : "mean of linear power")
-                               .arg(curtain_->along_is_distance ? exaggeration : QString("no positions"));
+                               .arg(what)
+                               .arg(curtain_->along_is_distance ? exaggeration : QString("ping axis"));
     p.drawText(QPointF(r.center().x() - fm.horizontalAdvance(xlabel) / 2, r.bottom() + 8 + 2 * fm.height()), xlabel);
     p.save();
     const QString ylabel = "Depth (m)";
@@ -321,10 +351,16 @@ void CurtainView::setLassoMode(bool on) {
     lasso_.cancel();
     update();
   }
-  if (on)
+  if (on || pick_mode_)
     setCursor(Qt::CrossCursor);
   else
     unsetCursor();
+}
+
+void CurtainView::setPickMode(bool on) {
+  pick_mode_ = on;
+  if (!lasso_mode_)
+    setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
 }
 
 void CurtainView::mousePressEvent(QMouseEvent *event) {
@@ -388,8 +424,17 @@ void CurtainView::mouseReleaseEvent(QMouseEvent *event) {
   }
   if (event->button() == Qt::LeftButton && pressed_) {
     pressed_ = false;
-    unsetCursor();
-    if (!dragging_) {
+    if (pick_mode_)
+      setCursor(Qt::CrossCursor);
+    else
+      unsetCursor();
+    if (!dragging_ && pick_mode_ && plot_.curtain() != nullptr &&
+        plot_.plotRect(size()).contains(event->position())) {
+      double along, depth;
+      plot_.toDataClamped(event->position(), size(), along, depth);
+      emit cellClicked(along, depth);
+    }
+    else if (!dragging_) {
       const int ping = plot_.pingAt(event->position(), size());
       if (ping >= 0)
         emit pingClicked(ping);

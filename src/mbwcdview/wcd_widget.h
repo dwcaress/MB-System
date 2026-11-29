@@ -44,9 +44,12 @@
 #include "wcd_palette.h"
 #include "wcd_scene.h"
 
+class QAction;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
+class QLayout;
 class QLabel;
 class QPushButton;
 class QSpinBox;
@@ -166,10 +169,15 @@ class WaterColumnWidget : public QWidget {
   void setPalette(Palette palette);
   void setCombineMax(bool max);  // the strongest value instead of the mean in the curtain
   void setCurtainLayout(CurtainLayout layout);
+  /* the curtain's along axis; a change clears the curtain's lasso polygons (their positions are in its units) */
+  void setCurtainAxis(CurtainAxis axis);
+  CurtainAxis curtainAxis() const;
   void setCurtainExaggeration(double exaggeration);  // 1: 1:1
   const Curtain *curtain() const;  // nullptr until it is made
   CurtainView *curtainView() const { return curtain_view_; }
   QStringList pick(double across, double depth);  // for tests: pick the cell nearest to a point
+  /* pick the curtain cell at an along-track position (the curtain's axis units) and depth; empty if none */
+  QStringList pickCurtain(double along, double depth);
 
   /* the lasso: polygons drawn in the swath view (across track, depth) and in the curtain (along
      track, depth) that choose the samples of a 3D export. In lasso mode the left button draws
@@ -186,6 +194,16 @@ class WaterColumnWidget : public QWidget {
   Export3dDialog *showExport3dDialog();
   bool exporting() const;  // the dialog counts or writes in the background
   QString title() const;
+
+  /* single beam echosounder files (format 177): no swath view, a channel instead of the beam
+     range, and Sv or received power (changing it reads the file again) */
+  bool singleBeam() const { return single_beam_; }
+  int channel() const;
+  void setChannel(int channel);
+  SingleBeamValue singleBeamValue() const { return sbes_value_; }
+  void setSingleBeamValue(SingleBeamValue value);
+  bool heave() const;
+  void setHeave(bool on);  // the transducer depths with the heave (default) or without
 
   /* For a window that shows the table of picks itself, for example in a dock. It then gets
      pickTableWanted when the table should be shown, and calls pickTableClosed when the user closes it. */
@@ -235,7 +253,23 @@ class WaterColumnWidget : public QWidget {
   void toggleReplay(bool on);
   void updateReplayInterval();
   void replayTick();
+  void applySingleBeam(bool on);
+  void fillChannels();
+  /* a control shown only for single beam data (sbes) or only for other data */
+  struct Toggle {
+    QWidget *widget = nullptr;
+    QAction *action = nullptr;      // a tool bar entry of the panel
+    QFormLayout *form = nullptr;    // a row of a form of the panel (widget or layout as its field)
+    QLayout *row_layout = nullptr;
+    bool sbes = false;
+  };
 
+  std::vector<Toggle> toggles_;
+  bool single_beam_ = false;
+  SingleBeamValue sbes_value_ = SingleBeamValue::Sv;
+  QComboBox *channel_, *value_, *axis_;
+  QString current_path_;
+  int current_format_ = 0;
   wcd::Line line_;
   std::vector<std::pair<std::string, int>> files_;  // the files of a datalist with their formats
   int file_index_ = -1;
@@ -252,8 +286,8 @@ class WaterColumnWidget : public QWidget {
   QWidget *central_;
   QList<QDialog *> hidden_dialogs_;
   WcdView *view_;
-  QLabel *file_name_, *meta_, *step_label_;
-  QCheckBox *bottom_, *wc_bottom_, *raytrace_, *pick_;
+  QLabel *file_name_, *meta_, *step_label_, *amin_label_, *amax_label_;
+  QCheckBox *bottom_, *wc_bottom_, *raytrace_, *pick_, *heave_;
   QToolButton *lasso_button_;
   QDoubleSpinBox *dmin_, *dmax_, *amin_, *amax_, *xmax_, *replay_rate_;
   QPushButton *replay_;
@@ -270,7 +304,7 @@ class WaterColumnWidget : public QWidget {
   QTimer *curtain_timer_;
   QThread *curtain_worker_ = nullptr;
   std::shared_ptr<std::atomic<bool>> curtain_cancel_;
-  bool curtain_again_ = false, curtain_stale_ = false, curtain_first_ = true;
+  bool curtain_again_ = false, curtain_stale_ = false, curtain_first_ = true, curtain_fit_ = false;
   QTimer *replay_timer_;
   PickTable *pick_table_ = nullptr;
   bool pick_table_taken_ = false;

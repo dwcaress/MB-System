@@ -138,12 +138,12 @@ std::vector<QPointF> box_corners(const QRectF &r, double fx0, double fx1, double
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory\n");
+  if (argc != 3 && argc != 4) {
+    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory [single_beam.raw]\n");
     return 2;
   }
   QApplication app(argc, argv);
-  const QString kmall = argv[1], dir = argv[2];
+  const QString kmall = argv[1], dir = argv[2], raw = argc == 4 ? argv[3] : QString();
 
   wcd::WaterColumnWindow window;
   wcd::WaterColumnWidget &w = *window.editor();
@@ -604,6 +604,190 @@ int main(int argc, char **argv) {
     CHECK(w.openFile(kmall));
     w.waitUntilIdle();
     CHECK(w.fileCount() == 0 && button(window, "Next file")->isHidden());
+  }
+
+  /* single beam echosounder data: the curtain alone, a channel and Sv or Pr instead of the beam range */
+  if (!raw.isEmpty()) {
+    auto *channel = window.findChild<QComboBox *>("channel");
+    auto *value = window.findChild<QComboBox *>("value");
+    auto *curtain_view = window.findChild<wcd::CurtainView *>();
+    QCheckBox *raytrace = box(window, "Ray trace (SVP)");
+    QPushButton *save_image = button(window, "Save Image");
+    QPushButton *replay_button = button(window, "Replay");
+    CHECK(channel != nullptr && value != nullptr && curtain_view != nullptr && raytrace != nullptr);
+    const auto shown = [&](QWidget *widget) { return widget != nullptr && widget->isVisibleTo(&window); };
+    CHECK(!w.singleBeam() && !shown(channel) && shown(view) && shown(raytrace));
+    const double amp_max_multibeam = spins[3]->value();
+
+    CHECK(w.openFile(raw));
+    w.waitUntilIdle();
+    CHECK(w.loaded() && w.singleBeam());
+    CHECK(!shown(view) && shown(curtain_view));
+    CHECK(shown(channel) && shown(value) && value->currentText() == "Sv");
+    CHECK(!shown(raytrace) && !raytrace->isChecked() && !shown(save_image) && !shown(replay_button));
+    CHECK(!shown(spins[4]) && !shown(window.findChild<QSpinBox *>()));  // across-track maximum, beam range
+    CHECK(!shown(box(window, "WC bottom")) && shown(box(window, "Pick")) && shown(box(window, "Bottom")));
+    CHECK(shown(box(window, "Heave")) && w.heave() && w.curtain() != nullptr);
+    /* without the heave (0.1 m, positive down) the samples move up by half a cell: the cells
+       of the first column change, and come back with it */
+    if (w.curtain() != nullptr) {
+      const std::vector<float> with(w.curtain()->mean.begin(), w.curtain()->mean.begin() + w.curtain()->nz);
+      const auto same = [&with](const wcd::Curtain *k) {
+        for (int z = 0; z < k->nz && z < (int)with.size(); z++)
+          if (!(k->mean[z] == with[z] || (std::isnan(k->mean[z]) && std::isnan(with[z]))))
+            return false;
+        return true;
+      };
+      box(window, "Heave")->setChecked(false);
+      w.waitUntilIdle();
+      CHECK(!w.heave() && w.curtain() != nullptr && !same(w.curtain()));
+      w.setHeave(true);
+      w.waitUntilIdle();
+      CHECK(box(window, "Heave")->isChecked() && w.curtain() != nullptr && same(w.curtain()));
+    }
+    CHECK(channel->count() == 2 && channel->currentIndex() == 0 && w.channel() == 0);
+    CHECK(channel->itemText(0).startsWith("38 kHz") && channel->itemText(1).startsWith("120 kHz"));
+    /* the usual echogram range of Sv */
+    CHECK(spins[2]->value() == -80.0 && spins[3]->value() == -30.0 && spins[3]->value() != amp_max_multibeam);
+    const wcd::Curtain *c = w.curtain();
+    CHECK(c != nullptr && c->first_beam == 0 && c->last_beam == 0);
+    CHECK(c != nullptr && (int)c->bottom.size() == c->ncols && std::isfinite(c->bottom[0]));
+    CHECK(c != nullptr && c->dz <= 0.2);  // cells as fine as the samples (0.19 m)
+
+    /* another channel */
+    channel->setCurrentIndex(1);
+    w.waitUntilIdle();
+    c = w.curtain();
+    CHECK(w.channel() == 1 && c != nullptr && c->first_beam == 1 && c->last_beam == 1);
+    w.setChannel(0);
+    w.waitUntilIdle();
+    CHECK(channel->currentIndex() == 0 && w.curtain() != nullptr && w.curtain()->first_beam == 0);
+    w.setChannel(1);
+    w.waitUntilIdle();
+
+    /* Pick in the curtain: the cell under a position, with its value; nothing in an empty cell */
+    {
+      const wcd::Curtain *k = w.curtain();
+      int filled = -1;
+      for (int z = k != nullptr ? k->nz - 1 : -1; z >= 0 && filled < 0; z--)
+        if (std::isfinite(k->mean[(size_t)2 * k->nz + z]))
+          filled = z;
+      CHECK(filled >= 0);
+      if (filled >= 0) {
+        const QStringList row = w.pickCurtain(k->along[2], (filled + 0.5) * k->dz);
+        CHECK(row.size() == wcd::PickTable::columns.size() && wcd::PickTable::columns.last() == "Value");
+        CHECK(row.size() > 9 && row[0].endsWith("(3)") && row[2] == "0.00" &&
+              std::fabs(row[3].toDouble() - (filled + 0.5) * k->dz) < 0.006 &&
+              std::fabs(row[9].toDouble() - k->mean[(size_t)2 * k->nz + filled]) < 0.006);
+        CHECK(w.pickCurtain(k->along[2], (k->nz + 5) * k->dz).isEmpty());
+      }
+    }
+
+    /* the curtain's axis: the moving synthetic line has a distance axis; Ping makes it the ping
+       index and clears the curtain's lasso polygons */
+    {
+      auto *axis = window.findChild<QComboBox *>("axis");
+      CHECK(axis != nullptr && axis->currentText() == "Auto" && w.curtain() != nullptr &&
+            w.curtain()->along_is_distance);
+      wcd::Lasso with_curtain;
+      wcd::LassoPolygon polygon;
+      polygon.curtain = true;
+      polygon.x = {0.0, 5.0, 5.0};
+      polygon.z = {1.0, 1.0, 30.0};
+      with_curtain.polygons.push_back(polygon);
+      w.setLasso(with_curtain);
+      CHECK(w.lasso().has(true));
+      w.setCurtainAxis(wcd::CurtainAxis::Ping);
+      w.waitUntilIdle();
+      CHECK(axis->currentText() == "Ping" && !w.lasso().has(true) && w.curtain() != nullptr &&
+            !w.curtain()->along_is_distance && w.curtain()->along[3] == 3.0);
+      axis->setCurrentIndex(0);
+      w.waitUntilIdle();
+      CHECK(w.curtainAxis() == wcd::CurtainAxis::Auto && w.curtain()->along_is_distance);
+    }
+
+    /* the bottom line in the curtain */
+    box(window, "Bottom")->setChecked(true);
+    CHECK(curtain_view->plot().showBottom());
+    const QString curtain_image = dir + "/single_beam_curtain.png";
+    CHECK(w.saveCurtainImage(curtain_image) && QFile::exists(curtain_image));
+
+    /* received power: the file is read again, the channel kept */
+    value->setCurrentIndex(1);
+    CHECK(w.busy());
+    w.waitUntilIdle();
+    CHECK(w.loaded() && w.singleBeam() && w.singleBeamValue() == wcd::SingleBeamValue::Pr);
+    CHECK(value->currentText() == "Pr" && channel->currentIndex() == 1 && w.channel() == 1);
+    /* received power levels (5 % and 99.9 % of the samples), not the Sv range */
+    CHECK(spins[2]->value() < -100.0 && spins[3]->value() > -65.0 && spins[3]->value() < -55.0);
+    /* the alongship angle: degrees, a colour range symmetric about 0; TS: its echogram range */
+    CHECK(value->count() == 5 && value->itemText(3) == "Along angle");
+    value->setCurrentIndex(3);
+    w.waitUntilIdle();
+    CHECK(w.singleBeamValue() == wcd::SingleBeamValue::Along && has_label(window, "Amp Min (deg):"));
+    CHECK(spins[2]->value() == -spins[3]->value() && spins[3]->value() > 0.0 && w.curtain() != nullptr);
+    w.setSingleBeamValue(wcd::SingleBeamValue::Ts);
+    w.waitUntilIdle();
+    CHECK(value->currentText() == "TS" && has_label(window, "Amp Min (dB):") && spins[3]->value() == -20.0);
+    w.setSingleBeamValue(wcd::SingleBeamValue::Sv);
+    w.waitUntilIdle();
+    CHECK(value->currentText() == "Sv" && spins[3]->value() == -30.0);
+
+    /* the 3D export: the curtain only */
+    wcd::Export3dDialog *dialog = w.showExport3dDialog();
+    CHECK(dialog != nullptr);
+    if (dialog != nullptr) {
+      /* by default the curtain and the bottom of all pings */
+      CHECK(dialog->what()->currentIndex() == 4 && dialog->what()->currentText() == "Curtain and bottom");
+      CHECK(dialog->pingRange()->isChecked() && dialog->firstPing()->value() == 0 &&
+            dialog->lastPing()->value() == dialog->lastPing()->maximum());
+      dialog->setConfirmReplace(false);
+      dialog->name()->setText(dir + "/single_beam");
+      dialog->formatVec()->setChecked(true);
+      dialog->formatLas()->setChecked(false);
+      dialog->formatPly()->setChecked(false);
+      dialog->exportFiles();
+      dialog->waitUntilIdle();
+      CHECK(dialog->lastOk() && dialog->lastResult().curtain.pings == dialog->lastPing()->maximum() + 1);
+      CHECK(dialog->lastResult().bottom.written == (size_t)dialog->lastPing()->maximum());  // a ping without channel 1
+      CHECK(QFile::exists(dir + "/single_beam_curtain.vec") && QFile::exists(dir + "/single_beam_bottom.vec") &&
+            !QFile::exists(dir + "/single_beam_fan.vec"));
+      CHECK(dialog->resultLabel()->text().contains("Bottom: "));
+      /* no fans, even when asked for */
+      dialog->what()->setCurrentIndex(0);
+      wcd::Export3dOptions o;
+      QString why;
+      CHECK(!dialog->options(o, &why) && why.startsWith("Single beam"));
+      dialog->close();
+    }
+
+    /* a multibeam file again: the swath view and the beam range are back */
+    CHECK(w.openFile(kmall));
+    w.waitUntilIdle();
+    CHECK(!w.singleBeam() && shown(view) && shown(raytrace) && !shown(channel) && shown(save_image));
+    CHECK(w.channel() == -1 && shown(box(window, "Pick")));
+    /* a swath file's curtain picks too, without across-track distance */
+    if (w.curtain() != nullptr) {
+      const wcd::Curtain *k = w.curtain();
+      int filled = -1;
+      for (int z = 0; z < k->nz && filled < 0; z++)
+        if (std::isfinite(k->mean[(size_t)1 * k->nz + z]))
+          filled = z;
+      const QStringList row = filled >= 0 ? w.pickCurtain(k->along[1], (filled + 0.5) * k->dz) : QStringList();
+      CHECK(row.size() == wcd::PickTable::columns.size() && row[2].isEmpty());
+    }
+    if (dialog != nullptr) {
+      /* fans of the current ping again, and no bottom */
+      w.showExport3dDialog();
+      CHECK(dialog->what()->currentIndex() == 0 && dialog->currentPing()->isChecked());
+      wcd::Export3dOptions o;
+      CHECK(dialog->options(o) && o.fan && !o.bottom);
+      dialog->what()->setCurrentIndex(3);
+      QString why;
+      CHECK(!dialog->options(o, &why) && why.startsWith("The bottom"));
+      dialog->what()->setCurrentIndex(0);
+      dialog->close();
+    }
   }
 
   printf("%d checks, %d failed\n", checks, failures);

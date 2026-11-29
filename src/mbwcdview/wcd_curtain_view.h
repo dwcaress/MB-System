@@ -56,6 +56,7 @@ class CurtainPlot {
   const Curtain *curtain() const { return curtain_.get(); }
   std::shared_ptr<const Curtain> sharedCurtain() const { return curtain_; }
   void setMaxMode(bool max);         // the strongest value instead of the mean
+  bool maxMode() const { return max_; }
   void setPalette(Palette palette);
   void setColorRange(double vmin, double vmax);
   void setDepthWindow(double dmin, double dmax);
@@ -63,6 +64,10 @@ class CurtainPlot {
   int current() const { return current_; }
   void setMessage(const QString &message);  // shown instead of an empty plot
   void setLabel(const QString &label) { label_ = label; }  // ping label at the indicator line
+  void setShowBottom(bool show) { show_bottom_ = show; }  // the curtain's bottom line (single beam data)
+  /* what the curtain shows, under the plot instead of the beam range (single beam data: the channel) */
+  void setDataLabel(const QString &label) { data_label_ = label; }
+  bool showBottom() const { return show_bottom_; }
 
   /* the exaggeration (1: 1:1) and the along-track position at the left of the plot area */
   void setExaggeration(double exaggeration, const QSize &size);
@@ -100,8 +105,9 @@ class CurtainPlot {
   double dmin_ = 0.0, dmax_ = 1.0e5;
   double exaggeration_ = 1.0, x0_ = 0.0;
   int current_ = -1;
+  bool show_bottom_ = false;
   double depth_bottom_ = 0.0;  // bottom of the deepest cell with a value
-  QString message_, label_;
+  QString message_, label_, data_label_;
   const LassoEditor *lasso_ = nullptr;
   QImage cache_;
   QString cache_key_;
@@ -119,11 +125,14 @@ class CurtainView : public QWidget {
   /* in lasso mode the left button draws the lasso (see LassoEditor) instead of moving the curtain */
   void setLassoMode(bool on);
   bool lassoMode() const { return lasso_mode_; }
+  /* in pick mode a click (not a drag) emits cellClicked instead of pingClicked */
+  void setPickMode(bool on);
   LassoEditor &lasso() { return lasso_; }
   const LassoEditor &lasso() const { return lasso_; }
 
  signals:
   void pingClicked(int ping);
+  void cellClicked(double along, double depth);
   void exaggerationChanged(double exaggeration);
   void lassoChanged();
 
@@ -141,6 +150,7 @@ class CurtainView : public QWidget {
   bool dragging_ = false, pressed_ = false;
   LassoEditor lasso_;
   bool lasso_mode_ = false;
+  bool pick_mode_ = false;
 };
 
 }  // namespace wcd

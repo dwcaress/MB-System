@@ -43,10 +43,15 @@
 
 namespace wcd {
 
+/* the along axis of the curtain: the distance along the track, the ping index, or the
+   distance unless the ship hardly moves (median distance between pings under 0.1 m) */
+enum class CurtainAxis { Auto = 0, Distance = 1, Ping = 2 };
+
 struct CurtainOptions {
   int first_beam = 0;   // beam numbers within a swath, inclusive
   int last_beam = -1;   // -1: the last beam of each swath
   bool raytrace = true; // trace through the sound velocity profile when one exists
+  CurtainAxis axis = CurtainAxis::Auto;
 };
 
 struct Curtain {
@@ -59,6 +64,9 @@ struct Curtain {
   int first_beam = 0, last_beam = -1;  // as used (last clipped to the widest swath)
   int beams_max = 0;             // most beams in one swath of any ping
   bool traced = false;           // some pings ray traced
+  /* single beam data: the bottom depth (m) of each ping in the first channel of the range
+     that has one, NaN none; empty for other data */
+  std::vector<float> bottom;
   int column(double along) const;  // the ping whose column holds this along-track position, -1 if none
   /* along-track span of column i: half way to its neighbours (the outer ones as wide on both sides) */
   void column_span(int i, double &x0, double &x1) const;
@@ -67,6 +75,10 @@ struct Curtain {
 /* along-track distance of every water column ping: cumulative distance between the
    positions of successive pings; false (ping indexes) when fewer than two have a position */
 bool along_track(const Line &line, std::vector<double> &along);
+
+/* the curtain's along coordinate of every water column ping for an axis choice: the
+   along-track distance (true) or the ping index (false, also without positions) */
+bool curtain_along(const Line &line, CurtainAxis axis, std::vector<double> &along);
 
 /* most beams in one swath of any ping of the file */
 int beams_per_swath_max(const WaterColumnFile &wc);

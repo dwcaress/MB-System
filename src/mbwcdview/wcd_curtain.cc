@@ -43,6 +43,10 @@ namespace {
 
 constexpr float NaNf = std::numeric_limits<float>::quiet_NaN();
 constexpr int CELLS_TARGET = 1000;   // about this many depth cells over the deepest sample
+constexpr double CURTAIN_AXIS_MIN_STEP = 0.1;  // m, median distance between pings for a distance axis
+/* single beam data: cells as fine as the samples, but at most this many per ping and in all */
+constexpr int SBES_CELLS_MAX = 20000;
+constexpr double SBES_CURTAIN_CELLS_MAX = 3.2e7;
 constexpr double ANGLE_STEP = 0.25;  // deg, rows of a depth table
 constexpr int TIME_STEPS = 2000;     // columns of a depth table
 
@@ -195,6 +199,23 @@ bool along_track(const Line &line, std::vector<double> &along) {
   return false;
 }
 
+bool curtain_along(const Line &line, CurtainAxis axis, std::vector<double> &along) {
+  bool distance = axis != CurtainAxis::Ping && along_track(line, along);
+  if (distance && axis == CurtainAxis::Auto && along.size() > 1) {
+    std::vector<double> steps(along.size() - 1);
+    for (size_t i = 1; i < along.size(); i++)
+      steps[i - 1] = along[i] - along[i - 1];
+    std::nth_element(steps.begin(), steps.begin() + steps.size() / 2, steps.end());
+    distance = steps[steps.size() / 2] >= CURTAIN_AXIS_MIN_STEP;
+  }
+  if (!distance) {
+    along.resize(line.wc.size());
+    for (size_t i = 0; i < along.size(); i++)
+      along[i] = (double)i;
+  }
+  return distance;
+}
+
 int beams_per_swath_max(const WaterColumnFile &wc) {
   int most = 0;
   std::map<int, int> count;
@@ -218,7 +239,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
   const WaterColumnFile &wc = line.wc;
   const size_t n = wc.size();
   c.ncols = (int)n;
-  c.along_is_distance = along_track(line, c.along);
+  c.along_is_distance = curtain_along(line, options.axis, c.along);
   c.beams_max = beams_per_swath_max(wc);
   c.first_beam = std::max(0, options.first_beam);
   c.last_beam = options.last_beam < 0 ? c.beams_max - 1 : std::min(options.last_beam, c.beams_max - 1);
@@ -230,11 +251,44 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
     line.draft(i, drafts[i]);
     draft_max = std::max(draft_max, drafts[i]);
   }
-  const double depth_max = wc.range_max_m + draft_max;
+  double depth_max = wc.range_max_m + draft_max;
   c.dz = nice_step(depth_max / CELLS_TARGET);
+  if (wc.single_beam) {
+    /* the channels of the range: their deepest sample and finest sample spacing */
+    double range_max = 0.0, spacing = std::numeric_limits<double>::max();
+    for (const WcPing &p : wc.pings)
+      for (int b = c.first_beam; b <= c.last_beam && b < p.nbeams(); b++)
+        if (p.nsamples[b] > 0 && p.sample_interval[b] > 0.0) {
+          const double step = 0.5 * p.sample_interval[b] * p.soundspeed[b];
+          range_max = std::max(range_max, (p.start_sample[b] + p.nsamples[b]) * step);
+          spacing = std::min(spacing, step);
+        }
+    if (range_max > 0.0) {
+      depth_max = range_max + draft_max;
+      const double cells_max = std::min((double)SBES_CELLS_MAX, SBES_CURTAIN_CELLS_MAX / std::max<size_t>(n, 1));
+      c.dz = nice_step(std::max(spacing, depth_max / cells_max));
+    }
+  }
   c.nz = std::max(1, (int)std::ceil(depth_max / c.dz) + 1);
   c.mean.assign((size_t)c.ncols * c.nz, NaNf);
   c.max.assign((size_t)c.ncols * c.nz, NaNf);
+
+  /* single beam data: the bottom of the first channel of the range with one */
+  if (wc.single_beam) {
+    c.bottom.assign(n, NaNf);
+    for (size_t i = 0; i < n; i++) {
+      const int j = line.survey_index(i);
+      if (j < 0)
+        continue;
+      const std::vector<char> &flags = line.survey.beamflag[j];
+      const std::vector<double> &bath = line.survey.bath[j];
+      for (int b = c.first_beam; b <= c.last_beam && b < (int)bath.size(); b++)
+        if (mb_beam_ok(flags[b]) && bath[b] > 0.0) {
+          c.bottom[i] = (float)bath[b];
+          break;
+        }
+    }
+  }
 
   /* one depth table per sound velocity profile, from the first ping that uses it */
   std::vector<const DepthTable *> table_of(n, nullptr);
@@ -267,6 +321,9 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
     }
     c.traced = !tables.empty();
   }
+
+  /* angles of single beam data are averaged as they are, other values as linear power */
+  const bool linear = wc.single_beam && is_angle(wc.value);
 
   /* linear power of every amplitude value (0.1 dB steps) */
   std::vector<float> power(65536);
@@ -339,7 +396,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
           c1 = std::min(c1, c.nz - 1);
           if (c1 > c0 && (z[k] + std::fabs(half_down)) == (c1 * c.dz))
             c1--;  // a range ending exactly on a cell boundary does not reach into the cell below
-          const float pw = power[(size_t)(a[k] + 32768)];
+          const float pw = linear ? 0.1f * a[k] : power[(size_t)(a[k] + 32768)];
           for (int cell = c0; cell <= c1; cell++) {
             sum[cell] += pw;
             count[cell]++;
@@ -352,7 +409,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
       for (int k = 0; k < c.nz; k++) {
         if (count[k] == 0)
           continue;
-        mean[k] = (float)(10.0 * std::log10(sum[k] / count[k]));
+        mean[k] = linear ? (float)(sum[k] / count[k]) : (float)(10.0 * std::log10(sum[k] / count[k]));
         mx[k] = 0.1f * peak[k];
       }
     }
