@@ -76,6 +76,8 @@ add_library(
   wcd_data.h
   wcd_dump.cc
   wcd_dump.h
+  wcd_export3d.cc
+  wcd_export3d.h
   wcd_raytrace.cc
   wcd_raytrace.h)
 
@@ -98,6 +100,10 @@ add_library(
   WcdView.h
   wcd_curtain_view.cc
   wcd_curtain_view.h
+  wcd_export3d_dialog.cc
+  wcd_export3d_dialog.h
+  wcd_lasso.cc
+  wcd_lasso.h
   wcd_palette.cc
   wcd_palette.h
   wcd_plot.cc
