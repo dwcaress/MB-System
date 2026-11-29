@@ -44,6 +44,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QThread>
 #include <QVBoxLayout>
 
@@ -205,6 +206,14 @@ void Export3dDialog::setContext(const Export3dContext &context) {
     name_->setText(context.default_name);
   }
   current_->setText(QString("Current ping (%1)").arg(context.current_ping));
+  /* single beam data: the curtain only */
+  const bool single_beam = context.line != nullptr && context.line->wc.single_beam;
+  if (auto *model = qobject_cast<QStandardItemModel *>(what_->model()))
+    for (const int row : {0, 2})
+      if (QStandardItem *item = model->item(row))
+        item->setEnabled(!single_beam);
+  if (single_beam)
+    what_->setCurrentIndex(1);
   vmin_->setValue(context.base.color_min);
   vmax_->setValue(context.base.color_max);
   const size_t npolygons = context.base.lasso.polygons.size();
@@ -255,6 +264,8 @@ bool Export3dDialog::options(Export3dOptions &o, QString *message) const {
   o.name.clear();
   if (context_.line == nullptr)
     why = "No file is open";
+  else if (o.fan && context_.line->wc.single_beam)
+    why = "Single beam echosounder data have no fans: export the curtain";
   else if (o.first_ping > o.last_ping)
     why = "The first ping is after the last";
   else if (!(o.value_min < o.value_max))

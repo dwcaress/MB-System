@@ -54,6 +54,10 @@ Version 5.0
 .br
 \fB\-\-lasso\fP=\fIfile\fP
 .br
+\fB\-\-channel\fP=\fIindex\fP
+.br
+\fB\-\-value\fP=\fBsv\fP|\fBpr\fP
+.br
 \fB\-\-dump\fP
 .br
 \fB\-\-verbose\fP {\fB\-V\fP}
@@ -72,7 +76,9 @@ multibeams (EM 122, 302, 710, 712, 2040 ...; formats 58 and 59), in the separate
 *.wcd files or in the *.all files, and for the Reson and Teledyne 7k multibeams that
 log the Compressed Water Column record, such as the T20 and T50 series (format 89),
 in the *.s7k files. The original files are read; no preprocessing is needed. The
-formats 56 and 57 (for instance EM 3002) are not supported.
+formats 56 and 57 (for instance EM 3002) are not supported. Single beam
+echosounders are shown too: the *.raw files of the Simrad EK60, ES60, ES70, EK80
+and ES80 and of the Kongsberg EA640 and EA440 (format 177, see below).
 
 When a Kongsberg *.kmwcd, *.kmall, *.wcd or *.all file is opened, \fBmbwcdview\fP
 looks for the other file of the same survey line in the same directory: the same line number
@@ -95,6 +101,23 @@ and echo and the pitch, mount angles that differ between the arrays (from a plat
 file) and a sound speed correction by \fBmbpreprocess\fP, and soundings logged by
 Teledyne PDS include its mount angles. Where these matter the soundings lie off the
 seafloor echo (see \fBmbio\fP(3)).
+
+A single beam echosounder *.raw file has no swath view: the window shows the curtain
+alone, an echogram of one channel (frequency) at a time, chosen with \fBChannel\fP
+(or \fB\-\-channel\fP) in place of the beam range. The values are the volume
+backscattering strength Sv (dB re 1 m^\-1, the default, with a colour range of \-80 to
+\-30 dB where the data reach it) or the received power Pr (dB re 1 W, with the 5 % and
+99.9 % levels of the samples as the colour range), chosen with \fBValue\fP (or
+\fB\-\-value\fP); changing it reads the file again. Sv is calculated with the
+calibration recorded in the file (see \fBmbio\fP(3), format 177). FM (broadband) pings
+are not pulse compressed and stay received power, which the channel's name says. The
+depth cells of the curtain are as fine as the samples (at most 20000 per ping). With
+\fBBottom\fP (or \fB\-\-bottom\fP) the bottom depth of the channel is drawn over the
+curtain: the depth the echosounder detected, from its *.bot or *.out file or the *.raw
+file itself, or from its NMEA depth output. The swath controls (ray tracing, across-track
+range, replay, Pick, Save Image) are hidden; the lasso, Save Curtain and Export 3D work
+on the curtain, which is also the only 3D export of these files. Opening a swath file
+brings the swath view back.
 
 The water column samples are ray traced through the sound velocity profile
 logged with the data (\fBmb_rt\fP(3), as \fBmbprocess\fP traces soundings), from
@@ -359,6 +382,17 @@ Export only the samples in the polygons of a lasso file, as the window saves it:
 there is none) and its ping and depth lie in a curtain polygon (or there is none); a
 curtain cell when it lies in a curtain polygon.
 .TP
+.B \-\-channel\fP=\fIindex\fP
+For single beam echosounder files: the channel (frequency) shown in the curtain and
+exported, counted from 0 as \fB\-\-dump\fP lists them (default: the first). It is
+the beam range \fIindex\fP/\fIindex\fP; with \fB\-\-beams\fP the channels of a
+range are combined instead. Not allowed for other files.
+.TP
+.B \-\-value\fP=\fBsv\fP|\fBpr\fP
+For single beam echosounder files: the volume backscattering strength Sv (default) or
+the received power Pr. The swath image of \fB\-\-export\fP and the fans of
+\fB\-\-export-3d\fP are refused for these files, which have no swath view.
+.TP
 .B \-\-dump
 Print a summary of the survey line and exit: the files found, the numbers of
 pings, matched pings and position records, the amplitude range and fill value,
@@ -427,6 +461,14 @@ To write every tenth fan of pings 100 to 400 and the curtain of the same pings,
 at most two million points each, in the lasso saved from the window:
 .br
 	mbwcdview \-I 0030_20250208_100905.kmall \-\-export-3d=both \-\-pings=100/400/10 \-\-budget=2000000 \-\-lasso=plume.lasso \-\-format-3d=ply,las
+.br
+
+To view an EK80 echosounder file, and to write the curtain of its second channel as
+received power with the detected bottom:
+.br
+	mbwcdview D20211004\-T232653.raw
+.br
+	mbwcdview \-I D20211004\-T232653.raw \-\-channel=1 \-\-value=pr \-\-bottom \-\-export-curtain=echogram.png
 .br
 
 To go through the lines of a datalist:

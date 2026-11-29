@@ -43,6 +43,9 @@ namespace {
 
 constexpr float NaNf = std::numeric_limits<float>::quiet_NaN();
 constexpr int CELLS_TARGET = 1000;   // about this many depth cells over the deepest sample
+/* single beam data: cells as fine as the samples, but at most this many per ping and in all */
+constexpr int SBES_CELLS_MAX = 20000;
+constexpr double SBES_CURTAIN_CELLS_MAX = 3.2e7;
 constexpr double ANGLE_STEP = 0.25;  // deg, rows of a depth table
 constexpr int TIME_STEPS = 2000;     // columns of a depth table
 
@@ -230,11 +233,44 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
     line.draft(i, drafts[i]);
     draft_max = std::max(draft_max, drafts[i]);
   }
-  const double depth_max = wc.range_max_m + draft_max;
+  double depth_max = wc.range_max_m + draft_max;
   c.dz = nice_step(depth_max / CELLS_TARGET);
+  if (wc.single_beam) {
+    /* the channels of the range: their deepest sample and finest sample spacing */
+    double range_max = 0.0, spacing = std::numeric_limits<double>::max();
+    for (const WcPing &p : wc.pings)
+      for (int b = c.first_beam; b <= c.last_beam && b < p.nbeams(); b++)
+        if (p.nsamples[b] > 0 && p.sample_interval[b] > 0.0) {
+          const double step = 0.5 * p.sample_interval[b] * p.soundspeed[b];
+          range_max = std::max(range_max, (p.start_sample[b] + p.nsamples[b]) * step);
+          spacing = std::min(spacing, step);
+        }
+    if (range_max > 0.0) {
+      depth_max = range_max + draft_max;
+      const double cells_max = std::min((double)SBES_CELLS_MAX, SBES_CURTAIN_CELLS_MAX / std::max<size_t>(n, 1));
+      c.dz = nice_step(std::max(spacing, depth_max / cells_max));
+    }
+  }
   c.nz = std::max(1, (int)std::ceil(depth_max / c.dz) + 1);
   c.mean.assign((size_t)c.ncols * c.nz, NaNf);
   c.max.assign((size_t)c.ncols * c.nz, NaNf);
+
+  /* single beam data: the bottom of the first channel of the range with one */
+  if (wc.single_beam) {
+    c.bottom.assign(n, NaNf);
+    for (size_t i = 0; i < n; i++) {
+      const int j = line.survey_index(i);
+      if (j < 0)
+        continue;
+      const std::vector<char> &flags = line.survey.beamflag[j];
+      const std::vector<double> &bath = line.survey.bath[j];
+      for (int b = c.first_beam; b <= c.last_beam && b < (int)bath.size(); b++)
+        if (mb_beam_ok(flags[b]) && bath[b] > 0.0) {
+          c.bottom[i] = (float)bath[b];
+          break;
+        }
+    }
+  }
 
   /* one depth table per sound velocity profile, from the first ping that uses it */
   std::vector<const DepthTable *> table_of(n, nullptr);

@@ -44,9 +44,12 @@
 #include "wcd_palette.h"
 #include "wcd_scene.h"
 
+class QAction;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
+class QLayout;
 class QLabel;
 class QPushButton;
 class QSpinBox;
@@ -187,6 +190,14 @@ class WaterColumnWidget : public QWidget {
   bool exporting() const;  // the dialog counts or writes in the background
   QString title() const;
 
+  /* single beam echosounder files (format 177): no swath view, a channel instead of the beam
+     range, and Sv or received power (changing it reads the file again) */
+  bool singleBeam() const { return single_beam_; }
+  int channel() const;
+  void setChannel(int channel);
+  SingleBeamValue singleBeamValue() const { return sbes_value_; }
+  void setSingleBeamValue(SingleBeamValue value);
+
   /* For a window that shows the table of picks itself, for example in a dock. It then gets
      pickTableWanted when the table should be shown, and calls pickTableClosed when the user closes it. */
   PickTable *takePickTable();
@@ -235,7 +246,23 @@ class WaterColumnWidget : public QWidget {
   void toggleReplay(bool on);
   void updateReplayInterval();
   void replayTick();
+  void applySingleBeam(bool on);
+  void fillChannels();
+  /* a control shown only for single beam data (sbes) or only for other data */
+  struct Toggle {
+    QWidget *widget = nullptr;
+    QAction *action = nullptr;      // a tool bar entry of the panel
+    QFormLayout *form = nullptr;    // a row of a form of the panel (widget or layout as its field)
+    QLayout *row_layout = nullptr;
+    bool sbes = false;
+  };
 
+  std::vector<Toggle> toggles_;
+  bool single_beam_ = false;
+  SingleBeamValue sbes_value_ = SingleBeamValue::Sv;
+  QComboBox *channel_, *value_;
+  QString current_path_;
+  int current_format_ = 0;
   wcd::Line line_;
   std::vector<std::pair<std::string, int>> files_;  // the files of a datalist with their formats
   int file_index_ = -1;

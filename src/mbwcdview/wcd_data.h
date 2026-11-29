@@ -74,11 +74,16 @@ struct NavSeries {
 
 using Progress = std::function<void(int npings, double fraction)>;
 
+/* the water column value of single beam echosounder files (format 177): volume backscattering
+   strength Sv (dB re 1 m^-1) or received power Pr (dB re 1 W) */
+enum class SingleBeamValue { Sv = 0, Pr = 1 };
+
 /* All water column pings of one file. Amplitudes are kept as int16 in 0.1 dB
    (exact for data in 0.5 dB steps) without padding. */
 class WaterColumnFile {
  public:
-  bool load(const std::string &path, int format, const Progress &progress, std::string *message);
+  bool load(const std::string &path, int format, const Progress &progress, std::string *message,
+            SingleBeamValue value = SingleBeamValue::Sv);
 
   std::string path;
   int format = 0;
@@ -90,6 +95,16 @@ class WaterColumnFile {
   double range_max_m = 0.0;     // longest slant range of any sample (straight rays)
   NavSeries nav;                // the file's own position records
   std::vector<Svp> svps;
+  double display_min = 0.0, display_max = 0.0;  // dB, default colour range (amp_min .. amp_max but for single beam data)
+
+  /* single beam echosounder data (format 177): one beam per channel (frequency), beam number =
+     channel index in every ping; no fans */
+  bool single_beam = false;
+  SingleBeamValue value = SingleBeamValue::Sv;
+  std::vector<std::string> channels;       // channel ids
+  std::vector<double> channel_frequency;   // Hz
+  std::vector<int> channel_fm_pings;       // FM pings of each channel: received power even as Sv
+  std::string channel_label(size_t channel) const;  // "38 kHz WBT 739406-1 38-7"
 
   size_t size() const { return pings.size(); }
   std::vector<int> swaths(size_t i) const;
@@ -141,7 +156,7 @@ class Line {
   /* path: either file of a line; format 0 = from the file name (applies to path only);
      travel_times: also the two-way travel times and beam angles of the soundings */
   bool load(const std::string &path, const Progress &progress, std::string *message, int format = 0,
-            bool travel_times = false);
+            bool travel_times = false, SingleBeamValue value = SingleBeamValue::Sv);
 
   std::string kmall, kmwcd;
   bool has_wc = false, has_survey = false;

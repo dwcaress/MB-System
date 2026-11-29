@@ -170,6 +170,10 @@ struct mbsys_simradek_struct {
 	char comment[MBSYS_SIMRADEK_COMMENT_LENGTH];
 };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* system specific function prototypes */
 int mbsys_simradek_alloc(int verbose, void *mbio_ptr, void **store_ptr, int *error);
 int mbsys_simradek_deall(int verbose, void *mbio_ptr, void **store_ptr, int *error);
@@ -216,5 +220,9 @@ int mbsys_simradek_channels(int verbose, void *mbio_ptr, void *store_ptr, int nc
    (internal, exposed for tests); 0 if it cannot be computed */
 double mbsys_simradek_tau_effective(int verbose, struct mbsys_simradek_channel *channel, double pulse_duration,
                                     double frequency_start, double frequency_end, double slope, double fs);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MBSYS_SIMRADEK_H_ */

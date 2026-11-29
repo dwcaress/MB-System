@@ -59,6 +59,9 @@ struct Curtain {
   int first_beam = 0, last_beam = -1;  // as used (last clipped to the widest swath)
   int beams_max = 0;             // most beams in one swath of any ping
   bool traced = false;           // some pings ray traced
+  /* single beam data: the bottom depth (m) of each ping in the first channel of the range
+     that has one, NaN none; empty for other data */
+  std::vector<float> bottom;
   int column(double along) const;  // the ping whose column holds this along-track position, -1 if none
   /* along-track span of column i: half way to its neighbours (the outer ones as wide on both sides) */
   void column_span(int i, double &x0, double &x1) const;

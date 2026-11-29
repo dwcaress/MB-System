@@ -636,6 +636,8 @@ bool check_options(const Line &line, const Export3dOptions &o, std::string *mess
     why = "no water column data";
   else if (!o.fan && !o.curtain)
     why = "neither fan nor curtain chosen";
+  else if (o.fan && line.wc.single_beam)
+    why = "single beam echosounder data have no fans: export the curtain";
   else if (o.first_ping > o.last_ping || o.last_ping < 0 || o.first_ping >= (int)line.wc.size())
     why = "no pings in the range";
   else if (o.lasso_only && o.lasso.empty())

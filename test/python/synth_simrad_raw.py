@@ -60,8 +60,8 @@ def ek60_bottom(ping, channel):
 
 
 def power_index(ping, channel, k):
-    """int16 power sample of RAW0/RAW3 power data."""
-    return int(-14000 + 23 * k + 101 * ping + 500 * channel) % 30000 - 15000
+    """int16 power sample of RAW0/RAW3 power data: -106 .. -59 dB, as real received power."""
+    return -9000 + (23 * k + 101 * ping + 500 * channel) % 4000
 
 
 # EK80 file

@@ -58,10 +58,11 @@ double median(std::vector<double> v) {
 
 }  // namespace
 
-int dump(const std::string &path, int format, int ping_index, const CurtainOptions &curtain_options) {
+int dump(const std::string &path, int format, int ping_index, const CurtainOptions &options, SingleBeamValue value,
+         int channel) {
   Line line;
   std::string message;
-  if (!line.load(path, Progress(), &message, format, true)) {
+  if (!line.load(path, Progress(), &message, format, true, value)) {
     fprintf(stderr, "mbwcdview: %s\n", message.c_str());
     return 1;
   }
@@ -78,6 +79,29 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
          line.matched(), wc.amp.size(), wc.nav.size(), wc.svps.size());
   printf("fill value %s%.1f dB, amplitude %.1f .. %.1f dB, longest slant range %.1f m, depth window from %.1f m\n",
          wc.has_fill ? "" : "none ", wc.fill_value, wc.amp_min, wc.amp_max, wc.range_max_m, line.default_depth_min());
+
+  /* single beam data: the channels, and the curtain of one of them */
+  CurtainOptions curtain_options = options;
+  if (wc.single_beam) {
+    printf("single beam echosounder, %zu channels, values %s, colour range %.1f .. %.1f dB\n", wc.channels.size(),
+           wc.value == SingleBeamValue::Pr ? "received power Pr (dB re 1 W)" : "Sv (dB re 1 m^-1)", wc.display_min,
+           wc.display_max);
+    for (size_t c = 0; c < wc.channels.size(); c++) {
+      size_t npings = 0, nbottom = 0;
+      for (size_t i = 0; i < wc.size(); i++) {
+        if ((int)c < wc.pings[i].nbeams() && wc.pings[i].nsamples[c] > 0)
+          npings++;
+        const int j = line.survey_index(i);
+        if (j >= 0 && c < line.survey.bath[j].size() && mb_beam_ok(line.survey.beamflag[j][c]))
+          nbottom++;
+      }
+      printf("channel %zu: %s, %zu pings, %zu bottom depths\n", c, wc.channel_label(c).c_str(), npings, nbottom);
+    }
+    if (channel >= 0)
+      curtain_options.first_beam = curtain_options.last_beam = channel;
+    else if (curtain_options.first_beam == 0 && curtain_options.last_beam < 0)
+      curtain_options.last_beam = 0;
+  }
 
   const size_t i0 = std::min((size_t)std::max(ping_index, 0), wc.size() - 1);
   const WcPing &p0 = wc.pings[i0];

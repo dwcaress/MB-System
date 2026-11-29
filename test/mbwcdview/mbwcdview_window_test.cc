@@ -138,12 +138,12 @@ std::vector<QPointF> box_corners(const QRectF &r, double fx0, double fx1, double
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory\n");
+  if (argc != 3 && argc != 4) {
+    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory [single_beam.raw]\n");
     return 2;
   }
   QApplication app(argc, argv);
-  const QString kmall = argv[1], dir = argv[2];
+  const QString kmall = argv[1], dir = argv[2], raw = argc == 4 ? argv[3] : QString();
 
   wcd::WaterColumnWindow window;
   wcd::WaterColumnWidget &w = *window.editor();
@@ -604,6 +604,105 @@ int main(int argc, char **argv) {
     CHECK(w.openFile(kmall));
     w.waitUntilIdle();
     CHECK(w.fileCount() == 0 && button(window, "Next file")->isHidden());
+  }
+
+  /* single beam echosounder data: the curtain alone, a channel and Sv or Pr instead of the beam range */
+  if (!raw.isEmpty()) {
+    auto *channel = window.findChild<QComboBox *>("channel");
+    auto *value = window.findChild<QComboBox *>("value");
+    auto *curtain_view = window.findChild<wcd::CurtainView *>();
+    QCheckBox *raytrace = box(window, "Ray trace (SVP)");
+    QPushButton *save_image = button(window, "Save Image");
+    QPushButton *replay_button = button(window, "Replay");
+    CHECK(channel != nullptr && value != nullptr && curtain_view != nullptr && raytrace != nullptr);
+    const auto shown = [&](QWidget *widget) { return widget != nullptr && widget->isVisibleTo(&window); };
+    CHECK(!w.singleBeam() && !shown(channel) && shown(view) && shown(raytrace));
+    const double amp_max_multibeam = spins[3]->value();
+
+    CHECK(w.openFile(raw));
+    w.waitUntilIdle();
+    CHECK(w.loaded() && w.singleBeam());
+    CHECK(!shown(view) && shown(curtain_view));
+    CHECK(shown(channel) && shown(value) && value->currentText() == "Sv");
+    CHECK(!shown(raytrace) && !raytrace->isChecked() && !shown(save_image) && !shown(replay_button));
+    CHECK(!shown(spins[4]) && !shown(window.findChild<QSpinBox *>()));  // across-track maximum, beam range
+    CHECK(!shown(box(window, "WC bottom")) && !shown(box(window, "Pick")) && shown(box(window, "Bottom")));
+    CHECK(channel->count() == 2 && channel->currentIndex() == 0 && w.channel() == 0);
+    CHECK(channel->itemText(0).startsWith("38 kHz") && channel->itemText(1).startsWith("120 kHz"));
+    /* the usual echogram range of Sv */
+    CHECK(spins[2]->value() == -80.0 && spins[3]->value() == -30.0 && spins[3]->value() != amp_max_multibeam);
+    const wcd::Curtain *c = w.curtain();
+    CHECK(c != nullptr && c->first_beam == 0 && c->last_beam == 0);
+    CHECK(c != nullptr && (int)c->bottom.size() == c->ncols && std::isfinite(c->bottom[0]));
+    CHECK(c != nullptr && c->dz <= 0.2);  // cells as fine as the samples (0.19 m)
+
+    /* another channel */
+    channel->setCurrentIndex(1);
+    w.waitUntilIdle();
+    c = w.curtain();
+    CHECK(w.channel() == 1 && c != nullptr && c->first_beam == 1 && c->last_beam == 1);
+    w.setChannel(0);
+    w.waitUntilIdle();
+    CHECK(channel->currentIndex() == 0 && w.curtain() != nullptr && w.curtain()->first_beam == 0);
+    w.setChannel(1);
+    w.waitUntilIdle();
+
+    /* the bottom line in the curtain */
+    box(window, "Bottom")->setChecked(true);
+    CHECK(curtain_view->plot().showBottom());
+    const QString curtain_image = dir + "/single_beam_curtain.png";
+    CHECK(w.saveCurtainImage(curtain_image) && QFile::exists(curtain_image));
+
+    /* received power: the file is read again, the channel kept */
+    value->setCurrentIndex(1);
+    CHECK(w.busy());
+    w.waitUntilIdle();
+    CHECK(w.loaded() && w.singleBeam() && w.singleBeamValue() == wcd::SingleBeamValue::Pr);
+    CHECK(value->currentText() == "Pr" && channel->currentIndex() == 1 && w.channel() == 1);
+    /* received power levels (5 % and 99.9 % of the samples), not the Sv range */
+    CHECK(spins[2]->value() < -100.0 && spins[3]->value() > -65.0 && spins[3]->value() < -55.0);
+    w.setSingleBeamValue(wcd::SingleBeamValue::Sv);
+    w.waitUntilIdle();
+    CHECK(value->currentText() == "Sv" && spins[3]->value() == -30.0);
+
+    /* the 3D export: the curtain only */
+    wcd::Export3dDialog *dialog = w.showExport3dDialog();
+    CHECK(dialog != nullptr);
+    if (dialog != nullptr) {
+      CHECK(dialog->what()->currentIndex() == 1);
+      /* the pings of the curtain: all of them */
+      dialog->pingRange()->setChecked(true);
+      dialog->firstPing()->setValue(0);
+      dialog->lastPing()->setValue(dialog->lastPing()->maximum());
+      dialog->setConfirmReplace(false);
+      dialog->name()->setText(dir + "/single_beam");
+      dialog->formatVec()->setChecked(true);
+      dialog->formatLas()->setChecked(false);
+      dialog->formatPly()->setChecked(false);
+      dialog->exportFiles();
+      dialog->waitUntilIdle();
+      CHECK(dialog->lastOk() && dialog->lastResult().curtain.pings == dialog->lastPing()->maximum() + 1);
+      CHECK(QFile::exists(dir + "/single_beam_curtain.vec") && !QFile::exists(dir + "/single_beam_fan.vec"));
+      /* no fans, even when asked for */
+      dialog->what()->setCurrentIndex(0);
+      wcd::Export3dOptions o;
+      QString why;
+      CHECK(!dialog->options(o, &why) && why.startsWith("Single beam"));
+      dialog->close();
+    }
+
+    /* a multibeam file again: the swath view and the beam range are back */
+    CHECK(w.openFile(kmall));
+    w.waitUntilIdle();
+    CHECK(!w.singleBeam() && shown(view) && shown(raytrace) && !shown(channel) && shown(save_image));
+    CHECK(w.channel() == -1);
+    if (dialog != nullptr) {
+      w.showExport3dDialog();
+      wcd::Export3dOptions o;
+      dialog->what()->setCurrentIndex(0);
+      CHECK(dialog->options(o) && o.fan);
+      dialog->close();
+    }
   }
 
   printf("%d checks, %d failed\n", checks, failures);
