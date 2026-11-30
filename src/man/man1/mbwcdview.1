@@ -44,6 +44,7 @@ Version 5.0
 \fB\-\-size\fP=\fIwidth\fPx\fIheight\fP
 .br
 \fB\-\-range\fP=\fImin\fP/\fImax\fP
+\fB\-\-slant-range\fP=\fImin\fP/\fImax\fP
 .br
 \fB\-\-export-3d\fP=\fBfan\fP|\fBcurtain\fP|\fBboth\fP|\fBbottom\fP[,...]
 .br
@@ -231,6 +232,12 @@ across track and in depth: the axis with pixels to spare shows more, across trac
 about the middle of the data and in depth from the top of the depth window down.
 \fB1:1\fP, next to \fBBottom\fP and \fBWC bottom\fP, turns this off, so that each
 axis fills the view; the images of \fB\-\-export\fP are always 1:1.
+\fBRange Min\fP, \fBRange Max\fP and the two-handle slider between them (\fBRange\fP in
+the panel's Scales) limit the water column of swath files along every beam, as the
+range from the transducer: every beam is cut at the same distance, so the wedge view
+shows a band between two arcs. The samples outside are left out of the wedge view, the
+curtain, picks and the 3D export; dragging a handle redraws the wedge view at once and
+the curtain after it (\fB\-\-slant-range\fP).
 \fBOpen MBES/SBES/SBP data\fP opens a multibeam water column file, a single beam
 echosounder file, a sub-bottom profiler file or a datalist.
 
@@ -454,6 +461,14 @@ both images are written.
 .B \-\-size\fP=\fIwidth\fPx\fIheight\fP
 .br
 The size in pixels of the exported images. Default: 1400x900.
+.TP
+.B \-\-slant-range\fP=\fImin\fP/\fImax\fP
+.br
+For swath files: the water column from \fImin\fP to \fImax\fP metres along every beam,
+as the range from the transducer (the one-way travel time of a sample times the sound
+speed at the transducer), so that every beam is cut at the same distance, in the wedge
+view, the curtain, the images and the 3D export. The window starts with these values
+(the \fBRange\fP controls). Default: all.
 .TP
 .B \-\-range\fP=\fImin\fP/\fImax\fP
 .br

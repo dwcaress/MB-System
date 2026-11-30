@@ -144,6 +144,17 @@ class WaterColumnFile {
   void amplitudes(size_t i, int s, std::vector<int> &beams, int &nsamples_max, std::vector<float> &out) const;
 };
 
+/* one-way slant range (m) of sample k of beam b: its travel time times the sound speed at the transducer, the
+   same on every beam of a ping (the range of the samples, straight or ray traced) */
+inline double sample_range(const WcPing &p, int b, int k) {
+  return 0.5 * p.soundspeed[b] * (p.start_sample[b] + k) * p.sample_interval[b];
+}
+
+/* the amplitudes of WaterColumnFile::amplitudes() outside the slant range window [range_min, range_max]
+   set to NaN (nothing drawn or exported) */
+void clip_slant_range(const WcPing &p, const std::vector<int> &beams, int nsamples_max, double range_min,
+                      double range_max, std::vector<float> &amplitudes);
+
 /* The survey pings of a *.kmall, *.all or other survey file */
 struct SurveyPings {
   int format = 0;            // MBIO format of the file

@@ -211,6 +211,18 @@ void WcdPlot::updateView() {
     }
   }
   if (x0 > x1) {
+    /* nothing to draw (fill values or a range window before the first echo): the frame of the samples' positions,
+       so that the view keeps the size of the wedge */
+    for (size_t i = 0; i < n; i++) {
+      const float x = data_.across[i], z = data_.depth[i];
+      if (std::isfinite(x) && std::isfinite(z) && z >= dmin_ && z <= dmax_) {
+        x0 = std::min(x0, (double)x);
+        x1 = std::max(x1, (double)x);
+        z1 = std::max(z1, (double)z);
+      }
+    }
+  }
+  if (x0 > x1) {
     x0 = -1.0;
     x1 = 1.0;
     z1 = dmax_;

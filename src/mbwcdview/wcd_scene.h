@@ -30,6 +30,8 @@
 #ifndef MBWCDVIEW_WCD_SCENE_H
 #define MBWCDVIEW_WCD_SCENE_H
 
+#include <limits>
+
 #include <QString>
 
 #include "wcd_data.h"
@@ -41,6 +43,8 @@ struct SceneOptions {
   bool raytrace = true;   // trace through the sound velocity profile when one exists
   bool bottom = false;    // soundings of the matched survey ping
   bool wc_bottom = false; // water column bottom detections
+  double range_min = 0.0; // m, slant range window along every beam (sample_range())
+  double range_max = std::numeric_limits<double>::infinity();
 };
 
 struct SceneInfo {

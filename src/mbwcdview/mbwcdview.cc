@@ -83,6 +83,8 @@ constexpr char help_message[] =
     "The curtain shows the water column from the side: each ping is a column at its\n"
     "along-track position, combining by depth the samples of the beams in the range of\n"
     "--beams (counted within each swath), which the swath view dims outside of.\n"
+    "--slant-range limits the water column of swath files along every beam, as the range\n"
+    "from the transducer, in the swath view, the curtain and the 3D export.\n"
     "--dump prints a summary of the line, --export writes an image of one swath and\n"
     "--export-curtain one of the curtain, all without opening a window.\n"
     "--export-3d writes the fans of the --pings and/or the curtain as 3D points, the samples\n"
@@ -96,7 +98,7 @@ constexpr char usage_message[] =
     "           --palette=viridis|haxby|grayscale|rainbow --curtain=below|beside|off\n"
     "           --curtain-axis=auto|distance|ping\n"
     "           --exaggeration=value --export=image.png --export-curtain=image.png\n"
-    "           --size=widthxheight --range=min/max\n"
+    "           --size=widthxheight --range=min/max --slant-range=min/max\n"
     "           --export-3d=fan|curtain|both|bottom[,...] --export-3d-name=name\n"
     "           --pings=current|first/last[/step]\n"
     "           --format-3d=vec,ply,las --budget=points --lasso=file\n"
@@ -140,6 +142,7 @@ int main(int argc, char **argv) {
                                     {"segy-source-depth", required_argument, nullptr, 1007},
                                     {"segy-water-depth", required_argument, nullptr, 1008},
                                     {"nav", required_argument, nullptr, 1009},
+                                    {"slant-range", required_argument, nullptr, 1010},
                                     {"dump", no_argument, nullptr, 'D'},
                                     {"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},
@@ -155,6 +158,7 @@ int main(int argc, char **argv) {
   double exaggeration = 1.0;
   bool has_range = false;
   double range_min = 0.0, range_max = 0.0;
+  bool has_slant_range = false;
   bool export_3d = false, pings_current = true;
   int channel = -1;
   bool has_beams = false, pings_given = false, apply_heave = true, has_exaggeration = false;
@@ -273,6 +277,14 @@ int main(int argc, char **argv) {
     }
     case 1009:
       segy.nav_file = optarg;
+      break;
+    case 1010:
+      if (sscanf(optarg, "%lf/%lf", &curtain.range_min, &curtain.range_max) != 2 || !(curtain.range_min >= 0.0) ||
+          !(curtain.range_max > curtain.range_min))
+        errflg = true;
+      scene.range_min = curtain.range_min;
+      scene.range_max = curtain.range_max;
+      has_slant_range = true;
       break;
     case 1008:
       if (strcmp(optarg, "surface") == 0)
@@ -672,6 +684,10 @@ int main(int argc, char **argv) {
                   program_name);
         else
           editor->setChannel(channel);
+      }, Qt::SingleShotConnection);
+    if (has_slant_range)
+      QObject::connect(editor, &wcd::WaterColumnWidget::fileOpened, editor, [editor, curtain]() {
+        editor->setSlantRange(curtain.range_min, curtain.range_max);
       }, Qt::SingleShotConnection);
     if (curtain.first_beam != 0 || curtain.last_beam >= 0 || exaggeration != 1.0) {
       /* the beam range and scale once the file is in */

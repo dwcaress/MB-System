@@ -359,10 +359,17 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   amin_ = spin_box(-200, 200, 0.5, 2);
   amax_ = spin_box(-200, 200, 0.5, 2);
   xmax_ = spin_box(0, 1.0e6, 10.0, 2);
+  range_slider_ = new RangeSlider;
+  range_slider_->setToolTip("The range along every beam shown in the wedge view, the curtain and the 3D export: "
+                            "every beam is cut at the same distance from the transducer");
   amin_label_ = new QLabel("Amp Min (dB):");
   amax_label_ = new QLabel("Amp Max (dB):");
   replay_rate_ = spin_box(0.1, 10.0, 0.1, 1);
   replay_rate_->setValue(2.0);
+  rmin_ = spin_box(0, 1.0e5, 1.0, 1);
+  rmax_ = spin_box(0, 1.0e5, 1.0, 1);
+  rmin_->setToolTip("Start of the water column shown along every beam, as the range from the transducer (m)");
+  rmax_->setToolTip("End of the water column shown along every beam, as the range from the transducer (m)");
   replay_ = new QPushButton("Replay");
   replay_->setCheckable(true);
   if (panel) {
@@ -372,6 +379,12 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     auto *form = new QFormLayout(scales);
     form->addRow("Depth Min (m):", dmin_);
     form->addRow("Depth Max (m):", dmax_);
+    auto *range_row = new QHBoxLayout;
+    range_row->addWidget(rmin_);
+    range_row->addWidget(range_slider_, 1);
+    range_row->addWidget(rmax_);
+    form->addRow("Range (m):", range_row);
+    toggles_.push_back({nullptr, nullptr, form, range_row});
     form->addRow(amin_label_, amin_);
     form->addRow(amax_label_, amax_);
     form->addRow("Across-track Max (m):", xmax_);
@@ -414,6 +427,16 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     x_row->addWidget(replay_);
     layout->addWidget(x_widget);
     swath_only(x_widget, nullptr);
+    auto *range_widget = new QWidget;
+    auto *range_row = new QHBoxLayout(range_widget);
+    range_row->setContentsMargins(0, 0, 0, 0);
+    range_row->addWidget(new QLabel("Range Min (m):"));
+    range_row->addWidget(rmin_);
+    range_row->addWidget(range_slider_, 1);
+    range_row->addWidget(new QLabel("Range Max (m):"));
+    range_row->addWidget(rmax_);
+    layout->addWidget(range_widget);
+    swath_only(range_widget, nullptr);
   }
   /* curtain: beam range, combination, palette, layout and scale */
   first_beam_ = new QSpinBox;
@@ -551,6 +574,9 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   connect(first_beam_, &QSpinBox::valueChanged, this, &WaterColumnWidget::beamsFromSpinBoxes);
   connect(last_beam_, &QSpinBox::valueChanged, this, &WaterColumnWidget::beamsFromSpinBoxes);
   connect(beam_slider_, &RangeSlider::valuesChanged, this, &WaterColumnWidget::beamsFromSlider);
+  connect(rmin_, &QDoubleSpinBox::valueChanged, this, &WaterColumnWidget::rangeFromSpinBoxes);
+  connect(rmax_, &QDoubleSpinBox::valueChanged, this, &WaterColumnWidget::rangeFromSpinBoxes);
+  connect(range_slider_, &RangeSlider::valuesChanged, this, &WaterColumnWidget::rangeFromSlider);
   connect(combine_, &QComboBox::currentIndexChanged, this, [this](int index) { setCombineMax(index == 1); });
   connect(palette_, &QComboBox::currentIndexChanged, this, [this](int index) { setPalette((Palette)index); });
   connect(curtain_layout_, &QComboBox::currentIndexChanged, this,
@@ -795,7 +821,7 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
 
   /* file wide ranges */
   const wcd::WaterColumnFile &wc = line_.wc;
-  for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_})
+  for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_, rmin_, rmax_})
     box->blockSignals(true);
   /* the default colour range may reach beyond the data (single beam angles: symmetric about 0) */
   const double range_min = std::min(wc.amp_min, wc.display_min), range_max = std::max(wc.amp_max, wc.display_max);
@@ -817,7 +843,15 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
   dmax_->setValue(depth_max);
   xmax_->setRange(0, wc.range_max_m > 0 ? 2.0 * wc.range_max_m : 1.0e5);
   xmax_->setValue(0);
-  for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_})
+  /* the slant range window: all of this file's range */
+  const double range_end = std::ceil(10.0 * std::max(wc.range_max_m, 0.1)) / 10.0;
+  rmin_->setRange(0, range_end);
+  rmax_->setRange(0, range_end);
+  rmin_->setValue(0);
+  rmax_->setValue(range_end);
+  range_slider_->setRange(0, (int)std::lround(10.0 * range_end));
+  range_slider_->setValues(0, (int)std::lround(10.0 * range_end));
+  for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_, rmin_, rmax_})
     box->blockSignals(false);
   const bool has_svp = line_.svp(0.0) != nullptr;
   raytrace_->blockSignals(true);
@@ -904,6 +938,8 @@ void WaterColumnWidget::redraw() {
   if (!single_beam_) {
     wcd::SceneOptions options;
     options.raytrace = raytrace_->isChecked();
+    options.range_min = slantRangeMin();
+    options.range_max = slantRangeMax();
     options.bottom = bottom_->isChecked();
     options.wc_bottom = wc_bottom_->isChecked();
     wcd::PlotData data;
@@ -1166,6 +1202,8 @@ Export3dDialog *WaterColumnWidget::showExport3dDialog() {
     o.beams.last_beam = last_beam_->value();
     o.beams.raytrace = raytrace_->isChecked();
     o.beams.axis = (CurtainAxis)axis_->currentIndex();
+    o.beams.range_min = slantRangeMin();
+    o.beams.range_max = slantRangeMax();
     o.combine_max = combine_->currentIndex() == 1;
     o.color_min = amin_->value();
     o.color_max = amax_->value();
@@ -1396,6 +1434,52 @@ void WaterColumnWidget::beamsFromSlider(int lower, int upper) {
   applyBeamRange();
 }
 
+double WaterColumnWidget::slantRangeMin() const { return rmin_->value(); }
+
+double WaterColumnWidget::slantRangeMax() const {
+  /* at the end of the box: to the end, so that no sample is lost to the rounding of the box */
+  return rmax_->value() >= rmax_->maximum() ? std::numeric_limits<double>::infinity() : rmax_->value();
+}
+
+void WaterColumnWidget::setSlantRange(double min, double max) {
+  for (QDoubleSpinBox *box : {rmin_, rmax_})
+    box->blockSignals(true);
+  rmax_->setValue(std::min(max, rmax_->maximum()));
+  rmin_->setValue(std::min(std::max(min, 0.0), rmax_->value()));
+  for (QDoubleSpinBox *box : {rmin_, rmax_})
+    box->blockSignals(false);
+  range_slider_->setValues((int)std::lround(10.0 * rmin_->value()), (int)std::lround(10.0 * rmax_->value()));
+  applySlantRange();
+}
+
+void WaterColumnWidget::rangeFromSpinBoxes() {
+  /* the start never after the end: the other box follows */
+  QDoubleSpinBox *changed = qobject_cast<QDoubleSpinBox *>(sender());
+  if (rmin_->value() > rmax_->value()) {
+    QDoubleSpinBox *other = changed == rmax_ ? rmin_ : rmax_;
+    other->blockSignals(true);
+    other->setValue(changed == rmax_ ? rmax_->value() : rmin_->value());
+    other->blockSignals(false);
+  }
+  range_slider_->setValues((int)std::lround(10.0 * rmin_->value()), (int)std::lround(10.0 * rmax_->value()));
+  applySlantRange();
+}
+
+void WaterColumnWidget::rangeFromSlider(int lower, int upper) {
+  for (QDoubleSpinBox *box : {rmin_, rmax_})
+    box->blockSignals(true);
+  rmin_->setValue(0.1 * lower);
+  rmax_->setValue(0.1 * upper);
+  for (QDoubleSpinBox *box : {rmin_, rmax_})
+    box->blockSignals(false);
+  applySlantRange();
+}
+
+void WaterColumnWidget::applySlantRange() {
+  redraw();
+  requestCurtain();
+}
+
 void WaterColumnWidget::applyBeamRange() {
   curtain_view_->plot().setDataLabel(
       single_beam_ ? QString("%1, %2")
@@ -1614,6 +1698,8 @@ void WaterColumnWidget::startCurtain() {
   options.last_beam = last_beam_->value();
   options.raytrace = raytrace_->isChecked();
   options.axis = (CurtainAxis)axis_->currentIndex();
+  options.range_min = slantRangeMin();
+  options.range_max = slantRangeMax();
   auto cancel = std::make_shared<std::atomic<bool>>(false);
   auto result = std::make_shared<Curtain>();
   auto ok = std::make_shared<bool>(false);

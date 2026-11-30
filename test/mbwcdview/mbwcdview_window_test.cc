@@ -153,9 +153,9 @@ int main(int argc, char **argv) {
   QStatusBar *status = window.statusBar();
   auto *view = window.findChild<wcd::WcdView *>();
   auto *slider = window.findChild<QSlider *>();
-  /* depth, amplitude, across-track, replay rate, then the curtain's vertical exaggeration */
+  /* depth, amplitude, across-track, replay rate, the slant range window, then the curtain's vertical exaggeration */
   const auto spins = window.findChildren<QDoubleSpinBox *>();
-  CHECK(view != nullptr && slider != nullptr && spins.size() == 7);
+  CHECK(view != nullptr && slider != nullptr && spins.size() == 9);
 
   /* the swath is drawn with QRhi where it is built, unless MB_RENDERER=legacy-gl asks for OpenGL */
 #if defined(MBWCD_HAVE_RHI) && defined(MBWCD_HAVE_GL)
@@ -305,6 +305,65 @@ int main(int argc, char **argv) {
     CHECK(view->plot().equalScale());
   }
 
+  /* the slant range window: all by default; the boxes and the two-handle slider in step; samples outside it not
+     drawn; back to all */
+  {
+    const auto finite = [&]() {
+      const wcd::PlotData &d = view->plot().data();
+      size_t n = 0;
+      for (size_t i = 0; i < d.amplitude.size(); i++)
+        n += std::isfinite(d.amplitude[i]) ? 1 : 0;
+      return n;
+    };
+    wcd::RangeSlider *range_slider = nullptr;
+    for (wcd::RangeSlider *s : window.findChildren<wcd::RangeSlider *>())
+      if (s->toolTip().contains("distance from the transducer"))
+        range_slider = s;
+    CHECK(range_slider != nullptr);
+    CHECK(w.slantRangeMin() == 0.0 && std::isinf(w.slantRangeMax()));
+    const size_t all = finite();
+    w.setSlantRange(400.0, 900.0);
+    CHECK(w.slantRangeMin() == 400.0 && w.slantRangeMax() == 900.0);
+    CHECK(range_slider != nullptr && range_slider->lower() == 4000 && range_slider->upper() == 9000);
+    const size_t kept = finite();
+    CHECK(kept > 0 && kept < all);
+    /* the curtain is made again from the samples in the window */
+    const auto cells = [&]() {
+      w.waitUntilIdle();
+      size_t n = 0;
+      if (w.curtain() != nullptr)
+        for (const float v : w.curtain()->mean)
+          n += std::isfinite(v) ? 1 : 0;
+      return n;
+    };
+    const size_t cells_kept = cells();
+    w.setSlantRange(0.0, 1.0e9);
+    const size_t cells_all = cells();
+    CHECK(cells_kept > 0 && cells_kept < cells_all);
+    w.setSlantRange(400.0, 900.0);
+    if (range_slider != nullptr) {
+      emit range_slider->valuesChanged(5000, 8000);  // as a drag of the handles
+      CHECK(w.slantRangeMin() == 500.0 && w.slantRangeMax() == 800.0);
+      CHECK(finite() < kept);
+    }
+    /* a window before the first sample: nothing drawn, and the view keeps the frame of the wedge (not the
+       whole depth window) */
+    const QSize frame_size(800, 600);
+    const QRectF frame = view->plot().plotRect(frame_size);
+    double full_across, full_depth;
+    w.setSlantRange(0.0, 1.0e9);
+    view->plot().toDataClamped(frame.bottomRight(), frame_size, full_across, full_depth);
+    w.setSlantRange(0.0, 50.0);
+    CHECK(finite() == 0);
+    {
+      double across, depth;
+      view->plot().toDataClamped(frame.bottomRight(), frame_size, across, depth);
+      CHECK(std::fabs(across - full_across) < 1.0e-6 && std::fabs(depth - full_depth) < 1.0e-6);
+    }
+    w.setSlantRange(0.0, 1.0e9);
+    CHECK(w.slantRangeMin() == 0.0 && std::isinf(w.slantRangeMax()) && finite() == all);
+  }
+
   /* picking the cell nearest to a point */
   const wcd::PlotData &data = view->plot().data();
   size_t cell = 0;
@@ -375,7 +434,7 @@ int main(int argc, char **argv) {
     CHECK(c != nullptr && c->ncols > 2 && c->first_beam == 0 && c->last_beam == c->beams_max - 1);
     CHECK(c != nullptr && c->along_is_distance && c->along.back() > c->along.front());
     auto *curtain_view = w.curtainView();
-    CHECK(curtain_view->plot().exaggeration() == 1.0 && spins[6]->value() == 1.0);
+    CHECK(curtain_view->plot().exaggeration() == 1.0 && spins[8]->value() == 1.0);
     const auto beam_boxes = window.findChildren<QSpinBox *>();
     CHECK(beam_boxes.size() == 2 && c != nullptr && beam_boxes[1]->maximum() == c->beams_max - 1);
 
@@ -402,7 +461,7 @@ int main(int argc, char **argv) {
     CHECK(curtain_view->plot().current() == 0);
 
     /* exaggeration, layout, palette and the strongest value */
-    spins[6]->setValue(2.5);
+    spins[8]->setValue(2.5);
     CHECK(curtain_view->plot().exaggeration() == 2.5);
     button(window, "1:1")->click();
     CHECK(curtain_view->plot().exaggeration() == 1.0);
