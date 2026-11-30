@@ -227,6 +227,22 @@ void WcdPlot::updateView() {
     view_z1_ = view_z0_ + 1.0e-3;
 }
 
+/* the data's extent at one scale (1:1): the larger of the metres per pixel across and down, the axis with pixels
+   to spare showing more, across about the middle of the data (0 with a fixed across range), depth from the top
+   of the window down */
+WcdPlot::ViewRange WcdPlot::viewRange(const QSize &size) const {
+  ViewRange v = {view_x0_, view_x1_, view_z0_, view_z1_};
+  if (!equal_scale_)
+    return v;
+  const QRectF r = plotRect(size);
+  const double scale = std::max((v.x1 - v.x0) / r.width(), (v.z1 - v.z0) / r.height());
+  const double middle = 0.5 * (v.x0 + v.x1);
+  v.x0 = middle - 0.5 * scale * r.width();
+  v.x1 = middle + 0.5 * scale * r.width();
+  v.z1 = v.z0 + scale * r.height();
+  return v;
+}
+
 QRectF WcdPlot::plotRect(const QSize &size) const {
   return QRectF(MARGIN_LEFT, MARGIN_TOP, std::max(10.0, size.width() - MARGIN_LEFT - MARGIN_RIGHT),
                 std::max(10.0, size.height() - MARGIN_TOP - MARGIN_BOTTOM - CAPTION_HEIGHT));
@@ -236,22 +252,25 @@ bool WcdPlot::toData(const QPointF &pixel, const QSize &size, double &across, do
   const QRectF r = plotRect(size);
   if (!r.contains(pixel))
     return false;
-  across = view_x0_ + (pixel.x() - r.left()) / r.width() * (view_x1_ - view_x0_);
-  depth = view_z0_ + (pixel.y() - r.top()) / r.height() * (view_z1_ - view_z0_);
+  const ViewRange v = viewRange(size);
+  across = v.x0 + (pixel.x() - r.left()) / r.width() * (v.x1 - v.x0);
+  depth = v.z0 + (pixel.y() - r.top()) / r.height() * (v.z1 - v.z0);
   return true;
 }
 
 void WcdPlot::toDataClamped(const QPointF &pixel, const QSize &size, double &across, double &depth) const {
   const QRectF r = plotRect(size);
   const QPointF q(std::min(std::max(pixel.x(), r.left()), r.right()), std::min(std::max(pixel.y(), r.top()), r.bottom()));
-  across = view_x0_ + (q.x() - r.left()) / r.width() * (view_x1_ - view_x0_);
-  depth = view_z0_ + (q.y() - r.top()) / r.height() * (view_z1_ - view_z0_);
+  const ViewRange v = viewRange(size);
+  across = v.x0 + (q.x() - r.left()) / r.width() * (v.x1 - v.x0);
+  depth = v.z0 + (q.y() - r.top()) / r.height() * (v.z1 - v.z0);
 }
 
 QPointF WcdPlot::toPixel(double across, double depth, const QSize &size) const {
   const QRectF r = plotRect(size);
-  return QPointF(r.left() + (across - view_x0_) / (view_x1_ - view_x0_) * r.width(),
-                 r.top() + (depth - view_z0_) / (view_z1_ - view_z0_) * r.height());
+  const ViewRange v = viewRange(size);
+  return QPointF(r.left() + (across - v.x0) / (v.x1 - v.x0) * r.width(),
+                 r.top() + (depth - v.z0) / (v.z1 - v.z0) * r.height());
 }
 
 /*--------------------------------------------------------------------*/
@@ -292,12 +311,13 @@ QRect WcdPlot::deviceViewport(const QSize &size, double dpr) const {
                (int)std::lround(r.width() * dpr), (int)std::lround(r.height() * dpr));
 }
 
-void WcdPlot::deviceTransform(float &sx, float &ox, float &sz, float &oz) const {
+void WcdPlot::deviceTransform(const QSize &size, float &sx, float &ox, float &sz, float &oz) const {
   /* depth increases downward */
-  sx = (float)(2.0 / (view_x1_ - view_x0_));
-  ox = (float)(-1.0 - view_x0_ * sx);
-  sz = (float)(-2.0 / (view_z1_ - view_z0_));
-  oz = (float)(1.0 - view_z0_ * sz);
+  const ViewRange v = viewRange(size);
+  sx = (float)(2.0 / (v.x1 - v.x0));
+  ox = (float)(-1.0 - v.x0 * sx);
+  sz = (float)(-2.0 / (v.z1 - v.z0));
+  oz = (float)(1.0 - v.z0 * sz);
 }
 
 #ifdef MBWCD_HAVE_GL
@@ -306,7 +326,7 @@ void WcdPlot::drawGL(SwathGL &gl, const QSize &size, double dpr) {
   QOpenGLFunctions *f = QOpenGLContext::currentContext()->functions();
   f->glViewport(v.x(), v.y(), v.width(), v.height());
   float sx, ox, sz, oz;
-  deviceTransform(sx, ox, sz, oz);
+  deviceTransform(size, sx, ox, sz, oz);
   gl.setPalette(palette_);
   gl.draw(sx, ox, sz, oz, (float)vmin_, (float)vmax_);
 }
@@ -316,8 +336,9 @@ void WcdPlot::drawGL(SwathGL &gl, const QSize &size, double dpr) {
 void WcdPlot::drawOverlay(QPainter &p, const QSize &size, const QString &caption) const {
   const QRectF r = plotRect(size);
   p.setRenderHint(QPainter::Antialiasing, true);
-  auto px = [&](double x) { return r.left() + (x - view_x0_) / (view_x1_ - view_x0_) * r.width(); };
-  auto pz = [&](double z) { return r.top() + (z - view_z0_) / (view_z1_ - view_z0_) * r.height(); };
+  const ViewRange v = viewRange(size);
+  auto px = [&](double x) { return r.left() + (x - v.x0) / (v.x1 - v.x0) * r.width(); };
+  auto pz = [&](double z) { return r.top() + (z - v.z0) / (v.z1 - v.z0) * r.height(); };
 
   /* water column bottom detections and soundings, clipped to the image area */
   p.save();
@@ -415,15 +436,15 @@ void WcdPlot::drawOverlay(QPainter &p, const QSize &size, const QString &caption
   p.setBrush(Qt::NoBrush);
   p.drawRect(r);
   const QFontMetricsF fm(p.font());
-  const double xs = tick_step(view_x1_ - view_x0_, 8);
-  for (double x = std::ceil(view_x0_ / xs) * xs; x <= view_x1_ + 1.0e-9; x += xs) {
+  const double xs = tick_step(v.x1 - v.x0, 8);
+  for (double x = std::ceil(v.x0 / xs) * xs; x <= v.x1 + 1.0e-9; x += xs) {
     p.drawLine(QPointF(px(x), r.bottom()), QPointF(px(x), r.bottom() + 4));
     const QString t = tick_label(x, xs);
     p.drawText(QPointF(px(x) - fm.horizontalAdvance(t) / 2, r.bottom() + 6 + fm.ascent()), t);
   }
-  const double zs = tick_step(view_z1_ - view_z0_, 8);
+  const double zs = tick_step(v.z1 - v.z0, 8);
   double tick_width = 0.0;
-  for (double z = std::ceil(view_z0_ / zs) * zs; z <= view_z1_ + 1.0e-9; z += zs) {
+  for (double z = std::ceil(v.z0 / zs) * zs; z <= v.z1 + 1.0e-9; z += zs) {
     p.drawLine(QPointF(r.left() - 4, pz(z)), QPointF(r.left(), pz(z)));
     const QString t = tick_label(z, zs);
     tick_width = std::max(tick_width, fm.horizontalAdvance(t));

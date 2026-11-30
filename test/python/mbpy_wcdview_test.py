@@ -158,6 +158,24 @@ class MbpyWcdviewTest(unittest.TestCase):
       w.chk_wcbottom.setChecked(True)
       w.slider.setValue(1)
       self.assertIn("Ping %d swath 0" % (R.PING0 + 1), w.meta_label.text())
+      # the wedge view at 1:1 (the default): as many pixels per metre across as down, the top of the depth
+      # window at the top; 1:1 off: the depth axis ends at the deepest sample shown
+      import numpy as np
+      self.assertTrue(w.chk_one_to_one.isChecked())
+      for width, height in ((1200, 300), (300, 1200)):
+        w.fig.set_size_inches(width / w.fig.dpi, height / w.fig.dpi)  # the window is not shown
+        w.redraw()
+        o, e = w.ax.transData.transform([(0.0, w.dmin.value()), (10.0, w.dmin.value() + 10.0)])
+        self.assertAlmostEqual(abs(e[0] - o[0]), abs(e[1] - o[1]), delta=1e-6 * abs(e[0] - o[0]))
+        # the data's extent inside the axes, filling one of them
+        (x0, x1), (z1, z0), extent = w.ax.get_xlim(), w.ax.get_ylim(), w._extent
+        self.assertAlmostEqual(z0, w.dmin.value(), places=6)
+        self.assertTrue(x0 <= extent[0] + 1e-9 and x1 >= extent[1] - 1e-9 and z1 >= extent[3] - 1e-9)
+        self.assertTrue(abs(x1 - x0 - (extent[1] - extent[0])) < 1e-6 or abs(z1 - extent[3]) < 1e-6)
+      w.chk_one_to_one.setChecked(False)
+      self.assertEqual(tuple(w.ax.get_ylim()), (w._extent[3], w._extent[2]))
+      self.assertEqual(tuple(w.ax.get_xlim()), (w._extent[0], w._extent[1]))
+      w.chk_one_to_one.setChecked(True)
       self.assertIn("soundings: %d" % R.NBEAMS, w.statusBar().currentMessage())
       w.close()
       # a water column ping without its survey ping, deep below the surface: drawn at the

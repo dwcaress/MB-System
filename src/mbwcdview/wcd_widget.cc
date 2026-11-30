@@ -276,7 +276,9 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     bar->setObjectName("panel_bar");
     bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
   }
-  auto *open = new QPushButton(panel ? "Open" : "Open .kmwcd/.kmall/.wcd/.all/.s7k/.raw/datalist");
+  auto *open = new QPushButton(panel ? "Open" : "Open MBES/SBES/SBP data");
+  open->setToolTip("Open a multibeam (MBES) water column file, a single beam echosounder (SBES) file, a sub-bottom "
+                   "profiler (SBP) file or a datalist");
   connect(open, &QPushButton::clicked, this, &WaterColumnWidget::openDialog);
   to_header(open);
   file_name_ = new QLabel("No file loaded");
@@ -299,11 +301,16 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   QAction *scales_place = panel ? bar->addSeparator() : nullptr;
   bottom_ = new QCheckBox("Bottom");
   wc_bottom_ = new QCheckBox("WC bottom");
+  one_to_one_ = new QCheckBox("1:1");
+  one_to_one_->setChecked(true);
+  one_to_one_->setToolTip("Draw the wedge view at the same scale across and down (1:1); off: stretch each axis to "
+                          "fill the view");
   raytrace_ = new QCheckBox(panel ? "Ray trace" : "Ray trace (SVP)");
   raytrace_->setToolTip("Trace the water column samples through the sound velocity profile instead of "
                         "straight rays with the sound speed at the transducer");
-  for (QCheckBox *box : {bottom_, wc_bottom_, raytrace_}) {
-    connect(box, &QCheckBox::toggled, this, &WaterColumnWidget::redraw);
+  for (QCheckBox *box : {bottom_, wc_bottom_, one_to_one_, raytrace_}) {
+    connect(box, &QCheckBox::toggled, this,
+            box == one_to_one_ ? &WaterColumnWidget::updatePlotSettings : &WaterColumnWidget::redraw);
     QAction *action = to_header(box);
     if (box != bottom_)
       swath_only(box, action);
@@ -323,7 +330,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   lasso_button_->setText("Lasso");
   lasso_button_->setCheckable(true);
   lasso_button_->setObjectName("lasso");
-  lasso_button_->setToolTip("Draw polygons in the swath view or the curtain that choose the samples of a 3D "
+  lasso_button_->setToolTip("Draw polygons in the wedge view or the curtain that choose the samples of a 3D "
                             "export: drag to draw one, Shift-drag to add one, Alt-click (Option-click on macOS) "
                             "to remove the one under the pointer");
   auto *lasso_menu = new QMenu(this);
@@ -465,7 +472,7 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   one_to_one->setToolTip("As many metres per pixel along track as in depth");
   auto *save_curtain = new QPushButton("Save Curtain");
   auto *export3d = new QPushButton("Export 3D...");
-  export3d->setToolTip("Write the fans and the curtain as 3D points for mbgrdviz, QGIS and other programs");
+  export3d->setToolTip("Write the wedges and the curtain as 3D points for mbgrdviz, QGIS and other programs");
   connect(export3d, &QPushButton::clicked, this, &WaterColumnWidget::showExport3dDialog);
   if (panel) {
     auto *curtain = new QWidget;
@@ -656,8 +663,8 @@ void WaterColumnWidget::showStatus(const QString &message, int timeout_ms) { emi
 /*--------------------------------------------------------------------*/
 void WaterColumnWidget::openDialog() {
   const QString path = QFileDialog::getOpenFileName(
-      this, "Open .kmwcd/.kmall/.wcd/.all/.s7k/.raw, a sub-bottom file or datalist", "",
-      "Swath, echosounder and sub-bottom files and datalists (*.kmwcd *.kmall *.wcd *.all *.s7k *.raw *.sgy *.segy "
+      this, "Open MBES/SBES/SBP data", "",
+      "Multibeam, single beam and sub-bottom files and datalists (*.kmwcd *.kmall *.wcd *.all *.s7k *.raw *.sgy *.segy "
       "*.seg *.ps3 *.jsf *.mb-1);;"
       "Sub-bottom files (*.sgy *.segy *.seg *.ps3 *.jsf *.s7k);;Datalists (*.mb-1);;All files (*)");
   if (!path.isEmpty())
@@ -880,6 +887,7 @@ void WaterColumnWidget::updatePlotSettings() {
   plot.setColorRange(amin_->value(), amax_->value());
   plot.setDepthWindow(dmin_->value(), dmax_->value());
   plot.setAcrossMax(xmax_->value());
+  plot.setEqualScale(one_to_one_->isChecked());
   view_->redraw();
   CurtainPlot &curtain = curtain_view_->plot();
   curtain.setColorRange(amin_->value(), amax_->value());
@@ -1091,7 +1099,7 @@ void WaterColumnWidget::onLassoChanged() {
   curtain_view_->update();
   const size_t nfan = view_->lasso().polygons().size(), ncurtain = curtain_view_->lasso().polygons().size();
   showStatus(nfan + ncurtain == 0 ? QString("No lasso")
-                                  : QString("Lasso: %1 polygon(s) in the swath view, %2 in the curtain")
+                                  : QString("Lasso: %1 polygon(s) in the wedge view, %2 in the curtain")
                                         .arg(nfan)
                                         .arg(ncurtain),
              4000);

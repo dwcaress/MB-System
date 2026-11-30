@@ -79,8 +79,8 @@ Export3dDialog::Export3dDialog(QWidget *parent) : QDialog(parent) {
   form->setContentsMargins(0, 0, 0, 0);
 
   what_ = new QComboBox;
-  what_->addItems({"Fans", "Curtain", "Fans and curtain", "Bottom", "Curtain and bottom"});
-  what_->setToolTip("The samples of the fans of the pings, the cells of the curtain, or both; for single beam "
+  what_->addItems({"Wedges", "Curtain", "Wedges and curtain", "Bottom", "Curtain and bottom"});
+  what_->setToolTip("The samples of the wedges of the pings, the cells of the curtain, or both; for single beam "
                     "echosounder data the curtain and the detected bottom");
   form->addRow("Export:", what_);
 
@@ -125,7 +125,7 @@ Export3dDialog::Export3dDialog(QWidget *parent) : QDialog(parent) {
   auto *budget = new QHBoxLayout;
   budget->addWidget(budget_on_);
   budget->addWidget(budget_);
-  budget->addWidget(new QLabel("points each for the fans and the curtain, thinned evenly"));
+  budget->addWidget(new QLabel("points each for the wedges and the curtain, thinned evenly"));
   budget->addStretch(1);
   form->addRow("Points:", budget);
 
@@ -274,7 +274,7 @@ bool Export3dDialog::options(Export3dOptions &o, QString *message) const {
   if (context_.line == nullptr)
     why = "No file is open";
   else if (o.fan && context_.line->wc.single_beam)
-    why = "Single beam echosounder data have no fans: export the curtain";
+    why = "Single beam echosounder data have no wedges: export the curtain";
   else if (o.bottom && !context_.line->wc.single_beam)
     why = "The bottom is exported for single beam echosounder data only";
   else if (o.first_ping > o.last_ping)
@@ -396,7 +396,7 @@ QString Export3dDialog::summary(const Export3dResult &r, bool write) const {
       continue;
     const Export3dCount &c = fan ? r.fan : (bottom ? r.bottom : r.curtain);
     QString line = QString("%1: %2 points of %3 ping(s)")
-                       .arg(fan ? "Fans" : (bottom ? "Bottom" : "Curtain"))
+                       .arg(fan ? "Wedges" : (bottom ? "Bottom" : "Curtain"))
                        .arg(number(c.points))
                        .arg(c.pings);
     if (c.points > 0)

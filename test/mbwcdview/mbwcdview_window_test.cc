@@ -257,6 +257,54 @@ int main(int argc, char **argv) {
   CHECK(view->plot().data().show_wc_bottom);
   box(window, "WC bottom")->click();
 
+  /* the wedge view at 1:1 (the default): the same metres per pixel across and down at any size, the data's
+     extent inside the image area, the top of the depth window at its top; 1:1 off: each axis fills it */
+  {
+    CHECK(box(window, "1:1")->isChecked() && view->plot().equalScale());
+    const wcd::PlotData &d = view->plot().data();
+    double x0 = 1.0e30, x1 = -1.0e30, z1 = -1.0e30;
+    for (size_t i = 0; i < d.amplitude.size(); i++)
+      if (std::isfinite(d.amplitude[i]) && std::isfinite(d.across[i]) && std::isfinite(d.depth[i])) {
+        x0 = std::min(x0, (double)d.across[i]);
+        x1 = std::max(x1, (double)d.across[i]);
+        z1 = std::max(z1, (double)d.depth[i]);
+      }
+    CHECK(x1 > x0);
+    const double z0 = 0.0;  // the depth window's top (no window set)
+    for (const QSize size : {QSize(1200, 400), QSize(400, 1200), QSize(800, 600)}) {
+      const wcd::WcdPlot &plot = view->plot();
+      const QRectF r = plot.plotRect(size);
+      const QPointF a = plot.toPixel(0.5 * (x0 + x1), 0.5 * z1, size);
+      const QPointF across = plot.toPixel(0.5 * (x0 + x1) + 10.0, 0.5 * z1, size);
+      const QPointF down = plot.toPixel(0.5 * (x0 + x1), 0.5 * z1 + 10.0, size);
+      CHECK(std::fabs((across.x() - a.x()) - (down.y() - a.y())) < 1.0e-6 * (across.x() - a.x()));
+      CHECK(std::fabs(plot.toPixel(x0, z0, size).y() - r.top()) < 1.0e-6);
+      CHECK(plot.toPixel(x0, z0, size).x() >= r.left() - 1.0e-6 && plot.toPixel(x1, z0, size).x() <= r.right() + 1.0e-6);
+      CHECK(plot.toPixel(x0, z1, size).y() <= r.bottom() + 1.0e-6);
+      /* the axis that limits the scale is filled exactly */
+      CHECK(std::fabs(plot.toPixel(x0, z0, size).x() - r.left()) < 1.0e-6 || std::fabs(plot.toPixel(x0, z1, size).y() - r.bottom()) < 1.0e-6);
+      double bx, bz;
+      CHECK(plot.toData(a, size, bx, bz) && std::fabs(bx - 0.5 * (x0 + x1)) < 1.0e-6 && std::fabs(bz - 0.5 * z1) < 1.0e-6);
+      /* the renderers' transform maps the data where the overlays are drawn */
+      float sx, ox, sz, oz;
+      plot.deviceTransform(size, sx, ox, sz, oz);
+      const double nx = (0.5 * (x0 + x1) + 10.0) * sx + ox, nz = (0.5 * z1 + 10.0) * sz + oz;
+      CHECK(std::fabs(r.left() + 0.5 * (nx + 1.0) * r.width() - across.x()) < 1.0e-3);
+      CHECK(std::fabs(r.top() + 0.5 * (1.0 - nz) * r.height() - down.y()) < 1.0e-3);
+    }
+    box(window, "1:1")->click();
+    CHECK(!view->plot().equalScale());
+    {
+      const QSize size(1200, 400);
+      const wcd::WcdPlot &plot = view->plot();
+      const QRectF r = plot.plotRect(size);
+      CHECK(std::fabs(plot.toPixel(x0, z1, size).x() - r.left()) < 1.0e-6 && std::fabs(plot.toPixel(x1, z1, size).x() - r.right()) < 1.0e-6);
+      CHECK(std::fabs(plot.toPixel(x0, z1, size).y() - r.bottom()) < 1.0e-6);
+    }
+    box(window, "1:1")->click();
+    CHECK(view->plot().equalScale());
+  }
+
   /* picking the cell nearest to a point */
   const wcd::PlotData &data = view->plot().data();
   size_t cell = 0;
@@ -503,7 +551,7 @@ int main(int argc, char **argv) {
       const size_t all_fan = d->lastResult().fan.points, all_curtain = d->lastResult().curtain.points;
       CHECK(all_fan > 100 && all_curtain > 10 && d->lastResult().fan.pings == 4);
       CHECK(!QFile::exists(dir + "/dialog_fan.vec"));
-      CHECK(d->resultLabel()->text().startsWith("Fans: "));
+      CHECK(d->resultLabel()->text().startsWith("Wedges: "));
       /* the lasso: about half of the fans, no curtain cells (no polygon there) */
       d->lassoOnly()->setChecked(true);
       d->count();

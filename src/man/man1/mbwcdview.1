@@ -1,4 +1,4 @@
-.TH mbwcdview 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbwcdview 1 "30 November 2026" "MB-System 5.0" "MB-System 5.0"
 
 .SH NAME
 \fBmbwcdview\fP \- Display water column data, one swath at a time and as a curtain.
@@ -120,7 +120,7 @@ file) and a sound speed correction by \fBmbpreprocess\fP, and soundings logged b
 Teledyne PDS include its mount angles. Where these matter the soundings lie off the
 seafloor echo (see \fBmbio\fP(3)).
 
-A single beam echosounder *.raw file has no swath view: the window shows the curtain
+A single beam echosounder *.raw file has no wedge view: the window shows the curtain
 alone, an echogram of one channel (frequency) at a time, chosen with \fBChannel\fP
 (or \fB\-\-channel\fP) in place of the beam range. The values are the volume
 backscattering strength Sv (dB re 1 m^\-1, the default, with a colour range of \-80 to
@@ -148,7 +148,7 @@ bottom depth of these echosounders lies where their detection finds the echo
 rising, typically somewhat above the strongest echo. The swath controls (ray tracing, across-track
 range, replay, Pick, Save Image) are hidden; the lasso, Save Curtain and Export 3D work
 on the curtain. Their 3D export is the curtain and the detected bottom, of all pings
-unless others are chosen. Opening a swath file brings the swath view back.
+unless others are chosen. Opening a swath file brings the wedge view back.
 
 A sub-bottom profiler SEG-Y file (*.sgy, *.segy, or *.seg as Kongsberg TOPAS writes
 it; MBIO format 160, read with the SEG-Y functions of \fBmbio\fP(3)) is shown the same
@@ -225,6 +225,15 @@ In *.s7k data they are 20 log10 of the logged magnitudes, in dB relative to one
 magnitude count with the sonar's gain and TVG applied; the lowest value (a magnitude
 of 0 or 1) is a valid level.
 
+The wedge view (called the fan view or swath view before) shows one swath of the water
+column across track and in depth. It is drawn at 1:1, the same metres per pixel
+across track and in depth: the axis with pixels to spare shows more, across track
+about the middle of the data and in depth from the top of the depth window down.
+\fB1:1\fP, next to \fBBottom\fP and \fBWC bottom\fP, turns this off, so that each
+axis fills the view; the images of \fB\-\-export\fP are always 1:1.
+\fBOpen MBES/SBES/SBP data\fP opens a multibeam water column file, a single beam
+echosounder file, a sub-bottom profiler file or a datalist.
+
 The window has controls for the depth range, the amplitude range of the colour
 scale, a fixed across track scale, the display of the soundings of the matching
 survey ping (\fBBottom\fP: red amplitude, dark blue phase detections, filled good,
@@ -253,24 +262,24 @@ always the ping index. A change of the axis clears the curtain's lasso polygons,
 positions are in its units, and shows the whole curtain;
 all swaths of a ping go into its column. A column combines by depth the samples of
 the beams in the range of the \fBBeams\fP controls (beam numbers counted from 0 within
-each swath, the same range in every swath), at the depths the swath view gives them
+each swath, the same range in every swath), at the depths the wedge view gives them
 (ray traced or straight), in cells of a few metres (about a thousandth of the deepest
 sample, a step of 1, 2 or 5 times a power of ten): with \fBCombine\fP \fBMean
 (linear)\fP the mean of their linear power (10^(dB/10)), shown in dB, with \fBMax\fP the
 strongest. Each sample covers the depths from half way to the sample before it to half
 way to the next, so that cells finer than the samples have no gaps. Fewer beams take
 less of the seafloor and side lobe echo of the outer beams into the curtain, so that
-targets and layers in the water stand out. The swath view draws the beams outside of
+targets and layers in the water stand out. The wedge view draws the beams outside of
 the range under a light veil, and the first and last beam of the range as orange lines;
 next to the controls are the pointing angles of these beams in the swath shown, and
 picking takes only cells of the beams in the range.
 
 The curtain starts at a scale of 1:1, as many metres per pixel along track as in depth,
-over the depth range of the swath view. The \fBVertical exaggeration\fP is the metres
+over the depth range of the wedge view. The \fBVertical exaggeration\fP is the metres
 per pixel along track over the metres per pixel in depth; \fBFit\fP shows the whole
 file and \fB1:1\fP goes back. In the curtain, the mouse wheel zooms along track about
-the pointer, dragging moves along track, and a click shows that ping in the swath view.
-A red line marks the ping of the swath view; it follows the slider, the arrow keys and
+the pointer, dragging moves along track, and a click shows that ping in the wedge view.
+A red line marks the ping of the wedge view; it follows the slider, the arrow keys and
 replay, and the curtain moves to keep it in view. The curtain is made in the background
 again a moment after the range or the ray tracing changes (a fraction of a second for a
 line of 400 deep water pings of 1024 beams). \fBSave Curtain\fP writes it as an image.
@@ -296,18 +305,18 @@ Without a window, \fB\-\-dump\fP prints a summary of a survey line,
 \fB\-\-export\fP writes an image of one swath and \fB\-\-export-curtain\fP an image
 of the curtain.
 
-With \fBLasso\fP on, the left mouse button draws polygons in the swath view (across
+With \fBLasso\fP on, the left mouse button draws polygons in the wedge view (across
 track and depth) and in the curtain (along track and depth) instead of picking or
 moving the curtain: a drag draws a polygon that replaces those of the view, a drag with
 Shift adds one, and a click with Alt (Option on macOS) removes the polygon under the
-pointer. The polygons choose the samples of a 3D export: those of the swath view apply
+pointer. The polygons choose the samples of a 3D export: those of the wedge view apply
 to every ping, those of the curtain choose pings and depths. The menu of the button
 clears, saves and loads them (the lasso file of \fB\-\-lasso\fP). Opening another file
-keeps the polygons of the swath view and clears those of the curtain, whose along-track
+keeps the polygons of the wedge view and clears those of the curtain, whose along-track
 distances belong to a line.
 
 \fBExport 3D...\fP opens a dialog that writes the same files as \fB\-\-export-3d\fP
-from the window: the fans, the curtain or both (for single beam echosounder files the
+from the window: the wedges (the fans of \fB\-\-export-3d\fP), the curtain or both (for single beam echosounder files the
 curtain, the bottom or both); the current ping or a range of pings,
 every \fIn\fP\-th; the amplitude range (by default the window's \fBAmp Min\fP and
 \fBAmp Max\fP, also the ends of the colours); only the samples in the lasso; at most a
@@ -320,7 +329,7 @@ without writing; both run in the background and can be cancelled.
 the pings of \fB\-\-pings\fP, the cells of the curtain, or both, those with an
 amplitude in \fB\-\-range\fP and, with \fB\-\-lasso\fP, in the lasso's polygons. A fan
 sample is placed across track from its ping's position, along the heading (positive to
-starboard), at its depth in the swath view (ray traced unless \fB\-\-straight\fP); a
+starboard), at its depth in the wedge view (ray traced unless \fB\-\-straight\fP); a
 curtain cell at its ping's position and the depth of its centre. Both are limited to
 the beams of \fB\-\-beams\fP. Nothing is cut at the bottom detection. The heights are
 elevations (z = \-depth, as \fBmbgrid\fP \fB\-A2\fP grids them), below the waterline
@@ -405,7 +414,7 @@ With \fB\-\-export\fP, use straight rays instead of ray tracing.
 .B \-\-beams\fP=\fIfirst\fP/\fIlast\fP
 .br
 The range of beams (numbers counted from 0 within each swath) in the curtain; the
-swath view dims the others. Default: all beams.
+wedge view dims the others. Default: all beams.
 .TP
 .B \-\-combine\fP=\fBmean\fP|\fBmax\fP
 .br
@@ -433,7 +442,7 @@ pixel in depth. Default: 1 (1:1).
 .TP
 .B \-\-export\fP=\fIimage.png\fP
 .br
-Write an image of one swath (PNG or JPEG by the file name) and exit without
+Write an image of one swath at 1:1 (PNG or JPEG by the file name) and exit without
 opening a window.
 .TP
 .B \-\-export-curtain\fP=\fIimage.png\fP
@@ -501,7 +510,7 @@ the received power Pr, the target strength TS, or the alongship or athwartship
 split-beam angle. For sub-bottom profiler SEG-Y files: the envelope (default) or the
 amplitude of the traces, in dB. A value of the other kind of file gives that file's
 default. The swath image of \fB\-\-export\fP and the fans of
-\fB\-\-export-3d\fP are refused for these files, which have no swath view.
+\fB\-\-export-3d\fP are refused for these files, which have no wedge view.
 .TP
 .B \-\-heave\fP | \fB\-\-no-heave
 For single beam echosounder files: place the samples with the heave recorded with

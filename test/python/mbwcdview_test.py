@@ -850,6 +850,27 @@ class MbwcdviewTest(unittest.TestCase):
     subprocess.run([self.program, "-I", s7k, "--ping=0", "--export=" + image, "--size=400x300"], check=True)
     self.assertGreater(len(self.plot_colours(image)), 20)
 
+  def test_export_one_to_one(self):
+    # the wedge view of --export is drawn at 1:1: the drawn wedge has the same width to height in a wide and
+    # a tall image (each axis stretched to the image area, it would follow the image's shape)
+    s7k = R.write(self.tmp.name)
+    shapes = []
+    for size in ((900, 400), (400, 900)):
+      image = os.path.join(self.tmp.name, "s7k_%dx%d.png" % size)
+      subprocess.run([self.program, "-I", s7k, "--ping=0", "--export=" + image, "--size=%dx%d" % size], check=True)
+      width, height, bpp, rows = read_png(image)
+      xs, ys = [], []
+      for y in range(16 + 1, height - 66 - 1):  # the image area of WcdPlot::plotRect()
+        row = rows[y]
+        for x in range(72 + 1, width - 104 - 1):
+          r, g, b = row[x * bpp], row[x * bpp + 1], row[x * bpp + 2]
+          if max(r, g, b) - min(r, g, b) > 16:
+            xs.append(x)
+            ys.append(y)
+      self.assertGreater(len(xs), 100)
+      shapes.append((max(xs) - min(xs) + 1) / (max(ys) - min(ys) + 1))
+    self.assertAlmostEqual(shapes[0], shapes[1], delta=0.05 * shapes[0])
+
   def test_dump_extra_detections(self):
     """With an extra detection in the first receive fan and a sound speed gradient, straight
     rays put the detections on the (straight ray) soundings and ray tracing through the

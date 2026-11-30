@@ -96,7 +96,7 @@ class MainWindow(QMainWindow):
 
         # header
         hh = QHBoxLayout()
-        btn_open = QPushButton("Open .kmwcd/.kmall/.wcd/.all/.s7k")
+        btn_open = QPushButton("Open MBES data")
         btn_open.clicked.connect(self.open_dialog)
         hh.addWidget(btn_open)
         self.lbl_file = QLabel("No file loaded")
@@ -111,6 +111,12 @@ class MainWindow(QMainWindow):
         self.chk_wcbottom = QCheckBox("WC bottom")
         self.chk_wcbottom.stateChanged.connect(lambda _: self.redraw())
         hh.addWidget(self.chk_wcbottom)
+        self.chk_one_to_one = QCheckBox("1:1")
+        self.chk_one_to_one.setChecked(True)
+        self.chk_one_to_one.setToolTip("Draw the wedge view at the same scale across and down (1:1); off: "
+                                       "stretch each axis to fill the view")
+        self.chk_one_to_one.stateChanged.connect(lambda _: self._apply_limits(draw=True))
+        hh.addWidget(self.chk_one_to_one)
         self.chk_raytrace = QCheckBox("Ray trace (SVP)")
         self.chk_raytrace.setToolTip("Trace the water column samples through the sound velocity profile "
                                      "instead of straight rays with the sound speed at the transducer")
@@ -188,6 +194,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.canvas, stretch=1)
         self.canvas.mpl_connect("button_press_event", self._on_plot_click)
         self.canvas.mpl_connect("resize_event", self._fit_ylabel)
+        self.canvas.mpl_connect("resize_event", self._apply_limits)
 
         # ping slider
         ph = QHBoxLayout()
@@ -206,7 +213,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ loading
     def open_dialog(self):
-        fname, _ = QFileDialog.getOpenFileName(self, "Open .kmwcd/.kmall/.wcd/.all/.s7k", "",
+        fname, _ = QFileDialog.getOpenFileName(self, "Open MBES data", "",
                                                "Swath files (*.kmwcd *.kmall *.wcd *.all *.s7k);;All files (*)")
         if fname:
             self.open_file(fname)
@@ -456,19 +463,42 @@ class MainWindow(QMainWindow):
             d1 = min(d1, float(depth[valid].max()))
         if abs(d1 - d0) < 1e-6:
             d1 = d0 + 1e-3
-        self.ax.set_ylim(d0, d1)
         xmax = float(self.xmax.value())
         if xmax > 0:
-            self.ax.set_xlim(-xmax, xmax)
+            x0, x1 = -xmax, xmax
         elif valid.any():
-            self.ax.set_xlim(float(x[valid].min()), float(x[valid].max()))
-        self.ax.invert_yaxis()
+            x0, x1 = float(x[valid].min()), float(x[valid].max())
+        else:
+            x0, x1 = self.ax.get_xlim()
+        if x1 <= x0:
+            x1 = x0 + 1.0
+        self._extent = (x0, x1, d0, d1)
+        self._apply_limits()
         self.ax.set_xlabel("Across-track (m, starboard +)")
         self.ax.set_ylabel(zlabel)
         self._fit_ylabel()
         self.canvas.draw()
         if status:
             self.statusBar().showMessage(" | ".join(status))
+
+    def _apply_limits(self, event=None, draw=False):
+        """The axis limits of the wedge view from the data's extent: with 1:1 the same metres per pixel across
+        and down, the axis with pixels to spare showing more (across about the middle, depth from the top of
+        the window down), as in mbwcdview; else each axis fills the plot (on every redraw and window resize)."""
+        extent = getattr(self, "_extent", None)
+        if extent is None:
+            return
+        x0, x1, z0, z1 = extent
+        box = self.ax.get_window_extent()
+        if self.chk_one_to_one.isChecked() and box.width > 0 and box.height > 0:
+            scale = max((x1 - x0) / box.width, (z1 - z0) / box.height)
+            middle = 0.5 * (x0 + x1)
+            x0, x1 = middle - 0.5 * scale * box.width, middle + 0.5 * scale * box.width
+            z1 = z0 + scale * box.height
+        self.ax.set_xlim(x0, x1)
+        self.ax.set_ylim(z1, z0)  # depth increases downward
+        if draw or event is not None:
+            self.canvas.draw_idle()
 
     def _fit_ylabel(self, event=None):
         """The depth axis label in a smaller font where it is longer than the plot is high (on
