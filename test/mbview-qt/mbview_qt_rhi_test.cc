@@ -9058,14 +9058,11 @@ int test_model() {
           std::string("the APIs possible on this platform (Metal ") + (apple ? "yes" : "no") + ", Direct3D " +
               (windows ? "yes" : "no") + ", Vulkan " + (vulkan ? "yes" : "no") + ")");
 
-    /* The default of this build and platform: QRhi with the platform's API
-       on Apple; elsewhere the legacy OpenGL backend where it is built, else
-       QRhi. The legacy OpenGL backend only where MBVQ_HAVE_GL is defined. */
-#if defined(__APPLE__) || !defined(MBVQ_HAVE_GL)
+    /* The default of this build on every platform: QRhi with the
+       platform's API, which the programs confirm at the start
+       (check_renderer()); this test is built only with QRhi. The legacy
+       OpenGL backend is built only where MBVQ_HAVE_GL is defined. */
     const Backend expected = Backend::Rhi;
-#else
-    const Backend expected = Backend::LegacyGL;
-#endif
 #ifdef MBVQ_HAVE_GL
     const bool legacy = true;
 #else

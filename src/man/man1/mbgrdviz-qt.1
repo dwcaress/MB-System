@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "30 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -32,9 +32,11 @@ The windows, menus, mouse modes and keys are those of \fBmbgrdviz\fP; see
 actions and the file formats. The maps and profiles are drawn with QRhi
 (Metal on macOS, Direct3D 11 on Windows, OpenGL on Linux) or with the legacy
 OpenGL drawing, the original OpenGL drawing code of \fBmbview\fP in an OpenGL
-2.1 compatibility context: QRhi is the default on macOS, the legacy OpenGL
-drawing on Linux and Windows where the program is built with it (see
-ENVIRONMENT). The windows can be resized.
+2.1 compatibility context: QRhi is the default where the program is built
+with it, and the legacy OpenGL drawing where it is not. Where QRhi cannot
+draw at the start, a program built with both can start again with the
+legacy OpenGL drawing, except on Apple Silicon (see ENVIRONMENT). The
+windows can be resized.
 
 .SH MB-SYSTEM AUTHORSHIP
 David W. Caress
@@ -99,8 +101,7 @@ cannot draw with OpenGL, whose context there lacks instancing: the views show
 the message described below, so there \fBopengl\fP is only for tests.
 .IP
 Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
-not listed above, the program draws
-with QRhi on macOS and with the legacy OpenGL drawing on Linux and Windows; a
+not listed above, the program draws with QRhi on every platform; a
 program built with only one of the two draws with that one. A value it cannot
 follow gives one line on the stderr stream saying what it draws with instead.
 .IP
@@ -112,7 +113,9 @@ API can draw here, in this order: Metal on macOS; QRhi's OpenGL, then Vulkan
 on Linux; Direct3D 11, Direct3D 12, Direct3D 11 on a software adapter, then
 OpenGL on Windows. It draws with the first that works, and writes one line on
 the stderr stream where that is not the first one, or where it is a software
-renderer, which can be slow. A named API (\fBmetal\fP, \fBd3d11\fP,
+renderer, which can be slow. QRhi's OpenGL does not report whether its driver
+is a software renderer, so no line says that it is one (for example Mesa's
+llvmpipe in a virtual machine). A named API (\fBmetal\fP, \fBd3d11\fP,
 \fBd3d12\fP, \fBvulkan\fP, \fBopengl\fP) is used as given, without
 this check.
 .IP
@@ -195,8 +198,10 @@ the whole map, as in \fBmbgrdviz\fP.
 \fBmbvelocitytool-qt\fP(1), \fBmbeditviz-qt\fP(1), \fBmbnavedit\fP(1)
 
 .SH BUGS
-Tested on macOS; on Linux (Ubuntu) only in automated tests with software
-rendering; not yet run on Windows. Where the OpenGL context that can be made
+Tested on macOS; on Linux (Ubuntu under X11) only in automated tests with
+software rendering, not with a graphics card or under Wayland; not yet run on
+Windows, where QRhi, first with Direct3D 11, is the default.
+Where the OpenGL context that can be made
 is too old for the legacy OpenGL drawing too (for example with indirect
 OpenGL over a remote X11 connection), the start again with
 \fB\-\-renderer=legacy\-gl\fP gives windows that cannot show the drawing

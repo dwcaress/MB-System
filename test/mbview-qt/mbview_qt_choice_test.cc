@@ -156,13 +156,13 @@ void count_exec_image() {
    list them */
 const std::string values = "auto, metal, d3d11, d3d12, vulkan, opengl, legacy-gl and null";
 
-/* the default of this build and platform, as mbvq_ui.cc has it */
-#if defined(__APPLE__) && defined(MBVQ_HAVE_RHI)
+/* the default of this build, as mbvq_ui.cc has it: QRhi wherever it is
+   built, on every platform, whose API the programs confirm at the start
+   (check_renderer()); otherwise the legacy OpenGL backend */
+#ifdef MBVQ_HAVE_RHI
 const Backend default_backend = Backend::Rhi;
-#elif defined(MBVQ_HAVE_GL)
-const Backend default_backend = Backend::LegacyGL;
 #else
-const Backend default_backend = Backend::Rhi;
+const Backend default_backend = Backend::LegacyGL;
 #endif
 
 /* a QRhi API this platform cannot have, and one it has */

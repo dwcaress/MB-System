@@ -53,16 +53,14 @@ namespace mbvq {
 
 namespace {
 
-/* the backend of this build and platform when no --renderer or MB_RENDERER
-   names one: QRhi on Apple where it is built; elsewhere the legacy OpenGL
-   backend where it is built, since QRhi has no run-time fallback to it yet;
-   otherwise the other one. Always a backend this build has. */
-#if defined(__APPLE__) && defined(MBVQ_HAVE_RHI)
+/* the backend of this build when no --renderer or MB_RENDERER names one:
+   QRhi wherever it is built, whose API the programs confirm at the start
+   (check_renderer()); otherwise the legacy OpenGL backend. Always a backend
+   this build has. */
+#ifdef MBVQ_HAVE_RHI
 constexpr Backend default_backend = Backend::Rhi;
-#elif defined(MBVQ_HAVE_GL)
-constexpr Backend default_backend = Backend::LegacyGL;
 #else
-constexpr Backend default_backend = Backend::Rhi;
+constexpr Backend default_backend = Backend::LegacyGL;
 #endif
 
 Backend current_backend = default_backend;

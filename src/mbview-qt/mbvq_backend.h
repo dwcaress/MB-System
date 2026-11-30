@@ -59,9 +59,9 @@ bool parse_renderer(const char *value, Backend *backend, RhiApi *api);
 bool rhi_api_possible(RhiApi api);
 /* the backend and API that a value of MB_RENDERER chooses (null or empty when
    it is not set), and the line to write to stderr (empty if none): no value
-   gives the default of this build and platform without a line (QRhi with the
-   platform's API on Apple where it is built; elsewhere the legacy OpenGL
-   backend where it is built, else QRhi), an unknown value the default too, a
+   gives the default of this build without a line (where QRhi is built, QRhi
+   with the platform's API, which the programs confirm with check_renderer();
+   else the legacy OpenGL backend), an unknown value the default too, a
    backend this build lacks what resolve_backend() makes of it, an API this
    platform cannot have QRhi with the platform's API. Never a backend this
    build lacks. What choose_backend() asks before set_backend(), also for the
