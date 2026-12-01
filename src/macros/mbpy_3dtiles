@@ -24,7 +24,7 @@
 # Usage:
 #   mbpy_3dtiles                      (in a survey directory)
 #   mbpy_3dtiles -I survey_directory -O root -X
-#   mbpy_3dtiles --geoorigin=-122.304,36.3928,-842.845 --lift 856 -X
+#   mbpy_3dtiles --geoorigin=-122.304,36.3928,-842.845 --lift=856 -X
 #
 import argparse
 import os
@@ -63,7 +63,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     g = p.add_argument_group("products")
     g.add_argument("--geoorigin", metavar="LON,LAT,ELEV", help="the GeoOrigin of every program, with the height above the ellipsoid; there is one for the survey [the center of the grid of the reference subdirectory and the mean of its heights, from gmt grdinfo]")
-    g.add_argument("--lift", metavar="METERS", help="how far every tileset is lifted above the ellipsoid, so that GeoTileset refines it [enough to put the lowest point of the grid of the reference subdirectory 10 m above it, to a meter]")
+    g.add_argument("--lift", metavar="METERS", help="how far every tileset is lifted above the ellipsoid, so that GeoTileset refines it [enough to put the lowest point of the lowest grid of the survey 10 m above it, to a meter]")
     g.add_argument("--reference-subdir", default=script.DEFAULT_REFERENCE_SUBDIR, metavar="NAME", help="the subdirectory whose grid sets the GeoOrigin and the lift of the whole survey [multibeam]")
     g.add_argument("-L", "--lod", type=float, default=0.1, metavar="METERS", help="mbmesh: the smallest feature size [0.1]")
     g.add_argument("--threads", type=int, default=8, metavar="N", help="mbmesh: chunks reconstructed at once [8]")
@@ -117,8 +117,13 @@ def main(argv=None) -> int:
             return 1
         if args.lift:
             options.lift_meters = float(args.lift)
+            if not options.lift_meters >= 0.0:
+                raise ValueError(f"invalid --lift {args.lift}: not a number of meters, zero or more")
         elif extent:
-            options.lift_meters = script.lift_of([extent])
+            # Every grid of the survey, not only the reference one: a deeper grid in another subdirectory must also clear the ellipsoid
+            extents = [extent] + [script.read_grid_extent(g) for g in (os.path.join(survey, d, options.grid_name) for d in subdirectories)
+                                  if os.path.isfile(g) and os.path.abspath(g) != os.path.abspath(reference)]
+            options.lift_meters = script.lift_of(extents)
         else:
             print(f"\n{reference} not found to take the lift from: give --lift, or --reference-subdir\nmbpy_3dtiles aborted", file=sys.stderr)
             return 1

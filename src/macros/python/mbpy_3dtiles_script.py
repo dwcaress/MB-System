@@ -114,7 +114,9 @@ def geoorigin_option(geoorigin: Tuple[float, float, float]) -> str:
 
 
 def lift_option(lift_meters: float) -> List[str]:
-    return ["--lift", format_number(lift_meters, 3)]
+    """The value is attached with an equals sign, as for --geoorigin: --lift of mbmesh and mbglb2tiles takes an optional value, which getopt gives only if it is
+    attached. With "--lift 968" the value is a stray argument and each program decides its own lift from its own mesh, so the tilesets of a survey differ."""
+    return [f"--lift={format_number(lift_meters, 3)}"]
 
 
 def parse_grdinfo(text: str) -> GridExtent:
@@ -222,13 +224,15 @@ def plan(options: TilesOptions) -> List[Command]:
     """The commands, in the order that they run, with paths relative to the survey directory."""
     if options.geoorigin is None:
         raise ValueError("the GeoOrigin is not set")
+    if options.lift_meters is None:
+        raise ValueError("the lift is not set: every tileset of a survey gets the same one")
     geoorigin = geoorigin_option(options.geoorigin)
     grid_stem = os.path.splitext(options.grid_name)[0]
     subdirectories = existing_subdirectories(options)
     with_grid = [d for d in subdirectories if os.path.isfile(os.path.join(options.survey_directory, d, options.grid_name))]
     with_datalist = [d for d in subdirectories if os.path.isfile(os.path.join(options.survey_directory, d, options.datalist_name))]
     x3dom = ["--x3dom-url", options.x3dom_url] if options.x3dom_url else []
-    lift = lift_option(options.lift_meters) if options.lift_meters is not None else ["--lift"]
+    lift = lift_option(options.lift_meters)
     cesium = (["--cesium-html"] + (["--cesium-url", options.cesium_url] if options.cesium_url else [])) if options.cesium_html else []
     commands: List[Command] = []
 
