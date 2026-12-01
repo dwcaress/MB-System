@@ -119,6 +119,23 @@ set(mbview_core
     ${mbview_dir}/mbv_marks.c
     ${mbview_dir}/mbv_draw.c)
 
+# mbrenderer: the choice of the renderer and the start-up check (mbvq_choice.h)
+# without mbview-qt's state, a static library of its own so that mbwcdview can
+# use it too; mbview-qt links it and gives it the facts of its build. With QRhi
+# it holds the probes of the start-up check, which its own definition guards,
+# so that it needs no definition of mbview-qt. No file of it needs moc or has
+# OpenGL code; not installed, as mbview-qt
+add_library(mbrenderer STATIC mbvq_choice.cc mbvq_choice.h)
+set_target_properties(mbrenderer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+target_include_directories(mbrenderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# Qt Widgets: the start-up check needs the QApplication
+target_link_libraries(mbrenderer PUBLIC Qt6::Widgets)
+if(mbvq_rhi)
+  target_sources(mbrenderer PRIVATE mbvq_rhi_probe.cc)
+  target_link_libraries(mbrenderer PRIVATE Qt6::GuiPrivate)
+  target_compile_definitions(mbrenderer PRIVATE MBRENDERER_HAVE_PROBE)
+endif()
+
 # static, like the libraries of the other Qt tools: not installed
 add_library(
   mbview-qt STATIC
@@ -132,8 +149,6 @@ add_library(
   mbvq.h
   mbvq_backend.h
   mbvq_backend_null.cc
-  mbvq_choice.cc
-  mbvq_choice.h
   mbvq_input.cc
   mbvq_input.h
   mbvq_lists.cc
@@ -164,6 +179,8 @@ else()
 endif()
 
 target_link_libraries(mbview-qt PUBLIC mbio Qt6::Widgets PRIVATE ${mbvq_opengl})
+# the choice library, PUBLIC: the programs and the tests call it too
+target_link_libraries(mbview-qt PUBLIC mbrenderer)
 # mb_define.h includes mb_xdr_win32.h on Windows (src/mbaux); mbio links that
 # library privately, and mbview-qt does not use mbaux
 if(WIN32)
@@ -174,7 +191,7 @@ endif()
 if(mbvq_rhi)
   target_sources(mbview-qt PRIVATE mbvq_rhi.h mbvq_rhi_model.cc mbvq_rhi_model.h mbvq_rhi_glu.cc mbvq_rhi_glu.h
                                    mbvq_rhi_frame.cc mbvq_rhi_frame.h mbvq_rhi_renderer.cc mbvq_rhi_renderer.h
-                                   mbvq_backend_rhi.cc mbvq_rhi_probe.cc)
+                                   mbvq_backend_rhi.cc)
   # GLU's marker vertices are float products, matched bit for bit: no fused
   # multiply-adds (GCC contracts them by default, Clang within expressions)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

@@ -45,7 +45,9 @@
  *        the arguments of a restart (restart_arguments), the launcher's
  *        variables it sets again (take_renderer_option) and the platform
  *        from the sysctl (platform_from_sysctl; this_platform() of an arm64
- *        build)
+ *        build); the choice library with the facts of both kinds of build
+ *        (M3, M4) and with this build's, the request of the check
+ *        (start_input) and the check without a QApplication (check_start)
  *   mbview_qt_choice_test --restart   the restart (restart_program), in
  *        processes of their own: this program replaces itself by exec with
  *        --renderer=legacy-gl second, the same process ID and the arguments
@@ -1144,6 +1146,144 @@ void check_launcher_env() {
         "else");
 }
 
+/* the choice of a value by the choice library (mbvq_choice.h) for a build
+   with the facts given, or by mbview-qt's functions where build is nullptr:
+   the backend, the API and the line, as one text */
+std::string chosen(const mbvq::BuildFacts *build, const char *value, bool check_follows) {
+  Backend backend = Backend::Null;
+  RhiApi api = RhiApi::Metal;
+  std::string line = "before";
+  if (build != nullptr)
+    mbvq::choose_renderer(*build, value, &backend, &api, &line, "--renderer", check_follows);
+  else
+    mbvq::choose_renderer(value, &backend, &api, &line, "--renderer", check_follows);
+  return std::string(backend_name(backend)) + " " + api_name(api) + (line.empty() ? "" : ": " + line);
+}
+
+/* the same for a backend that resolve_backend() resolves, asked with Vulkan */
+std::string resolved(const mbvq::BuildFacts *build, Backend backend) {
+  RhiApi api = RhiApi::Vulkan;
+  std::string line = "before";
+  if (build != nullptr)
+    mbvq::resolve_backend(*build, &backend, &api, &line);
+  else
+    mbvq::resolve_backend(&backend, &api, &line);
+  return std::string(backend_name(backend)) + " " + api_name(api) + (line.empty() ? "" : ": " + line);
+}
+
+/* the choice library with a build's facts as parameters: both kinds of build
+   in this binary, whatever it is (M3, M4), and mbview-qt's functions with
+   this build's facts; the request of the start-up check */
+void check_build_facts() {
+  const std::string platform = mbvq::rhi_api_name(RhiApi::Default);
+  const std::string m3 = "mbview-qt: this build has no QRhi drawing (it needs -DbuildQt6Rhi=ON, Qt 6.8 or later, Qt "
+                         "Shader Tools and Qt's private Gui headers); the views are drawn with OpenGL";
+  const std::string m4 = "mbview-qt: this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)";
+  const std::string qrhi = "; the views are drawn with QRhi and " + platform;
+  const std::string first = "; the views are drawn with QRhi and the first API that works here";
+  const std::string m1 = "mbview-qt: --renderer=bogus is not one of " + values;
+  mbvq::BuildFacts without_rhi, without_legacy, both;
+  without_rhi.legacy = true;
+  without_legacy.rhi = true;
+  both.rhi = both.legacy = true;
+
+  /* M3 and M4 of the builds that lack a backend, with and without a check */
+  check(resolved(&without_rhi, Backend::Rhi) == "legacy-gl default: " + m3 &&
+            chosen(&without_rhi, "auto", false) == "legacy-gl default: " + m3 &&
+            chosen(&without_rhi, "vulkan", true) == "legacy-gl default: " + m3,
+        "facts of a build without QRhi: M3, the same with a check (" + chosen(&without_rhi, "vulkan", true) + ")");
+  check(resolved(&without_legacy, Backend::LegacyGL) == "rhi default: " + m4 + qrhi &&
+            chosen(&without_legacy, "legacy-gl", false) == "rhi default: " + m4 + qrhi &&
+            chosen(&without_legacy, "legacy-gl", true) == "rhi default: " + m4 + first,
+        "facts of a build without the legacy OpenGL drawing: M4, with a check the first API that works (" +
+            chosen(&without_legacy, "legacy-gl", true) + ")");
+  check(resolved(&both, Backend::Rhi) == "rhi vulkan" && resolved(&both, Backend::LegacyGL) == "legacy-gl vulkan" &&
+            resolved(&without_rhi, Backend::Null) == "null vulkan" &&
+            chosen(&both, "legacy-gl", true) == "legacy-gl default" && chosen(&both, "auto", true) == "rhi default",
+        "a backend the build has, by its facts: no line, the request as it was");
+  /* the default of each build, and M1's tail after it */
+  check(chosen(&without_rhi, nullptr, true) == "legacy-gl default" &&
+            chosen(&without_legacy, nullptr, true) == "rhi default" &&
+            chosen(&without_rhi, "bogus", true) == "legacy-gl default: " + m1 + "; the views are drawn with OpenGL" &&
+            chosen(&without_legacy, "bogus", false) == "rhi default: " + m1 + qrhi &&
+            chosen(&without_legacy, "bogus", true) == "rhi default: " + m1 + first,
+        "the default of each build by its facts, without a line, and M1's tail after it");
+
+  /* mbview-qt's functions are the library's with this build's facts, taken
+     here from its definitions */
+  mbvq::BuildFacts this_build;
+#ifdef MBVQ_HAVE_RHI
+  this_build.rhi = true;
+#endif
+#ifdef MBVQ_HAVE_GL
+  this_build.legacy = true;
+#endif
+  const char *const list[] = {nullptr,  "",       "auto",      "metal", "d3d11", "d3d12",
+                              "vulkan", "opengl", "legacy-gl", "null",  "Metal"};
+  std::string differ;
+  for (const char *value : list) {
+    for (const bool follows : {false, true})
+      if (chosen(nullptr, value, follows) != chosen(&this_build, value, follows))
+        differ += std::string(differ.empty() ? "" : ", ") + (value != nullptr ? value : "(none)");
+  }
+  for (const Backend backend : {Backend::Rhi, Backend::LegacyGL, Backend::Null}) {
+    if (resolved(nullptr, backend) != resolved(&this_build, backend))
+      differ += std::string(differ.empty() ? "" : ", ") + backend_name(backend);
+  }
+  check(differ.empty(), std::string("mbview-qt's choose_renderer() and resolve_backend() are the library's with this "
+                                    "build's facts (") +
+                            (this_build.rhi ? "QRhi" : "no QRhi") +
+                            (this_build.legacy ? ", legacy OpenGL" : ", no legacy OpenGL") +
+                            (differ.empty() ? ")" : "; they differ for " + differ + ")"));
+
+  /* the request of the check: start_input() takes it whatever this build
+     has, and mbview-qt's from its state: as it is, and with another backend
+     and a named API set by set_backend(), which its check_renderer() keeps
+     without a QApplication; then the state is set back */
+  const mbvq::RendererOption option = option_of({"-V"});
+  const mbvq::StartInput legacy = mbvq::start_input({Backend::LegacyGL, RhiApi::Vulkan, true}, option, 0);
+  const mbvq::StartInput rhi = mbvq::start_input({Backend::Rhi, RhiApi::Default, false}, option, 0);
+  const mbvq::StartInput own = mbvq::start_input(option, 0);
+  const Backend state_backend = mbvq::backend();
+  const RhiApi state_api = mbvq::rhi_api();
+  mbvq::set_backend(Backend::Null, RhiApi::Vulkan);
+  const mbvq::StartInput named = mbvq::start_input(option, 0);
+  int named_status = 7;
+  const StartNext next = mbvq::check_renderer(option, 0, &named_status);
+  const bool kept = mbvq::backend() == Backend::Null && mbvq::rhi_api() == RhiApi::Vulkan;
+  mbvq::set_backend(state_backend, state_api);
+  check(legacy.backend == Backend::LegacyGL && legacy.api == RhiApi::Vulkan && legacy.legacy_built &&
+            legacy.can_restart && rhi.backend == Backend::Rhi && rhi.api == RhiApi::Default && !rhi.legacy_built &&
+            own.backend == state_backend && own.api == state_api &&
+            own.legacy_built == mbvq::backend_built(Backend::LegacyGL) && named.backend == Backend::Null &&
+            named.api == RhiApi::Vulkan && named.legacy_built == own.legacy_built && next == StartNext::Go &&
+            named_status == 7 && kept && mbvq::backend() == state_backend && mbvq::rhi_api() == state_api,
+        "start_input(): the request's backend, API and legacy OpenGL drawing, whatever this build has; mbview-qt's "
+        "from its state, also with the null backend and Vulkan set, which its check_renderer() keeps");
+
+  /* the check without a QApplication, for the other backends and for a
+     named API: nothing is checked, and the result is Draw with the request's
+     API */
+  const int calls = mbvq::check_probe_calls();
+  const mbvq::StartRequest requests[] = {{Backend::Rhi, RhiApi::Default, true},
+                                         {Backend::LegacyGL, RhiApi::Default, true},
+                                         {Backend::Null, RhiApi::Default, false},
+                                         {Backend::Rhi, RhiApi::Vulkan, false}};
+  bool as_asked = true;
+  std::string drawn;
+  for (const mbvq::StartRequest &request : requests) {
+    int status = 7;
+    const mbvq::StartDecision decision = mbvq::check_start(request, option, 0, &status);
+    as_asked = as_asked && decision.action == StartAction::Draw && decision.api == request.api &&
+               decision.line.empty() && decision.probes.empty() && status == 7;
+    drawn += std::string(drawn.empty() ? "" : ", ") + action_name(decision.action) + " with " + api_name(decision.api);
+  }
+  check(as_asked && mbvq::check_probe_calls() == calls,
+        "check_start() without a QApplication, for the other backends and a named API: draw as asked, no line, "
+        "no probe, the status as it was (" +
+            drawn + ")");
+}
+
 int decide() {
   check_decisions();
   check_restart_arguments();
@@ -1151,6 +1291,7 @@ int decide() {
   check_restart_lines();
   check_restart_copy();
   check_launcher_env();
+  check_build_facts();
   return result();
 }
 

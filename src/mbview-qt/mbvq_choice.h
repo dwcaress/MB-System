@@ -22,11 +22,21 @@
  *    See README.md file for copying and redistribution conditions.
  *--------------------------------------------------------------------*/
 /*
- * The start-up check of the QRhi API (check_renderer() of mbvq.h), private to
- * mbview-qt and its tests: the decision, which is pure, so that a test can
- * script any platform's probes; the restart; the probes of the QRhi backend
- * (mbvq_rhi_probe.cc); and the hooks the tests replace the platform with. No
- * drawing file includes this header.
+ * The choice library mbrenderer, a second static library of this directory
+ * that mbview-qt links: the choice of the backend and the start-up check of
+ * the QRhi API (check_renderer() of mbvq.h) without mbview-qt's state, so
+ * that another program can use them. mbview-qt is its only user so far;
+ * mbwcdview is to use it too. A program gives it the facts of its build and
+ * the request of its check as parameters; mbview-qt's functions of mbvq.h
+ * give them from its state (mbvq_ui.cc), and start_input(option, verbose)
+ * and set_rhi_api() below are mbview-qt's too. The library also holds
+ * take_renderer_option() and finish_renderer_check() of mbvq.h and
+ * parse_renderer(), rhi_api_possible() and rhi_api_name() of
+ * mbvq_backend.h. The start-up check: the decision, which is pure, so that a
+ * test can script any platform's probes; the restart; the probes of the QRhi
+ * backend (mbvq_rhi_probe.cc); and the hooks the tests replace the platform
+ * with. The hosts of mbview-qt use mbvq.h; no drawing file includes this
+ * header.
  */
 
 #ifndef MBVIEW_QT_MBVQ_CHOICE_H
@@ -39,6 +49,20 @@
 #include "mbvq.h"
 
 namespace mbvq {
+
+/* the facts of a program's build, which the library takes as parameters
+   (mbview-qt's are MBVQ_HAVE_RHI and MBVQ_HAVE_GL, as backend_built() gives
+   them) */
+struct BuildFacts {
+  bool rhi = false;    /* the QRhi drawing is built */
+  bool legacy = false; /* the legacy OpenGL drawing is built */
+};
+/* choose_renderer() and resolve_backend() of mbvq_backend.h for a build with
+   these facts: its default is QRhi where it is built, otherwise the legacy
+   OpenGL backend. mbview-qt's give its own facts. */
+void choose_renderer(const BuildFacts &build, const char *value, Backend *backend, RhiApi *api, std::string *message,
+                     const char *source = "MB_RENDERER", bool check_follows = false);
+void resolve_backend(const BuildFacts &build, Backend *backend, RhiApi *api, std::string *message);
 
 /* the platforms the chain of APIs differs for; "Linux" stands for every
    platform that is neither macOS nor Windows */
@@ -60,7 +84,7 @@ struct ProbeResult {
 
 struct StartInput {
   Platform platform = Platform::Linux;
-  Backend backend = Backend::Rhi; /* after choose_backend() */
+  Backend backend = Backend::Rhi; /* after the program's choice (in mbview-qt choose_backend()) */
   RhiApi api = RhiApi::Default;
   bool legacy_built = false;  /* the legacy OpenGL drawing is built */
   bool can_restart = false;   /* the argument copy exists */
@@ -92,9 +116,20 @@ StartDecision decide_start(const StartInput &input);
 Platform this_platform();
 Platform platform_from_sysctl(int status, int value);
 
-/* what check_renderer() decides on: this process's platform, backend, build
-   and probes, with the test hooks where they are set; the probes are counted,
-   and at verbose 2 or more each writes a dbg2 line */
+/* what a program asks the start-up check: the backend and API of its choice
+   (in mbview-qt after choose_backend()) and whether its build has the legacy
+   OpenGL drawing */
+struct StartRequest {
+  Backend backend = Backend::Rhi;
+  RhiApi api = RhiApi::Default;
+  bool legacy_built = false;
+};
+/* what check_start() decides on: the request, and this process's platform
+   and probes, with the test hooks where they are set; the probes are
+   counted, and at verbose 2 or more each writes a dbg2 line */
+StartInput start_input(const StartRequest &request, const RendererOption &option, int verbose);
+/* what check_renderer() decides on: start_input() with mbview-qt's backend,
+   API and build as the request (mbvq_ui.cc) */
 StartInput start_input(const RendererOption &option, int verbose);
 
 /* the arguments of a restart: --renderer=legacy-gl right after argv[0] of the
@@ -110,9 +145,9 @@ std::vector<std::string> restart_arguments(const std::vector<std::string> &argum
 enum class RestartMode { Exec, Child };
 int restart_program(const std::string &path, const std::vector<std::string> &arguments, RestartMode mode);
 
-/* The test hooks of check_renderer() (mbview_qt_choice_test): each replaces
-   what this process would give. Unset by default, so the programs never use
-   them. */
+/* The test hooks of check_start(), and so of mbview-qt's check_renderer()
+   (mbview_qt_choice_test): each replaces what this process would give.
+   Unset by default, so the programs never use them. */
 struct CheckHooks {
   bool replace_rhi_platform = false, rhi_platform = false;
   bool replace_platform = false;
@@ -121,15 +156,28 @@ struct CheckHooks {
   bool withhold_copy = false;                     /* as if there were no argument copy */
 };
 void set_check_hooks(const CheckHooks &hooks);
-/* the probe calls of check_renderer() and start_input() so far, the real
-   probe's too */
+/* the probe calls of check_start() (mbview-qt's check_renderer()) and
+   start_input() so far, the real probe's too */
 int check_probe_calls();
+
+/* The start-up check of check_renderer() (mbvq.h) for a request, without a
+   program's state: nothing is checked for the other backends, a named API,
+   without a QApplication or after the first widget, and the result is then
+   Draw with the request's API; else the decision, with its line on stderr,
+   and for Exit and Restart *status (14, or on Windows the status of the
+   restart, a waited child), where on POSIX finish_renderer_check() makes the
+   restart. check_renderer() is mbview-qt's: the request from its state, and
+   on Draw the API of its views (set_rhi_api()). */
+StartDecision check_start(const StartRequest &request, const RendererOption &option, int verbose, int *status);
 
 /* the API of the QRhi views made from now on, chosen by the check before any
    view exists; the backend stays as it is (mbvq_ui.cc) */
 void set_rhi_api(RhiApi api);
 
-#ifdef MBVQ_HAVE_RHI
+/* the probes, in the library where QRhi is built: declared for it (its own
+   definition MBRENDERER_HAVE_PROBE) and for mbview-qt's tests
+   (MBVQ_HAVE_RHI) */
+#if defined(MBRENDERER_HAVE_PROBE) || defined(MBVQ_HAVE_RHI)
 namespace rhi_backend {
 /* whether the platform composes its windows with QRhi (RhiBasedRendering, the
    question QRhiWidget asks); false without a platform integration */
