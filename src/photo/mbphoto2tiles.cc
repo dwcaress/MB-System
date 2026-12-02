@@ -26,9 +26,13 @@
  * imagelist into posed, sized image planes that can be shown in 3D with the
  * 3D Tiles products of mbmesh and mbglb2tiles.
  *
- * This first version computes the pose of each image and writes it as text,
- * in the layout of the navigation files that mbphotomosaic and
- * mbphotogrammetry read (--navigation-file). The tileset is not written yet.
+ * This version computes the pose of each image and the four corners of its image
+ * plane, and writes them as text, starting with the layout of the navigation
+ * files that mbphotomosaic and mbphotogrammetry read (--navigation-file). The
+ * image plane is perpendicular to the optical axis, at the distance where the
+ * axis meets the seafloor (a topography grid) or at a fixed standoff. The
+ * tileset is not written yet. With --glb the planes are also written as one GLB,
+ * each a quad textured with its image as an embedded JPEG.
  * The imagelist handling, the navigation, tide and calibration reading and the
  * pose calculation follow mbphotomosaic and mbphotogrammetry.
  *
@@ -39,9 +43,16 @@
 #include <ctype.h>
 #include <getopt.h>
 #include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <algorithm>
+#include <sstream>
+#include <string>
+#include <vector>
 
 extern "C"
 {
@@ -57,7 +68,7 @@ using namespace std;
 using namespace cv;
 
 char program_name[] = "mbphoto2tiles";
-char help_message[] = "mbphoto2tiles writes the pose of each navigated image of an imagelist, as text in the layout of an MB-System navigation file.";
+char help_message[] = "mbphoto2tiles writes the pose and image plane of each navigated image of an imagelist, as text that begins in the layout of an MB-System navigation file.";
 char usage_message[] = "mbphoto2tiles \n"
                         "\t--verbose\n"
                         "\t--help\n"
@@ -66,6 +77,14 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--navigation-file=file\n"
                         "\t--tide-file=file\n"
                         "\t--calibration-file=file\n"
+                        "\t--topography-grid=file\n"
+                        "\t--standoff=meters\n"
+                        "\t--glb=file\n"
+                        "\t--geoorigin=longitude,latitude,height\n"
+                        "\t--lift[=meters]\n"
+                        "\t--local-frame\n"
+                        "\t--texture-size=pixels\n"
+                        "\t--jpeg-quality=percent\n"
                         "\t--platform-file=platform.plf\n"
                         "\t--camera-sensor=camera_sensor_id\n"
                         "\t--nav-sensor=nav_sensor_id\n"
@@ -88,6 +107,8 @@ struct mbp2t_calibration_struct {
     bool initialized = false;
     Mat cameraMatrix[2];
     Mat projectionMatrix[2];
+    Mat distCoeffs[2];
+    Mat R;            // rotation of the right camera relative to the left one
     Size imageSize;   // read from the first image used, which all of them are taken to share
 };
 
@@ -331,8 +352,11 @@ void load_calibration(int verbose, mb_path StereoCameraCalibrationFile, struct m
     if (fstorage.isOpened()) {
         fstorage["M1"] >> calibration->cameraMatrix[0];
         fstorage["M2"] >> calibration->cameraMatrix[1];
+        fstorage["D1"] >> calibration->distCoeffs[0];
+        fstorage["D2"] >> calibration->distCoeffs[1];
         fstorage["P1"] >> calibration->projectionMatrix[0];
         fstorage["P2"] >> calibration->projectionMatrix[1];
+        fstorage["R"] >> calibration->R;
         fstorage.release();
         if (calibration->cameraMatrix[0].rows != 3 || calibration->cameraMatrix[0].cols != 3
             || calibration->cameraMatrix[1].rows != 3 || calibration->cameraMatrix[1].cols != 3) {
@@ -370,6 +394,306 @@ void camera_fov(const struct mbp2t_calibration_struct *calibration, int camera, 
         if (fy > 0.0)
             *fovy = 2.0 * atan(0.5 * calibration->imageSize.height / fy) * 180.0 / M_PI;
     }
+}
+/*--------------------------------------------------------------------*/
+/* The unit vector, east north down, of the ray through pixel (u, v) of an image, for a camera with the given attitude
+   (degrees). This follows mbgetphotocorrection: the pixel is placed at a unit depth in the camera frame, rotated by
+   the roll and pitch of the camera, then by the rotation of the right camera relative to the left one, then by the
+   heading. Pixels are in the undistorted image; the camera matrix M, or for rectified images the projection matrix
+   P, gives the focal lengths and the principal point. */
+static void pixel_ray(int verbose, const struct mbp2t_calibration_struct *calibration, int camera, bool rectified,
+                      double u, double v, double roll, double pitch, double heading,
+                      double *vx, double *vy, double *vz)
+{
+    const Mat &matrix = (rectified && calibration->projectionMatrix[camera].rows >= 3
+                            && calibration->projectionMatrix[camera].cols >= 3)
+                        ? calibration->projectionMatrix[camera] : calibration->cameraMatrix[camera];
+    const double fx = matrix.at<double>(0, 0);
+    const double fy = matrix.at<double>(1, 1);
+    const double cx = matrix.at<double>(0, 2);
+    const double cy = matrix.at<double>(1, 2);
+
+    /* the pixel in the camera frame: x to the right, y up the image, z along the optical axis */
+    double xx = (u - cx) / fx;
+    double yy = (cy - v) / fy;
+    double zz = 1.0;
+    int error = MB_ERROR_NO_ERROR;
+    mb_platform_math_attitude_rotate_beam(verbose, xx, yy, zz, roll, pitch, 0.0, &xx, &yy, &zz, &error);
+    const double rr = sqrt(xx * xx + yy * yy + zz * zz);
+    double ux = xx / rr;
+    double uy = yy / rr;
+    double uz = zz / rr;
+
+    /* the right camera is rotated relative to the left one */
+    if (camera == MBP2T_CAMERA_RIGHT && calibration->R.rows == 3 && calibration->R.cols == 3) {
+        const double rx = ux * calibration->R.at<double>(0,0) + uy * calibration->R.at<double>(0,1) + uz * calibration->R.at<double>(0,2);
+        const double ry = ux * calibration->R.at<double>(1,0) + uy * calibration->R.at<double>(1,1) + uz * calibration->R.at<double>(1,2);
+        const double rz = ux * calibration->R.at<double>(2,0) + uy * calibration->R.at<double>(2,1) + uz * calibration->R.at<double>(2,2);
+        ux = rx;
+        uy = ry;
+        uz = rz;
+    }
+
+    /* rotate by the heading */
+    *vx = ux * cos(DTR * heading) + uy * sin(DTR * heading);
+    *vy = -ux * sin(DTR * heading) + uy * cos(DTR * heading);
+    *vz = uz;
+}
+/*--------------------------------------------------------------------*/
+// An image plane: where the image goes in 3D, for the GLB
+struct mbp2t_plane_struct {
+    mb_path imageFile;
+    int camera;
+    bool rectified;
+    double lon[4];
+    double lat[4];
+    double depth[4];
+};
+
+// WGS 84 geodetic position (degrees, height in meters above the ellipsoid) to Earth-centered Earth-fixed meters
+static void geodetic_to_ecef(double lon, double lat, double height, double ecef[3])
+{
+    const double a = 6378137.0;
+    const double f = 1.0 / 298.257223563;
+    const double e2 = f * (2.0 - f);
+    const double sinlat = sin(DTR * lat);
+    const double coslat = cos(DTR * lat);
+    const double n = a / sqrt(1.0 - e2 * sinlat * sinlat);
+    ecef[0] = (n + height) * coslat * cos(DTR * lon);
+    ecef[1] = (n + height) * coslat * sin(DTR * lon);
+    ecef[2] = (n * (1.0 - e2) + height) * sinlat;
+}
+
+static std::string json_string(const char *text)
+{
+    std::string out = "\"";
+    for (const char *c = text; *c != '\0'; c++) {
+        if (*c == '"' || *c == '\\')
+            out += '\\';
+        if ((unsigned char)*c >= 0x20)
+            out += *c;
+    }
+    return out + "\"";
+}
+
+static void put_float(std::vector<unsigned char> *buffer, float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, 4);
+    for (int i = 0; i < 4; i++)
+        buffer->push_back((unsigned char)((bits >> (8 * i)) & 0xff));   // glTF is little endian, whatever the host
+}
+
+static void put_uint16(std::vector<unsigned char> *buffer, unsigned int value)
+{
+    buffer->push_back((unsigned char)(value & 0xff));
+    buffer->push_back((unsigned char)((value >> 8) & 0xff));
+}
+
+static void put_uint32(std::vector<unsigned char> *buffer, uint32_t value)
+{
+    for (int i = 0; i < 4; i++)
+        buffer->push_back((unsigned char)((value >> (8 * i)) & 0xff));
+}
+
+static void pad_to_four(std::vector<unsigned char> *buffer, unsigned char fill)
+{
+    while (buffer->size() % 4 != 0)
+        buffer->push_back(fill);
+}
+
+/* Write the image planes as one GLB: a mesh with a primitive for each plane, a quad with the image as its
+   texture, embedded as a JPEG. The images are undistorted, as mbphotomosaic does, and reduced to at most texture_size
+   pixels on the longer side. The vertices are WGS 84 ECEF meters minus the GeoOrigin, as in the GLBs of mbmesh and
+   mbgrd2gltf, or, with local_frame, meters in the east-up-south frame at the GeoOrigin (glTF's Y up), which any glTF
+   viewer shows the right way up. The GeoOrigin is the longitude, latitude and height of origin_lonlath. Returns the
+   number of planes written. */
+static int write_glb(int verbose, const char *glb_file, const std::vector<mbp2t_plane_struct> &planes,
+                     const struct mbp2t_calibration_struct *calibration, const double origin_lonlath[3],
+                     bool local_frame, int texture_size, int jpeg_quality, int *nplanes_failed)
+{
+    double center[3];
+    geodetic_to_ecef(origin_lonlath[0], origin_lonlath[1], origin_lonlath[2], center);
+    const double lon0 = DTR * origin_lonlath[0];
+    const double lat0 = DTR * origin_lonlath[1];
+    const double east[3] = {-sin(lon0), cos(lon0), 0.0};
+    const double north[3] = {-sin(lat0) * cos(lon0), -sin(lat0) * sin(lon0), cos(lat0)};
+    const double up[3] = {cos(lat0) * cos(lon0), cos(lat0) * sin(lon0), sin(lat0)};
+
+    /* the images first, as JPEGs, so that a plane whose image cannot be read is left out */
+    std::vector<std::vector<unsigned char>> jpegs;
+    std::vector<size_t> used;
+    for (size_t i = 0; i < planes.size(); i++) {
+        const mbp2t_plane_struct &plane = planes[i];
+        Mat image = imread(plane.imageFile, IMREAD_COLOR);
+        if (image.empty()) {
+            fprintf(stderr, "Unable to read image %s for the GLB\n", plane.imageFile);
+            (*nplanes_failed)++;
+            continue;
+        }
+        if (!plane.rectified && calibration->distCoeffs[plane.camera].total() > 0) {
+            Mat undistorted;
+            undistort(image, undistorted, calibration->cameraMatrix[plane.camera], calibration->distCoeffs[plane.camera], noArray());
+            image = undistorted;
+        }
+        const int longer = std::max(image.cols, image.rows);
+        if (texture_size > 0 && longer > texture_size) {
+            const double factor = (double)texture_size / longer;
+            Mat reduced;
+            resize(image, reduced, Size(), factor, factor, INTER_AREA);
+            image = reduced;
+        }
+        std::vector<unsigned char> encoded;
+        std::vector<int> parameters = {IMWRITE_JPEG_QUALITY, jpeg_quality};
+        if (!imencode(".jpg", image, encoded, parameters)) {
+            fprintf(stderr, "Unable to encode image %s as a JPEG\n", plane.imageFile);
+            (*nplanes_failed)++;
+            continue;
+        }
+        jpegs.push_back(encoded);
+        used.push_back(i);
+        if (verbose > 0)
+            fprintf(stderr, "GLB plane %zu: %s -> %dx%d JPEG, %zu bytes\n", used.size(), plane.imageFile, image.cols, image.rows, encoded.size());
+    }
+    const size_t n = used.size();
+    if (n == 0)
+        return 0;
+
+    /* the binary chunk: positions, texture coordinates, indices, then the images */
+    std::vector<unsigned char> bin;
+    std::vector<double> minimum(3 * n), maximum(3 * n);
+    for (size_t k = 0; k < n; k++) {
+        const mbp2t_plane_struct &plane = planes[used[k]];
+        for (int c = 0; c < 4; c++) {
+            double ecef[3];
+            geodetic_to_ecef(plane.lon[c], plane.lat[c], -plane.depth[c], ecef);
+            const double d[3] = {ecef[0] - center[0], ecef[1] - center[1], ecef[2] - center[2]};
+            double v[3];
+            if (local_frame) {
+                v[0] = d[0] * east[0] + d[1] * east[1] + d[2] * east[2];
+                v[1] = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+                v[2] = -(d[0] * north[0] + d[1] * north[1] + d[2] * north[2]);
+            }
+            else {
+                v[0] = d[0];
+                v[1] = d[1];
+                v[2] = d[2];
+            }
+            for (int axis = 0; axis < 3; axis++) {
+                const float f = (float)v[axis];
+                put_float(&bin, f);
+                if (c == 0) {
+                    minimum[3 * k + axis] = f;
+                    maximum[3 * k + axis] = f;
+                }
+                else {
+                    minimum[3 * k + axis] = std::min(minimum[3 * k + axis], (double)f);
+                    maximum[3 * k + axis] = std::max(maximum[3 * k + axis], (double)f);
+                }
+            }
+        }
+    }
+    const size_t uv_offset = bin.size();
+    const float uv[8] = {0.0f, 0.0f,  1.0f, 0.0f,  1.0f, 1.0f,  0.0f, 1.0f};   // upper left, upper right, lower right, lower left
+    for (size_t k = 0; k < n; k++)
+        for (int i = 0; i < 8; i++)
+            put_float(&bin, uv[i]);
+    const size_t index_offset = bin.size();
+    for (size_t k = 0; k < n; k++) {
+        // counterclockwise as seen from the camera side: the corners are in the order of the image, which is clockwise from there
+        const unsigned int triangles[6] = {0, 2, 1,  0, 3, 2};
+        for (int i = 0; i < 6; i++)
+            put_uint16(&bin, triangles[i]);
+    }
+    pad_to_four(&bin, 0);
+    const size_t index_length = bin.size() - index_offset;
+    std::vector<size_t> image_offset(n), image_length(n);
+    for (size_t k = 0; k < n; k++) {
+        image_offset[k] = bin.size();
+        image_length[k] = jpegs[k].size();
+        bin.insert(bin.end(), jpegs[k].begin(), jpegs[k].end());
+        pad_to_four(&bin, 0);
+    }
+
+    /* the JSON chunk */
+    double minlon = 1e30, maxlon = -1e30, minlat = 1e30, maxlat = -1e30;
+    for (size_t k = 0; k < n; k++)
+        for (int c = 0; c < 4; c++) {
+            minlon = std::min(minlon, planes[used[k]].lon[c]);
+            maxlon = std::max(maxlon, planes[used[k]].lon[c]);
+            minlat = std::min(minlat, planes[used[k]].lat[c]);
+            maxlat = std::max(maxlat, planes[used[k]].lat[c]);
+        }
+    std::ostringstream json;
+    json.precision(10);
+    json << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"MB-System mbphoto2tiles\",\"extras\":{\"MB-System\":{"
+         << "\"content\":{\"role\":\"images\",\"description\":\"Posed and sized image planes, each textured with its image\",\"planes\":" << n << "},"
+         << "\"vertexConvention\":" << json_string(local_frame
+                ? "Vertices are meters in the local east-up-south frame at the GeoOrigin (glTF Y up): X east, Y up, Z south."
+                : "Vertices are WGS 84 ECEF positions in meters minus the center (the GeoOrigin ECEF position). The axes are those of ECEF, not a local east-north-up frame.") << ","
+         << "\"verticalReference\":\"A depth is negated and used as a height above the WGS 84 ellipsoid. No geoid correction is applied.\","
+         << "\"georeference\":{\"crs\":\"EPSG:4978\",\"center\":[" << center[0] << "," << center[1] << "," << center[2] << "],"
+         << "\"geodeticCenter\":{\"crs\":\"EPSG:4979\",\"longitude\":" << origin_lonlath[0] << ",\"latitude\":" << origin_lonlath[1]
+         << ",\"height\":" << origin_lonlath[2] << "},\"extent\":{\"west\":" << minlon << ",\"east\":" << maxlon << ",\"south\":" << minlat
+         << ",\"north\":" << maxlat << "},\"heightReference\":\"ellipsoid\",\"vertexCoordinates\":\""
+         << (local_frame ? "localEastUpSouth" : "relativeToCenter") << "\",\"schemaVersion\":1},\"schemaVersion\":1}}},"
+         << "\"extensionsUsed\":[\"KHR_materials_unlit\"],\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":\"images\"}],";
+
+    json << "\"meshes\":[{\"name\":\"image_planes\",\"primitives\":[";
+    for (size_t k = 0; k < n; k++)
+        json << (k ? "," : "") << "{\"attributes\":{\"POSITION\":" << 3 * k << ",\"TEXCOORD_0\":" << 3 * k + 1 << "},\"indices\":" << 3 * k + 2
+             << ",\"material\":" << k << ",\"mode\":4}";
+    json << "]}],\"materials\":[";
+    for (size_t k = 0; k < n; k++)
+        json << (k ? "," : "") << "{\"name\":" << json_string(planes[used[k]].imageFile)
+             << ",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":" << k << "},\"metallicFactor\":0.0,\"roughnessFactor\":1.0},"
+             << "\"doubleSided\":true,\"extensions\":{\"KHR_materials_unlit\":{}}}";
+    json << "],\"textures\":[";
+    for (size_t k = 0; k < n; k++)
+        json << (k ? "," : "") << "{\"sampler\":0,\"source\":" << k << "}";
+    json << "],\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":33071,\"wrapT\":33071}],\"images\":[";
+    for (size_t k = 0; k < n; k++)
+        json << (k ? "," : "") << "{\"bufferView\":" << 3 + k << ",\"mimeType\":\"image/jpeg\",\"name\":" << json_string(planes[used[k]].imageFile) << "}";
+    json << "],\"accessors\":[";
+    for (size_t k = 0; k < n; k++) {
+        json << (k ? "," : "") << "{\"bufferView\":0,\"byteOffset\":" << 48 * k << ",\"componentType\":5126,\"count\":4,\"type\":\"VEC3\",\"min\":["
+             << minimum[3 * k] << "," << minimum[3 * k + 1] << "," << minimum[3 * k + 2] << "],\"max\":["
+             << maximum[3 * k] << "," << maximum[3 * k + 1] << "," << maximum[3 * k + 2] << "]},"
+             << "{\"bufferView\":1,\"byteOffset\":" << 32 * k << ",\"componentType\":5126,\"count\":4,\"type\":\"VEC2\"},"
+             << "{\"bufferView\":2,\"byteOffset\":" << 12 * k << ",\"componentType\":5123,\"count\":6,\"type\":\"SCALAR\"}";
+    }
+    json << "],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << 48 * n << ",\"target\":34962},"
+         << "{\"buffer\":0,\"byteOffset\":" << uv_offset << ",\"byteLength\":" << 32 * n << ",\"target\":34962},"
+         << "{\"buffer\":0,\"byteOffset\":" << index_offset << ",\"byteLength\":" << index_length << ",\"target\":34963}";
+    for (size_t k = 0; k < n; k++)
+        json << ",{\"buffer\":0,\"byteOffset\":" << image_offset[k] << ",\"byteLength\":" << image_length[k] << "}";
+    json << "],\"buffers\":[{\"byteLength\":" << bin.size() << "}]}";
+
+    std::string json_text = json.str();
+    while (json_text.size() % 4 != 0)
+        json_text += ' ';
+
+    /* the GLB container: header, JSON chunk, binary chunk */
+    std::vector<unsigned char> glb;
+    put_uint32(&glb, 0x46546C67);   // "glTF"
+    put_uint32(&glb, 2);
+    put_uint32(&glb, (uint32_t)(12 + 8 + json_text.size() + 8 + bin.size()));
+    put_uint32(&glb, (uint32_t)json_text.size());
+    put_uint32(&glb, 0x4E4F534A);   // "JSON"
+    glb.insert(glb.end(), json_text.begin(), json_text.end());
+    put_uint32(&glb, (uint32_t)bin.size());
+    put_uint32(&glb, 0x004E4942);   // "BIN\0"
+    glb.insert(glb.end(), bin.begin(), bin.end());
+
+    FILE *gfp = fopen(glb_file, "wb");
+    if (gfp == NULL || fwrite(glb.data(), 1, glb.size(), gfp) != glb.size()) {
+        fprintf(stderr, "\nUnable to write GLB file <%s>\n", glb_file);
+        if (gfp != NULL)
+            fclose(gfp);
+        return -1;
+    }
+    fclose(gfp);
+    return (int)n;
 }
 /*--------------------------------------------------------------------*/
 /* If line begins with key (which includes the equals sign), point value at what follows it. The length of the key
@@ -428,6 +752,21 @@ int main(int argc, char** argv)
     mb_path TideFile;
     bool    tide_specified = false;
     bool    tide_initialized = false;
+    mb_path TopographyGridFile;
+    bool    topography_specified = false;
+    void    *topogrid_ptr = NULL;
+    double  fixed_standoff = 3.0;
+    mb_path GlbFile;
+    bool    glb_specified = false;
+    double  geoorigin[3] = {0.0, 0.0, 0.0};
+    bool    geoorigin_specified = false;
+    bool    local_frame = false;
+    bool    lift_requested = false;   // --lift, as --geoorigin works: not given, no lift; given without a value, the lift is decided from the lowest
+    bool    lift_given = false;       // point of the planes (the tileset stage); given with a value, that many meters. For the tileset only: a GLB is never lifted
+    double  lift = 0.0;
+    int     texture_size = 1024;
+    int     jpeg_quality = 85;
+    std::vector<mbp2t_plane_struct> planes;
     int     use_camera_mode = MBP2T_USE_LEFT;
     int     camera_sensor = -1;
     int     nav_sensor = -1;
@@ -463,6 +802,14 @@ int main(int argc, char** argv)
         {"tide-file",                       required_argument,    NULL, 0},
         {"camera-calibration-file",         required_argument,    NULL, 0},
         {"calibration-file",                required_argument,    NULL, 0},
+        {"topography-grid",                 required_argument,    NULL, 0},
+        {"standoff",                        required_argument,    NULL, 0},
+        {"glb",                             required_argument,    NULL, 0},
+        {"geoorigin",                       required_argument,    NULL, 0},
+        {"local-frame",                     no_argument,          NULL, 0},
+        {"lift",                            optional_argument,    NULL, 0},
+        {"texture-size",                    required_argument,    NULL, 0},
+        {"jpeg-quality",                    required_argument,    NULL, 0},
         {"platform-file",                   required_argument,    NULL, 0},
         {"camera-sensor",                   required_argument,    NULL, 0},
         {"nav-sensor",                      required_argument,    NULL, 0},
@@ -482,6 +829,8 @@ int main(int argc, char** argv)
     memset(PlatformFile, 0, sizeof(mb_path));
     memset(NavigationFile, 0, sizeof(mb_path));
     memset(TideFile, 0, sizeof(mb_path));
+    memset(TopographyGridFile, 0, sizeof(mb_path));
+    memset(GlbFile, 0, sizeof(mb_path));
 
     /* process argument list */
     while ((c = getopt_long(argc, argv, "", options, &option_index)) != -1)
@@ -512,6 +861,56 @@ int main(int argc, char** argv)
                 snprintf(StereoCameraCalibrationFile, sizeof(StereoCameraCalibrationFile), "%s", optarg);
                 calibration_specified = true;
             }
+            else if (strcmp("topography-grid", options[option_index].name) == 0) {
+                snprintf(TopographyGridFile, sizeof(TopographyGridFile), "%s", optarg);
+                topography_specified = true;
+            }
+            else if (strcmp("standoff", options[option_index].name) == 0) {
+                if (sscanf(optarg, "%lf", &fixed_standoff) != 1 || !(fixed_standoff > 0.0)) {
+                    fprintf(stderr,"\n--standoff=%s is not a distance in meters greater than zero\n", optarg);
+                    errflg++;
+                }
+            }
+            else if (strcmp("glb", options[option_index].name) == 0) {
+                snprintf(GlbFile, sizeof(GlbFile), "%s", optarg);
+                glb_specified = true;
+            }
+            else if (strcmp("geoorigin", options[option_index].name) == 0) {
+                if (sscanf(optarg, "%lf,%lf,%lf", &geoorigin[0], &geoorigin[1], &geoorigin[2]) == 3
+                    && fabs(geoorigin[0]) <= 360.0 && fabs(geoorigin[1]) <= 90.0)
+                    geoorigin_specified = true;
+                else {
+                    fprintf(stderr,"\n--geoorigin=%s is not longitude,latitude,height\n", optarg);
+                    errflg++;
+                }
+            }
+            else if (strcmp("local-frame", options[option_index].name) == 0)
+                local_frame = true;
+            else if (strcmp("lift", options[option_index].name) == 0) {
+                lift_requested = true;
+                if (optarg != NULL) {
+                    char *end = NULL;
+                    lift = strtod(optarg, &end);
+                    if (end == optarg || *end != '\0' || !isfinite(lift) || lift < 0.0) {
+                        fprintf(stderr,"\n--lift=%s is not a number of meters, zero or more\n", optarg);
+                        errflg++;
+                    }
+                    else
+                        lift_given = true;
+                }
+            }
+            else if (strcmp("texture-size", options[option_index].name) == 0) {
+                if (sscanf(optarg, "%d", &texture_size) != 1 || texture_size < 1) {
+                    fprintf(stderr,"\n--texture-size=%s is not a number of pixels greater than zero\n", optarg);
+                    errflg++;
+                }
+            }
+            else if (strcmp("jpeg-quality", options[option_index].name) == 0) {
+                if (sscanf(optarg, "%d", &jpeg_quality) != 1 || jpeg_quality < 1 || jpeg_quality > 100) {
+                    fprintf(stderr,"\n--jpeg-quality=%s is not a percent from 1 to 100\n", optarg);
+                    errflg++;
+                }
+            }
             else if (strcmp("platform-file", options[option_index].name) == 0) {
                 snprintf(PlatformFile, sizeof(PlatformFile), "%s", optarg);
                 platform_specified = true;
@@ -537,6 +936,13 @@ int main(int argc, char** argv)
             errflg++;
         }
 
+    /* an argument that is not an option is an error: an option that takes an optional value, like --lift, takes it only if it is
+       attached with an equals sign, so that "--lift 900" would leave 900 here to be ignored */
+    if (optind < argc) {
+        fprintf(stderr,"\nUnexpected argument: %s (a value for an option is attached with an equals sign, for example --lift=900)\n", argv[optind]);
+        errflg++;
+    }
+
     if (errflg) {
         fprintf(stderr,"usage: %s\n", usage_message);
         fprintf(stderr,"\nProgram <%s> Terminated\n", program_name);
@@ -559,7 +965,20 @@ int main(int argc, char** argv)
         fprintf(stderr,"     ImageListFile:                    %s\n", ImageListFile);
         fprintf(stderr,"     PosesFile:                        %s\n", poses_file_specified ? PosesFile : "(standard output)");
         fprintf(stderr,"     use_camera_mode:                  %d\n", use_camera_mode);
+        fprintf(stderr,"     TopographyGridFile:               %s\n", topography_specified ? TopographyGridFile : "(none)");
+        fprintf(stderr,"     fixed_standoff:                   %f\n", fixed_standoff);
+        fprintf(stderr,"     GlbFile:                          %s\n", glb_specified ? GlbFile : "(none)");
+        fprintf(stderr,"     local_frame:                      %d\n", local_frame);
+        fprintf(stderr,"     lift:                             %s\n", !lift_requested ? "none"
+                                                                 : lift_given ? "given" : "decided from the lowest plane");
+        if (lift_given)
+            fprintf(stderr,"     lift (meters):                    %f\n", lift);
+        fprintf(stderr,"     texture_size:                     %d\n", texture_size);
+        fprintf(stderr,"     jpeg_quality:                     %d\n", jpeg_quality);
     }
+
+    if (lift_requested)
+        fprintf(stderr,"\nNote: --lift lifts a tileset, which is not written yet; the poses and the GLB are not lifted\n");
 
     /* the poses go to the poses file or to standard output; everything else goes to standard error */
     FILE *pfp = stdout;
@@ -573,7 +992,20 @@ int main(int argc, char** argv)
     fprintf(pfp, "## Camera poses written by program %s, MB-System Version %s\n", program_name, MB_VERSION);
     fprintf(pfp, "## Imagelist: %s\n", ImageListFile);
     fprintf(pfp, "## The first fifteen columns are those of a navigation file: <yyyy mm dd hh mm ss.ssssss> <epoch seconds> <longitude (deg)> <latitude (deg)> <heading (deg)> <speed (km/hr)> <depth of the camera (m, positive down)> <roll (deg)> <pitch (deg)> <heave (m), zero: the depth has it>\n");
-    fprintf(pfp, "## followed by: <camera: 0 left, 1 right> <horizontal field of view (deg)> <vertical field of view (deg)> <image file>\n");
+    fprintf(pfp, "## followed by: <camera: 0 left, 1 right> <horizontal field of view (deg)> <vertical field of view (deg)> <range along the optical axis to the image plane (m)> <range source: g grid, f fixed standoff, n none> <the four corners of the image plane: upper left, upper right, lower right, lower left, each as longitude (deg) latitude (deg) depth (m)> <image file>\n");
+
+    /* load the topography grid, if there is one */
+    if (topography_specified) {
+        status = mb_topogrid_init(verbose, TopographyGridFile, &lonflip, &topogrid_ptr, &error);
+        if (error != MB_ERROR_NO_ERROR) {
+            mb_error(verbose, error, &message);
+            fprintf(stderr,"\nMBIO Error loading topography grid: %s\n%s\n", TopographyGridFile, message);
+            fprintf(stderr,"\nProgram <%s> Terminated\n", program_name);
+            const int exit_code = error;   /* mb_memory_clear() resets error */
+            mb_memory_clear(verbose, &error);
+            exit(exit_code);
+        }
+    }
 
     /* open the imagelist file */
     void *imagelist_ptr = NULL;
@@ -621,6 +1053,15 @@ int main(int argc, char** argv)
             if (parameter_value(imageLeftFile, "--platform-file=", &value)) {
                 if (parameter_path(value, imageRightFile, PlatformFile))
                     platform_specified = true;
+            }
+            else if (parameter_value(imageLeftFile, "--topography-grid=", &value)) {
+                if (parameter_path(value, imageRightFile, TopographyGridFile))
+                    topography_specified = true;
+            }
+            else if (parameter_value(imageLeftFile, "--standoff=", &value)) {
+                double standoff_value;
+                if (sscanf(value, "%lf", &standoff_value) == 1 && standoff_value > 0.0)
+                    fixed_standoff = standoff_value;
             }
             else if (parameter_value(imageLeftFile, "--camera-sensor=", &value))
                 sscanf(value, "%d", &camera_sensor);
@@ -823,25 +1264,120 @@ int main(int argc, char** argv)
             double fovx, fovy;
             camera_fov(&calibration, cameras[iimage], rectified, &fovx, &fovy);
 
+            /* the image plane: perpendicular to the optical axis, where the axis meets the seafloor or at the
+               fixed standoff; its corners are where the rays through the corners of the image meet that plane */
+            double range = 0.0;
+            char range_source = 'n';
+            double corner_lon[4] = {0.0, 0.0, 0.0, 0.0};
+            double corner_lat[4] = {0.0, 0.0, 0.0, 0.0};
+            double corner_depth[4] = {0.0, 0.0, 0.0, 0.0};
+            if (calibration.imageSize.width > 0 && calibration.imageSize.height > 0) {
+                double mtodeglon, mtodeglat;
+                mb_coor_scale(verbose, camera_navlat, &mtodeglon, &mtodeglat);
+                const double w = calibration.imageSize.width;
+                const double h = calibration.imageSize.height;
+                double ax, ay, az;
+                pixel_ray(verbose, &calibration, cameras[iimage], rectified, 0.5 * w, 0.5 * h,
+                          camera_roll, camera_pitch, camera_heading, &ax, &ay, &az);
+
+                /* where the optical axis meets the topography grid; the fixed standoff if there is no grid or the
+                   axis does not meet it */
+                range = fixed_standoff;
+                range_source = 'f';
+                if (topogrid_ptr != NULL && az > 0.0) {
+                    double glon, glat, gtopo, grange;
+                    int gerror = MB_ERROR_NO_ERROR;
+                    const int gstatus = mb_topogrid_intersect(verbose, topogrid_ptr,
+                                camera_navlon, camera_navlat, 0.0, camera_sensordepth,
+                                mtodeglon, mtodeglat, ax, ay, az,
+                                &glon, &glat, &gtopo, &grange, &gerror);
+                    if (gstatus == MB_SUCCESS && gerror == MB_ERROR_NO_ERROR && grange > 0.0) {
+                        range = grange;
+                        range_source = 'g';
+                    }
+                }
+
+                const double pu[4] = {0.0, w, w, 0.0};
+                const double pv[4] = {0.0, 0.0, h, h};
+                for (int icorner = 0; icorner < 4; icorner++) {
+                    double dx, dy, dz;
+                    pixel_ray(verbose, &calibration, cameras[iimage], rectified, pu[icorner], pv[icorner],
+                              camera_roll, camera_pitch, camera_heading, &dx, &dy, &dz);
+                    const double along = dx * ax + dy * ay + dz * az;
+                    const double scale = (along > 0.0) ? range / along : 0.0;
+                    corner_lon[icorner] = camera_navlon + scale * dx * mtodeglon;
+                    corner_lat[icorner] = camera_navlat + scale * dy * mtodeglat;
+                    corner_depth[icorner] = camera_sensordepth + scale * dz;
+                }
+            }
+
             int time_i[7];
             mb_get_date(verbose, time_d, time_i);
-            fprintf(pfp, "%4.4d %2.2d %2.2d %2.2d %2.2d %2.2d.%6.6d %.6f %.10f %.10f %.3f %.3f %.4f %.3f %.3f %.4f %d %.3f %.3f %s\n",
+            fprintf(pfp, "%4.4d %2.2d %2.2d %2.2d %2.2d %2.2d.%6.6d %.6f %.10f %.10f %.3f %.3f %.4f %.3f %.3f %.4f %d %.3f %.3f %.3f %c",
                     time_i[0], time_i[1], time_i[2], time_i[3], time_i[4], time_i[5], time_i[6],
                     time_d, camera_navlon, camera_navlat, camera_heading, speed, camera_sensordepth,
-                    camera_roll, camera_pitch, 0.0, cameras[iimage], fovx, fovy, files[iimage]);
+                    camera_roll, camera_pitch, 0.0, cameras[iimage], fovx, fovy, range, range_source);
+            for (int icorner = 0; icorner < 4; icorner++)
+                fprintf(pfp, " %.10f %.10f %.4f", corner_lon[icorner], corner_lat[icorner], corner_depth[icorner]);
+            fprintf(pfp, " %s\n", files[iimage]);
             nposes++;
+            if (glb_specified && range_source != 'n') {
+                mbp2t_plane_struct plane;
+                snprintf(plane.imageFile, sizeof(mb_path), "%s", files[iimage]);
+                plane.camera = cameras[iimage];
+                plane.rectified = rectified;
+                for (int icorner = 0; icorner < 4; icorner++) {
+                    plane.lon[icorner] = corner_lon[icorner];
+                    plane.lat[icorner] = corner_lat[icorner];
+                    plane.depth[icorner] = corner_depth[icorner];
+                }
+                planes.push_back(plane);
+            }
         }
     }
 
     status = mb_imagelist_close(verbose, &imagelist_ptr, &error);
     if (poses_file_specified)
         fclose(pfp);
+
+    /* the GLB of the image planes */
+    int nplanes_glb = 0;
+    int nplanes_failed = 0;
+    int glb_result = 0;
+    if (glb_specified && !planes.empty()) {
+        double origin[3] = {geoorigin[0], geoorigin[1], geoorigin[2]};
+        if (!geoorigin_specified) {
+            /* the center of the planes, as mbmesh takes the center of its data */
+            double sum_lon = 0.0, sum_lat = 0.0, sum_height = 0.0;
+            for (size_t i = 0; i < planes.size(); i++)
+                for (int c = 0; c < 4; c++) {
+                    sum_lon += planes[i].lon[c];
+                    sum_lat += planes[i].lat[c];
+                    sum_height -= planes[i].depth[c];
+                }
+            origin[0] = sum_lon / (4.0 * planes.size());
+            origin[1] = sum_lat / (4.0 * planes.size());
+            origin[2] = sum_height / (4.0 * planes.size());
+        }
+        glb_result = write_glb(verbose, GlbFile, planes, &calibration, origin, local_frame, texture_size, jpeg_quality, &nplanes_failed);
+        if (glb_result >= 0) {
+            nplanes_glb = glb_result;
+            fprintf(stderr, "\nGLB with %d image planes written to %s (GeoOrigin %.8f %.8f %.3f%s)\n", nplanes_glb, GlbFile,
+                    origin[0], origin[1], origin[2], local_frame ? ", local frame" : "");
+        }
+    }
     if (platform_initialized && platform != NULL)
         status = mb_platform_deall(verbose, (void **)&platform, &error);
+    if (topogrid_ptr != NULL)
+        status = mb_topogrid_deall(verbose, &topogrid_ptr, &error);
 
     fprintf(stderr, "\nImages in the imagelist:          %d\n", nimages_listed);
     fprintf(stderr, "Poses written:                    %d\n", nposes);
     fprintf(stderr, "Images without navigation:        %d\n", nskipped_nonav);
+    if (glb_specified) {
+        fprintf(stderr, "Planes in the GLB:                %d\n", nplanes_glb);
+        fprintf(stderr, "Planes left out, image not read:  %d\n", nplanes_failed);
+    }
 
     /* free the navigation and tide */
     status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ntime, &error);
@@ -859,5 +1395,5 @@ int main(int argc, char** argv)
     (void)flag;
     (void)intstat;
     mb_memory_clear(verbose, &error);
-    exit(MB_ERROR_NO_ERROR);
+    exit(glb_result < 0 ? MB_ERROR_WRITE_FAIL : MB_ERROR_NO_ERROR);
 }
