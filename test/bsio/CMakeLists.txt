@@ -1,5 +1,10 @@
 message("In test/bsio")
 
+# These tests require memory-backed XDR and POSIX environment APIs.
+if(WIN32)
+  return()
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL Linux)
   find_package(TIRPC REQUIRED)
 endif()
