@@ -42,8 +42,9 @@ in the order that they run, with paths relative to the survey directory:
 There is one GeoOrigin for a survey, which every program gets so that the models line up,
 and one lift, which every tileset gets. Without \fB\-\-geoorigin\fP the GeoOrigin is the center
 of the grid of the reference subdirectory (\fBmultibeam\fP) and the mean of its heights, read with \fBgmt grdinfo\fP; without
-\fB\-\-lift\fP the lift puts the lowest point of that grid 10 m above the
-ellipsoid, to a meter. The other subdirectories, the lidar for example, get the same ones.
+\fB\-\-lift\fP the lift puts the lowest point of the grids of all the subdirectories 10 m above the
+ellipsoid, to a meter. The value is passed to the programs as \fB\-\-lift=\fP\fImeters\fP, attached with an equals sign, which
+they need to take it: a program that is given none decides its own lift from its own mesh, and the tilesets of a survey then differ. The other subdirectories, the lidar for example, get the same ones.
 \fBZTopo.grd\fP is a standard product of a survey, which this macro does not make: a subdirectory
 that has a datalist and no grid, or a grid and no datalist, gets a warning on standard error
 that says what will not be made, whatever \fB\-V\fP says.
@@ -78,7 +79,8 @@ The GeoOrigin, with the height above the ellipsoid. A value that begins with a
 minus has to be attached with an equals sign.
 .TP
 .B \-\-lift \fImeters\fP
-How far the tilesets are lifted above the ellipsoid.
+How far every tileset is lifted above the ellipsoid; there is one lift for the survey, which the survey page takes the greatest of.
+Zero or more.
 .TP
 .B \-\-force
 Make every product again, whatever the modification times say.
