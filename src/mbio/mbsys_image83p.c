@@ -455,7 +455,13 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
                                        time_d, &heave, &jattitude, &interp_error);
     }
 
-    /* do lever arm correction */
+    /* do lever arm correction - the sonar attitude (headingc, rollc, pitchc)
+       is stored in the data record, while the beam angle calculation
+       below uses the platform attitude (heading, roll, pitch) together with
+       the array mount angles, so the mount angles are applied only once */
+    double headingc = heading;
+    double rollc = roll;
+    double pitchc = pitch;
     if (platform != NULL) {
       /* calculate sonar Position */
       status = mb_platform_position(verbose, (void *)platform, pars->target_sensor, 0, navlon, navlat, sensordepth,
@@ -463,7 +469,7 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
 
       /* calculate sonar Attitude */
       status = mb_platform_orientation_target(verbose, (void *)platform, pars->target_sensor, 0, heading, roll, pitch,
-                                              &heading, &roll, &pitch, error);
+                                              &headingc, &rollc, &pitchc, error);
     }
 
     store->nav_long = navlon;
@@ -474,9 +480,9 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
       sensordepth_change = true;
     if (heave != heave_org)
       heave_change = true;
-    store->heading_external = (float) heading;
-    store->roll_external = (float) roll;
-    store->pitch_external = (float) pitch;
+    store->heading_external = (float) headingc;
+    store->roll_external = (float) rollc;
+    store->pitch_external = (float) pitchc;
 
     /* get local translation between lon lat degrees and meters */
     mb_coor_scale(verbose, navlat, &mtodeglon, &mtodeglat);

@@ -545,6 +545,11 @@ int mbsys_3datdepthlidar_preprocess(int verbose,     /* in: verbosity level set 
   	time_d = store->time_d;
   	mb_get_date(verbose, time_d, time_i);
 
+  	/* start with the heading and attitude values in the record */
+  	heading = store->heading;
+  	roll = store->roll;
+  	pitch = store->pitch;
+
   	/* get nav sensordepth heading attitude values for record timestamp */
   	// int interp_status = MB_SUCCESS;
   	if (pars->n_nav > 0) {
@@ -582,6 +587,17 @@ int mbsys_3datdepthlidar_preprocess(int verbose,     /* in: verbosity level set 
   		store->pitch = (float)pitch;
   	}
 
+  	/* save the platform navigation and attitude of the scan, which are the
+  	   starting values for each pulse below, so that the lever arm and
+  	   mount angle corrections are applied only once even when no
+  	   navigation, sensordepth, heading or attitude data are available */
+  	const double scan_navlon = store->navlon;
+  	const double scan_navlat = store->navlat;
+  	const double scan_sensordepth = store->sensordepth;
+  	const double scan_heading = heading;
+  	const double scan_roll = roll;
+  	const double scan_pitch = pitch;
+
   	/* do lever arm correction */
   	if (platform_ptr != NULL) {
 
@@ -605,6 +621,19 @@ int mbsys_3datdepthlidar_preprocess(int verbose,     /* in: verbosity level set 
 
   		/* set time */
   		pulse->time_d = store->time_d + 0.000001 * pulse->pulse_time_offset;
+
+  		/* start with the platform navigation and attitude of the scan */
+  		heading = scan_heading;
+  		roll = scan_roll;
+  		pitch = scan_pitch;
+  		if (platform_ptr != NULL) {
+  			if (pars->n_nav <= 0) {
+  				pulse->navlon = scan_navlon;
+  				pulse->navlat = scan_navlat;
+  			}
+  			if (pars->n_sensordepth <= 0)
+  				pulse->sensordepth = scan_sensordepth;
+  		}
 
   		/* get nav sensordepth heading attitude values for record timestamp */
   		if (pars->n_nav > 0) {
