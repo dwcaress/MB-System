@@ -90,6 +90,7 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--calibration-file=file\n"
                         "\t--topography-grid=file\n"
                         "\t--standoff=meters\n"
+                        "\t--offset=meters\n"
                         "\t--glb=file\n"
                         "\t--no-glb\n"
                         "\t--geoorigin=longitude,latitude,height\n"
@@ -1142,6 +1143,7 @@ int main(int argc, char** argv)
     bool    topography_specified = false;
     void    *topogrid_ptr = NULL;
     double  fixed_standoff = 3.0;
+    double  plane_offset = 0.0;   // --offset: each plane is this far from the seafloor, toward the camera
     mb_path GlbFile;
     bool    glb_specified = false;
     bool    no_glb = false;
@@ -1199,6 +1201,7 @@ int main(int argc, char** argv)
         {"calibration-file",                required_argument,    NULL, 0},
         {"topography-grid",                 required_argument,    NULL, 0},
         {"standoff",                        required_argument,    NULL, 0},
+        {"offset",                          required_argument,    NULL, 0},
         {"glb",                             required_argument,    NULL, 0},
         {"no-glb",                          no_argument,          NULL, 0},
         {"geoorigin",                       required_argument,    NULL, 0},
@@ -1305,6 +1308,14 @@ int main(int argc, char** argv)
             else if (strcmp("standoff", options[option_index].name) == 0) {
                 if (sscanf(optarg, "%lf", &fixed_standoff) != 1 || !(fixed_standoff > 0.0)) {
                     fprintf(stderr,"\n--standoff=%s is not a distance in meters greater than zero\n", optarg);
+                    errflg++;
+                }
+            }
+            else if (strcmp("offset", options[option_index].name) == 0) {
+                char *end = NULL;
+                plane_offset = strtod(optarg, &end);
+                if (end == optarg || *end != '\0' || !isfinite(plane_offset) || plane_offset < 0.0) {
+                    fprintf(stderr,"\n--offset=%s is not a distance in meters of zero or more\n", optarg);
                     errflg++;
                 }
             }
@@ -1458,6 +1469,7 @@ int main(int argc, char** argv)
         fprintf(stderr,"     use_camera_mode:                  %d\n", use_camera_mode);
         fprintf(stderr,"     TopographyGridFile:               %s\n", topography_specified ? TopographyGridFile : "(none)");
         fprintf(stderr,"     fixed_standoff:                   %f\n", fixed_standoff);
+        fprintf(stderr,"     plane_offset:                     %f\n", plane_offset);
         fprintf(stderr,"     GlbFile:                          %s%s\n", glb_specified ? GlbFile : "(none)", glb_default ? " (default)" : "");
         fprintf(stderr,"     local_frame:                      %d\n", local_frame);
         fprintf(stderr,"     TilesetDirectory:                 %s\n", tileset_specified ? TilesetDirectory : "(none)");
@@ -1823,6 +1835,13 @@ int main(int argc, char** argv)
                     }
                 }
 
+                /* the plane is drawn plane_offset closer to the camera than the seafloor, against z-fighting with a mesh of
+                   it; its corners stay on the same rays, so that the image looks the same from the camera. The range written
+                   is that of the seafloor. If the offset reaches the camera there is no plane. */
+                const double plane_range = range - plane_offset;
+                if (!(plane_range > 0.0))
+                    range_source = 'n';
+
                 const double pu[4] = {0.0, w, w, 0.0};
                 const double pv[4] = {0.0, 0.0, h, h};
                 for (int icorner = 0; icorner < 4; icorner++) {
@@ -1830,7 +1849,7 @@ int main(int argc, char** argv)
                     pixel_ray(verbose, &calibration, cameras[iimage], rectified, pu[icorner], pv[icorner],
                               camera_roll, camera_pitch, camera_heading, &dx, &dy, &dz);
                     const double along = dx * ax + dy * ay + dz * az;
-                    const double scale = (along > 0.0) ? range / along : 0.0;
+                    const double scale = (along > 0.0 && range_source != 'n') ? plane_range / along : 0.0;
                     corner_lon[icorner] = camera_navlon + scale * dx * mtodeglon;
                     corner_lat[icorner] = camera_navlat + scale * dy * mtodeglat;
                     corner_depth[icorner] = camera_sensordepth + scale * dz;

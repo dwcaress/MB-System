@@ -13,7 +13,7 @@ mbphoto2tiles [\fB\-\-verbose\fP \fB\-\-help\fP \fB\-\-input=\fP\fIimagelist\fP
 \fB\-\-max\-overlap=\fP\fIfraction\fP
 \fB\-\-poses\-file=\fP\fIfile\fP \fB\-\-navigation\-file=\fP\fIfile\fP
 \fB\-\-tide\-file=\fP\fIfile\fP
-\fB\-\-topography\-grid=\fP\fIfile\fP \fB\-\-standoff=\fP\fImeters\fP
+\fB\-\-topography\-grid=\fP\fIfile\fP \fB\-\-standoff=\fP\fImeters\fP \fB\-\-offset=\fP\fImeters\fP
 \fB\-\-tileset=\fP\fIdirectory\fP \fB\-\-tile\-size=\fP\fImeters\fP
 \fB\-\-glb=\fP\fIfile\fP | \fB\-\-no\-glb\fP \fB\-\-geoorigin=\fP\fIlon,lat,height\fP \fB\-\-local\-frame\fP
 \fB\-\-lift\fP[=\fImeters\fP]
@@ -192,6 +192,10 @@ Sets a topography grid, a GMT grid of the depth of the seafloor, which the optic
 .B \-\-standoff=\fImeters\fP
 .br
 Sets the distance along the optical axis to the image plane when there is no topography grid, or the axis does not meet it. It must be greater than zero. The default is 3. It can also be set in the imagelist.
+.TP
+.B \-\-offset=\fImeters\fP
+.br
+Draws each image plane this distance closer to the camera than the seafloor, along the optical axis, so that the planes do not flicker against a mesh of the seafloor where the two are at the same depth (z-fighting). The corners stay on the rays through the corners of the image, so the image looks the same from the camera, and the plane is smaller by the ratio of the offset to the range. The range written in the poses file is still that of the seafloor; the corners, the GLB and the tileset have the offset. An image whose range is not greater than the offset has no plane, as if its size were unknown. It must be zero or more. The default is 0, no offset; a few centimeters is enough to separate a plane from a mesh.
 .TP
 .B \-\-tileset=\fIdirectory\fP
 .br

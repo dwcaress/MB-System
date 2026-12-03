@@ -223,6 +223,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertIn('--start=yyyy/mm/dd/hh/mm/ss.ssssss', result.stderr)
     self.assertIn('--end=yyyy/mm/dd/hh/mm/ss.ssssss', result.stderr)
     self.assertIn('--topography-grid=file', result.stderr)
+    self.assertIn('--offset=meters', result.stderr)
     self.assertIn('--standoff=meters', result.stderr)
     self.assertIn('--glb=file', result.stderr)
     self.assertIn('--no-glb', result.stderr)
@@ -358,6 +359,51 @@ class Mbphoto2tilesTest(unittest.TestCase):
       result = self.run_cmd('--input=imagelist.mb-2', '--standoff=' + value)
       self.assertNotEqual(result.returncode, 0, value)
       self.assertIn('is not a distance in meters', result.stderr)
+
+  def testOffsetDrawsThePlaneCloserToTheCamera(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=0.5')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    rows = self.poses(result.stdout)
+    self.assertTrue(rows)
+    for r in rows:
+      # the range written is that of the seafloor; the plane is 0.5 m nearer, with the size the field of view gives there
+      self.assertAlmostEqual(r['range'], 3.0, places=3)
+      self.assertEqual(r['source'], 'f')
+      self.checkImagePlane(r, 2.5)
+
+  def testNoOffsetIsTheDefault(self):
+    plain = self.run_cmd('--input=imagelist.mb-2', '--standoff=3')
+    zero = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=0')
+    self.assertEqual(plain.stdout.replace('--offset=0', ''), zero.stdout.replace('--offset=0', ''))
+    for r in self.poses(zero.stdout):
+      self.checkImagePlane(r, 3.0)
+
+  def testOffsetReachingTheCameraLeavesNoPlane(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=3', '--glb=none.glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    for r in self.poses(result.stdout):
+      self.assertEqual(r['source'], 'n')
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'none.glb')))
+
+  def testOffsetSelectsWhatTheGlbHolds(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=1', '--glb=near.glb', '--local-frame')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    plain = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--glb=far.glb', '--local-frame')
+    self.assertEqual(plain.returncode, 0, plain.stderr)
+    widths = {}
+    for name in ('near', 'far'):
+      document, binary = read_glb(os.path.join(self.dir, name + '.glb'))
+      p = accessor_values(document, binary, document['meshes'][0]['primitives'][0]['attributes']['POSITION'])
+      widths[name] = math.sqrt(sum((a - b) ** 2 for a, b in zip(p[0], p[1])))
+    # 6 m wide at 3 m, 4 m wide at 2 m
+    self.assertAlmostEqual(widths['far'], 6.0, delta=0.02)
+    self.assertAlmostEqual(widths['near'], 4.0, delta=0.02)
+
+  def testBadOffset(self):
+    for value in ('-1', 'near', '1m', 'nan'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--offset=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a distance in meters of zero or more', result.stderr)
 
   def testNoRangeWithoutAnImageSize(self):
     for name in ('left_1.pgm', 'left_2.pgm'):
