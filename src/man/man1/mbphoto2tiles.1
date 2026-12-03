@@ -7,10 +7,12 @@ Version 5.0
 
 .SH SYNOPSIS
 mbphoto2tiles [\fB\-\-verbose\fP \fB\-\-help\fP \fB\-\-input=\fP\fIimagelist\fP
+\fB\-\-start=\fP\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP \fB\-\-end=\fP\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP
 \fB\-\-poses\-file=\fP\fIfile\fP \fB\-\-navigation\-file=\fP\fIfile\fP
 \fB\-\-tide\-file=\fP\fIfile\fP
 \fB\-\-topography\-grid=\fP\fIfile\fP \fB\-\-standoff=\fP\fImeters\fP
-\fB\-\-glb=\fP\fIfile\fP \fB\-\-geoorigin=\fP\fIlon,lat,height\fP \fB\-\-local\-frame\fP
+\fB\-\-tileset=\fP\fIdirectory\fP \fB\-\-tile\-size=\fP\fImeters\fP
+\fB\-\-glb=\fP\fIfile\fP | \fB\-\-no\-glb\fP \fB\-\-geoorigin=\fP\fIlon,lat,height\fP \fB\-\-local\-frame\fP
 \fB\-\-lift\fP[=\fImeters\fP]
 \fB\-\-texture\-size=\fP\fIpixels\fP \fB\-\-jpeg\-quality=\fP\fIpercent\fP
 \fB\-\-camera\-calibration\-file=\fP\fIfile\fP | \fB\-\-calibration\-file=\fP\fIfile\fP
@@ -22,9 +24,9 @@ mbphoto2tiles [\fB\-\-verbose\fP \fB\-\-help\fP \fB\-\-input=\fP\fIimagelist\fP
 .SH DESCRIPTION
 \fBMbphoto2tiles\fP is the first part of a program that will turn the navigated stereo pairs or
 single images of an imagelist into posed, sized image planes in a 3D Tiles tileset, to be shown with the
-\fBmbmesh\fP and \fBmbglb2tiles\fP tilesets of the seafloor. This version computes the pose of each
+\fBmbmesh\fP and \fBmbglb2tiles\fP tilesets of the seafloor. It computes the pose of each
 image, and the four corners of the plane that the image will be drawn on, and writes them as text. It does not yet
-write a tileset. With \fB\-\-glb\fP it also writes the image planes as one GLB, with each image as an embedded JPEG texture.
+write a tileset. With \fB\-\-glb\fP it also writes the image planes as one GLB, with each image as an embedded JPEG texture, and with \fB\-\-tileset\fP as an OGC 3D Tiles tileset of levels of detail.
 .P
 The program reads an imagelist as \fBmbphotogrammetry\fP and \fBmbphotomosaic\fP do (see
 \fBmbimagelist\fP(1)), including the processing parameters in its \fB#PARAMETER\fP entries, which
@@ -71,9 +73,25 @@ The poses of the two cameras of a pair come from the platform model and its sens
 the cameras. \fBMbphotomosaic\fP and \fBmbgetphotocorrection\fP also move each camera by half of the translation \fBT\fP of the
 calibration; this program does not.
 
+.SH TILESET
+With \fB\-\-tileset\fP the image planes are written as an OGC 3D Tiles tileset in a directory, in the layout that \fBmbglb2tiles\fP and \fBmbmesh\fP write: \fItileset.json\fP, and in a directory \fIL<level>\fP for each level of detail, L0 the finest, a GLB \fItile_I_J.glb\fP for each tile. A tile's GLB is in the
+local east-up-south frame at the GeoOrigin (glTF's Y up), as the tiles of \fBmbmesh\fP are, with the planes textured as in the GLB section above. The directory is made if it is not there. A tileset that is already in it is overwritten, but the tiles of
+levels that the new one does not have are not removed, so use a new directory. Do not call it \fItiles\fP or \fIchunks\fP, or start its name with a dot: the survey page of \fBmbmesh\fP leaves those directories out, and the program says so. The tilesets of \fBmbmesh\fP and \fBmbglb2tiles\fP are called \fItileset\fP or as the user says, and a directory with a \fItileset.json\fP anywhere beneath the survey directory is offered as a tileset.
+.P
+The tiles are squares of a lattice in the east and north of the frame at the GeoOrigin, anchored at the GeoOrigin, \fB\-\-tile\-size\fP meters across at L0 (by default twice the mean width of a plane) and twice as wide at each coarser level. A plane is in the tile that has its center.
+Level 0 shows every plane, with textures of \fB\-\-texture\-size\fP pixels. Each coarser level shows fewer planes, those whose centers are at
+least a quarter of a plane width, times 2 to the power of the level, apart, with textures half the size at each level (not less than 16 pixels), so that a viewer which
+is far away loads little. The levels go on until one tile holds all the planes, or a tile is twice as wide as they are spread, which can leave up to four
+tiles at the top level, since the lattice is anchored at the GeoOrigin and not at the planes. Then the root of the tileset has no content, and those tiles are its children. A coarse tile is replaced by the finer tiles under it (refinement REPLACE) as the camera comes
+near. The geometric error of a tile is the size of a texel of its textures on the seafloor, and zero at L0, and the box of a tile holds all the planes of the tiles under it.
+.P
+The tileset has the transform of the east-north-up frame at the GeoOrigin in WGS 84 ECEF, on the root, and the lift (\fB\-\-lift\fP) is in it, as the position of the frame is moved up along the local vertical, so that the tiles themselves are as they are with no lift. The lift
+is also in the tileset's extras, as \fBgeoreference.liftMeters\fP, which the page of \fBmbmesh\fP reads. The extras say how many planes, levels and tiles there are, and the textures sizes of the levels.
+To show the images with the seafloor of a survey, use the same GeoOrigin and the same lift as for the tilesets of the seafloor, as \fBmbpy_3dtiles\fP gives them to its programs.
+
 .SH GLB
-With \fB\-\-glb\fP the image planes are also written to a GLB, a glTF 2.0 binary file, with one primitive for each
-plane. Each plane is a quad with the image as its texture, a JPEG embedded in the file, with an unlit material
+The image planes are also written to a GLB, a glTF 2.0 binary file, with one primitive for each
+plane. By default the file is \fIimages.glb\fP in the current directory, which is the images directory of a survey when the program is run there: \fBmbmesh\fP, given a survey directory as its input (\fBmbmesh \-\-input .\fP), offers every GLB beneath it, and so \fIimages.glb\fP, as a check box in its survey page, with the group \fIsurvey/images\fP. \fB\-\-glb\fP names another file and \fB\-\-no\-glb\fP writes none. Each plane is a quad with the image as its texture, a JPEG embedded in the file, with an unlit material
 (\fBKHR_materials_unlit\fP) so that a photograph looks as it is. The image is undistorted with the camera matrix and distortion
 coefficients of the calibration, as \fBmbphotomosaic\fP does, unless the imagelist says that the images are rectified, and is reduced to at most
 \fB\-\-texture\-size\fP pixels on its longer side (1024 by default; an image is not enlarged). A plane whose image cannot be read is left out and
@@ -83,8 +101,8 @@ The vertices are, by default, WGS 84 ECEF positions in meters minus the position
 \fBmbmesh\fP and \fBmbgrd2gltf\fP, with the georeference in the asset's extras, so that the GLB goes with them in a page that gives the same GeoOrigin. That frame is
 not a useful one for looking at the GLB in an ordinary glTF viewer. With \fB\-\-local\-frame\fP the vertices are meters in the
 local east-up-south frame at the GeoOrigin, which is glTF's Y up (X east, Y up, Z south), and the GLB is the right way up in any viewer. The heights are the negative of the depths, above the
-WGS 84 ellipsoid, with no geoid correction. The GeoOrigin is given with \fB\-\-geoorigin\fP, and is by default the center of the planes; use that of the
-\fBmbmesh\fP or \fBmbgrd2gltf\fP products of the survey so that they line up.
+WGS 84 ellipsoid, with no geoid correction. The GeoOrigin is given with \fB\-\-geoorigin\fP, and is by default the center of the planes. The survey page takes the GeoOrigin of the first GLB that has one for all of them, and says so when one differs, so give \fB\-\-geoorigin\fP the GeoOrigin of the
+\fBmbmesh\fP or \fBmbgrd2gltf\fP products of the survey, which the macro \fBmbpy_3dtiles\fP gives all of its programs. The GLB is not offered if the directory has no readable image. The survey page switches it off at the start, as it does the other GLBs but the track, so it is chosen with its check box.
 
 .SH ORIENTATION
 The orientation of a camera is not the platform's attitude plus the camera's mounting angles. The
@@ -131,7 +149,11 @@ Prints a description of the program and its options, and exits.
 .br
 Sets the name of the input imagelist. Imagelists are recursive, as in \fBmbimagelist\fP. The default is \fIimagelist.mb\-2\fP.
 .TP
-.B \-\-poses\-file=\fIfile\fP
+.B \-\-start=\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP
+.TP
+.B \-\-end=\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP
+.br
+Restrict the images that get a pose, an image plane, a place in the GLB and in the tileset to those from the start time to the end time, both included, as for \fBmbimagelist\fP. The time of a stereo pair is that of its left image. All six fields are needed, and the seconds may have a fraction. The start must not be after the end. The images outside the range are counted on the standard error. This is the way to try a section of a long survey before the whole of it.
 .br
 Sets the name of the file that the poses are written to. By default they are written to the standard output. The
 messages and the counts of images go to the standard error.
@@ -158,9 +180,21 @@ Sets a topography grid, a GMT grid of the depth of the seafloor, which the optic
 .br
 Sets the distance along the optical axis to the image plane when there is no topography grid, or the axis does not meet it. It must be greater than zero. The default is 3. It can also be set in the imagelist.
 .TP
+.B \-\-tileset=\fIdirectory\fP
+.br
+Writes the image planes as a tileset in the directory, as described in the section TILESET.
+.TP
+.B \-\-tile\-size=\fImeters\fP
+.br
+Sets the width of a tile at the finest level. The default is twice the mean width of a plane.
+.TP
 .B \-\-glb=\fIfile\fP
 .br
-Writes the image planes to a GLB file, as described in the section GLB. Nothing is written if there are no planes.
+Writes the image planes to a GLB file, as described in the section GLB. The default is \fIimages.glb\fP. Nothing is written if there are no planes.
+.TP
+.B \-\-no\-glb
+.br
+Writes no GLB. The images are read, undistorted and encoded for the GLB, so the poses alone are much faster with this.
 .TP
 .B \-\-geoorigin=\fIlongitude,latitude,height\fP
 .br
@@ -172,8 +206,8 @@ Writes the vertices of the GLB in the local east-up-south frame at the GeoOrigin
 .TP
 .B \-\-lift[=\fImeters\fP]
 .br
-Lifts the tileset above the ellipsoid along the local vertical, in the transform of its \fItileset.json\fP, as \fBmbmesh\fP and \fBmbglb2tiles\fP do with the same option: X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, which is where seafloor tiles are. Without \fB\-\-lift\fP there is no lift. With no value the lift is to be decided from the lowest plane, and with a value it is that many meters, zero or more.
-The value must be attached with an equals sign, for example \fB\-\-lift=900\fP: with a space, 900 would be a separate argument, which is an error. The tileset is not written yet, so the option has no effect now; the poses and a GLB are never lifted, since a page lifts the models that are not tilesets by the lift of the tileset.
+Lifts the tileset above the ellipsoid along the local vertical, in the transform of its \fItileset.json\fP, as \fBmbmesh\fP and \fBmbglb2tiles\fP do with the same option: X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, which is where seafloor tiles are. Without \fB\-\-lift\fP there is no lift. With no value the lift puts the lowest plane 10 m above the ellipsoid, to a meter, if it is lower (and is zero if not), and with a value it is that many meters, zero or more.
+The value must be attached with an equals sign, for example \fB\-\-lift=900\fP: with a space, 900 would be a separate argument, which is an error. \fB\-\-lift\fP is an error without \fB\-\-tileset\fP: the poses and a GLB are never lifted, since a page lifts the models that are not tilesets by the lift of the tileset. All the tilesets of a survey must have the same lift; give the lift of the survey.
 .TP
 .B \-\-texture\-size=\fIpixels\fP
 .br
@@ -210,6 +244,10 @@ and the navigation file. If it does not, give them on the command line:
 .br
 	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-platform\-file=platform.plf \-\-camera\-sensor=4 \-\-attitude\-sensor=2 \-\-calibration\-file=StereoCalibration.yml \-\-navigation\-file=nav.fnv \-\-use\-both\-cameras
 .br
+Write the image planes as a tileset of levels of detail to go with the tilesets of a survey, with its GeoOrigin and lift:
+.br
+	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-topography\-grid=ZTopo.grd \-\-tileset=images_tileset \-\-geoorigin=\-122.304,36.3928,\-842.845 \-\-lift=856
+.br
 Place the image planes on the seafloor of a grid:
 .br
 	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-topography\-grid=ZTopo.grd \-\-poses\-file=poses.txt
@@ -217,6 +255,10 @@ Place the image planes on the seafloor of a grid:
 Write the image planes as a GLB that any glTF viewer shows, with the GeoOrigin of the survey:
 .br
 	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-topography\-grid=ZTopo.grd \-\-glb=images.glb \-\-local\-frame \-\-geoorigin=\-122.304,36.3928,\-842.845
+.br
+Try the images of one section of a survey, from 15:55:30 to 15:58:00:
+.br
+	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-start=2018/09/25/15/55/30 \-\-end=2018/09/25/15/58/00 \-\-tileset=tileset
 .br
 List the longitude, latitude, depth, range and image of each pose:
 .br
@@ -227,4 +269,4 @@ List the longitude, latitude, depth, range and image of each pose:
 \fBmbphotogrammetry\fP(1), \fBmbgetphotocorrection\fP(1), \fBmbmakeplatform\fP(1), \fBmbmesh\fP(1), \fBmbglb2tiles\fP(1)
 
 .SH BUGS
-Only the poses, the image planes and the GLB are written so far; the tileset is not. The GLB has all the planes at one level of detail. A GLB of the images of a whole survey is large, since every image is embedded in it.
+There are no pages of X3DOM and CesiumJS of its own for the tileset yet; the survey page of \fBmbmesh\fP offers it, with the GLB, when it is beneath the survey directory. Each level reads and undistorts its images again, so a tileset of a whole survey takes a time that grows with the number of levels. A GLB of the images of a whole survey is large, since every image is embedded in it.

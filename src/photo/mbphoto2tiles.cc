@@ -32,7 +32,11 @@
  * image plane is perpendicular to the optical axis, at the distance where the
  * axis meets the seafloor (a topography grid) or at a fixed standoff. The
  * tileset is not written yet. With --glb the planes are also written as one GLB,
- * each a quad textured with its image as an embedded JPEG.
+ * each a quad textured with its image as an embedded JPEG, by default to images.glb
+ * in the current directory, where the survey page of mbmesh finds it as a GLB beneath
+ * the survey directory (--no-glb for none). With --tileset they are
+ * written as an OGC 3D Tiles tileset of levels of detail, in the layout that
+ * mbglb2tiles writes: tileset.json and L<level>/tile_I_J.glb.
  * The imagelist handling, the navigation, tide and calibration reading and the
  * pose calculation follow mbphotomosaic and mbphotogrammetry.
  *
@@ -50,6 +54,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -63,6 +69,7 @@ extern "C"
 }
 
 #include "opencv2/opencv.hpp"
+#include "opencv2/core/utils/filesystem.hpp"
 
 using namespace std;
 using namespace cv;
@@ -73,6 +80,8 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--verbose\n"
                         "\t--help\n"
                         "\t--input=imagelist\n"
+                        "\t--start=yyyy/mm/dd/hh/mm/ss.ssssss\n"
+                        "\t--end=yyyy/mm/dd/hh/mm/ss.ssssss\n"
                         "\t--poses-file=file\n"
                         "\t--navigation-file=file\n"
                         "\t--tide-file=file\n"
@@ -80,7 +89,10 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--topography-grid=file\n"
                         "\t--standoff=meters\n"
                         "\t--glb=file\n"
+                        "\t--no-glb\n"
                         "\t--geoorigin=longitude,latitude,height\n"
+                        "\t--tileset=directory\n"
+                        "\t--tile-size=meters\n"
                         "\t--lift[=meters]\n"
                         "\t--local-frame\n"
                         "\t--texture-size=pixels\n"
@@ -695,6 +707,364 @@ static int write_glb(int verbose, const char *glb_file, const std::vector<mbp2t_
     fclose(gfp);
     return (int)n;
 }
+
+/*--------------------------------------------------------------------*/
+// The frame of a tileset: the east, north and up axes at the GeoOrigin, in WGS 84 ECEF, and its position
+struct mbp2t_frame_struct {
+    double center[3];   // ECEF position of the GeoOrigin
+    double east[3];
+    double north[3];
+    double up[3];
+};
+
+static void make_frame(const double origin_lonlath[3], struct mbp2t_frame_struct *frame)
+{
+    geodetic_to_ecef(origin_lonlath[0], origin_lonlath[1], origin_lonlath[2], frame->center);
+    const double lon0 = DTR * origin_lonlath[0];
+    const double lat0 = DTR * origin_lonlath[1];
+    const double east[3] = {-sin(lon0), cos(lon0), 0.0};
+    const double north[3] = {-sin(lat0) * cos(lon0), -sin(lat0) * sin(lon0), cos(lat0)};
+    const double up[3] = {cos(lat0) * cos(lon0), cos(lat0) * sin(lon0), sin(lat0)};
+    for (int i = 0; i < 3; i++) {
+        frame->east[i] = east[i];
+        frame->north[i] = north[i];
+        frame->up[i] = up[i];
+    }
+}
+
+// A position as east, north and up meters from the origin of the frame
+static void to_enu(const struct mbp2t_frame_struct *frame, double lon, double lat, double depth, double enu[3])
+{
+    double ecef[3];
+    geodetic_to_ecef(lon, lat, -depth, ecef);
+    const double d[3] = {ecef[0] - frame->center[0], ecef[1] - frame->center[1], ecef[2] - frame->center[2]};
+    enu[0] = d[0] * frame->east[0] + d[1] * frame->east[1] + d[2] * frame->east[2];
+    enu[1] = d[0] * frame->north[0] + d[1] * frame->north[1] + d[2] * frame->north[2];
+    enu[2] = d[0] * frame->up[0] + d[1] * frame->up[1] + d[2] * frame->up[2];
+}
+
+// How a plane sits in the tile lattice: the east and north of its center, and the box of its corners
+struct mbp2t_plane_place_struct {
+    double center_east;
+    double center_north;
+    double minimum[3];
+    double maximum[3];
+    double width;       // meters along the top edge of the plane
+};
+
+struct mbp2t_cell_struct {
+    int i;
+    int j;
+    std::vector<size_t> members;   // every plane whose center is in the cell
+    std::vector<size_t> kept;      // those that this level shows, a thinning of them
+    std::string uri;
+    double minimum[3];
+    double maximum[3];
+    double geometric_error;
+};
+
+static int floor_div(int a, int b)
+{
+    return (a >= 0) ? a / b : -((-a + b - 1) / b);
+}
+
+static void write_box(std::ostringstream &json, const double minimum[3], const double maximum[3])
+{
+    json << "{\"box\":[";
+    for (int i = 0; i < 3; i++)
+        json << (i ? "," : "") << 0.5 * (minimum[i] + maximum[i]);
+    json << "," << 0.5 * (maximum[0] - minimum[0]) << ",0,0,0," << 0.5 * (maximum[1] - minimum[1]) << ",0,0,0,"
+         << 0.5 * (maximum[2] - minimum[2]) << "]}";
+}
+
+/* Write the image planes as a 3D Tiles tileset of levels of detail in the directory, in the layout that mbglb2tiles writes:
+   tileset.json, and tile_I_J.glb in a directory L<level> for each level, L0 the finest. The tiles are on a lattice of squares in the
+   east-north plane of the frame at the GeoOrigin, anchored at the origin, that are tile_size meters across at L0 and twice as wide at each
+   coarser level, until one tile holds everything. A plane is in the tile whose square has its center. L0 shows all the planes, with
+   textures of texture_size pixels; each coarser level shows fewer, the planes whose centers are at least a quarter of a plane width
+   times 2^level from each other, with textures half the size at each level, so that what the viewer shows from far away is lighter.
+   A tile's content is a GLB in the east-up-south frame of the GeoOrigin, as the tiles of mbmesh are, with the lift only in the
+   transform of tileset.json. The geometric error of a level is the size of a texel on the seafloor there, and zero for L0.
+   Returns the number of tiles written, or -1 for a failure. */
+static int write_tileset(int verbose, const char *directory, const std::vector<mbp2t_plane_struct> &planes,
+                         const struct mbp2t_calibration_struct *calibration, const double origin_lonlath[3],
+                         bool lift_requested, bool lift_given, double lift_value, double tile_size,
+                         int texture_size, int jpeg_quality, const char *command_line,
+                         int *nlevels_out, double *lift_out, int *nplanes_failed)
+{
+    mbp2t_frame_struct frame;
+    make_frame(origin_lonlath, &frame);
+
+    /* where each plane is, in the frame */
+    std::vector<mbp2t_plane_place_struct> places(planes.size());
+    double lowest_height = 1e30;
+    double sum_width = 0.0;
+    double west = 1e30, east_ = -1e30, south = 1e30, north_ = -1e30;
+    for (size_t p = 0; p < planes.size(); p++) {
+        mbp2t_plane_place_struct &place = places[p];
+        double corner[4][3];
+        for (int c = 0; c < 4; c++) {
+            to_enu(&frame, planes[p].lon[c], planes[p].lat[c], planes[p].depth[c], corner[c]);
+            lowest_height = std::min(lowest_height, -planes[p].depth[c]);
+            west = std::min(west, planes[p].lon[c]);
+            east_ = std::max(east_, planes[p].lon[c]);
+            south = std::min(south, planes[p].lat[c]);
+            north_ = std::max(north_, planes[p].lat[c]);
+        }
+        place.center_east = 0.25 * (corner[0][0] + corner[1][0] + corner[2][0] + corner[3][0]);
+        place.center_north = 0.25 * (corner[0][1] + corner[1][1] + corner[2][1] + corner[3][1]);
+        for (int axis = 0; axis < 3; axis++) {
+            place.minimum[axis] = std::min(std::min(corner[0][axis], corner[1][axis]), std::min(corner[2][axis], corner[3][axis]));
+            place.maximum[axis] = std::max(std::max(corner[0][axis], corner[1][axis]), std::max(corner[2][axis], corner[3][axis]));
+        }
+        place.width = sqrt((corner[1][0] - corner[0][0]) * (corner[1][0] - corner[0][0])
+                           + (corner[1][1] - corner[0][1]) * (corner[1][1] - corner[0][1])
+                           + (corner[1][2] - corner[0][2]) * (corner[1][2] - corner[0][2]));
+        sum_width += place.width;
+    }
+    const double mean_width = sum_width / planes.size();
+    const double cell0 = (tile_size > 0.0) ? tile_size : 2.0 * mean_width;
+
+    /* the lift: from the lowest plane, as mbmesh and mbglb2tiles decide it, or given */
+    double lift = 0.0;
+    if (lift_requested)
+        lift = lift_given ? lift_value : (lowest_height < 10.0 ? ceil(10.0 - lowest_height) : 0.0);
+    *lift_out = lift;
+
+    /* the levels: the lattice doubles until one tile holds all the planes, or a tile is at least twice as wide as they are spread so
+       that no more than four tiles do (the lattice is anchored at the origin, so planes around it are never in one tile at any size) */
+    double extent = 0.0;
+    {
+        double lo_e = 1e30, hi_e = -1e30, lo_n = 1e30, hi_n = -1e30;
+        for (size_t p = 0; p < planes.size(); p++) {
+            lo_e = std::min(lo_e, places[p].center_east);
+            hi_e = std::max(hi_e, places[p].center_east);
+            lo_n = std::min(lo_n, places[p].center_north);
+            hi_n = std::max(hi_n, places[p].center_north);
+        }
+        extent = std::max(hi_e - lo_e, hi_n - lo_n);
+    }
+    const int max_levels = 24;
+    int top = 0;
+    std::vector<std::map<std::pair<int, int>, mbp2t_cell_struct>> levels;
+    for (int k = 0; k < max_levels; k++) {
+        const double size = cell0 * pow(2.0, k);
+        std::map<std::pair<int, int>, mbp2t_cell_struct> cells;
+        for (size_t p = 0; p < planes.size(); p++) {
+            const int i = (int)floor(places[p].center_east / size);
+            const int j = (int)floor(places[p].center_north / size);
+            mbp2t_cell_struct &cell = cells[std::make_pair(i, j)];
+            cell.i = i;
+            cell.j = j;
+            cell.members.push_back(p);
+        }
+        levels.push_back(cells);
+        top = k;
+        if (cells.size() == 1 || size >= 2.0 * extent)
+            break;
+    }
+
+    /* what each tile shows: all the planes at L0, a thinning of them at the coarser levels */
+    for (int k = 0; k <= top; k++) {
+        const double spacing = (k == 0) ? 0.0 : 0.25 * mean_width * pow(2.0, k);
+        for (auto &entry : levels[k]) {
+            mbp2t_cell_struct &cell = entry.second;
+            for (size_t member : cell.members) {
+                bool keep = true;
+                if (spacing > 0.0)
+                    for (size_t other : cell.kept) {
+                        const double de = places[member].center_east - places[other].center_east;
+                        const double dn = places[member].center_north - places[other].center_north;
+                        if (de * de + dn * dn < spacing * spacing) {
+                            keep = false;
+                            break;
+                        }
+                    }
+                if (keep)
+                    cell.kept.push_back(member);
+            }
+            for (int axis = 0; axis < 3; axis++) {
+                cell.minimum[axis] = 1e30;
+                cell.maximum[axis] = -1e30;
+            }
+            for (size_t member : cell.members)
+                for (int axis = 0; axis < 3; axis++) {
+                    cell.minimum[axis] = std::min(cell.minimum[axis], places[member].minimum[axis]);
+                    cell.maximum[axis] = std::max(cell.maximum[axis], places[member].maximum[axis]);
+                }
+        }
+    }
+
+    /* the tiles: a GLB for each, in L<level>/tile_I_J.glb */
+    int ntiles = 0;
+    std::vector<int> texture_sizes(top + 1);
+    for (int k = 0; k <= top; k++) {
+        texture_sizes[k] = std::max(16, (k < 30) ? (texture_size >> k) : 0);
+        char level_directory[MB_PATH_MAXLINE];
+        snprintf(level_directory, sizeof(level_directory), "%s/L%d", directory, k);
+        if (!cv::utils::fs::createDirectories(level_directory) && !cv::utils::fs::isDirectory(level_directory)) {
+            fprintf(stderr, "\nUnable to make the tileset directory <%s>\n", level_directory);
+            return -1;
+        }
+        // a texel on the seafloor at this level; none at the finest
+        const double error = (k == 0) ? 0.0 : mean_width / texture_sizes[k];
+        for (auto &entry : levels[k]) {
+            mbp2t_cell_struct &cell = entry.second;
+            cell.geometric_error = error;
+            std::vector<mbp2t_plane_struct> tile_planes;
+            for (size_t member : cell.kept)
+                tile_planes.push_back(planes[member]);
+            char uri[MB_PATH_MAXLINE];
+            char path[2 * MB_PATH_MAXLINE];
+            snprintf(uri, sizeof(uri), "L%d/tile_%d_%d.glb", k, cell.i, cell.j);
+            snprintf(path, sizeof(path), "%s/%s", directory, uri);
+            const int written = write_glb(verbose, path, tile_planes, calibration, origin_lonlath, true,
+                                          texture_sizes[k], jpeg_quality, nplanes_failed);
+            if (written < 0)
+                return -1;
+            if (written > 0) {
+                cell.uri = uri;
+                ntiles++;
+            }
+        }
+    }
+    if (ntiles == 0)
+        return 0;
+
+    /* tileset.json: the root is the tile of the top level, with the transform; the others are its descendants */
+    std::ostringstream json;
+    json.precision(12);
+    /* the root: the tile of the top level if there is only one, else a tile without content over the tiles of the top level */
+    mbp2t_cell_struct root;
+    const bool virtual_root = levels[top].size() > 1;
+    if (virtual_root) {
+        root.i = 0;
+        root.j = 0;
+        root.geometric_error = 0.0;
+        for (int axis = 0; axis < 3; axis++) {
+            root.minimum[axis] = 1e30;
+            root.maximum[axis] = -1e30;
+        }
+        for (const auto &entry : levels[top])
+            for (int axis = 0; axis < 3; axis++) {
+                root.minimum[axis] = std::min(root.minimum[axis], entry.second.minimum[axis]);
+                root.maximum[axis] = std::max(root.maximum[axis], entry.second.maximum[axis]);
+            }
+    }
+    else
+        root = levels[top].begin()->second;
+    std::function<void(int, const mbp2t_cell_struct &, std::ostringstream &, bool)> write_node;
+    write_node = [&](int k, const mbp2t_cell_struct &cell, std::ostringstream &out, bool is_root) {
+        out << "{";
+        if (is_root) {
+            const double origin[3] = {frame.center[0] + lift * frame.up[0], frame.center[1] + lift * frame.up[1],
+                                      frame.center[2] + lift * frame.up[2]};
+            out << "\"transform\":[" << frame.east[0] << "," << frame.east[1] << "," << frame.east[2] << ",0,"
+                << frame.north[0] << "," << frame.north[1] << "," << frame.north[2] << ",0,"
+                << frame.up[0] << "," << frame.up[1] << "," << frame.up[2] << ",0,"
+                << origin[0] << "," << origin[1] << "," << origin[2] << ",1],";
+        }
+        out << "\"boundingVolume\":";
+        write_box(out, cell.minimum, cell.maximum);
+        out << ",\"geometricError\":" << cell.geometric_error;
+        if (is_root)
+            out << ",\"refine\":\"REPLACE\"";
+        if (!cell.uri.empty())
+            out << ",\"content\":{\"uri\":" << json_string(cell.uri.c_str()) << "}";
+        std::vector<const mbp2t_cell_struct *> children;
+        if (is_root && virtual_root) {
+            for (const auto &child : levels[top])
+                children.push_back(&child.second);
+        }
+        else if (k > 0)
+            for (const auto &child : levels[k - 1])
+                if (floor_div(child.second.i, 2) == cell.i && floor_div(child.second.j, 2) == cell.j)
+                    children.push_back(&child.second);
+        if (!children.empty()) {
+            out << ",\"children\":[";
+            for (size_t c = 0; c < children.size(); c++) {
+                if (c)
+                    out << ",";
+                write_node((is_root && virtual_root) ? top : k - 1, *children[c], out, false);
+            }
+            out << "]";
+        }
+        out << "}";
+    };
+    /* a parent's geometric error is never less than its children's: the same texel size at the floor of the texture size would not do */
+    std::function<double(int, mbp2t_cell_struct &)> enforce = [&](int k, mbp2t_cell_struct &cell) -> double {
+        double child_error = 0.0;
+        if (k > 0)
+            for (auto &child : levels[k - 1])
+                if (floor_div(child.second.i, 2) == cell.i && floor_div(child.second.j, 2) == cell.j)
+                    child_error = std::max(child_error, enforce(k - 1, child.second));
+        if (k > 0 && cell.geometric_error <= child_error)
+            cell.geometric_error = child_error + 1e-6 * k;
+        return cell.geometric_error;
+    };
+    double top_error = 0.0;
+    for (auto &entry : levels[top])
+        top_error = std::max(top_error, enforce(top, entry.second));
+    if (virtual_root) {
+        root = mbp2t_cell_struct(root);
+        root.geometric_error = top_error + 1e-6;
+    }
+    else
+        root = levels[top].begin()->second;
+
+    double diagonal = sqrt((root.maximum[0] - root.minimum[0]) * (root.maximum[0] - root.minimum[0])
+                           + (root.maximum[1] - root.minimum[1]) * (root.maximum[1] - root.minimum[1])
+                           + (root.maximum[2] - root.minimum[2]) * (root.maximum[2] - root.minimum[2]));
+    json << "{\"asset\":{\"version\":\"1.1\",\"generator\":\"MB-System mbphoto2tiles " << MB_VERSION << "\"},"
+         << "\"geometricError\":" << std::max(diagonal, root.geometric_error) << ",";
+    json << "\"extras\":{\"georeference\":{\"schemaVersion\":1,\"crs\":\"EPSG:4978\",\"vertexCoordinates\":\"localFrame\",\"center\":["
+         << frame.center[0] << "," << frame.center[1] << "," << frame.center[2] << "],\"geodeticCenter\":{\"crs\":\"EPSG:4979\",\"longitude\":"
+         << origin_lonlath[0] << ",\"latitude\":" << origin_lonlath[1] << ",\"height\":" << origin_lonlath[2]
+         << "},\"heightReference\":\"ellipsoid\",\"extent\":{\"west\":" << west << ",\"south\":" << south << ",\"east\":" << east_
+         << ",\"north\":" << north_ << "},\"liftMeters\":" << lift << "},"
+         << "\"images\":{\"role\":\"images\",\"description\":\"Posed and sized image planes, each textured with its image\","
+         << "\"planes\":" << planes.size() << ",\"levels\":" << top + 1 << ",\"tiles\":" << ntiles << ",\"tileSizeMeters\":" << cell0
+         << ",\"meanPlaneWidthMeters\":" << mean_width << ",\"textureSizes\":[";
+    for (int k = 0; k <= top; k++)
+        json << (k ? "," : "") << texture_sizes[k];
+    json << "]},\"provenance\":{\"@type\":\"prov:Activity\",\"schemaVersion\":1,\"software\":{\"@type\":\"prov:SoftwareAgent\",\"name\":\"mbphoto2tiles\",\"version\":\""
+         << MB_VERSION << "\"},\"commandLine\":" << json_string(command_line) << "}},";
+    json << "\"root\":";
+    write_node(top, root, json, true);
+    json << "}";
+
+    char json_path[2 * MB_PATH_MAXLINE];
+    snprintf(json_path, sizeof(json_path), "%s/tileset.json", directory);
+    FILE *jfp = fopen(json_path, "wb");
+    const std::string text = json.str();
+    if (jfp == NULL || fwrite(text.data(), 1, text.size(), jfp) != text.size()) {
+        fprintf(stderr, "\nUnable to write tileset file <%s>\n", json_path);
+        if (jfp != NULL)
+            fclose(jfp);
+        return -1;
+    }
+    fclose(jfp);
+    *nlevels_out = top + 1;
+    return ntiles;
+}
+/*--------------------------------------------------------------------*/
+/* A time given as yyyy/mm/dd/hh/mm/ss.ssssss, as for mbimagelist, as epoch seconds. All six fields are needed, and they must be
+   a time (mb_get_time takes the years 1930 to 3000). Returns false if they are not. */
+static bool parse_time(int verbose, const char *text, double *time_d)
+{
+    int time_i[7] = {0, 0, 0, 0, 0, 0, 0};
+    double seconds = 0.0;
+    char extra[2];
+    if (sscanf(text, "%d/%d/%d/%d/%d/%lf%1s", &time_i[0], &time_i[1], &time_i[2], &time_i[3], &time_i[4], &seconds, extra) != 6)
+        return false;
+    if (time_i[0] < 1930 || time_i[0] > 3000 || time_i[1] < 1 || time_i[1] > 12 || time_i[2] < 1 || time_i[2] > 31
+        || time_i[3] < 0 || time_i[3] > 23 || time_i[4] < 0 || time_i[4] > 59 || !(seconds >= 0.0 && seconds < 60.0))
+        return false;
+    time_i[5] = (int)seconds;
+    time_i[6] = (int)(1000000 * (seconds - time_i[5]));
+    mb_get_time(verbose, time_i, time_d);
+    return true;
+}
 /*--------------------------------------------------------------------*/
 /* If line begins with key (which includes the equals sign), point value at what follows it. The length of the key
    is the length compared, so that a longer keyword that begins with the same letters does not match. */
@@ -752,15 +1122,24 @@ int main(int argc, char** argv)
     mb_path TideFile;
     bool    tide_specified = false;
     bool    tide_initialized = false;
+    bool    use_start_time = false;
+    bool    use_end_time = false;
+    double  start_time_d = 0.0;
+    double  end_time_d = 0.0;
     mb_path TopographyGridFile;
     bool    topography_specified = false;
     void    *topogrid_ptr = NULL;
     double  fixed_standoff = 3.0;
     mb_path GlbFile;
     bool    glb_specified = false;
+    bool    no_glb = false;
+    bool    glb_default = false;   // the GLB is the default one, images.glb in the current directory
     double  geoorigin[3] = {0.0, 0.0, 0.0};
     bool    geoorigin_specified = false;
     bool    local_frame = false;
+    mb_path TilesetDirectory;
+    bool    tileset_specified = false;
+    double  tile_size = 0.0;   // meters across at the finest level, 0 for twice the mean width of a plane
     bool    lift_requested = false;   // --lift, as --geoorigin works: not given, no lift; given without a value, the lift is decided from the lowest
     bool    lift_given = false;       // point of the planes (the tileset stage); given with a value, that many meters. For the tileset only: a GLB is never lifted
     double  lift = 0.0;
@@ -797,6 +1176,8 @@ int main(int argc, char** argv)
         {"verbose",                         no_argument,          NULL, 0},
         {"help",                            no_argument,          NULL, 0},
         {"input",                           required_argument,    NULL, 0},
+        {"start",                           required_argument,    NULL, 0},
+        {"end",                             required_argument,    NULL, 0},
         {"poses-file",                      required_argument,    NULL, 0},
         {"navigation-file",                 required_argument,    NULL, 0},
         {"tide-file",                       required_argument,    NULL, 0},
@@ -805,8 +1186,11 @@ int main(int argc, char** argv)
         {"topography-grid",                 required_argument,    NULL, 0},
         {"standoff",                        required_argument,    NULL, 0},
         {"glb",                             required_argument,    NULL, 0},
+        {"no-glb",                          no_argument,          NULL, 0},
         {"geoorigin",                       required_argument,    NULL, 0},
         {"local-frame",                     no_argument,          NULL, 0},
+        {"tileset",                         required_argument,    NULL, 0},
+        {"tile-size",                       required_argument,    NULL, 0},
         {"lift",                            optional_argument,    NULL, 0},
         {"texture-size",                    required_argument,    NULL, 0},
         {"jpeg-quality",                    required_argument,    NULL, 0},
@@ -831,6 +1215,7 @@ int main(int argc, char** argv)
     memset(TideFile, 0, sizeof(mb_path));
     memset(TopographyGridFile, 0, sizeof(mb_path));
     memset(GlbFile, 0, sizeof(mb_path));
+    memset(TilesetDirectory, 0, sizeof(mb_path));
 
     /* process argument list */
     while ((c = getopt_long(argc, argv, "", options, &option_index)) != -1)
@@ -844,6 +1229,22 @@ int main(int argc, char** argv)
                 help = true;
             else if (strcmp("input", options[option_index].name) == 0)
                 snprintf(ImageListFile, sizeof(ImageListFile), "%s", optarg);
+            else if (strcmp("start", options[option_index].name) == 0) {
+                if (parse_time(verbose, optarg, &start_time_d))
+                    use_start_time = true;
+                else {
+                    fprintf(stderr,"\n--start=%s is not a time, yyyy/mm/dd/hh/mm/ss.ssssss\n", optarg);
+                    errflg++;
+                }
+            }
+            else if (strcmp("end", options[option_index].name) == 0) {
+                if (parse_time(verbose, optarg, &end_time_d))
+                    use_end_time = true;
+                else {
+                    fprintf(stderr,"\n--end=%s is not a time, yyyy/mm/dd/hh/mm/ss.ssssss\n", optarg);
+                    errflg++;
+                }
+            }
             else if (strcmp("poses-file", options[option_index].name) == 0) {
                 snprintf(PosesFile, sizeof(PosesFile), "%s", optarg);
                 poses_file_specified = true;
@@ -875,6 +1276,8 @@ int main(int argc, char** argv)
                 snprintf(GlbFile, sizeof(GlbFile), "%s", optarg);
                 glb_specified = true;
             }
+            else if (strcmp("no-glb", options[option_index].name) == 0)
+                no_glb = true;
             else if (strcmp("geoorigin", options[option_index].name) == 0) {
                 if (sscanf(optarg, "%lf,%lf,%lf", &geoorigin[0], &geoorigin[1], &geoorigin[2]) == 3
                     && fabs(geoorigin[0]) <= 360.0 && fabs(geoorigin[1]) <= 90.0)
@@ -886,6 +1289,20 @@ int main(int argc, char** argv)
             }
             else if (strcmp("local-frame", options[option_index].name) == 0)
                 local_frame = true;
+            else if (strcmp("tileset", options[option_index].name) == 0) {
+                snprintf(TilesetDirectory, sizeof(TilesetDirectory), "%s", optarg);
+                tileset_specified = (strlen(TilesetDirectory) > 0);
+                if (!tileset_specified) {
+                    fprintf(stderr,"\n--tileset needs the name of a directory\n");
+                    errflg++;
+                }
+            }
+            else if (strcmp("tile-size", options[option_index].name) == 0) {
+                if (sscanf(optarg, "%lf", &tile_size) != 1 || !(tile_size > 0.0)) {
+                    fprintf(stderr,"\n--tile-size=%s is not a size in meters greater than zero\n", optarg);
+                    errflg++;
+                }
+            }
             else if (strcmp("lift", options[option_index].name) == 0) {
                 lift_requested = true;
                 if (optarg != NULL) {
@@ -943,6 +1360,40 @@ int main(int argc, char** argv)
         errflg++;
     }
 
+    if (use_start_time && use_end_time && start_time_d > end_time_d) {
+        fprintf(stderr,"\n--start is after --end\n");
+        errflg++;
+    }
+
+    if (glb_specified && no_glb) {
+        fprintf(stderr,"\n--glb and --no-glb together: choose one\n");
+        errflg++;
+    }
+
+    /* the GLB is written by default, to a file that the survey page of mbmesh finds beneath the survey directory */
+    if (!glb_specified && !no_glb) {
+        snprintf(GlbFile, sizeof(GlbFile), "images.glb");
+        glb_specified = true;
+        glb_default = true;
+    }
+
+    /* mbmesh leaves the directories called tiles and chunks out of its survey page, as it takes them for the tiles of older output */
+    if (tileset_specified) {
+        std::string name = TilesetDirectory;
+        while (name.size() > 1 && (name.back() == '/' || name.back() == '\\'))
+            name.pop_back();
+        const size_t slash = name.find_last_of("/\\");
+        if (slash != std::string::npos)
+            name = name.substr(slash + 1);
+        if (name == "tiles" || name == "chunks" || (!name.empty() && name[0] == '.'))
+            fprintf(stderr,"\nWarning: the survey page of mbmesh does not offer a directory called %s as a tileset; call it for example tileset\n", name.c_str());
+    }
+
+    if (lift_requested && !tileset_specified) {
+        fprintf(stderr,"\n--lift lifts the tileset that --tileset writes; use --tileset too\n");
+        errflg++;
+    }
+
     if (errflg) {
         fprintf(stderr,"usage: %s\n", usage_message);
         fprintf(stderr,"\nProgram <%s> Terminated\n", program_name);
@@ -963,12 +1414,16 @@ int main(int argc, char** argv)
         fprintf(stderr,"Control Parameters:\n");
         fprintf(stderr,"     verbose:                          %d\n", verbose);
         fprintf(stderr,"     ImageListFile:                    %s\n", ImageListFile);
+        fprintf(stderr,"     start_time_d:                     %s\n", use_start_time ? "set" : "none");
+        fprintf(stderr,"     end_time_d:                       %s\n", use_end_time ? "set" : "none");
         fprintf(stderr,"     PosesFile:                        %s\n", poses_file_specified ? PosesFile : "(standard output)");
         fprintf(stderr,"     use_camera_mode:                  %d\n", use_camera_mode);
         fprintf(stderr,"     TopographyGridFile:               %s\n", topography_specified ? TopographyGridFile : "(none)");
         fprintf(stderr,"     fixed_standoff:                   %f\n", fixed_standoff);
-        fprintf(stderr,"     GlbFile:                          %s\n", glb_specified ? GlbFile : "(none)");
+        fprintf(stderr,"     GlbFile:                          %s%s\n", glb_specified ? GlbFile : "(none)", glb_default ? " (default)" : "");
         fprintf(stderr,"     local_frame:                      %d\n", local_frame);
+        fprintf(stderr,"     TilesetDirectory:                 %s\n", tileset_specified ? TilesetDirectory : "(none)");
+        fprintf(stderr,"     tile_size:                        %f\n", tile_size);
         fprintf(stderr,"     lift:                             %s\n", !lift_requested ? "none"
                                                                  : lift_given ? "given" : "decided from the lowest plane");
         if (lift_given)
@@ -976,9 +1431,6 @@ int main(int argc, char** argv)
         fprintf(stderr,"     texture_size:                     %d\n", texture_size);
         fprintf(stderr,"     jpeg_quality:                     %d\n", jpeg_quality);
     }
-
-    if (lift_requested)
-        fprintf(stderr,"\nNote: --lift lifts a tileset, which is not written yet; the poses and the GLB are not lifted\n");
 
     /* the poses go to the poses file or to standard output; everything else goes to standard error */
     FILE *pfp = stdout;
@@ -1033,6 +1485,7 @@ int main(int argc, char** argv)
     int nimages_listed = 0;
     int nposes = 0;
     int nskipped_nonav = 0;
+    int nskipped_time = 0;
     bool done = false;
 
     while (!done) {
@@ -1092,6 +1545,19 @@ int main(int argc, char** argv)
                     tide_specified = true;
             }
             continue;
+        }
+
+        /* entries outside the time range of --start and --end are left out; the time of an entry is that of its left image, or of its
+           right one if it has no left, as for mbimagelist */
+        if ((use_start_time || use_end_time)
+            && (imageStatus == MB_IMAGESTATUS_STEREO || imageStatus == MB_IMAGESTATUS_LEFT
+                || imageStatus == MB_IMAGESTATUS_RIGHT || imageStatus == MB_IMAGESTATUS_SINGLE)) {
+            const bool has_left_image = (imageStatus != MB_IMAGESTATUS_RIGHT);
+            const double record_time_d = has_left_image ? left_time_d : right_time_d;
+            if ((use_start_time && record_time_d < start_time_d) || (use_end_time && record_time_d > end_time_d)) {
+                nskipped_time += (imageStatus == MB_IMAGESTATUS_STEREO) ? 2 : 1;
+                continue;
+            }
         }
 
         /* which images of this entry are wanted: a camera index and file for each */
@@ -1321,7 +1787,7 @@ int main(int argc, char** argv)
                 fprintf(pfp, " %.10f %.10f %.4f", corner_lon[icorner], corner_lat[icorner], corner_depth[icorner]);
             fprintf(pfp, " %s\n", files[iimage]);
             nposes++;
-            if (glb_specified && range_source != 'n') {
+            if ((glb_specified || tileset_specified) && range_source != 'n') {
                 mbp2t_plane_struct plane;
                 snprintf(plane.imageFile, sizeof(mb_path), "%s", files[iimage]);
                 plane.camera = cameras[iimage];
@@ -1340,30 +1806,55 @@ int main(int argc, char** argv)
     if (poses_file_specified)
         fclose(pfp);
 
+    /* the GeoOrigin of the GLB and the tileset: given, or the center of the planes, as mbmesh takes the center of its data */
+    double origin[3] = {geoorigin[0], geoorigin[1], geoorigin[2]};
+    if (!geoorigin_specified && !planes.empty()) {
+        double sum_lon = 0.0, sum_lat = 0.0, sum_height = 0.0;
+        for (size_t i = 0; i < planes.size(); i++)
+            for (int c = 0; c < 4; c++) {
+                sum_lon += planes[i].lon[c];
+                sum_lat += planes[i].lat[c];
+                sum_height -= planes[i].depth[c];
+            }
+        origin[0] = sum_lon / (4.0 * planes.size());
+        origin[1] = sum_lat / (4.0 * planes.size());
+        origin[2] = sum_height / (4.0 * planes.size());
+    }
+
     /* the GLB of the image planes */
     int nplanes_glb = 0;
     int nplanes_failed = 0;
     int glb_result = 0;
     if (glb_specified && !planes.empty()) {
-        double origin[3] = {geoorigin[0], geoorigin[1], geoorigin[2]};
-        if (!geoorigin_specified) {
-            /* the center of the planes, as mbmesh takes the center of its data */
-            double sum_lon = 0.0, sum_lat = 0.0, sum_height = 0.0;
-            for (size_t i = 0; i < planes.size(); i++)
-                for (int c = 0; c < 4; c++) {
-                    sum_lon += planes[i].lon[c];
-                    sum_lat += planes[i].lat[c];
-                    sum_height -= planes[i].depth[c];
-                }
-            origin[0] = sum_lon / (4.0 * planes.size());
-            origin[1] = sum_lat / (4.0 * planes.size());
-            origin[2] = sum_height / (4.0 * planes.size());
-        }
         glb_result = write_glb(verbose, GlbFile, planes, &calibration, origin, local_frame, texture_size, jpeg_quality, &nplanes_failed);
         if (glb_result >= 0) {
             nplanes_glb = glb_result;
             fprintf(stderr, "\nGLB with %d image planes written to %s (GeoOrigin %.8f %.8f %.3f%s)\n", nplanes_glb, GlbFile,
                     origin[0], origin[1], origin[2], local_frame ? ", local frame" : "");
+        }
+    }
+
+    /* the tileset of the image planes */
+    int ntiles = 0;
+    int nlevels = 0;
+    double tileset_lift = 0.0;
+    int tileset_result = 0;
+    if (tileset_specified && !planes.empty()) {
+        std::string command_line;
+        for (int i = 0; i < argc; i++)
+            command_line += (i ? " " : "") + std::string(argv[i]);
+        if (!cv::utils::fs::createDirectories(TilesetDirectory) && !cv::utils::fs::isDirectory(TilesetDirectory)) {
+            fprintf(stderr, "\nUnable to make the tileset directory <%s>\n", TilesetDirectory);
+            tileset_result = -1;
+        }
+        else
+            tileset_result = write_tileset(verbose, TilesetDirectory, planes, &calibration, origin, lift_requested, lift_given, lift,
+                                           tile_size, texture_size, jpeg_quality, command_line.c_str(), &nlevels, &tileset_lift,
+                                           &nplanes_failed);
+        if (tileset_result >= 0) {
+            ntiles = tileset_result;
+            fprintf(stderr, "\nTileset of %d tiles in %d levels written to %s/tileset.json (GeoOrigin %.8f %.8f %.3f, lift %.3f m)\n",
+                    ntiles, nlevels, TilesetDirectory, origin[0], origin[1], origin[2], tileset_lift);
         }
     }
     if (platform_initialized && platform != NULL)
@@ -1374,10 +1865,14 @@ int main(int argc, char** argv)
     fprintf(stderr, "\nImages in the imagelist:          %d\n", nimages_listed);
     fprintf(stderr, "Poses written:                    %d\n", nposes);
     fprintf(stderr, "Images without navigation:        %d\n", nskipped_nonav);
-    if (glb_specified) {
+    if (use_start_time || use_end_time)
+        fprintf(stderr, "Images outside --start and --end: %d\n", nskipped_time);
+    if (glb_specified)
         fprintf(stderr, "Planes in the GLB:                %d\n", nplanes_glb);
+    if (tileset_specified)
+        fprintf(stderr, "Tiles in the tileset:             %d\n", ntiles);
+    if (glb_specified || tileset_specified)
         fprintf(stderr, "Planes left out, image not read:  %d\n", nplanes_failed);
-    }
 
     /* free the navigation and tide */
     status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ntime, &error);
@@ -1395,5 +1890,5 @@ int main(int argc, char** argv)
     (void)flag;
     (void)intstat;
     mb_memory_clear(verbose, &error);
-    exit(glb_result < 0 ? MB_ERROR_WRITE_FAIL : MB_ERROR_NO_ERROR);
+    exit((glb_result < 0 || tileset_result < 0) ? MB_ERROR_WRITE_FAIL : MB_ERROR_NO_ERROR);
 }
