@@ -104,6 +104,7 @@ class TilesOptions:
     imagelist_name: str = "imagelist.mb-2"
     reference_subdirectory: str = DEFAULT_REFERENCE_SUBDIR    # whose grid gives mbphoto2tiles the distance of the seafloor from each image
     extra_mbphoto2tiles: List[str] = field(default_factory=list)
+    extra_survey_page: List[str] = field(default_factory=list)   # more options for the survey page only, for example --geoviewpoint
     survey_page: bool = True
     force: bool = False                                       # make every product again, whatever the modification times say
     cesium_html: bool = True                                  # --cesium-html for every program
@@ -294,7 +295,7 @@ def plan(options: TilesOptions) -> List[Command]:
 
     if options.survey_page and commands:
         # The survey page offers what the other commands make, so it is stale when any of that is newer than it.
-        commands.append(Command("mbmesh", ["--input", ".", "--html"] + cesium + [geoorigin] + x3dom, "The survey page, which offers all of it",
+        commands.append(Command("mbmesh", ["--input", ".", "--html"] + cesium + [geoorigin] + x3dom + options.extra_survey_page, "The survey page, which offers all of it",
                                 outputs=pages("mbmesh_survey"), inputs=[c.outputs[0] for c in commands if c.outputs]))
     return commands
 

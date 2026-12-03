@@ -135,6 +135,16 @@ def main():
         except ValueError:
             ok &= check("no GeoOrigin is an error", True)
 
+        print("\n=== more options for the survey page ===")
+        options = script.TilesOptions(survey_directory=str(survey), subdirectories=("multibeam",), geoorigin=ORIGIN, lift_meters=856.0, cesium_html=False,
+                                      extra_mbmesh=["--decimate", "0.05"], extra_survey_page=["--geoviewpoint=-122.4,36.6,-900,-122.39,36.61,-950"])
+        commands = script.plan(options)
+        page = commands[-1].line()
+        ok &= check("the options of the survey page are in its command only",
+                    page == f"mbmesh --input . --html {G} --x3dom-url ./x3dom-full.js --geoviewpoint=-122.4,36.6,-900,-122.39,36.61,-950"
+                    and not any("--geoviewpoint" in c.line() for c in commands[:-1]), "\n".join(c.line() for c in commands))
+        ok &= check("--mbmesh-args do not reach the survey page", "--decimate" not in page and any("--decimate" in c.line() for c in commands[:-1]))
+
         print("\n=== freshness: the shellscript with stand-in programs ===")
         fresh = Path(tmp) / "fresh"
         for d in ("multibeam", "lidar"):

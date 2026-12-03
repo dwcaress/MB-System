@@ -81,6 +81,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     g.add_argument("--mbmesh-args", default="", metavar="ARGS", help="more options for each mbmesh that reads a datalist")
     g.add_argument("--mbglb2tiles-args", default="", metavar="ARGS", help="more options for each mbglb2tiles")
     g.add_argument("--mbphoto2tiles-args", default="", metavar="ARGS", help="more options for mbphoto2tiles")
+    g.add_argument("--survey-page-args", default="", metavar="ARGS", help="more options for the survey page only, the mbmesh --input . command, as one quoted string, for example "
+                   "--survey-page-args='--geoviewpoint=...' (--mbmesh-args is for the mbmesh commands that read a datalist)")
     return p
 
 
@@ -97,7 +99,7 @@ def main(argv=None) -> int:
         label_chunks=not args.no_label_chunks, x3dom_url=args.x3dom_url, survey_page=not args.no_survey_page,
         cesium_html=not args.no_cesium_html, cesium_url=args.cesium_url, force=args.force,
         extra_mbgrd2gltf=shlex.split(args.mbgrd2gltf_args), extra_mbmesh=shlex.split(args.mbmesh_args),
-        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args), extra_mbphoto2tiles=shlex.split(args.mbphoto2tiles_args),
+        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args), extra_mbphoto2tiles=shlex.split(args.mbphoto2tiles_args), extra_survey_page=shlex.split(args.survey_page_args),
         images_subdirectory=None if args.no_images else args.images_subdir, imagelist_name=args.imagelist,
         reference_subdirectory=args.reference_subdir)
 

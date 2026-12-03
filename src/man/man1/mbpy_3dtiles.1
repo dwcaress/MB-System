@@ -18,7 +18,7 @@ Version 5.0
 .br
 [\fB\-\-x3dom\-url\fP\fIurl\fP] [\fB\-\-no\-cesium\-html\fP] [\fB\-\-cesium\-url\fP\fIurl\fP] [\fB\-\-no\-survey\-page\fP]
 [\fB\-\-mbgrd2gltf\-args=\fP\fIargs\fP] [\fB\-\-mbmesh\-args=\fP\fIargs\fP]
-[\fB\-\-mbglb2tiles\-args=\fP\fIargs\fP] [\fB\-\-mbphoto2tiles\-args=\fP\fIargs\fP]
+[\fB\-\-mbglb2tiles\-args=\fP\fIargs\fP] [\fB\-\-mbphoto2tiles\-args=\fP\fIargs\fP] [\fB\-\-survey\-page\-args=\fP\fIargs\fP]
 .br
 [\fB\-\-force\fP] [\fB\-X\fP] [\fB\-V\fP]
 
@@ -126,6 +126,9 @@ Leave out the survey page.
 .TP
 .B \-\-mbgrd2gltf\-args=\fIargs\fP, \-\-mbmesh\-args=\fIargs\fP, \-\-mbglb2tiles\-args=\fIargs\fP, \-\-mbphoto2tiles\-args=\fIargs\fP
 More options for the programs, as one quoted string.
+.TP
+.B \-\-survey\-page\-args=\fIargs\fP
+More options for the survey page only, the \fBmbmesh\fP \-\-input . command, as one quoted string, for example a viewpoint with \fB\-\-geoviewpoint\fP. \fB\-\-mbmesh\-args\fP is for the \fBmbmesh\fP commands that read a datalist, not for this one. Attach the string with an equals sign, since it begins with two minus signs: \fB\-\-survey\-page\-args='\-\-geoviewpoint=\-122.4,36.6,\-900,\-122.39,36.61,\-950'\fP. A change of an option is not seen by the modification times: use \fB\-\-force\fP, or remove the survey page.
 .TP
 .B \-X
 Run the shellscript.
