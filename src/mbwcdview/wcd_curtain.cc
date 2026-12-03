@@ -399,6 +399,11 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
         for (int k = k0; k < ns; k++) {
           if (!std::isfinite(z[k]))
             continue;
+          if (!wc.single_beam) {
+            const double range = sample_range(p, b, k);
+            if (range < options.range_min || range > options.range_max)
+              continue;
+          }
           const bool before = k > k0 && std::isfinite(z[k - 1]);
           const bool after = k + 1 < ns && std::isfinite(z[k + 1]);
           const double half_up = before ? 0.5 * (z[k] - z[k - 1]) : (after ? 0.5 * (z[k + 1] - z[k]) : 0.0);

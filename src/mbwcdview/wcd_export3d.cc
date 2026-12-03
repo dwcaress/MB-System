@@ -224,6 +224,7 @@ bool visit_fans(const Line &line, const Export3dOptions &o, const std::vector<si
             a[k] = std::numeric_limits<float>::quiet_NaN();
         }
       }
+      clip_slant_range(p, beams, ns, o.beams.range_min, o.beams.range_max, amp);
       if (!swath_geometry(p, beams, ns, draft, svp, g, nullptr))
         continue;
       for (int b = first_beam; b <= last_beam; b++)

@@ -107,6 +107,10 @@ class WcdPlot {
   void setColorRange(double vmin, double vmax);
   void setDepthWindow(double dmin, double dmax);
   void setAcrossMax(double xmax);  // 0: from the data
+  /* true: the same metres per pixel across and down (1:1), the axis with pixels to spare showing more; false:
+     each axis fills the image area */
+  void setEqualScale(bool equal) { equal_scale_ = equal; }
+  bool equalScale() const { return equal_scale_; }
   void setPalette(Palette palette) { palette_ = palette; }
   Palette palette() const { return palette_; }
   /* beams (rows of the swath) first .. last are in the curtain's range; the others are dimmed and
@@ -132,7 +136,7 @@ class WcdPlot {
   /* the image area in device pixels, from the bottom left corner as OpenGL and QRhi count */
   QRect deviceViewport(const QSize &size, double dpr) const;
   /* data (across, depth) to normalized device coordinates: across * sx + ox, depth * sz + oz */
-  void deviceTransform(float &sx, float &ox, float &sz, float &oz) const;
+  void deviceTransform(const QSize &size, float &sx, float &ox, float &sz, float &oz) const;
   double colorMin() const { return vmin_; }
   double colorMax() const { return vmax_; }
 
@@ -146,13 +150,19 @@ class WcdPlot {
 
  private:
   void updateView();
+  /* the across and depth shown in the image area of a widget/image of the given size */
+  struct ViewRange {
+    double x0, x1, z0, z1;
+  };
+  ViewRange viewRange(const QSize &size) const;
   PlotData data_;
   double vmin_ = -60.0, vmax_ = 0.0;
   double dmin_ = 0.0, dmax_ = 1.0e5;
   double xmax_ = 0.0;
   Palette palette_ = Palette::Viridis;
   int first_beam_ = 0, last_beam_ = -1;
-  double view_x0_ = -1.0, view_x1_ = 1.0, view_z0_ = 0.0, view_z1_ = 1.0;
+  double view_x0_ = -1.0, view_x1_ = 1.0, view_z0_ = 0.0, view_z1_ = 1.0;  // the data's extent
+  bool equal_scale_ = true;
   bool mesh_dirty_ = true;
   const LassoEditor *lasso_ = nullptr;
 };

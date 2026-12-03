@@ -37,6 +37,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,8 @@ struct CurtainOptions {
   int last_beam = -1;   // -1: the last beam of each swath
   bool raytrace = true; // trace through the sound velocity profile when one exists
   CurtainAxis axis = CurtainAxis::Auto;
+  double range_min = 0.0; // m, slant range window along every beam (sample_range()); swath data only
+  double range_max = std::numeric_limits<double>::infinity();
 };
 
 struct Curtain {

@@ -197,7 +197,7 @@ int main(int argc, char **argv) {
   CHECK(b->findChild<QToolBar *>("panel_bar") != nullptr);
   CHECK(a->findChild<QToolBar *>("panel_bar") == nullptr);
   CHECK(b->findChild<QToolButton *>("panel_scales") != nullptr);
-  CHECK(b->findChild<QWidget *>("panel_scales_controls")->findChildren<QDoubleSpinBox *>().size() == 6);
+  CHECK(b->findChild<QWidget *>("panel_scales_controls")->findChildren<QDoubleSpinBox *>().size() == 8);  // with the slant range window
   CHECK(b->focusProxy() == b->findChild<wcd::WcdView *>());
   CHECK(box(b, "Ray trace") != nullptr && box(a, "Ray trace (SVP)") != nullptr);
 

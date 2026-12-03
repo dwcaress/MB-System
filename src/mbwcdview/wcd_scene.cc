@@ -67,6 +67,7 @@ bool build_scene(const Line &line, size_t i, int swath, const SceneOptions &opti
         a[k] = std::numeric_limits<float>::quiet_NaN();
     }
   }
+  clip_slant_range(ping, beams, nsamples, options.range_min, options.range_max, data.amplitude);
   data.nbeams = (int)beams.size();
   data.nsamples = nsamples;
 

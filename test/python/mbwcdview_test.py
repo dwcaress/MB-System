@@ -154,6 +154,7 @@ class MbwcdviewTest(unittest.TestCase):
     result = subprocess.run([self.program, "-H"], capture_output=True, text=True)
     self.assertEqual(result.returncode, 0)
     self.assertIn("usage: mbwcdview", result.stderr)
+    self.assertIn("--slant-range=min/max", result.stderr)
 
   def test_dump(self):
     out = subprocess.run([self.program, "--dump", "-I", self.kmwcd, "--ping=1"], capture_output=True, text=True,
@@ -278,6 +279,50 @@ class MbwcdviewTest(unittest.TestCase):
         across, along = e * math.cos(h) - n * math.sin(h), e * math.sin(h) + n * math.cos(h)
         self.assertGreater(sign * across, 0.4, (side, p))
         self.assertLess(abs(along), 0.05 * abs(across) + 0.5, (side, p))
+
+  def test_slant_range(self):
+    """--slant-range cuts every beam at the same distance from the transducer, in the fans and the curtain."""
+    step = 0.5 * S.SOUNDSPEED / S.FS  # 37.5 m per sample, the first at START_SAMPLE
+    lat0, lon0 = S.position(S.ping_time(S.PING0 + 1))
+    h = math.radians(S.HEADING)
+    prefix, _ = self.export_3d("slant", "--export-3d=fan", "--ping=0", "--straight", "--slant-range=400/900")
+    _, segments = read_vec(prefix + "_fan.vec")
+    ranges, outer = [], []
+    for p in segments[0]:
+      e, n = local_metres(p[0], p[1], lon0, lat0)
+      across = e * math.cos(h) - n * math.sin(h)
+      r = math.sqrt(e * e + n * n + (-p[2] - S.DRAFT) ** 2)  # beams lean a little along track too
+      ranges.append(r)
+      if abs(math.degrees(math.atan2(abs(across), -p[2] - S.DRAFT))) > 0.75 * S.ANGLE_MAX:
+        outer.append(r)
+    self.assertGreater(len(ranges), 50)
+    # the samples from 412.5 m to 900 m: on nadir and on the outer beams alike
+    self.assertAlmostEqual(min(ranges), 412.5, delta=1.5)  # positions of the vec files and the moving ship: about 1 m; the samples next to the window are 37.5 m away
+    self.assertAlmostEqual(max(ranges), 900.0, delta=1.5)
+    self.assertGreater(len(outer), 5)
+    self.assertAlmostEqual(min(outer), 412.5, delta=1.5)
+    self.assertAlmostEqual(max(outer), 900.0, delta=1.5)
+    prefix_all, _ = self.export_3d("slant_all", "--export-3d=fan", "--ping=0", "--straight")
+    self.assertGreater(len(read_vec(prefix_all + "_fan.vec")[1][0]), len(ranges))
+    # the curtain: no cell from samples beyond 900 m (straight down at most 900 m below the transducer)
+    prefix, _ = self.export_3d("slant_curtain", "--export-3d=curtain", "--straight", "--slant-range=400/900")
+    _, segments = read_vec(prefix + "_curtain.vec")
+    depths = [-p[2] for seg in segments for p in seg]
+    out = subprocess.run([self.program, "--dump", "-I", self.kmall, "--straight", "--slant-range=400/900"],
+                         capture_output=True, text=True, check=True).stdout
+    cell = float(re.search(r"cells of ([0-9.]+) m", out).group(1))
+    self.assertLessEqual(max(depths), S.DRAFT + 900.0 + 0.5 * step + cell)
+    self.assertGreaterEqual(min(depths), S.DRAFT + 400.0 * math.cos(math.radians(S.ANGLE_MAX)) - 0.5 * step - cell)
+    filled = int(re.search(r"filled (\d+)", out).group(1))
+    out_all = subprocess.run([self.program, "--dump", "-I", self.kmall, "--straight"], capture_output=True,
+                             text=True, check=True).stdout
+    self.assertLess(filled, int(re.search(r"filled (\d+)", out_all).group(1)))
+    # refused values
+    for value in ("900/400", "-1/10", "abc"):
+      result = subprocess.run([self.program, "-I", self.kmall, "--dump", "--slant-range=" + value],
+                              capture_output=True, text=True, timeout=60)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn("usage: mbwcdview", result.stderr, value)
 
   def test_export_3d_range_budget(self):
     prefix, _ = self.export_3d("range3d", "--export-3d=fan", "--pings=0/3", "--range=-30/-20")
@@ -849,6 +894,27 @@ class MbwcdviewTest(unittest.TestCase):
     # without the overlays, whose markers alone have many colours: the swath is drawn
     subprocess.run([self.program, "-I", s7k, "--ping=0", "--export=" + image, "--size=400x300"], check=True)
     self.assertGreater(len(self.plot_colours(image)), 20)
+
+  def test_export_one_to_one(self):
+    # the wedge view of --export is drawn at 1:1: the drawn wedge has the same width to height in a wide and
+    # a tall image (each axis stretched to the image area, it would follow the image's shape)
+    s7k = R.write(self.tmp.name)
+    shapes = []
+    for size in ((900, 400), (400, 900)):
+      image = os.path.join(self.tmp.name, "s7k_%dx%d.png" % size)
+      subprocess.run([self.program, "-I", s7k, "--ping=0", "--export=" + image, "--size=%dx%d" % size], check=True)
+      width, height, bpp, rows = read_png(image)
+      xs, ys = [], []
+      for y in range(16 + 1, height - 66 - 1):  # the image area of WcdPlot::plotRect()
+        row = rows[y]
+        for x in range(72 + 1, width - 104 - 1):
+          r, g, b = row[x * bpp], row[x * bpp + 1], row[x * bpp + 2]
+          if max(r, g, b) - min(r, g, b) > 16:
+            xs.append(x)
+            ys.append(y)
+      self.assertGreater(len(xs), 100)
+      shapes.append((max(xs) - min(xs) + 1) / (max(ys) - min(ys) + 1))
+    self.assertAlmostEqual(shapes[0], shapes[1], delta=0.05 * shapes[0])
 
   def test_dump_extra_detections(self):
     """With an extra detection in the first receive fan and a sound speed gradient, straight
