@@ -898,6 +898,40 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertNotEqual(result.returncode, 0)
     self.assertIn('--start is after --end', result.stderr)
 
+  def testStrideKeepsEveryNthImageStartingWithTheFirst(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=3')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_s0.pgm', 'left_s3.pgm', 'left_s6.pgm', 'left_s9.pgm'])
+    self.assertIn('Images left out by --stride=3:     12', result.stderr)   # six pairs, both images of each
+    # a stride of one is no stride, and it is the default
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=1')
+    self.assertEqual(len(self.poses(result.stdout)), 10)
+    self.assertNotIn('--stride', result.stderr)
+
+  def testStrideKeepsWholePairsAndCountsAfterTheTimeRange(self):
+    self.spread(10)   # at 5 s intervals from 15:55:30
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras', '--stride=3', '--start=2018/09/25/15/55/40')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    images = sorted(r['image'] for r in self.poses(result.stdout))
+    self.assertEqual(images, ['left_s2.pgm', 'left_s5.pgm', 'left_s8.pgm', 'right_s2.pgm', 'right_s5.pgm', 'right_s8.pgm'])
+
+  def testStrideSelectsWhatTheGlbAndTheTilesetHold(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--stride=2', '--tileset=tileset')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(len(self.poses(result.stdout)), 5)
+    document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 5)
+    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
+      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
+
+  def testBadStride(self):
+    for value in ('0', '-2', 'many', '2.5', '', '10x'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--stride=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a whole number of one or more', result.stderr, value)
+
   def testMissingNavigationFile(self):
     os.remove(os.path.join(self.dir, 'navigation.fnv'))
     result = self.run_cmd('--input=imagelist.mb-2')

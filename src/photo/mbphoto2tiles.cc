@@ -82,6 +82,7 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--input=imagelist\n"
                         "\t--start=yyyy/mm/dd/hh/mm/ss.ssssss\n"
                         "\t--end=yyyy/mm/dd/hh/mm/ss.ssssss\n"
+                        "\t--stride=n\n"
                         "\t--poses-file=file\n"
                         "\t--navigation-file=file\n"
                         "\t--tide-file=file\n"
@@ -1133,6 +1134,7 @@ int main(int argc, char** argv)
     bool    use_end_time = false;
     double  start_time_d = 0.0;
     double  end_time_d = 0.0;
+    int     stride = 1;               // --stride: every stride-th entry of the imagelist (a stereo pair is one entry), within --start and --end
     mb_path TopographyGridFile;
     bool    topography_specified = false;
     void    *topogrid_ptr = NULL;
@@ -1185,6 +1187,7 @@ int main(int argc, char** argv)
         {"input",                           required_argument,    NULL, 0},
         {"start",                           required_argument,    NULL, 0},
         {"end",                             required_argument,    NULL, 0},
+        {"stride",                          required_argument,    NULL, 0},
         {"poses-file",                      required_argument,    NULL, 0},
         {"navigation-file",                 required_argument,    NULL, 0},
         {"tide-file",                       required_argument,    NULL, 0},
@@ -1251,6 +1254,16 @@ int main(int argc, char** argv)
                     fprintf(stderr,"\n--end=%s is not a time, yyyy/mm/dd/hh/mm/ss.ssssss\n", optarg);
                     errflg++;
                 }
+            }
+            else if (strcmp("stride", options[option_index].name) == 0) {
+                char *end = NULL;
+                const long value = strtol(optarg, &end, 10);
+                if (end == optarg || *end != '\0' || value < 1 || value > 1000000) {
+                    fprintf(stderr,"\n--stride=%s is not a whole number of one or more\n", optarg);
+                    errflg++;
+                }
+                else
+                    stride = (int)value;
             }
             else if (strcmp("poses-file", options[option_index].name) == 0) {
                 snprintf(PosesFile, sizeof(PosesFile), "%s", optarg);
@@ -1423,6 +1436,7 @@ int main(int argc, char** argv)
         fprintf(stderr,"     ImageListFile:                    %s\n", ImageListFile);
         fprintf(stderr,"     start_time_d:                     %s\n", use_start_time ? "set" : "none");
         fprintf(stderr,"     end_time_d:                       %s\n", use_end_time ? "set" : "none");
+        fprintf(stderr,"     stride:                           %d\n", stride);
         fprintf(stderr,"     PosesFile:                        %s\n", poses_file_specified ? PosesFile : "(standard output)");
         fprintf(stderr,"     use_camera_mode:                  %d\n", use_camera_mode);
         fprintf(stderr,"     TopographyGridFile:               %s\n", topography_specified ? TopographyGridFile : "(none)");
@@ -1493,6 +1507,8 @@ int main(int argc, char** argv)
     int nposes = 0;
     int nskipped_nonav = 0;
     int nskipped_time = 0;
+    int nskipped_stride = 0;
+    int nentries_in_range = 0;
     bool done = false;
 
     while (!done) {
@@ -1563,6 +1579,18 @@ int main(int argc, char** argv)
             const double record_time_d = has_left_image ? left_time_d : right_time_d;
             if ((use_start_time && record_time_d < start_time_d) || (use_end_time && record_time_d > end_time_d)) {
                 nskipped_time += (imageStatus == MB_IMAGESTATUS_STEREO) ? 2 : 1;
+                continue;
+            }
+        }
+
+        /* every stride-th of the entries that are left, the first of them included; a stereo pair is one entry, so that both of its images stay */
+        if (stride > 1
+            && (imageStatus == MB_IMAGESTATUS_STEREO || imageStatus == MB_IMAGESTATUS_LEFT
+                || imageStatus == MB_IMAGESTATUS_RIGHT || imageStatus == MB_IMAGESTATUS_SINGLE)) {
+            const bool keep = (nentries_in_range % stride == 0);
+            nentries_in_range++;
+            if (!keep) {
+                nskipped_stride += (imageStatus == MB_IMAGESTATUS_STEREO) ? 2 : 1;
                 continue;
             }
         }
@@ -1874,6 +1902,8 @@ int main(int argc, char** argv)
     fprintf(stderr, "Images without navigation:        %d\n", nskipped_nonav);
     if (use_start_time || use_end_time)
         fprintf(stderr, "Images outside --start and --end: %d\n", nskipped_time);
+    if (stride > 1)
+        fprintf(stderr, "Images left out by --stride=%d:     %d\n", stride, nskipped_stride);
     if (glb_specified)
         fprintf(stderr, "Planes in the GLB:                %d\n", nplanes_glb);
     if (tileset_specified)
