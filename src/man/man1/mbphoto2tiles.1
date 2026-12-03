@@ -10,6 +10,7 @@ mbphoto2tiles [\fB\-\-verbose\fP \fB\-\-help\fP \fB\-\-input=\fP\fIimagelist\fP
 \fB\-\-start=\fP\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP \fB\-\-end=\fP\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP
 .br
 \fB\-\-stride=\fP\fIn\fP
+\fB\-\-max\-overlap=\fP\fIfraction\fP
 \fB\-\-poses\-file=\fP\fIfile\fP \fB\-\-navigation\-file=\fP\fIfile\fP
 \fB\-\-tide\-file=\fP\fIfile\fP
 \fB\-\-topography\-grid=\fP\fIfile\fP \fB\-\-standoff=\fP\fImeters\fP
@@ -160,6 +161,10 @@ Restrict the images that get a pose, an image plane, a place in the GLB and in t
 .B \-\-stride=\fIn\fP
 .br
 Keep every \fIn\fP\-th image of the imagelist, the first of them included, and leave out the others, so that the poses, the image planes, the GLB and the tileset have fewer of them. The images within \fB\-\-start\fP and \fB\-\-end\fP are counted. A stereo pair is one image for this, so that with \fB\-\-use\-both\-cameras\fP both of its images stay or go together. The default is 1, every image; it is a whole number of one or more. The images left out are counted on the standard error. Thinning by the number of images is even in time and not in space: where the vehicle slows or stops the images that remain are close together.
+.TP
+.B \-\-max\-overlap=\fIfraction\fP
+.br
+Leave out an image whose plane overlaps the planes of the images already kept by more than this fraction of its width, a number from 0 to 1: 0 keeps only planes that at most touch, and 1 leaves nothing out. An image is kept if the horizontal distance from the center of its plane to the center of each kept plane is at least (1 \- \fIfraction\fP) times the mean of the two widths, so that it is the size of the images, which depends on the standoff and on the range to the grid, that sets the spacing, where \fB\-\-stride\fP counts them. The images are taken in the order of the imagelist, after \fB\-\-start\fP, \fB\-\-end\fP and \fB\-\-stride\fP, and are compared with all the planes kept, so that a track that doubles back does not pile up planes. A stereo pair is one image for this, kept or left out by its first image, so that with \fB\-\-use\-both\-cameras\fP both of its images stay or go together. The test is of the distance of the centers, not of the shapes of the planes, which is close for planes of one size that are not tilted far from the horizontal. The images left out are counted on the standard error.
 .TP
 .B \-\-poses\-file=\fIfile\fP
 .br

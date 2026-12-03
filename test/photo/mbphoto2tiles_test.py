@@ -932,6 +932,51 @@ class Mbphoto2tilesTest(unittest.TestCase):
       self.assertNotEqual(result.returncode, 0, value)
       self.assertIn('is not a whole number of one or more', result.stderr, value)
 
+  # the images of spread() are 3 m apart, with planes 6 m wide: --max-overlap=f keeps an image that is (1 - f) * 6 m from the kept ones
+
+  def testMaxOverlapKeepsTheImagesThatAreFarEnoughApart(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.4')   # 3.6 m: every second image
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_s0.pgm', 'left_s2.pgm', 'left_s4.pgm', 'left_s6.pgm', 'left_s8.pgm'])
+    self.assertIn('Images left out by --max-overlap=0.4: 5', result.stderr)   # the left image of five pairs
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.6')   # 2.4 m: all of them
+    self.assertEqual(len(self.poses(result.stdout)), 10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.1')   # 5.4 m: every second
+    self.assertEqual(len(self.poses(result.stdout)), 5)
+
+  def testMaxOverlapKeepsWholePairs(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras', '--max-overlap=0.4')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    images = sorted(r['image'] for r in self.poses(result.stdout))
+    self.assertEqual(images, sorted(['left_s%d.pgm' % n for n in (0, 2, 4, 6, 8)] + ['right_s%d.pgm' % n for n in (0, 2, 4, 6, 8)]))
+    self.assertIn('Images left out by --max-overlap=0.4: 10', result.stderr)   # both images of five pairs
+
+  def testMaxOverlapAndStrideTogether(self):
+    self.spread(10)
+    # every second image first, 6 m apart, which all clear 3.6 m
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=2', '--max-overlap=0.4')
+    self.assertEqual(len(self.poses(result.stdout)), 5)
+    # every third, 9 m apart, with the planes 6 m wide that cannot overlap
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=3', '--max-overlap=0')
+    self.assertEqual(len(self.poses(result.stdout)), 4)
+
+  def testMaxOverlapSelectsWhatTheGlbAndTheTilesetHold(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=0.4', '--tileset=tileset')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 5)
+    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
+      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
+
+  def testBadMaxOverlap(self):
+    for value in ('-0.1', '1.5', 'half', '', '0.5x', 'nan'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a fraction from 0 to 1', result.stderr, value)
+
   def testMissingNavigationFile(self):
     os.remove(os.path.join(self.dir, 'navigation.fnv'))
     result = self.run_cmd('--input=imagelist.mb-2')

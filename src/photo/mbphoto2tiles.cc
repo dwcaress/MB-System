@@ -83,6 +83,7 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--start=yyyy/mm/dd/hh/mm/ss.ssssss\n"
                         "\t--end=yyyy/mm/dd/hh/mm/ss.ssssss\n"
                         "\t--stride=n\n"
+                        "\t--max-overlap=fraction\n"
                         "\t--poses-file=file\n"
                         "\t--navigation-file=file\n"
                         "\t--tide-file=file\n"
@@ -1134,6 +1135,8 @@ int main(int argc, char** argv)
     bool    use_end_time = false;
     double  start_time_d = 0.0;
     double  end_time_d = 0.0;
+    bool    use_max_overlap = false;  // --max-overlap: an image is left out if its plane overlaps those already kept by more than this fraction of its width
+    double  max_overlap = 1.0;
     int     stride = 1;               // --stride: every stride-th entry of the imagelist (a stereo pair is one entry), within --start and --end
     mb_path TopographyGridFile;
     bool    topography_specified = false;
@@ -1188,6 +1191,7 @@ int main(int argc, char** argv)
         {"start",                           required_argument,    NULL, 0},
         {"end",                             required_argument,    NULL, 0},
         {"stride",                          required_argument,    NULL, 0},
+        {"max-overlap",                     required_argument,    NULL, 0},
         {"poses-file",                      required_argument,    NULL, 0},
         {"navigation-file",                 required_argument,    NULL, 0},
         {"tide-file",                       required_argument,    NULL, 0},
@@ -1264,6 +1268,18 @@ int main(int argc, char** argv)
                 }
                 else
                     stride = (int)value;
+            }
+            else if (strcmp("max-overlap", options[option_index].name) == 0) {
+                char *end = NULL;
+                const double value = strtod(optarg, &end);
+                if (end == optarg || *end != '\0' || !isfinite(value) || value < 0.0 || value > 1.0) {
+                    fprintf(stderr,"\n--max-overlap=%s is not a fraction from 0 to 1\n", optarg);
+                    errflg++;
+                }
+                else {
+                    use_max_overlap = true;
+                    max_overlap = value;
+                }
             }
             else if (strcmp("poses-file", options[option_index].name) == 0) {
                 snprintf(PosesFile, sizeof(PosesFile), "%s", optarg);
@@ -1437,6 +1453,7 @@ int main(int argc, char** argv)
         fprintf(stderr,"     start_time_d:                     %s\n", use_start_time ? "set" : "none");
         fprintf(stderr,"     end_time_d:                       %s\n", use_end_time ? "set" : "none");
         fprintf(stderr,"     stride:                           %d\n", stride);
+        fprintf(stderr,"     max_overlap:                      %s\n", use_max_overlap ? "set" : "none");
         fprintf(stderr,"     PosesFile:                        %s\n", poses_file_specified ? PosesFile : "(standard output)");
         fprintf(stderr,"     use_camera_mode:                  %d\n", use_camera_mode);
         fprintf(stderr,"     TopographyGridFile:               %s\n", topography_specified ? TopographyGridFile : "(none)");
@@ -1509,6 +1526,9 @@ int main(int argc, char** argv)
     int nskipped_time = 0;
     int nskipped_stride = 0;
     int nentries_in_range = 0;
+    int nskipped_overlap = 0;
+    /* the centers, in degrees, and the widths, in meters, of the planes that --max-overlap has kept */
+    std::vector<double> kept_lon, kept_lat, kept_width;
     bool done = false;
 
     while (!done) {
@@ -1715,8 +1735,13 @@ int main(int argc, char** argv)
         }
 
         /* the pose of each wanted image */
+        bool entry_dropped = false;   /* --max-overlap decides for the entry, a stereo pair, by its first image */
         for (int iimage = 0; iimage < ncameras; iimage++) {
             const double time_d = times[iimage];
+            if (entry_dropped) {
+                nskipped_overlap++;
+                continue;
+            }
 
             /* the first image gives the size of all of them, which the field of view needs */
             if (calibration.imageSize.width == 0) {
@@ -1812,6 +1837,34 @@ int main(int argc, char** argv)
                 }
             }
 
+            /* leave out an image whose plane is too much on top of the planes already kept: the distance from its center to the center of
+               each of them is at least (1 - max_overlap) times the mean of the two widths. The second image of a stereo pair is where the
+               first is, so the pair is kept or left out together. */
+            if (use_max_overlap && iimage == 0 && range_source != 'n') {
+                double mtodeglon, mtodeglat;
+                mb_coor_scale(verbose, camera_navlat, &mtodeglon, &mtodeglat);
+                const double dx = (corner_lon[1] - corner_lon[0]) / mtodeglon;
+                const double dy = (corner_lat[1] - corner_lat[0]) / mtodeglat;
+                const double dz = corner_depth[1] - corner_depth[0];
+                const double width = sqrt(dx * dx + dy * dy + dz * dz);
+                const double center_lon = 0.25 * (corner_lon[0] + corner_lon[1] + corner_lon[2] + corner_lon[3]);
+                const double center_lat = 0.25 * (corner_lat[0] + corner_lat[1] + corner_lat[2] + corner_lat[3]);
+                bool too_close = false;
+                for (size_t k = 0; k < kept_lon.size() && !too_close; k++) {
+                    const double east = (center_lon - kept_lon[k]) / mtodeglon;
+                    const double north = (center_lat - kept_lat[k]) / mtodeglat;
+                    too_close = sqrt(east * east + north * north) < (1.0 - max_overlap) * 0.5 * (width + kept_width[k]);
+                }
+                if (too_close) {
+                    entry_dropped = true;
+                    nskipped_overlap++;
+                    continue;
+                }
+                kept_lon.push_back(center_lon);
+                kept_lat.push_back(center_lat);
+                kept_width.push_back(width);
+            }
+
             int time_i[7];
             mb_get_date(verbose, time_d, time_i);
             fprintf(pfp, "%4.4d %2.2d %2.2d %2.2d %2.2d %2.2d.%6.6d %.6f %.10f %.10f %.3f %.3f %.4f %.3f %.3f %.4f %d %.3f %.3f %.3f %c",
@@ -1904,6 +1957,8 @@ int main(int argc, char** argv)
         fprintf(stderr, "Images outside --start and --end: %d\n", nskipped_time);
     if (stride > 1)
         fprintf(stderr, "Images left out by --stride=%d:     %d\n", stride, nskipped_stride);
+    if (use_max_overlap)
+        fprintf(stderr, "Images left out by --max-overlap=%g: %d\n", max_overlap, nskipped_overlap);
     if (glb_specified)
         fprintf(stderr, "Planes in the GLB:                %d\n", nplanes_glb);
     if (tileset_specified)
