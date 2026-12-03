@@ -831,6 +831,13 @@ static int write_tileset(int verbose, const char *directory, const std::vector<m
         lift = lift_given ? lift_value : (lowest_height < 10.0 ? ceil(10.0 - lowest_height) : 0.0);
     *lift_out = lift;
 
+    /* X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, so a tileset of the seafloor that is not lifted loads nothing
+       there, with no error; the lift must also be the lift of the survey's other tilesets */
+    if (lowest_height + lift < 0.0)
+        fprintf(stderr, "\nWarning: the lowest image plane is %.1f m below the ellipsoid and the tileset is lifted %.1f m, so X3DOM shows none of "
+                        "it. Use --lift=<the lift of the survey's other tilesets> (or --lift to decide it), or the tileset will not line up "
+                        "with them\n", -(lowest_height + lift), lift);
+
     /* the levels: the lattice doubles until one tile holds all the planes, or a tile is at least twice as wide as they are spread so
        that no more than four tiles do (the lattice is anchored at the origin, so planes around it are never in one tile at any size) */
     double extent = 0.0;

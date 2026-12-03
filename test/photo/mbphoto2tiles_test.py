@@ -724,6 +724,17 @@ class Mbphoto2tilesTest(unittest.TestCase):
         with open(os.path.join(self.dir, 'plain', name, tile), 'rb') as x, open(os.path.join(self.dir, 'lifted', name, tile), 'rb') as y:
           self.assertEqual(x.read(), y.read(), tile)
 
+  def testTilesetBelowTheEllipsoidIsWarnedAboutUnlessLifted(self):
+    # the planes are at a depth of about 840 m: with no lift X3DOM shows none of the tileset, so the user is told
+    origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
+    _, result = self.tileset(origin, directory='plain')
+    self.assertIn('Warning: the lowest image plane is', result.stderr)
+    self.assertIn('--lift=<the lift of the survey', result.stderr)
+    _, result = self.tileset(origin, '--lift=900', directory='lifted')
+    self.assertNotIn('Warning: the lowest image plane', result.stderr)
+    _, result = self.tileset(origin, '--lift', directory='decided')
+    self.assertNotIn('Warning: the lowest image plane', result.stderr)
+
   def testTilesetLiftWithoutAValueIsDecidedFromTheLowestPlane(self):
     # the planes are at a depth of about 840 m, so 10 m above the ellipsoid is a lift of 850 m or a little more, to a meter
     origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)

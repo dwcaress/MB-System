@@ -207,7 +207,7 @@ Writes the vertices of the GLB in the local east-up-south frame at the GeoOrigin
 .B \-\-lift[=\fImeters\fP]
 .br
 Lifts the tileset above the ellipsoid along the local vertical, in the transform of its \fItileset.json\fP, as \fBmbmesh\fP and \fBmbglb2tiles\fP do with the same option: X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, which is where seafloor tiles are. Without \fB\-\-lift\fP there is no lift. With no value the lift puts the lowest plane 10 m above the ellipsoid, to a meter, if it is lower (and is zero if not), and with a value it is that many meters, zero or more.
-The value must be attached with an equals sign, for example \fB\-\-lift=900\fP: with a space, 900 would be a separate argument, which is an error. \fB\-\-lift\fP is an error without \fB\-\-tileset\fP: the poses and a GLB are never lifted, since a page lifts the models that are not tilesets by the lift of the tileset. All the tilesets of a survey must have the same lift; give the lift of the survey.
+The value must be attached with an equals sign, for example \fB\-\-lift=900\fP: with a space, 900 would be a separate argument, which is an error. \fB\-\-lift\fP is an error without \fB\-\-tileset\fP: the poses and a GLB are never lifted, since a page lifts the models that are not tilesets by the lift of the tileset. All the tilesets of a survey must have the same lift; give the lift of the survey. If the lowest plane is still below the ellipsoid after the lift, as it is with no lift for seafloor images, a warning says so, since X3DOM then shows none of the tileset.
 .TP
 .B \-\-texture\-size=\fIpixels\fP
 .br
