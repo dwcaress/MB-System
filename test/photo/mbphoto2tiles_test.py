@@ -214,6 +214,13 @@ class Mbphoto2tilesTest(unittest.TestCase):
                    'image': f[32], 'columns': len(f)})
     return rows
 
+  def testOptionValueThatIsAnOptionNamesTheMissingEquals(self):
+    for option in ('--surface-tileset', '--tileset', '--glb', '--input'):
+      result = self.run_cmd(option, '--topography-grid=grid.grd')
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn('%s needs a value, but was followed by --topography-grid=grid.grd' % option, result.stderr)
+      self.assertIn('attach the value with =', result.stderr)
+
   def testHelp(self):
     result = self.run_cmd('--help')
     self.assertEqual(result.returncode, 0)
@@ -224,6 +231,9 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertIn('--end=yyyy/mm/dd/hh/mm/ss.ssssss', result.stderr)
     self.assertIn('--topography-grid=file', result.stderr)
     self.assertIn('--offset=meters', result.stderr)
+    self.assertIn('--surface-tileset=directory', result.stderr)
+    self.assertIn('--surface-tile-size=meters', result.stderr)
+    self.assertIn('--surface-vertices=n', result.stderr)
     self.assertIn('--standoff=meters', result.stderr)
     self.assertIn('--glb=file', result.stderr)
     self.assertIn('--no-glb', result.stderr)
@@ -571,7 +581,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     for option in ('--lift', '--lift=900'):
       result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb', option)
       self.assertNotEqual(result.returncode, 0, option)
-      self.assertIn('--lift lifts the tileset that --tileset writes; use --tileset too', result.stderr)
+      self.assertIn('--lift lifts the tilesets that --tileset and --surface-tileset write; use one of them too', result.stderr)
 
   def testBadLift(self):
     for value in ('-5', 'high', '12m', ''):
@@ -1022,6 +1032,252 @@ class Mbphoto2tilesTest(unittest.TestCase):
       result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=' + value)
       self.assertNotEqual(result.returncode, 0, value)
       self.assertIn('is not a fraction from 0 to 1', result.stderr, value)
+
+  # The seafloor surface tileset: tiles that are meshes of the topography grid
+  ORIGIN = (LON, LAT, -842.845)
+
+  def makeGrid(self, name, expression, region='-R-122.31/-122.30/36.38/36.40', increment='-I0.0005'):
+    """A topography grid made by gmt grdmath from an expression such as -840 (a flat seafloor 840 m deep)."""
+    grid = os.path.join(self.dir, name)
+    made = subprocess.run(['gmt', 'grdmath', region, increment] + expression.split() + ['=', grid], capture_output=True, text=True, cwd=self.dir)
+    self.assertEqual(made.returncode, 0, made.stderr)
+    return grid
+
+  def surface(self, grid, *args, directory='surface'):
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
+                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb', *args)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(os.path.join(self.dir, directory, 'tileset.json')) as f:
+      return json.load(f), result
+
+  def surfaceTile(self, node, directory='surface'):
+    """The positions, normals, texture coordinates and triangles of the tile of a node."""
+    document, binary = read_glb(os.path.join(self.dir, directory, node['content']['uri']))
+    attributes = document['meshes'][0]['primitives'][0]['attributes']
+    return {'document': document,
+            'position': accessor_values(document, binary, attributes['POSITION']),
+            'normal': accessor_values(document, binary, attributes['NORMAL']),
+            'texcoord': accessor_values(document, binary, attributes['TEXCOORD_0']),
+            'index': [i[0] for i in accessor_values(document, binary, document['meshes'][0]['primitives'][0]['indices'])]}
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTilesetStructure(self):
+    tileset, result = self.surface(self.makeGrid('flat.grd', '-840'))
+    self.assertEqual(tileset['asset']['version'], '1.1')
+    root = tileset['root']
+    self.assertEqual(root['refine'], 'REPLACE')
+    self.assertEqual(len(root['transform']), 16)
+    surface = tileset['extras']['surface']
+    self.assertEqual(surface['role'], 'surface')
+    self.assertEqual(surface['source'], 'grid')
+    self.assertEqual(surface['verticesPerEdge'], 9)
+    self.assertEqual(surface['tileSizeMeters'], 8)
+    self.assertEqual(surface['vertexSpacingMeters'][:3], [1.0, 2.0, 4.0])
+    nodes = list(self.nodes(root))
+    with_content = [n for n, _ in nodes if 'content' in n]
+    self.assertEqual(len(with_content), surface['tiles'])
+    self.assertEqual(surface['levels'], max(self.level(n) for n in with_content) + 1)
+    for node, _ in nodes:
+      if 'content' in node:
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, 'surface', node['content']['uri'])), node['content']['uri'])
+        # the finest level has no error; a parent has more than its children, the spacing of the vertices at the coarse levels
+        if self.level(node) == 0:
+          self.assertEqual(node['geometricError'], 0.0)
+        else:
+          self.assertGreaterEqual(node['geometricError'], surface['vertexSpacingMeters'][self.level(node)])
+      for child in node.get('children', []):
+        self.assertGreater(node['geometricError'], child['geometricError'])
+    self.assertIn('Tiles in the surface tileset:     %d' % surface['tiles'], result.stderr)
+    self.assertIn('Surface tileset of %d tiles' % surface['tiles'], result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTilesAreMeshesOfAFlatGrid(self):
+    tileset, _ = self.surface(self.makeGrid('flat.grd', '-840'))
+    tiles = [n for n, _ in self.nodes(tileset['root']) if 'content' in n and self.level(n) == 0]
+    self.assertGreater(len(tiles), 1)
+    up = -840.0 - self.ORIGIN[2]   # the height of the seafloor above the GeoOrigin
+    for node in tiles:
+      tile = self.surfaceTile(node)
+      document = tile['document']
+      material = document['materials'][0]['pbrMetallicRoughness']
+      self.assertEqual(material['baseColorFactor'], [0.75, 0.75, 0.75, 1.0])
+      self.assertNotIn('KHR_materials_unlit', document.get('extensionsUsed', []))
+      count = len(tile['position'])
+      self.assertEqual(count, 81)    # nine vertices on a side, all on the grid
+      self.assertEqual(len(tile['index']), 3 * 2 * 8 * 8)
+      for (x, y, z), (nx, ny, nz), (u, v) in zip(tile['position'], tile['normal'], tile['texcoord']):
+        self.assertAlmostEqual(y, up, delta=0.01)
+        self.assertAlmostEqual(math.sqrt(nx * nx + ny * ny + nz * nz), 1.0, places=5)
+        self.assertAlmostEqual(ny, 1.0, places=4)
+        self.assertTrue(0.0 <= u <= 1.0 and 0.0 <= v <= 1.0)
+      self.assertLess(max(tile['index']), count)
+      # a tile is eight meters across, with the vertices every meter, on the lattice from the GeoOrigin
+      xs = sorted(set(round(p[0]) for p in tile['position']))
+      self.assertEqual(len(xs), 9)
+      self.assertEqual(xs[-1] - xs[0], 8)
+      self.assertEqual(xs[0] % 8, 0)
+      for p in tile['position']:
+        self.assertAlmostEqual(p[0], round(p[0]), delta=0.01)
+        self.assertAlmostEqual(p[2], round(p[2]), delta=0.01)
+      # the triangles face up in the frame of the glTF (counterclockwise as seen from above)
+      for t in range(0, len(tile['index']), 3):
+        a, b, c = (tile['position'][tile['index'][t + k]] for k in range(3))
+        ab = tuple(b[k] - a[k] for k in range(3))
+        ac = tuple(c[k] - a[k] for k in range(3))
+        self.assertGreater(ab[2] * ac[0] - ab[0] * ac[2], 0.0)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceFollowsATiltedGrid(self):
+    # a seafloor 840 m deep at the latitude of the survey that rises to the north by 20000 m per degree of latitude: a slope of 0.18
+    grid = self.makeGrid('tilted.grd', 'Y %.4f SUB 20000 MUL -840 ADD' % LAT, region='-R-122.3050/-122.3030/36.3910/36.3940', increment='-I0.000001')
+    tileset, _ = self.surface(grid)
+    slope = 20000.0 / 110966.0
+    nodes = [n for n, _ in self.nodes(tileset['root']) if 'content' in n and self.level(n) == 0]
+    self.assertGreater(len(nodes), 1)
+    # gmt grdmath computes Y in single precision, so the grid steps about 0.4 m in latitude, 0.08 m in height: the vertices follow it to within a few
+    # centimeters one by one, and the mean of the differences, the slope and the mean normal are much closer
+    heights, normals = [], []
+    for node in nodes:
+      tile = self.surfaceTile(node)
+      for (x, y, z), (nx, ny, nz) in zip(tile['position'], tile['normal']):
+        north = -z
+        heights.append((north, y - (-840.0 - self.ORIGIN[2] + slope * north)))
+        normals.append((nx, ny, nz))
+        self.assertAlmostEqual(y, -840.0 - self.ORIGIN[2] + slope * north, delta=0.06)
+        # the normal of a surface that rises to the north leans to the south, which is +Z in the frame of the glTF
+        self.assertAlmostEqual(nx, 0.0, delta=0.08)
+        self.assertAlmostEqual(nz, slope / math.sqrt(1.0 + slope * slope), delta=0.08)
+        self.assertAlmostEqual(math.sqrt(nx * nx + ny * ny + nz * nz), 1.0, places=5)
+    count = len(heights)
+    self.assertAlmostEqual(sum(h for _, h in heights) / count, 0.0, delta=0.01)
+    mean_north = sum(n for n, _ in heights) / count
+    fitted = sum((n - mean_north) * h for n, h in heights) / sum((n - mean_north) ** 2 for n, _ in heights)
+    self.assertAlmostEqual(fitted, 0.0, delta=0.01)
+    self.assertAlmostEqual(sum(v[2] for v in normals) / count, slope / math.sqrt(1.0 + slope * slope), delta=0.01)
+    self.assertAlmostEqual(sum(v[1] for v in normals) / count, 1.0 / math.sqrt(1.0 + slope * slope), delta=0.01)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceNeighborsShareTheirEdge(self):
+    grid = self.makeGrid('tilted.grd', 'Y %.4f SUB 20000 MUL -840 ADD X %.4f SUB 5000 MUL ADD' % (LAT, LON),
+                         region='-R-122.3050/-122.3030/36.3910/36.3940', increment='-I0.000001')
+    tileset, _ = self.surface(grid)
+    cells = {}
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' in node and self.level(node) == 0:
+        i, j = (int(v) for v in node['content']['uri'].split('tile_')[1][:-4].split('_'))
+        cells[(i, j)] = node
+    pairs = [(a, b) for a in cells for b in cells if b == (a[0] + 1, a[1])]
+    self.assertTrue(pairs, sorted(cells))
+    for a, b in pairs:
+      left, right = self.surfaceTile(cells[a]), self.surfaceTile(cells[b])
+      east = 8.0 * (a[0] + 1)
+      edge = lambda tile: sorted((p, n) for p, n in zip(tile['position'], tile['normal']) if abs(p[0] - east) < 0.01)
+      self.assertGreater(len(edge(left)), 2)
+      for (p, n), (q, m) in zip(edge(left), edge(right)):
+        for k in range(3):
+          self.assertAlmostEqual(p[k], q[k], delta=1e-4)
+          self.assertAlmostEqual(n[k], m[k], delta=1e-4)
+      self.assertEqual(len(edge(left)), len(edge(right)))
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceHasNoTilesWhereTheGridHasNoData(self):
+    full, _ = self.surface(self.makeGrid('full.grd', '-840'), directory='full')
+    # a grid that covers only the south of the survey area: the tiles to the north are left out, and the ones at its edge have fewer triangles
+    half = self.makeGrid('half.grd', '-840', region='-R-122.31/-122.30/36.38/%.6f' % (LAT + 0.00002))
+    tileset, _ = self.surface(half, directory='half')
+    self.assertLess(tileset['extras']['surface']['tiles'], full['extras']['surface']['tiles'])
+    counts = [len(self.surfaceTile(n, 'half')['index']) for n, _ in self.nodes(tileset['root']) if 'content' in n and self.level(n) == 0]
+    self.assertTrue(all(c > 0 for c in counts))
+    self.assertTrue(any(c < 3 * 2 * 8 * 8 for c in counts), counts)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceOfAGridThatDoesNotCoverThePlanes(self):
+    grid = self.makeGrid('elsewhere.grd', '-840', region='-R-100.01/-100.00/10.00/10.01')
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--surface-tileset=surface', '--no-glb')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('does not cover the image planes', result.stderr)
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'surface', 'tileset.json')))
+
+  def testSurfaceTilesetNeedsATopographyGrid(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=surface', '--no-glb')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--surface-tileset needs a topography grid', result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceAndPlanesTilesetsShareTheFrameAndTheLift(self):
+    grid = self.makeGrid('flat.grd', '-840')
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN, '--lift=856',
+                          '--tileset=planes', '--surface-tileset=surface', '--surface-tile-size=8', '--surface-vertices=9', '--no-glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(os.path.join(self.dir, 'planes', 'tileset.json')) as f:
+      planes = json.load(f)
+    with open(os.path.join(self.dir, 'surface', 'tileset.json')) as f:
+      surface = json.load(f)
+    self.assertEqual(planes['root']['transform'], surface['root']['transform'])
+    self.assertEqual(surface['extras']['georeference']['liftMeters'], 856.0)
+    self.assertEqual(planes['extras']['georeference']['liftMeters'], 856.0)
+    self.assertEqual(planes['extras']['georeference']['geodeticCenter'], surface['extras']['georeference']['geodeticCenter'])
+    # the planes are perpendicular to the optical axes, which meet the seafloor at their centers, so the seafloor is within their heights
+    plane_box = planes['root']['boundingVolume']['box']
+    surface_box = surface['root']['boundingVolume']['box']
+    plane_up = (plane_box[2] - plane_box[11], plane_box[2] + plane_box[11])
+    seafloor_up = -840.0 - self.ORIGIN[2]
+    self.assertAlmostEqual(surface_box[2], seafloor_up, delta=0.01)
+    self.assertLess(plane_up[0], seafloor_up)
+    self.assertGreater(plane_up[1], seafloor_up)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTilesetLiftWithoutAValueIsDecidedFromThePlanes(self):
+    grid = self.makeGrid('flat.grd', '-840')
+    tileset, result = self.surface(grid, '--lift')
+    # the lowest plane is about 840 m below the ellipsoid: lifted 850 m to put it 10 m above
+    self.assertAlmostEqual(tileset['extras']['georeference']['liftMeters'], 850.0, delta=1.0)
+    self.assertNotIn('Warning', result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTilesetBelowTheEllipsoidIsWarnedAboutUnlessLifted(self):
+    grid = self.makeGrid('flat.grd', '-840')
+    _, result = self.surface(grid)
+    self.assertIn('Warning: the lowest point of the surface is', result.stderr)
+    _, lifted = self.surface(grid, '--lift=856')
+    self.assertNotIn('Warning', lifted.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceDefaults(self):
+    grid = self.makeGrid('flat.grd', '-840')
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
+                          '--surface-tileset=surface', '--no-glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(os.path.join(self.dir, 'surface', 'tileset.json')) as f:
+      surface = json.load(f)['extras']['surface']
+    self.assertEqual(surface['tileSizeMeters'], 16)
+    self.assertEqual(surface['verticesPerEdge'], 65)
+
+  def testBadSurfaceOptions(self):
+    for option, value, message in (('--surface-tile-size', '0', 'is not a size in meters greater than zero'),
+                                   ('--surface-tile-size', '-4', 'is not a size in meters greater than zero'),
+                                   ('--surface-tile-size', 'big', 'is not a size in meters greater than zero'),
+                                   ('--surface-tile-size', '8m', 'is not a size in meters greater than zero'),
+                                   ('--surface-vertices', '1', 'is not a whole number from 2 to 255'),
+                                   ('--surface-vertices', '256', 'is not a whole number from 2 to 255'),
+                                   ('--surface-vertices', '9.5', 'is not a whole number from 2 to 255'),
+                                   ('--surface-vertices', 'many', 'is not a whole number from 2 to 255'),
+                                   ('--surface-tileset', '', '--surface-tileset needs the name of a directory')):
+      result = self.run_cmd('--input=imagelist.mb-2', option + '=' + value)
+      self.assertNotEqual(result.returncode, 0, option + value)
+      self.assertIn(message, result.stderr, option + value)
+
+  def testSurfaceAndPlanesTilesetsNeedTwoDirectories(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=same', '--surface-tileset=same')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--surface-tileset and --tileset write to the same directory', result.stderr)
+
+  def testLiftNeedsATileset(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--lift')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--lift lifts the tilesets', result.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--lift', '--surface-tileset=surface')
+    self.assertNotIn('--lift lifts the tilesets', result.stderr)
 
   def testMissingNavigationFile(self):
     os.remove(os.path.join(self.dir, 'navigation.fnv'))
