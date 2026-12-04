@@ -1,4 +1,4 @@
-bin_PROGRAMS = mbphotomosaic mbgetphotocorrection mbphotogrammetry mbimagecorrect mbtiff2png
+bin_PROGRAMS = mbphotomosaic mbgetphotocorrection mbphotogrammetry mbimagecorrect mbtiff2png mbphoto2tiles
 # bin_PROGRAMS += mbimagelist
 bin_SCRIPTS = mbm_makeimagelist
 
@@ -22,3 +22,4 @@ mbphotogrammetry_SOURCES = mbphotogrammetry.cc
 mbimagecorrect_SOURCES = mbimagecorrect.cc
 # mbimagelist_SOURCES = mbimagelist.cc
 mbtiff2png_SOURCES = mbtiff2png.cc
+mbphoto2tiles_SOURCES = mbphoto2tiles.cc

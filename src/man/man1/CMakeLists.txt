@@ -132,6 +132,7 @@ if(buildOpenCV)
         mbgetphotocorrection.1
         mbimagecorrect.1
         mbm_makeimagelist.1
+        mbphoto2tiles.1
         mbphotogrammetry.1
         mbphotomosaic.1)
 endif()

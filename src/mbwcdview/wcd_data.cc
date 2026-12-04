@@ -601,6 +601,21 @@ std::vector<int> WaterColumnFile::swaths(size_t i) const {
 }
 
 /*--------------------------------------------------------------------*/
+void clip_slant_range(const WcPing &p, const std::vector<int> &beams, int nsamples_max, double range_min,
+                      double range_max, std::vector<float> &amplitudes) {
+  if (!(range_min > 0.0) && !(range_max < std::numeric_limits<double>::infinity()))
+    return;
+  for (size_t r = 0; r < beams.size(); r++) {
+    float *a = &amplitudes[r * (size_t)nsamples_max];
+    for (int k = 0; k < nsamples_max; k++) {
+      const double range = sample_range(p, beams[r], k);
+      if (range < range_min || range > range_max)
+        a[k] = std::numeric_limits<float>::quiet_NaN();
+    }
+  }
+}
+
+/*--------------------------------------------------------------------*/
 void WaterColumnFile::amplitudes(size_t i, int s, std::vector<int> &beams, int &nsamples_max,
                                  std::vector<float> &out) const {
   const WcPing &p = pings[i];

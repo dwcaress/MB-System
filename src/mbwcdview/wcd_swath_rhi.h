@@ -51,8 +51,8 @@ class SwathRhi {
   bool init(QRhiRenderPassDescriptor *pass, int sample_count);
   void upload(QRhiResourceUpdateBatch *updates, const std::vector<float> &vertices,
               const std::vector<unsigned int> &indices);
-  /* transform and colour range of the plot, for the next draw() */
-  void update(QRhiResourceUpdateBatch *updates, const WcdPlot &plot);
+  /* transform and colour range of the plot in a widget/image of the given size, for the next draw() */
+  void update(QRhiResourceUpdateBatch *updates, const WcdPlot &plot, const QSize &size);
   /* draw inside a render pass into the viewport (device pixels from the bottom left) */
   void draw(QRhiCommandBuffer *cb, const QRect &viewport);
 

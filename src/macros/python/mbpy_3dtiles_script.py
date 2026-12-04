@@ -22,7 +22,11 @@
 #        raw_mesh.glb, pointcloud.glb, track.glb) and a page.
 #     3. mbglb2tiles: the GLBs of 1 and 2 as OGC 3D Tiles tilesets of levels
 #        of detail, for the GeoTileset of X3DOM.
-#     4. mbmesh on the survey directory: the survey page that offers all of it.
+#     4. mbphoto2tiles: the stereo images of the images subdirectory, which has an
+#        imagelist, imagelist.mb-2, as posed image planes in a GLB, images.glb, and a
+#        tileset, tileset/, with the same GeoOrigin and lift as the tilesets of 3.
+#        The grid of the reference subdirectory, if there is one, gives the distance of each image.
+#     5. mbmesh on the survey directory: the survey page that offers all of it.
 #
 #   Each of these programs also writes a page for CesiumJS (--cesium-html), beside the page for X3DOM.
 #
@@ -96,6 +100,11 @@ class TilesOptions:
     extra_mbgrd2gltf: List[str] = field(default_factory=list)
     extra_mbmesh: List[str] = field(default_factory=list)
     extra_mbglb2tiles: List[str] = field(default_factory=list)
+    images_subdirectory: Optional[str] = "images"             # the subdirectory with the imagelist of the stereo images; None leaves the images out
+    imagelist_name: str = "imagelist.mb-2"
+    reference_subdirectory: str = DEFAULT_REFERENCE_SUBDIR    # whose grid gives mbphoto2tiles the distance of the seafloor from each image
+    extra_mbphoto2tiles: List[str] = field(default_factory=list)
+    extra_survey_page: List[str] = field(default_factory=list)   # more options for the survey page only, for example --geoviewpoint
     survey_page: bool = True
     force: bool = False                                       # make every product again, whatever the modification times say
     cesium_html: bool = True                                  # --cesium-html for every program
@@ -114,7 +123,9 @@ def geoorigin_option(geoorigin: Tuple[float, float, float]) -> str:
 
 
 def lift_option(lift_meters: float) -> List[str]:
-    return ["--lift", format_number(lift_meters, 3)]
+    """The value is attached with an equals sign, as for --geoorigin: --lift of mbmesh and mbglb2tiles takes an optional value, which getopt gives only if it is
+    attached. With "--lift 968" the value is a stray argument and each program decides its own lift from its own mesh, so the tilesets of a survey differ."""
+    return [f"--lift={format_number(lift_meters, 3)}"]
 
 
 def parse_grdinfo(text: str) -> GridExtent:
@@ -222,13 +233,15 @@ def plan(options: TilesOptions) -> List[Command]:
     """The commands, in the order that they run, with paths relative to the survey directory."""
     if options.geoorigin is None:
         raise ValueError("the GeoOrigin is not set")
+    if options.lift_meters is None:
+        raise ValueError("the lift is not set: every tileset of a survey gets the same one")
     geoorigin = geoorigin_option(options.geoorigin)
     grid_stem = os.path.splitext(options.grid_name)[0]
     subdirectories = existing_subdirectories(options)
     with_grid = [d for d in subdirectories if os.path.isfile(os.path.join(options.survey_directory, d, options.grid_name))]
     with_datalist = [d for d in subdirectories if os.path.isfile(os.path.join(options.survey_directory, d, options.datalist_name))]
     x3dom = ["--x3dom-url", options.x3dom_url] if options.x3dom_url else []
-    lift = lift_option(options.lift_meters) if options.lift_meters is not None else ["--lift"]
+    lift = lift_option(options.lift_meters)
     cesium = (["--cesium-html"] + (["--cesium-url", options.cesium_url] if options.cesium_url else [])) if options.cesium_html else []
     commands: List[Command] = []
 
@@ -267,9 +280,22 @@ def plan(options: TilesOptions) -> List[Command]:
                                 f"The mesh of {d} as a tileset of levels of detail",
                                 outputs=[f"{d}/mbmesh_output/tileset/tileset.json"] + pages(f"{d}/mbmesh_output/tileset"), inputs=[f"{d}/mbmesh_output/mesh.glb"]))
 
+    images = options.images_subdirectory
+    imagelist = os.path.join(options.survey_directory, images, options.imagelist_name) if images else ""
+    if images and os.path.isfile(imagelist):
+        # The imagelist has the platform, calibration and navigation files in its #PARAMETER entries. The planes sit at the range to the grid of the reference
+        # subdirectory if it has one, and at a fixed standoff if not. The GLB and the tileset are in the GeoOrigin and with the lift of the other products.
+        grid = f"{options.reference_subdirectory}/{options.grid_name}"
+        has_grid = os.path.isfile(os.path.join(options.survey_directory, grid))
+        args = ["--input", f"{images}/{options.imagelist_name}"] + (["--topography-grid", grid] if has_grid else [])
+        args += ["--poses-file", f"{images}/poses.txt", "--glb", f"{images}/images.glb", "--tileset", f"{images}/tileset", geoorigin] + lift + options.extra_mbphoto2tiles
+        commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB and a tileset",
+                                outputs=[f"{images}/images.glb", f"{images}/tileset/tileset.json", f"{images}/poses.txt"],
+                                inputs=[f"{images}/{options.imagelist_name}"] + ([grid] if has_grid else [])))
+
     if options.survey_page and commands:
         # The survey page offers what the other commands make, so it is stale when any of that is newer than it.
-        commands.append(Command("mbmesh", ["--input", ".", "--html"] + cesium + [geoorigin] + x3dom, "The survey page, which offers all of it",
+        commands.append(Command("mbmesh", ["--input", ".", "--html"] + cesium + [geoorigin] + x3dom + options.extra_survey_page, "The survey page, which offers all of it",
                                 outputs=pages("mbmesh_survey"), inputs=[c.outputs[0] for c in commands if c.outputs]))
     return commands
 

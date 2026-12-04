@@ -31,6 +31,7 @@ set(executables
     mbgetphotocorrection
     mbphotogrammetry
     mbimagecorrect
+    mbphoto2tiles
     mbtiff2png
     mbimagelist)
 

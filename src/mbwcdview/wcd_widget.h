@@ -166,6 +166,11 @@ class WaterColumnWidget : public QWidget {
   bool saveCurtainImage(const QString &path);
   /* beams first .. last of each swath (last -1: to the last) in the curtain, the others dimmed in the swath view */
   void setBeamRange(int first, int last);
+  /* the slant range window along every beam (m, from the transducer), in the wedge view, the curtain and the 3D
+     export of swath files; max beyond the line's longest range: to the end */
+  void setSlantRange(double min, double max);
+  double slantRangeMin() const;
+  double slantRangeMax() const;  // infinity: to the end
   void setPalette(Palette palette);
   void setCombineMax(bool max);  // the strongest value instead of the mean in the curtain
   void setCurtainLayout(CurtainLayout layout);
@@ -239,6 +244,9 @@ class WaterColumnWidget : public QWidget {
   void beamsFromSpinBoxes();
   void beamsFromSlider(int lower, int upper);
   void applyBeamRange();
+  void rangeFromSpinBoxes();
+  void rangeFromSlider(int lower, int upper);
+  void applySlantRange();
   void updateBeamAngles();
   void requestCurtain();
   void startCurtain();
@@ -294,9 +302,10 @@ class WaterColumnWidget : public QWidget {
   QList<QDialog *> hidden_dialogs_;
   WcdView *view_;
   QLabel *file_name_, *meta_, *step_label_, *amin_label_, *amax_label_;
-  QCheckBox *bottom_, *wc_bottom_, *raytrace_, *pick_, *heave_;
+  QCheckBox *bottom_, *wc_bottom_, *one_to_one_, *raytrace_, *pick_, *heave_;
   QToolButton *lasso_button_;
   QDoubleSpinBox *dmin_, *dmax_, *amin_, *amax_, *xmax_, *replay_rate_;
+  QDoubleSpinBox *rmin_, *rmax_;  // slant range window (m)
   QPushButton *replay_;
   OneStepWheelSlider *slider_;
   QPushButton *previous_file_, *next_file_;
@@ -305,6 +314,7 @@ class WaterColumnWidget : public QWidget {
   CurtainView *curtain_view_;
   QSpinBox *first_beam_, *last_beam_;
   RangeSlider *beam_slider_;
+  RangeSlider *range_slider_;  // slant range window, in 0.1 m
   QLabel *beam_count_, *beam_angles_;
   QComboBox *combine_, *palette_, *curtain_layout_;
   QDoubleSpinBox *exaggeration_;

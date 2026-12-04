@@ -113,7 +113,7 @@ void RhiSwathView::render(QRhiCommandBuffer *cb) {
       plot_.buildMesh(vertices, indices);
       swath_->upload(updates, vertices, indices);
     }
-    swath_->update(updates, plot_);
+    swath_->update(updates, plot_, size());
   }
   cb->beginPass(renderTarget(), Qt::white, {1.0f, 0}, updates);
   if (swath_ != nullptr)

@@ -1,0 +1,1040 @@
+#!/usr/bin/env python3
+
+"""Tests for mbphoto2tiles command line app.
+
+The tests build a small survey in a temporary directory: a navigation file, a platform model with an
+INS and a stereo camera that is mounted 15 degrees from the INS axis, a camera calibration and an
+imagelist, and check the poses that mbphoto2tiles writes."""
+
+import math
+import json
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+
+EPOCH = 1537890930.0
+LON = -122.3044
+LAT = 36.3925
+DEPTH = 837.0
+ROLL = -2.16
+PITCH = 7.73
+HEADING = 0.0
+
+NAVIGATION = ''.join(
+    '2018 09 25 15 55 %09.6f %.6f %.10f %.10f %.3f 0.500 %.4f %.3f %.3f 0.0000\n'
+    % (t - 1537890900.0, t, LON, LAT, HEADING, DEPTH, ROLL, PITCH)
+    for t in (EPOCH - 20.0, EPOCH + 20.0))
+
+# An INS at the origin, which is the source of position, depth, heading and attitude, and a stereo camera with a
+# camera 0.14 m to port and one 0.06 m to starboard of it, 0.218 m below it, both pitched 15 degrees
+PLATFORM = """MB-SYSTEM_VERSION        5.8.2beta14
+FILE_VERSION             1.00
+PLATFORM_TYPE            3  ## ROV
+PLATFORM_NAME            Test ROV
+PLATFORM_ORGANIZATION    Test
+DOCUMENTATION_URL
+START_TIME_D             0.000000
+END_TIME_D               0.000000
+PLATFORM_NUM_SENSORS     2
+SOURCE_POSITION          0
+SOURCE_DEPTH             0
+SOURCE_HEADING           0
+SOURCE_ROLLPITCH         0
+SOURCE_HEAVE             0
+SENSOR_TYPE                0  101  ## INS
+SENSOR_MODEL                 0  Test INS
+SENSOR_MANUFACTURER          0  Test
+SENSOR_SERIALNUMBER          0  1
+SENSOR_CAPABILITY1           0         193
+SENSOR_CAPABILITY2           0           0
+SENSOR_NUM_OFFSETS           0   1
+OFFSET_POSITION              0       0    0.000000    0.000000    0.000000
+OFFSET_ATTITUDE              0       0    0.000000    0.000000    0.000000
+SENSOR_TIME_LATENCY_STATIC   0        0.000000
+SENSOR_TYPE                1   51  ## Camera stereo
+SENSOR_MODEL                 1  Test camera
+SENSOR_MANUFACTURER          1  Test
+SENSOR_SERIALNUMBER          1  1
+SENSOR_CAPABILITY1           1           0
+SENSOR_CAPABILITY2           1    33554432
+SENSOR_NUM_OFFSETS           1   2
+OFFSET_POSITION              1       0   -0.140000    0.000000   -0.218000
+OFFSET_ATTITUDE              1       0    0.000000    0.000000   15.000000
+OFFSET_POSITION              1       1    0.060000    0.000000   -0.218000
+OFFSET_ATTITUDE              1       1    0.000000    0.000000   15.000000
+"""
+
+# Camera matrices for 200 x 100 pixel images with a focal length of 100 pixels: a horizontal field of view of
+# 90 degrees and a vertical one of 2 atan(0.5) = 53.13 degrees
+CALIBRATION = """%YAML:1.0
+M1: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 100., 0., 100., 0., 100., 50., 0., 0., 1. ]
+M2: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 100., 0., 100., 0., 100., 50., 0., 0., 1. ]
+"""
+
+IMAGELIST = """#STEREOCAMERA
+##
+#PARAMETER --platform-file=platform.plf
+#PARAMETER --camera-sensor=1
+#PARAMETER --nav-sensor=0
+#PARAMETER --sensordepth-sensor=0
+#PARAMETER --heading-sensor=0
+#PARAMETER --attitude-sensor=0
+#PARAMETER --calibration-file=calibration.yml
+#PARAMETER --navigation-file=navigation.fnv
+##
+left_%(n)d.pgm\t\tright_%(n)d.pgm\t\t%(t).6f\t%(t).6f\t0.0\t0.0\t0.0\t0.0
+"""
+
+
+def rph2rot(roll, pitch, heading):
+  """The rotation matrix of roll, pitch and heading in degrees: heading about the vertical, then pitch, then roll."""
+  sr, sp, sh = (math.sin(math.radians(a)) for a in (roll, pitch, heading))
+  cr, cp, ch = (math.cos(math.radians(a)) for a in (roll, pitch, heading))
+  return [[ch * cp, -sh * cr + ch * sp * sr, sh * sr + ch * sp * cr],
+          [sh * cp, ch * cr + sh * sp * sr, -ch * sr + sh * sp * cr],
+          [-sp, cp * sr, cp * cr]]
+
+
+def rot2rph(r):
+  """Roll, pitch and heading in degrees of a rotation matrix."""
+  heading = math.atan2(r[1][0], r[0][0])
+  sh, ch = math.sin(heading), math.cos(heading)
+  pitch = math.atan2(-r[2][0], r[0][0] * ch + r[1][0] * sh)
+  roll = math.atan2(r[0][2] * sh - r[1][2] * ch, -r[0][1] * sh + r[1][1] * ch)
+  return [math.degrees(a) for a in (roll, pitch, heading)]
+
+
+def camera_attitude(roll, pitch, heading, offset_roll, offset_pitch, offset_heading):
+  """The attitude of a camera that is mounted with an offset on a platform with the given attitude: the product of
+  the two rotations, as the platform model does, and not the sum of the angles."""
+  a = rph2rot(roll, pitch, heading)
+  b = rph2rot(offset_roll, offset_pitch, offset_heading)
+  product = [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+  return rot2rph(product)
+
+
+def read_glb(path):
+  """The JSON and the binary chunk of a GLB, checking the container: the header, the chunk types and the lengths."""
+  with open(path, 'rb') as f:
+    data = f.read()
+  magic, version, length = struct.unpack('<III', data[:12])
+  assert magic == 0x46546C67 and version == 2 and length == len(data), (magic, version, length, len(data))
+  json_length, json_type = struct.unpack('<II', data[12:20])
+  assert json_type == 0x4E4F534A and json_length % 4 == 0
+  document = json.loads(data[20:20 + json_length])
+  offset = 20 + json_length
+  bin_length, bin_type = struct.unpack('<II', data[offset:offset + 8])
+  assert bin_type == 0x004E4942 and bin_length % 4 == 0 and offset + 8 + bin_length == len(data)
+  return document, data[offset + 8:]
+
+
+def accessor_values(document, binary, index):
+  """The values of an accessor of float32 vectors or uint16 scalars as tuples."""
+  accessor = document['accessors'][index]
+  view = document['bufferViews'][accessor['bufferView']]
+  start = view.get('byteOffset', 0) + accessor.get('byteOffset', 0)
+  width = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3}[accessor['type']]
+  code = {5126: 'f', 5123: 'H'}[accessor['componentType']]
+  values = struct.unpack('<' + code * (accessor['count'] * width), binary[start:start + accessor['count'] * width * struct.calcsize(code)])
+  return [tuple(values[i * width:(i + 1) * width]) for i in range(accessor['count'])]
+
+
+def jpeg_size(data):
+  """The width and height of a JPEG, from its start of frame marker."""
+  assert data[:2] == b'\xff\xd8', 'not a JPEG'
+  i = 2
+  while i < len(data):
+    assert data[i] == 0xFF
+    marker = data[i + 1]
+    length = struct.unpack('>H', data[i + 2:i + 4])[0]
+    if marker in (0xC0, 0xC1, 0xC2):
+      height, width = struct.unpack('>HH', data[i + 5:i + 9])
+      return width, height
+    i += 2 + length
+  raise AssertionError('no start of frame')
+
+
+def write(path, text):
+  with open(path, 'w') as f:
+    f.write(text)
+
+
+def write_image(path):
+  """A 200 x 100 pixel gray image, as a binary PGM that OpenCV reads."""
+  with open(path, 'wb') as f:
+    f.write(b'P5\n200 100\n255\n' + bytes(200 * 100))
+
+
+class Mbphoto2tilesTest(unittest.TestCase):
+
+  def setUp(self):
+    self.cmd = os.path.abspath('../../src/photo/mbphoto2tiles')
+    self.tmp = tempfile.TemporaryDirectory()
+    self.dir = self.tmp.name
+    write(os.path.join(self.dir, 'navigation.fnv'), NAVIGATION)
+    write(os.path.join(self.dir, 'platform.plf'), PLATFORM)
+    write(os.path.join(self.dir, 'calibration.yml'), CALIBRATION)
+    for name in ('left_1.pgm', 'right_1.pgm', 'left_2.pgm', 'right_2.pgm'):
+      write_image(os.path.join(self.dir, name))
+    write(os.path.join(self.dir, 'imagelist.mb-2'),
+          (IMAGELIST % {'n': 1, 't': EPOCH}) +
+          (IMAGELIST.split('##\n')[-1] % {'n': 2, 't': EPOCH + 5.0}))
+
+  def tearDown(self):
+    self.tmp.cleanup()
+
+  def run_cmd(self, *args):
+    return subprocess.run([self.cmd] + list(args), cwd=self.dir, capture_output=True, text=True)
+
+  def poses(self, output):
+    """The rows of the pose output: date and time (six columns), then epoch seconds, lon, lat, heading, speed, depth, roll,
+    pitch and heave (the fifteen columns of a navigation file), then camera, the two fields of view, the range to the
+    image plane and its source, the longitude, latitude and depth of the four corners of the plane, and the image."""
+    rows = []
+    for line in output.splitlines():
+      if line.startswith('#') or not line.strip():
+        continue
+      f = line.split()
+      rows.append({'epoch': float(f[6]), 'lon': float(f[7]), 'lat': float(f[8]), 'heading': float(f[9]),
+                   'speed': float(f[10]), 'depth': float(f[11]), 'roll': float(f[12]), 'pitch': float(f[13]),
+                   'heave': float(f[14]), 'camera': int(f[15]), 'fovx': float(f[16]), 'fovy': float(f[17]),
+                   'range': float(f[18]), 'source': f[19],
+                   'corners': [(float(f[20 + 3 * i]), float(f[21 + 3 * i]), float(f[22 + 3 * i])) for i in range(4)],
+                   'image': f[32], 'columns': len(f)})
+    return rows
+
+  def testHelp(self):
+    result = self.run_cmd('--help')
+    self.assertEqual(result.returncode, 0)
+    self.assertIn('mbphoto2tiles writes the pose and image plane of each navigated image', result.stderr)
+    self.assertIn('usage: mbphoto2tiles', result.stderr)
+    self.assertIn('--poses-file=file', result.stderr)
+    self.assertIn('--start=yyyy/mm/dd/hh/mm/ss.ssssss', result.stderr)
+    self.assertIn('--end=yyyy/mm/dd/hh/mm/ss.ssssss', result.stderr)
+    self.assertIn('--topography-grid=file', result.stderr)
+    self.assertIn('--offset=meters', result.stderr)
+    self.assertIn('--standoff=meters', result.stderr)
+    self.assertIn('--glb=file', result.stderr)
+    self.assertIn('--no-glb', result.stderr)
+    self.assertIn('--local-frame', result.stderr)
+    self.assertIn('--lift[=meters]', result.stderr)
+    self.assertIn('--tileset=directory', result.stderr)
+    self.assertIn('--tile-size=meters', result.stderr)
+
+  def testBadOption(self):
+    result = self.run_cmd('--no-such-option')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('usage: mbphoto2tiles', result.stderr)
+
+  def testLeftCameraIsTheDefault(self):
+    result = self.run_cmd('--input=imagelist.mb-2')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    rows = self.poses(result.stdout)
+    self.assertEqual(len(rows), 2)
+    self.assertEqual([r['camera'] for r in rows], [0, 0])
+    self.assertEqual([r['image'] for r in rows], ['left_1.pgm', 'left_2.pgm'])
+    self.assertAlmostEqual(rows[0]['epoch'], EPOCH, places=3)
+    self.assertAlmostEqual(rows[1]['epoch'], EPOCH + 5.0, places=3)
+    self.assertIn('Poses written:                    2', result.stderr)
+
+  def testHeaderAndColumns(self):
+    result = self.run_cmd('--input=imagelist.mb-2')
+    headers = [line for line in result.stdout.splitlines() if line.startswith('##')]
+    self.assertTrue(any('navigation file' in line for line in headers))
+    # the fifteen columns of a navigation file, then camera, two fields of view, range, range source, twelve corner values and the image: 33
+    self.assertTrue(all(r['columns'] == 33 for r in self.poses(result.stdout)))
+
+  def testPoseBothCameras(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    rows = self.poses(result.stdout)
+    self.assertEqual(len(rows), 4)
+    left, right = rows[0], rows[1]
+    self.assertEqual((left['camera'], right['camera']), (0, 1))
+    self.assertEqual((left['image'], right['image']), ('left_1.pgm', 'right_1.pgm'))
+
+    # Orientation: the attitude of the INS composed with the 15 degree pitch of the camera mount in the platform model.
+    # The pitch is the INS pitch plus 15 degrees, but the roll is not that of the INS: the platform model multiplies the
+    # rotation matrices, which shifts roll and heading by a fraction of a degree (here 0.16 degrees of roll)
+    roll, pitch, heading = camera_attitude(ROLL, PITCH, HEADING, 0.0, 15.0, 0.0)
+    self.assertAlmostEqual(pitch, PITCH + 15.0, delta=0.05)
+    for r in (left, right):
+      self.assertAlmostEqual(r['pitch'], pitch, delta=0.005)
+      self.assertAlmostEqual(r['roll'], roll, delta=0.005)
+      self.assertAlmostEqual(r['heading'] % 360.0, heading % 360.0, delta=0.005)
+      self.assertEqual(r['heave'], 0.0)
+
+    # Position: the lever arm puts the left camera 0.14 m to port and the right one 0.06 m to starboard of the INS
+    # when heading north, so 0.2 m apart in longitude, with the same latitude
+    meters_per_degree = 111320.0 * math.cos(math.radians(LAT))
+    self.assertAlmostEqual((right['lon'] - left['lon']) * meters_per_degree, 0.2, delta=0.01)
+    self.assertAlmostEqual(left['lat'], right['lat'], places=7)
+    self.assertAlmostEqual((left['lon'] - LON) * meters_per_degree, -0.14, delta=0.01)
+    self.assertAlmostEqual((right['lon'] - LON) * meters_per_degree, 0.06, delta=0.01)
+
+  def testRightCameraOnly(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--use-right-camera')
+    rows = self.poses(result.stdout)
+    self.assertEqual([r['camera'] for r in rows], [1, 1])
+    self.assertEqual([r['image'] for r in rows], ['right_1.pgm', 'right_2.pgm'])
+
+  def testFieldOfView(self):
+    result = self.run_cmd('--input=imagelist.mb-2')
+    for r in self.poses(result.stdout):
+      self.assertAlmostEqual(r['fovx'], 90.0, places=2)
+      self.assertAlmostEqual(r['fovy'], math.degrees(2.0 * math.atan(0.5)), places=2)
+
+  def testPosesFile(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--poses-file=poses.txt')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('#')], [])
+    with open(os.path.join(self.dir, 'poses.txt')) as f:
+      rows = self.poses(f.read())
+    self.assertEqual(len(rows), 2)
+
+  def testImageOutsideTheNavigation(self):
+    # the second pair is 5 s later; shorten the navigation so that it ends before it
+    write(os.path.join(self.dir, 'navigation.fnv'), ''.join(NAVIGATION.splitlines(True)[:1]) +
+          '2018 09 25 15 55 31.000000 %.6f %.10f %.10f 0.000 0.500 837.0000 -2.160 7.730 0.0000\n' % (EPOCH + 1.0, LON, LAT))
+    result = self.run_cmd('--input=imagelist.mb-2')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(len(self.poses(result.stdout)), 1)
+    self.assertIn('Images without navigation:        1', result.stderr)
+
+  def meters(self, corner, origin):
+    """The east, north and down offsets in meters of a (lon, lat, depth) from another."""
+    phi = math.radians(origin[1])
+    per_degree_lon = 111412.84 * math.cos(phi) - 93.5 * math.cos(3.0 * phi)
+    per_degree_lat = 111132.92 - 559.82 * math.cos(2.0 * phi) + 1.175 * math.cos(4.0 * phi)
+    return ((corner[0] - origin[0]) * per_degree_lon,
+            (corner[1] - origin[1]) * per_degree_lat,
+            corner[2] - origin[2])
+
+  def checkImagePlane(self, row, range_expected):
+    """The corners are a rectangle of the size that the field of view and the range give, perpendicular to the
+    optical axis, whose center is the range from the camera."""
+    camera = (row['lon'], row['lat'], row['depth'])
+    ul, ur, lr, ll = (self.meters(c, camera) for c in row['corners'])
+    sub = lambda a, b: tuple(x - y for x, y in zip(a, b))
+    length = lambda a: math.sqrt(sum(x * x for x in a))
+    dot = lambda a, b: sum(x * y for x, y in zip(a, b))
+    width = length(sub(ur, ul))
+    height = length(sub(ll, ul))
+    self.assertAlmostEqual(width, 2.0 * range_expected * math.tan(math.radians(0.5 * row['fovx'])), delta=0.02)
+    self.assertAlmostEqual(height, 2.0 * range_expected * math.tan(math.radians(0.5 * row['fovy'])), delta=0.02)
+    self.assertAlmostEqual(length(sub(lr, ll)), width, delta=0.02)
+    self.assertAlmostEqual(length(sub(lr, ur)), height, delta=0.02)
+    self.assertAlmostEqual(dot(sub(ur, ul), sub(ll, ul)) / (width * height), 0.0, delta=0.002)
+    center = tuple(sum(c[i] for c in (ul, ur, lr, ll)) / 4.0 for i in range(3))
+    self.assertAlmostEqual(length(center), range_expected, delta=0.02)
+    return center
+
+  def testFixedStandoffIsTheDefault(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras')
+    for r in self.poses(result.stdout):
+      self.assertEqual(r['source'], 'f')
+      self.assertAlmostEqual(r['range'], 3.0, places=3)
+      self.checkImagePlane(r, 3.0)
+
+  def testFixedStandoff(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--standoff=5.5')
+    for r in self.poses(result.stdout):
+      self.assertEqual(r['source'], 'f')
+      self.assertAlmostEqual(r['range'], 5.5, places=3)
+      self.checkImagePlane(r, 5.5)
+
+  def testBadStandoff(self):
+    for value in ('0', '-2', 'many'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--standoff=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a distance in meters', result.stderr)
+
+  def testOffsetDrawsThePlaneCloserToTheCamera(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=0.5')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    rows = self.poses(result.stdout)
+    self.assertTrue(rows)
+    for r in rows:
+      # the range written is that of the seafloor; the plane is 0.5 m nearer, with the size the field of view gives there
+      self.assertAlmostEqual(r['range'], 3.0, places=3)
+      self.assertEqual(r['source'], 'f')
+      self.checkImagePlane(r, 2.5)
+
+  def testNoOffsetIsTheDefault(self):
+    plain = self.run_cmd('--input=imagelist.mb-2', '--standoff=3')
+    zero = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=0')
+    self.assertEqual(plain.stdout.replace('--offset=0', ''), zero.stdout.replace('--offset=0', ''))
+    for r in self.poses(zero.stdout):
+      self.checkImagePlane(r, 3.0)
+
+  def testOffsetReachingTheCameraLeavesNoPlane(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=3', '--glb=none.glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    for r in self.poses(result.stdout):
+      self.assertEqual(r['source'], 'n')
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'none.glb')))
+
+  def testOffsetSelectsWhatTheGlbHolds(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=1', '--glb=near.glb', '--local-frame')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    plain = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--glb=far.glb', '--local-frame')
+    self.assertEqual(plain.returncode, 0, plain.stderr)
+    widths = {}
+    for name in ('near', 'far'):
+      document, binary = read_glb(os.path.join(self.dir, name + '.glb'))
+      p = accessor_values(document, binary, document['meshes'][0]['primitives'][0]['attributes']['POSITION'])
+      widths[name] = math.sqrt(sum((a - b) ** 2 for a, b in zip(p[0], p[1])))
+    # 6 m wide at 3 m, 4 m wide at 2 m
+    self.assertAlmostEqual(widths['far'], 6.0, delta=0.02)
+    self.assertAlmostEqual(widths['near'], 4.0, delta=0.02)
+
+  def testBadOffset(self):
+    for value in ('-1', 'near', '1m', 'nan'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--offset=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a distance in meters of zero or more', result.stderr)
+
+  def testNoRangeWithoutAnImageSize(self):
+    for name in ('left_1.pgm', 'left_2.pgm'):
+      os.remove(os.path.join(self.dir, name))
+    result = self.run_cmd('--input=imagelist.mb-2')
+    for r in self.poses(result.stdout):
+      self.assertEqual(r['source'], 'n')
+      self.assertEqual(r['range'], 0.0)
+      self.assertEqual(r['fovx'], 0.0)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testTopographyGridSetsTheRange(self):
+    # a flat seafloor 840 m deep: the optical axis meets it where the center of the image plane is
+    grid = os.path.join(self.dir, 'flat.grd')
+    made = subprocess.run(['gmt', 'grdmath', '-R-122.31/-122.30/36.38/36.40', '-I0.0005', '-840', '=', grid],
+                          capture_output=True, text=True, cwd=self.dir)
+    self.assertEqual(made.returncode, 0, made.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras', '--topography-grid=flat.grd', '--standoff=3.0')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    rows = self.poses(result.stdout)
+    self.assertEqual(len(rows), 4)
+    for r in rows:
+      self.assertEqual(r['source'], 'g')
+      center = self.checkImagePlane(r, r['range'])
+      # the camera is about 2.8 m above the seafloor and pitched 22.7 degrees, so the range is longer than the altitude
+      altitude = 840.0 - r['depth']
+      self.assertGreater(r['range'], altitude)
+      self.assertLess(r['range'], altitude / math.cos(math.radians(40.0)))
+      self.assertNotAlmostEqual(r['range'], 3.0, places=2)
+      # the center of the plane is on the seafloor
+      self.assertAlmostEqual(r['depth'] + center[2], 840.0, delta=0.02)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testTopographyGridThatTheAxisMissesUsesTheStandoff(self):
+    # a grid far from the survey: the axis does not meet it, so the fixed standoff is used
+    grid = os.path.join(self.dir, 'elsewhere.grd')
+    made = subprocess.run(['gmt', 'grdmath', '-R-100.01/-100.00/10.00/10.01', '-I0.0005', '-840', '=', grid],
+                          capture_output=True, text=True, cwd=self.dir)
+    self.assertEqual(made.returncode, 0, made.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=elsewhere.grd', '--standoff=4.0')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    for r in self.poses(result.stdout):
+      self.assertEqual(r['source'], 'f')
+      self.assertAlmostEqual(r['range'], 4.0, places=3)
+
+  def testMissingTopographyGridFile(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=nothing.grd')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('MBIO Error loading topography grid', result.stderr)
+
+  def glbImages(self, document, binary):
+    sizes = []
+    for image in document['images']:
+      view = document['bufferViews'][image['bufferView']]
+      start = view.get('byteOffset', 0)
+      sizes.append(jpeg_size(binary[start:start + view['byteLength']]))
+      self.assertEqual(image['mimeType'], 'image/jpeg')
+    return sizes
+
+  def testGlbPlanesMatchThePoses(self):
+    # in the local frame (x east, y up, z south) a corner is where the pose output puts it
+    origin = (LON, LAT, -842.845)
+    glb = os.path.join(self.dir, 'images.glb')
+    result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras', '--glb=images.glb', '--local-frame',
+                          '--geoorigin=%.6f,%.6f,%.3f' % origin)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn('Planes in the GLB:                4', result.stderr)
+    rows = self.poses(result.stdout)
+    document, binary = read_glb(glb)
+    self.assertEqual(document['asset']['version'], '2.0')
+    self.assertIn('KHR_materials_unlit', document['extensionsUsed'])
+    primitives = document['meshes'][0]['primitives']
+    self.assertEqual(len(primitives), 4)
+    self.assertEqual(len(document['materials']), 4)
+    self.assertEqual(len(document['textures']), 4)
+    self.assertEqual(self.glbImages(document, binary), [(200, 100)] * 4)
+    extras = document['asset']['extras']['MB-System']
+    self.assertEqual(extras['georeference']['vertexCoordinates'], 'localEastUpSouth')
+    self.assertEqual(extras['content']['planes'], 4)
+    for primitive, row in zip(primitives, rows):
+      positions = accessor_values(document, binary, primitive['attributes']['POSITION'])
+      self.assertEqual(len(positions), 4)
+      accessor = document['accessors'][primitive['attributes']['POSITION']]
+      for axis in range(3):
+        self.assertAlmostEqual(accessor['min'][axis], min(p[axis] for p in positions), places=4)
+        self.assertAlmostEqual(accessor['max'][axis], max(p[axis] for p in positions), places=4)
+      for (x, y, z), corner in zip(positions, row['corners']):
+        east, north, down = self.meters(corner, (origin[0], origin[1], -origin[2]))
+        self.assertAlmostEqual(x, east, delta=0.02)
+        self.assertAlmostEqual(y, -down, delta=0.02)
+        self.assertAlmostEqual(z, -north, delta=0.02)
+      uvs = accessor_values(document, binary, primitive['attributes']['TEXCOORD_0'])
+      self.assertEqual(uvs, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+      self.assertEqual([i[0] for i in accessor_values(document, binary, primitive['indices'])], [0, 2, 1, 0, 3, 2])
+
+  def testGlbInEcefHasTheSamePlanes(self):
+    # the default frame is ECEF minus the GeoOrigin: a rotation of the local frame, so edge lengths are the same
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=ecef.glb', '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845))
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.run_cmd('--input=imagelist.mb-2', '--glb=local.glb', '--local-frame', '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845))
+    length = lambda a, b: math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+    planes = {}
+    for name in ('ecef', 'local'):
+      document, binary = read_glb(os.path.join(self.dir, name + '.glb'))
+      planes[name] = accessor_values(document, binary, document['meshes'][0]['primitives'][0]['attributes']['POSITION'])
+      if name == 'ecef':
+        self.assertEqual(document['asset']['extras']['MB-System']['georeference']['vertexCoordinates'], 'relativeToCenter')
+        self.assertEqual(len(document['asset']['extras']['MB-System']['georeference']['center']), 3)
+    for i in range(4):
+      self.assertAlmostEqual(length(planes['ecef'][i], planes['ecef'][(i + 1) % 4]), length(planes['local'][i], planes['local'][(i + 1) % 4]), delta=0.001)
+    # the plane is a few meters from the GeoOrigin, which is at the center of the survey, so the vertices are small numbers
+    self.assertLess(max(abs(c) for p in planes['ecef'] for c in p), 100.0)
+    # a corner of 6 x 3 m, the plane that a 3 m standoff and the field of view give
+    self.assertAlmostEqual(length(planes['ecef'][0], planes['ecef'][1]), 6.0, delta=0.02)
+    self.assertAlmostEqual(length(planes['ecef'][0], planes['ecef'][3]), 3.0, delta=0.02)
+
+  def testGlbDefaultGeoOriginIsTheCenterOfThePlanes(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb', '--local-frame')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    document, binary = read_glb(os.path.join(self.dir, 'images.glb'))
+    positions = [p for primitive in document['meshes'][0]['primitives'] for p in accessor_values(document, binary, primitive['attributes']['POSITION'])]
+    for axis in range(3):
+      self.assertAlmostEqual(sum(p[axis] for p in positions) / len(positions), 0.0, delta=0.05)
+    self.assertIn('GeoOrigin', result.stderr)
+
+  def testTextureSize(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=small.glb', '--texture-size=64')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    document, binary = read_glb(os.path.join(self.dir, 'small.glb'))
+    self.assertEqual(self.glbImages(document, binary), [(64, 32)] * 2)
+
+  def testPlaneWithoutAReadableImageIsLeftOut(self):
+    # the imagelist reader lists only images that exist, so the file is there but is not an image
+    write(os.path.join(self.dir, 'right_1.pgm'), 'this is not an image\n')
+    result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras', '--glb=images.glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(len(self.poses(result.stdout)), 4)
+    self.assertIn('Planes in the GLB:                3', result.stderr)
+    self.assertIn('Planes left out, image not read:  1', result.stderr)
+    document, binary = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 3)
+
+  def testNoGlbWithoutPlanes(self):
+    for name in ('left_1.pgm', 'left_2.pgm'):
+      os.remove(os.path.join(self.dir, name))
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
+
+  def testBadGlbOptions(self):
+    for option, message in (('--texture-size=0', 'number of pixels'), ('--jpeg-quality=101', 'percent from 1 to 100'),
+                            ('--jpeg-quality=0', 'percent from 1 to 100'), ('--geoorigin=here', 'longitude,latitude,height'),
+                            ('--geoorigin=-122.3,95.0,0', 'longitude,latitude,height')):
+      result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn(message, result.stderr)
+
+  def testUnwritableGlb(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=no_such_directory/images.glb')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unable to write GLB file', result.stderr)
+
+  def testLiftNeedsATileset(self):
+    # the lift is for the tileset: a GLB is never lifted
+    for option in ('--lift', '--lift=900'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn('--lift lifts the tileset that --tileset writes; use --tileset too', result.stderr)
+
+  def testBadLift(self):
+    for value in ('-5', 'high', '12m', ''):
+      result = self.run_cmd('--input=imagelist.mb-2', '--tileset=tiles', '--lift=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a number of meters, zero or more', result.stderr)
+
+  def testLiftValueAsASeparateWordIsRefused(self):
+    # an optional value is taken only if it is attached with an equals sign; "--lift 900" would leave 900 to be ignored
+    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=tiles', '--lift', '900')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unexpected argument: 900', result.stderr)
+    self.assertIn('equals sign', result.stderr)
+
+  def testStrayArgumentIsRefused(self):
+    result = self.run_cmd('--input=imagelist.mb-2', 'imagelist2.mb-2')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unexpected argument: imagelist2.mb-2', result.stderr)
+
+  # --- the tileset ---
+
+  def spread(self, count, step_seconds=5.0, speed=0.6):
+    """A survey of count images, one every step_seconds, with the vehicle moving east at speed m/s: the images are 3 m apart
+    at the defaults, with planes 6 m wide at the default standoff of 3 m."""
+    meters_per_degree = 111412.84 * math.cos(math.radians(LAT)) - 93.5 * math.cos(3.0 * math.radians(LAT))
+    t0, t1 = EPOCH - 20.0, EPOCH + step_seconds * count + 20.0
+    lines = ''.join(
+        '2018 09 25 15 55 %09.6f %.6f %.10f %.10f %.3f %.3f %.4f %.3f %.3f 0.0000\n'
+        % (t - 1537890900.0, t, LON + (t - EPOCH) * speed / meters_per_degree, LAT, 90.0, speed * 3.6, DEPTH, ROLL, PITCH)
+        for t in (t0, t1))
+    write(os.path.join(self.dir, 'navigation.fnv'), lines)
+    rows = IMAGELIST.split('##\n')[0] + '##\n'
+    rows = '##\n'.join(IMAGELIST.split('##\n')[:-1]) + '##\n'
+    for n in range(count):
+      write_image(os.path.join(self.dir, 'left_s%d.pgm' % n))
+      write_image(os.path.join(self.dir, 'right_s%d.pgm' % n))
+      rows += 'left_s%d.pgm\t\tright_s%d.pgm\t\t%.6f\t%.6f\t0.0\t0.0\t0.0\t0.0\n' % (n, n, EPOCH + step_seconds * n, EPOCH + step_seconds * n)
+    write(os.path.join(self.dir, 'imagelist.mb-2'), rows)
+
+  def tileset(self, *args, directory='tiles', both=True):
+    cameras = ['--use-both-cameras'] if both else []
+    result = self.run_cmd('--input=imagelist.mb-2', *cameras, '--tileset=' + directory, *args)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(os.path.join(self.dir, directory, 'tileset.json')) as f:
+      return json.load(f), result
+
+  def nodes(self, node, depth=0):
+    """Every node of the tree below a node, with its depth."""
+    yield node, depth
+    for child in node.get('children', []):
+      yield from self.nodes(child, depth + 1)
+
+  def level(self, node):
+    """The level of a tile, from its uri L<level>/tile_I_J.glb."""
+    return int(node['content']['uri'].split('/')[0][1:])
+
+  def testTilesetStructure(self):
+    # eight planes 3 m apart, each 6 m wide with a 3 m standoff; tiles 2 m across make a tree of several levels
+    self.spread(8)
+    tileset, result = self.tileset('--tile-size=2', '--standoff=3', both=False)
+    self.assertEqual(tileset['asset']['version'], '1.1')
+    root = tileset['root']
+    self.assertEqual(root['refine'], 'REPLACE')
+    self.assertEqual(len(root['transform']), 16)
+    nodes = [n for n, _ in self.nodes(root)]
+    self.assertGreater(len(nodes), 1)
+    self.assertIn('Tiles in the tileset:', result.stderr)
+    images = tileset['extras']['images']
+    self.assertEqual(images['planes'], 8)
+    self.assertGreaterEqual(images['levels'], 4)
+    with_content = [n for n in nodes if 'content' in n]
+    self.assertEqual(images['tiles'], len(with_content))
+    self.assertEqual(images['levels'], max(self.level(n) for n in with_content) + 1)
+    # the root has no content if the top level has more than one tile, and then it has them as its children
+    if 'content' not in root:
+      self.assertGreater(len(root['children']), 1)
+      self.assertTrue(all(self.level(c) == images['levels'] - 1 for c in root['children']))
+    # the geometric error of a parent is more than that of each of its children, and zero for the finest
+    for node in nodes:
+      for child in node.get('children', []):
+        self.assertGreater(node['geometricError'], child['geometricError'])
+      if not node.get('children'):
+        self.assertEqual(node['geometricError'], 0.0)
+        self.assertEqual(self.level(node), 0)
+    self.assertGreaterEqual(tileset['geometricError'], root['geometricError'])
+    # a child is one level finer than its parent
+    for node in with_content:
+      for child in node.get('children', []):
+        self.assertEqual(self.level(child), self.level(node) - 1)
+    # every tile has a GLB, in L<level>/tile_I_J.glb, that is a valid GLB with planes in it
+    for node in with_content:
+      uri = node['content']['uri']
+      self.assertRegex(uri, r'^L%d/tile_-?\d+_-?\d+\.glb$' % self.level(node))
+      document, binary = read_glb(os.path.join(self.dir, 'tiles', uri))
+      if self.level(node) == 0:
+        self.assertEqual(self.glbImages(document, binary), [(200, 100)] * len(document['images']))
+    # all the planes are in the finest tiles
+    finest = sum(len(read_glb(os.path.join(self.dir, 'tiles', n['content']['uri']))[0]['meshes'][0]['primitives'])
+                 for n in nodes if not n.get('children'))
+    self.assertEqual(finest, 8)
+    # a coarser tile shows no more planes than the finer tiles under it
+    def planes_in(node):
+      return len(read_glb(os.path.join(self.dir, 'tiles', node['content']['uri']))[0]['meshes'][0]['primitives'])
+    for node in with_content:
+      if node.get('children'):
+        below = sum(planes_in(n) for n, _ in self.nodes(node) if n is not node and 'content' in n and self.level(n) == 0)
+        self.assertLessEqual(planes_in(node), below)
+        self.assertGreaterEqual(planes_in(node), 1)
+
+  def testTilesetTexturesGetSmallerAtCoarserLevels(self):
+    self.spread(8)
+    tileset, _ = self.tileset('--tile-size=2', '--texture-size=128', both=False)
+    images = tileset['extras']['images']
+    self.assertEqual(images['textureSizes'][:4], [128, 64, 32, 16])
+    self.assertEqual(images['textureSizes'][-1], 16)
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' not in node:
+        continue
+      document, binary = read_glb(os.path.join(self.dir, 'tiles', node['content']['uri']))
+      longer = max(self.glbImages(document, binary)[0])
+      self.assertEqual(longer, min(200, images['textureSizes'][self.level(node)]), node['content']['uri'])
+
+  def testTilesetCoarseTilesShowFewerPlanes(self):
+    # at a level whose spacing is more than the distance between images, only some planes are shown
+    self.spread(8)
+    tileset, _ = self.tileset('--tile-size=2', '--standoff=3', both=False)
+    shown = {}
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' in node:
+        document, _ = read_glb(os.path.join(self.dir, 'tiles', node['content']['uri']))
+        shown[self.level(node)] = shown.get(self.level(node), 0) + len(document['meshes'][0]['primitives'])
+    self.assertEqual(shown[0], 8)
+    self.assertLess(shown[max(shown)], shown[0])
+    self.assertTrue(all(shown[k] >= shown[k + 1] for k in range(max(shown))), shown)
+
+  def testTilesetBoxesContainTheirPlanes(self):
+    # the box of a tile, in the east-north-up frame of the transform's origin (before the transform), holds the planes of every tile below it
+    origin = (LON, LAT, -842.845)
+    self.spread(6)
+    tileset, _ = self.tileset('--tile-size=2', '--geoorigin=%.6f,%.6f,%.3f' % origin, both=False)
+    for node, _ in self.nodes(tileset['root']):
+      box = node['boundingVolume']['box']
+      center, half = box[0:3], (box[3], box[7], box[11])
+      self.assertEqual((box[4], box[5], box[6], box[8], box[9], box[10]), (0, 0, 0, 0, 0, 0))
+      for below, _ in self.nodes(node):
+        if 'content' not in below:
+          continue
+        document, binary = read_glb(os.path.join(self.dir, 'tiles', below['content']['uri']))
+        for primitive in document['meshes'][0]['primitives']:
+          for x, y, z in accessor_values(document, binary, primitive['attributes']['POSITION']):
+            # content is east-up-south (Y up); the box is east-north-up (Z up)
+            east, north, up = x, -z, y
+            for value, c, h in zip((east, north, up), center, half):
+              self.assertLessEqual(abs(value - c), h + 1e-3, below['content']['uri'])
+
+  def testTilesetTransformIsTheFrameOfTheGeoOrigin(self):
+    origin = (LON, LAT, -842.845)
+    tileset, _ = self.tileset('--geoorigin=%.6f,%.6f,%.3f' % origin)
+    t = tileset['root']['transform']
+    lon, lat = math.radians(origin[0]), math.radians(origin[1])
+    east = (-math.sin(lon), math.cos(lon), 0.0)
+    north = (-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat))
+    up = (math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat))
+    for got, want in ((t[0:3], east), (t[4:7], north), (t[8:11], up)):
+      for a, b in zip(got, want):
+        self.assertAlmostEqual(a, b, places=9)
+    self.assertEqual((t[3], t[7], t[11], t[15]), (0, 0, 0, 1))
+    # the position is that of the GeoOrigin in WGS 84 ECEF
+    a, f = 6378137.0, 1.0 / 298.257223563
+    e2 = f * (2.0 - f)
+    n = a / math.sqrt(1.0 - e2 * math.sin(lat) ** 2)
+    height = origin[2]
+    ecef = ((n + height) * math.cos(lat) * math.cos(lon), (n + height) * math.cos(lat) * math.sin(lon),
+            (n * (1.0 - e2) + height) * math.sin(lat))
+    for got, want in zip(t[12:15], ecef):
+      self.assertAlmostEqual(got, want, delta=0.01)
+    georeference = tileset['extras']['georeference']
+    self.assertEqual(georeference['liftMeters'], 0)
+    self.assertEqual(georeference['geodeticCenter']['height'], origin[2])
+
+  def testTilesetLiftMovesOnlyTheTransform(self):
+    origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
+    plain, _ = self.tileset(origin, directory='plain')
+    lifted, result = self.tileset(origin, '--lift=900', directory='lifted')
+    self.assertEqual(lifted['extras']['georeference']['liftMeters'], 900)
+    self.assertIn('lift 900.000 m', result.stderr)
+    # the transform's position is 900 m higher along the vertical, its axes and the tile contents are the same
+    a, b = plain['root']['transform'], lifted['root']['transform']
+    self.assertEqual(a[0:12], b[0:12])
+    up = a[8:11]
+    for i in range(3):
+      self.assertAlmostEqual(b[12 + i] - a[12 + i], 900.0 * up[i], delta=0.001)
+    self.assertEqual(plain['root']['boundingVolume'], lifted['root']['boundingVolume'])
+    for name in ('L0',):
+      for tile in sorted(os.listdir(os.path.join(self.dir, 'plain', name))):
+        with open(os.path.join(self.dir, 'plain', name, tile), 'rb') as x, open(os.path.join(self.dir, 'lifted', name, tile), 'rb') as y:
+          self.assertEqual(x.read(), y.read(), tile)
+
+  def testTilesetBelowTheEllipsoidIsWarnedAboutUnlessLifted(self):
+    # the planes are at a depth of about 840 m: with no lift X3DOM shows none of the tileset, so the user is told
+    origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
+    _, result = self.tileset(origin, directory='plain')
+    self.assertIn('Warning: the lowest image plane is', result.stderr)
+    self.assertIn('--lift=<the lift of the survey', result.stderr)
+    _, result = self.tileset(origin, '--lift=900', directory='lifted')
+    self.assertNotIn('Warning: the lowest image plane', result.stderr)
+    _, result = self.tileset(origin, '--lift', directory='decided')
+    self.assertNotIn('Warning: the lowest image plane', result.stderr)
+
+  def testTilesetLiftWithoutAValueIsDecidedFromTheLowestPlane(self):
+    # the planes are at a depth of about 840 m, so 10 m above the ellipsoid is a lift of 850 m or a little more, to a meter
+    origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
+    tileset, _ = self.tileset(origin, '--lift', '--standoff=3')
+    lift = tileset['extras']['georeference']['liftMeters']
+    self.assertEqual(lift, math.ceil(lift))
+    self.assertGreaterEqual(lift, 850.0)
+    self.assertLessEqual(lift, 853.0)
+
+  def testTilesetWithoutLiftHasNoLift(self):
+    tileset, _ = self.tileset('--lift=0')
+    self.assertEqual(tileset['extras']['georeference']['liftMeters'], 0)
+
+  def testTilesetDefaultTileSizeIsTwiceThePlaneWidth(self):
+    tileset, _ = self.tileset('--standoff=3')
+    images = tileset['extras']['images']
+    self.assertAlmostEqual(images['meanPlaneWidthMeters'], 6.0, delta=0.05)
+    self.assertAlmostEqual(images['tileSizeMeters'], 2.0 * images['meanPlaneWidthMeters'], delta=1e-6)
+
+  def testTilesetWithLargeTiles(self):
+    # tiles much larger than the planes: the planes are around the origin of the lattice, so they may be in up to four tiles, at the
+    # one level, and not in a tower of levels
+    tileset, result = self.tileset('--tile-size=1000')
+    images = tileset['extras']['images']
+    self.assertEqual(images['levels'], 1)
+    nodes = [n for n, _ in self.nodes(tileset['root'])]
+    self.assertTrue(all(self.level(n) == 0 for n in nodes if 'content' in n))
+    total = sum(len(read_glb(os.path.join(self.dir, 'tiles', n['content']['uri']))[0]['meshes'][0]['primitives'])
+                for n in nodes if 'content' in n)
+    self.assertEqual(total, 4)
+
+  def testTilesetAndGlbTogether(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb', '--tileset=tiles', '--local-frame', '--geoorigin=-122.3,36.39,-840')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertTrue(os.path.exists(os.path.join(self.dir, 'images.glb')))
+    self.assertTrue(os.path.exists(os.path.join(self.dir, 'tiles', 'tileset.json')))
+    self.assertIn('Planes in the GLB:', result.stderr)
+    self.assertIn('Tiles in the tileset:', result.stderr)
+
+  def testNoTilesetWithoutPlanes(self):
+    for name in ('left_1.pgm', 'left_2.pgm'):
+      os.remove(os.path.join(self.dir, name))
+    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=tiles')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'tiles', 'tileset.json')))
+
+  def testBadTilesetOptions(self):
+    for option, message in (('--tile-size=0', 'size in meters greater than zero'), ('--tile-size=wide', 'size in meters greater than zero'),
+                            ('--tileset=', 'needs the name of a directory')):
+      result = self.run_cmd('--input=imagelist.mb-2', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn(message, result.stderr)
+
+  def testTilesetInADirectoryThatCannotBeMade(self):
+    write(os.path.join(self.dir, 'blocked'), 'a file\n')
+    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=blocked/tiles')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unable to make the tileset directory', result.stderr)
+
+  def testGlbIsWrittenByDefault(self):
+    # images.glb in the current directory, where the survey page of mbmesh finds it as a GLB beneath the survey directory,
+    # in the frame of the GLBs of mbmesh (ECEF minus the GeoOrigin) with the left images
+    result = self.run_cmd('--input=imagelist.mb-2', '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845))
+    self.assertEqual(result.returncode, 0, result.stderr)
+    document, binary = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 2)
+    georeference = document['asset']['extras']['MB-System']['georeference']
+    self.assertEqual(georeference['vertexCoordinates'], 'relativeToCenter')
+    self.assertEqual(georeference['crs'], 'EPSG:4978')
+    # the keys that mbmesh reads from the GLB to place it with the others
+    self.assertEqual(len(georeference['center']), 3)
+    self.assertEqual(georeference['geodeticCenter']['height'], -842.845)
+    self.assertEqual(set(georeference['extent']), {'west', 'east', 'south', 'north'})
+    self.assertIn('Planes in the GLB:                2', result.stderr)
+    self.assertEqual(len(self.poses(result.stdout)), 2)
+
+  def testNoGlbWritesNone(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
+    self.assertNotIn('Planes in the GLB', result.stderr)
+    self.assertEqual(len(self.poses(result.stdout)), 2)
+
+  def testNoGlbWithATileset(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--tileset=tileset')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
+    self.assertTrue(os.path.exists(os.path.join(self.dir, 'tileset', 'tileset.json')))
+
+  def testGlbAndNoGlbTogether(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=images2.glb', '--no-glb')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--glb and --no-glb together', result.stderr)
+
+  def testGlbNamedByTheUserReplacesTheDefault(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--glb=mine.glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertTrue(os.path.exists(os.path.join(self.dir, 'mine.glb')))
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
+
+  def testTilesetDirectoryThatMbmeshWouldLeaveOut(self):
+    # the survey page of mbmesh leaves out directories called tiles and chunks
+    for name in ('tiles', 'chunks', 'tiles/', 'some/where/chunks'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--tileset=' + name)
+      self.assertEqual(result.returncode, 0, name + result.stderr)
+      self.assertIn('does not offer a directory called', result.stderr, name)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--tileset=tileset')
+    self.assertNotIn('does not offer', result.stderr)
+
+  # the two pairs of the fixture are at 15:55:30 and 15:55:35 on 2018/09/25
+
+  def testStartLeavesOutEarlierImages(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--start=2018/09/25/15/55/33')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    rows = self.poses(result.stdout)
+    self.assertEqual([r['image'] for r in rows], ['left_2.pgm'])
+    self.assertIn('Images outside --start and --end: 2', result.stderr)   # both images of the first pair
+
+  def testEndLeavesOutLaterImages(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--end=2018/09/25/15/55/33')
+    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_1.pgm'])
+    self.assertIn('Images outside --start and --end: 2', result.stderr)
+
+  def testStartAndEndAreInclusiveAndSecondsMayBeFractional(self):
+    # a time range that has both pairs, to the microsecond at the ends
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras',
+                          '--start=2018/09/25/15/55/30.000000', '--end=2018/09/25/15/55/35.000000')
+    self.assertEqual(len(self.poses(result.stdout)), 4)
+    self.assertIn('Images outside --start and --end: 0', result.stderr)
+    # starting a microsecond after the first pair leaves it out
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--start=2018/09/25/15/55/30.000001')
+    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_2.pgm'])
+
+  def testStartAndEndSelectWhatTheGlbAndTheTilesetHold(self):
+    self.spread(8)   # images at 5 s intervals from 15:55:30
+    result = self.run_cmd('--input=imagelist.mb-2', '--start=2018/09/25/15/55/40', '--end=2018/09/25/15/55/50', '--tileset=tileset')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(len(self.poses(result.stdout)), 3)   # 40, 45 and 50 seconds
+    document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 3)
+    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
+      self.assertEqual(json.load(f)['extras']['images']['planes'], 3)
+
+  def testNothingInTheTimeRange(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--start=2019/01/01/00/00/00')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(self.poses(result.stdout), [])
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
+    self.assertIn('Images outside --start and --end: 4', result.stderr)
+
+  def testBadTimes(self):
+    for option in ('--start=yesterday', '--start=2018/09/25', '--start=2018/09/25/15/55', '--end=2018/13/01/00/00/00',
+                   '--end=2018/09/25/24/00/00', '--end=2018/09/25/15/55/60', '--start=2018/09/25/15/55/30/extra',
+                   '--start=1900/01/01/00/00/00'):
+      result = self.run_cmd('--input=imagelist.mb-2', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn('is not a time, yyyy/mm/dd/hh/mm/ss.ssssss', result.stderr, option)
+
+  def testStartAfterEnd(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--start=2018/09/25/15/55/35', '--end=2018/09/25/15/55/30')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--start is after --end', result.stderr)
+
+  def testStrideKeepsEveryNthImageStartingWithTheFirst(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=3')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_s0.pgm', 'left_s3.pgm', 'left_s6.pgm', 'left_s9.pgm'])
+    self.assertIn('Images left out by --stride=3:     12', result.stderr)   # six pairs, both images of each
+    # a stride of one is no stride, and it is the default
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=1')
+    self.assertEqual(len(self.poses(result.stdout)), 10)
+    self.assertNotIn('--stride', result.stderr)
+
+  def testStrideKeepsWholePairsAndCountsAfterTheTimeRange(self):
+    self.spread(10)   # at 5 s intervals from 15:55:30
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras', '--stride=3', '--start=2018/09/25/15/55/40')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    images = sorted(r['image'] for r in self.poses(result.stdout))
+    self.assertEqual(images, ['left_s2.pgm', 'left_s5.pgm', 'left_s8.pgm', 'right_s2.pgm', 'right_s5.pgm', 'right_s8.pgm'])
+
+  def testStrideSelectsWhatTheGlbAndTheTilesetHold(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--stride=2', '--tileset=tileset')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(len(self.poses(result.stdout)), 5)
+    document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 5)
+    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
+      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
+
+  def testBadStride(self):
+    for value in ('0', '-2', 'many', '2.5', '', '10x'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--stride=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a whole number of one or more', result.stderr, value)
+
+  # the images of spread() are 3 m apart, with planes 6 m wide: --max-overlap=f keeps an image that is (1 - f) * 6 m from the kept ones
+
+  def testMaxOverlapKeepsTheImagesThatAreFarEnoughApart(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.4')   # 3.6 m: every second image
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_s0.pgm', 'left_s2.pgm', 'left_s4.pgm', 'left_s6.pgm', 'left_s8.pgm'])
+    self.assertIn('Images left out by --max-overlap=0.4: 5', result.stderr)   # the left image of five pairs
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.6')   # 2.4 m: all of them
+    self.assertEqual(len(self.poses(result.stdout)), 10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.1')   # 5.4 m: every second
+    self.assertEqual(len(self.poses(result.stdout)), 5)
+
+  def testMaxOverlapKeepsWholePairs(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras', '--max-overlap=0.4')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    images = sorted(r['image'] for r in self.poses(result.stdout))
+    self.assertEqual(images, sorted(['left_s%d.pgm' % n for n in (0, 2, 4, 6, 8)] + ['right_s%d.pgm' % n for n in (0, 2, 4, 6, 8)]))
+    self.assertIn('Images left out by --max-overlap=0.4: 10', result.stderr)   # both images of five pairs
+
+  def testMaxOverlapAndStrideTogether(self):
+    self.spread(10)
+    # every second image first, 6 m apart, which all clear 3.6 m
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=2', '--max-overlap=0.4')
+    self.assertEqual(len(self.poses(result.stdout)), 5)
+    # every third, 9 m apart, with the planes 6 m wide that cannot overlap
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=3', '--max-overlap=0')
+    self.assertEqual(len(self.poses(result.stdout)), 4)
+
+  def testMaxOverlapSelectsWhatTheGlbAndTheTilesetHold(self):
+    self.spread(10)
+    result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=0.4', '--tileset=tileset')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 5)
+    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
+      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
+
+  def testBadMaxOverlap(self):
+    for value in ('-0.1', '1.5', 'half', '', '0.5x', 'nan'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a fraction from 0 to 1', result.stderr, value)
+
+  def testMissingNavigationFile(self):
+    os.remove(os.path.join(self.dir, 'navigation.fnv'))
+    result = self.run_cmd('--input=imagelist.mb-2')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unable to Open Navigation File', result.stderr)
+
+  def testMissingPlatformFile(self):
+    os.remove(os.path.join(self.dir, 'platform.plf'))
+    result = self.run_cmd('--input=imagelist.mb-2')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unable to open and parse platform file', result.stderr)
+
+
+if __name__ == '__main__':
+  unittest.main()
