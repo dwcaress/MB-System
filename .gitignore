@@ -161,6 +161,7 @@ src/qt-mbgrdviz-3/mbgrdviz-3
 *.dylib
 src/qt-mbgui/libmbgui.1.0.0.dylib
 src/photo/mbphotogrammetry
+src/photo/mbphoto2tiles
 src/photo/mbphotomosaic
 src/photo/mbgetphotocorrection
 src/photo/mbtiff2png
