@@ -55,6 +55,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <list>
 #include <map>
 #include <set>
 #include <sstream>
@@ -99,6 +100,8 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--surface-tileset=directory\n"
                         "\t--surface-tile-size=meters\n"
                         "\t--surface-vertices=n\n"
+                        "\t--surface-texture-size=pixels\n"
+                        "\t--surface-texture-format=jpeg|png\n"
                         "\t--tile-size=meters\n"
                         "\t--lift[=meters]\n"
                         "\t--local-frame\n"
@@ -467,6 +470,12 @@ struct mbp2t_plane_struct {
     double lon[4];
     double lat[4];
     double depth[4];
+    double camera_lon = 0.0;       // where the camera was and how it was pointed, for the texture of a surface tile
+    double camera_lat = 0.0;
+    double camera_depth = 0.0;
+    double camera_heading = 0.0;
+    double camera_roll = 0.0;
+    double camera_pitch = 0.0;
 };
 
 // WGS 84 geodetic position (degrees, height in meters above the ellipsoid) to Earth-centered Earth-fixed meters
@@ -1121,6 +1130,8 @@ struct mbp2t_surface_tile_struct {
     double minimum[3];                   // the box of the vertices in the east, north and up axes of the frame
     double maximum[3];
     double west, east, south, north;     // longitude and latitude of the vertices (degrees)
+    std::vector<float> lattice_up;       // the up of the frame at each vertex of the lattice of the tile, a from west to east in b from south to north
+    std::vector<char> lattice_valid;     // whether the lattice vertex has data
 };
 
 /* The point of the grid at the east and north of the frame: the longitude, latitude and height that the vertical there reaches. The longitude and
@@ -1196,6 +1207,15 @@ static bool build_surface_tile(int verbose, void *topogrid_ptr, int lonflip, con
     if (tile->index.empty())
         return false;
 
+    tile->lattice_up.assign((size_t)n * n, 0.0f);
+    tile->lattice_valid.assign((size_t)n * n, 0);
+    for (int b = 0; b < n; b++)
+        for (int a = 0; a < n; a++)
+            if (valid[at(a, b)]) {
+                tile->lattice_valid[(size_t)b * n + a] = 1;
+                tile->lattice_up[(size_t)b * n + a] = (float)enu[3 * at(a, b) + 2];
+            }
+
     tile->position.assign((size_t)3 * nused, 0.0f);
     tile->normal.assign((size_t)3 * nused, 0.0f);
     tile->texcoord.assign((size_t)2 * nused, 0.0f);
@@ -1263,10 +1283,212 @@ static bool build_surface_tile(int verbose, void *topogrid_ptr, int lonflip, con
     return true;
 }
 
+/* The rotation of a camera as the matrix T (row-major) that takes a vector in the frame of the camera (x to the right of the image, y up it, z along
+   the optical axis) to east, north and down: the rotation by roll and pitch, then by that of the right camera relative to the left one, then by the
+   heading, in the order of pixel_ray, whose rays it gives. Its transpose takes a ray in the world to the camera. */
+static void camera_rotation(int verbose, const struct mbp2t_calibration_struct *calibration, int camera,
+                            double roll, double pitch, double heading, double T[9])
+{
+    for (int j = 0; j < 3; j++) {
+        double xx = (j == 0) ? 1.0 : 0.0, yy = (j == 1) ? 1.0 : 0.0, zz = (j == 2) ? 1.0 : 0.0;
+        int error = MB_ERROR_NO_ERROR;
+        mb_platform_math_attitude_rotate_beam(verbose, xx, yy, zz, roll, pitch, 0.0, &xx, &yy, &zz, &error);
+        double ux = xx, uy = yy, uz = zz;
+        if (camera == MBP2T_CAMERA_RIGHT && calibration->R.rows == 3 && calibration->R.cols == 3) {
+            ux = xx * calibration->R.at<double>(0,0) + yy * calibration->R.at<double>(0,1) + zz * calibration->R.at<double>(0,2);
+            uy = xx * calibration->R.at<double>(1,0) + yy * calibration->R.at<double>(1,1) + zz * calibration->R.at<double>(1,2);
+            uz = xx * calibration->R.at<double>(2,0) + yy * calibration->R.at<double>(2,1) + zz * calibration->R.at<double>(2,2);
+        }
+        T[j] = ux * cos(DTR * heading) + uy * sin(DTR * heading);
+        T[3 + j] = -ux * sin(DTR * heading) + uy * cos(DTR * heading);
+        T[6 + j] = uz;
+    }
+}
+
+// How a point of the frame is seen by the camera of a plane
+struct mbp2t_projection_struct {
+    double camera[3];                  // east, north and up of the camera in the frame
+    double T[9];
+    double fx, fy, cx, cy;             // the camera matrix of the images, or the projection matrix of rectified ones
+    double width, height;              // of the image in pixels
+    double minimum[2], maximum[2];     // the box in east and north that can hold the part of the surface that the image shows
+};
+
+static void make_projection(int verbose, const struct mbp2t_calibration_struct *calibration, const struct mbp2t_frame_struct &frame,
+                            const mbp2t_plane_struct &plane, struct mbp2t_projection_struct *projection)
+{
+    to_enu(&frame, plane.camera_lon, plane.camera_lat, plane.camera_depth, projection->camera);
+    camera_rotation(verbose, calibration, plane.camera, plane.camera_roll, plane.camera_pitch, plane.camera_heading, projection->T);
+    const Mat &matrix = (plane.rectified && calibration->projectionMatrix[plane.camera].rows >= 3
+                            && calibration->projectionMatrix[plane.camera].cols >= 3)
+                        ? calibration->projectionMatrix[plane.camera] : calibration->cameraMatrix[plane.camera];
+    projection->fx = matrix.at<double>(0, 0);
+    projection->fy = matrix.at<double>(1, 1);
+    projection->cx = matrix.at<double>(0, 2);
+    projection->cy = matrix.at<double>(1, 2);
+    projection->width = calibration->imageSize.width;
+    projection->height = calibration->imageSize.height;
+
+    /* the corners of the plane are where the rays through the corners of the image are at the range of the plane; the surface is on the same
+       rays, a little farther. The box has the corners and the points at twice their distance from the camera, and the texels outside the image
+       are found by the projection anyway. */
+    for (int axis = 0; axis < 2; axis++) {
+        projection->minimum[axis] = 1e30;
+        projection->maximum[axis] = -1e30;
+    }
+    for (int c = 0; c < 4; c++) {
+        double corner[3];
+        to_enu(&frame, plane.lon[c], plane.lat[c], plane.depth[c], corner);
+        for (int axis = 0; axis < 2; axis++) {
+            const double far_point = projection->camera[axis] + 2.0 * (corner[axis] - projection->camera[axis]);
+            projection->minimum[axis] = std::min(projection->minimum[axis], std::min(corner[axis], far_point));
+            projection->maximum[axis] = std::max(projection->maximum[axis], std::max(corner[axis], far_point));
+        }
+    }
+}
+
+/* The pixel (u, v) of the image where the camera sees a point of the frame (east, north and up in meters), false if the point is behind the camera */
+static bool project_point(const struct mbp2t_projection_struct &projection, double east, double north, double up, double *u, double *v)
+{
+    const double d[3] = {east - projection.camera[0], north - projection.camera[1], -(up - projection.camera[2])};
+    double c[3];
+    for (int j = 0; j < 3; j++)
+        c[j] = projection.T[j] * d[0] + projection.T[3 + j] * d[1] + projection.T[6 + j] * d[2];
+    if (!(c[2] > 1.0e-6))
+        return false;
+    *u = projection.cx + projection.fx * c[0] / c[2];
+    *v = projection.cy - projection.fy * c[1] / c[2];
+    return true;
+}
+
+/* The undistorted images that were used last, as the images of a mosaic are undistorted: the images that a tile uses are most of the images of
+   its neighbors, which the tiles of a level are made next to, so that each image is read a few times, not once for each tile. An image that
+   cannot be read is remembered as such. */
+struct mbp2t_image_cache_struct {
+    std::list<std::pair<size_t, cv::Mat>> entries;   // most recently used first
+    size_t bytes = 0;
+    size_t limit = (size_t)512 << 20;
+    std::set<size_t> failed;
+};
+
+static cv::Mat cached_image(struct mbp2t_image_cache_struct *cache, const std::vector<mbp2t_plane_struct> &planes, size_t index,
+                            const struct mbp2t_calibration_struct *calibration)
+{
+    for (auto entry = cache->entries.begin(); entry != cache->entries.end(); ++entry)
+        if (entry->first == index) {
+            cache->entries.splice(cache->entries.begin(), cache->entries, entry);
+            return entry->second;
+        }
+    const mbp2t_plane_struct &plane = planes[index];
+    Mat image = imread(plane.imageFile, IMREAD_COLOR);
+    if (image.empty()) {
+        fprintf(stderr, "Unable to read image %s for the surface texture\n", plane.imageFile);
+        cache->failed.insert(index);
+    }
+    else if (!plane.rectified && calibration->distCoeffs[plane.camera].total() > 0) {
+        Mat undistorted;
+        undistort(image, undistorted, calibration->cameraMatrix[plane.camera], calibration->distCoeffs[plane.camera], noArray());
+        image = undistorted;
+    }
+    const size_t size = image.empty() ? 0 : image.total() * image.elemSize();
+    while (!cache->entries.empty() && cache->bytes + size > cache->limit) {
+        const cv::Mat &oldest = cache->entries.back().second;
+        cache->bytes -= oldest.empty() ? 0 : oldest.total() * oldest.elemSize();
+        cache->entries.pop_back();
+    }
+    cache->entries.push_front(std::make_pair(index, image));
+    cache->bytes += size;
+    return image;
+}
+
+// The grey of a texel that no image shows
+#define MBP2T_TEXTURE_FILL 192
+
+/* Paint the texture of a tile of L0 from the images. Each texel is where the surface of the tile is, at its east and north, with the height of the
+   mesh (the vertices of the lattice, interpolated); every plane whose image can show it projects it into its image, and the image that shows it
+   nearest its center is the one whose pixel it takes (as mbphotomosaic does with the pixels of its images, with no blending), by bilinear
+   interpolation. Texels outside the mesh and those that no image shows keep the fill. Returns the number of texels painted. */
+static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level_i, int level_j, double tile_size, int nvertices, int size,
+                         const std::vector<mbp2t_plane_struct> &planes, const std::vector<mbp2t_projection_struct> &projections,
+                         const struct mbp2t_calibration_struct *calibration, struct mbp2t_image_cache_struct *cache, cv::Mat *mosaic)
+{
+    const int n = nvertices;
+    const size_t ntexels = (size_t)size * size;
+    std::vector<float> best(ntexels, -1.0f), best_u(ntexels, 0.0f), best_v(ntexels, 0.0f);
+    std::vector<int> owner(ntexels, -1);
+    const double east0 = level_i * tile_size;
+    const double north0 = level_j * tile_size;
+    for (size_t p = 0; p < planes.size(); p++) {
+        const mbp2t_projection_struct &projection = projections[p];
+        if (projection.maximum[0] < east0 || projection.minimum[0] > east0 + tile_size
+            || projection.maximum[1] < north0 || projection.minimum[1] > north0 + tile_size)
+            continue;
+        const int x0 = std::max(0, (int)floor((std::max(projection.minimum[0], east0) - east0) / tile_size * size));
+        const int x1 = std::min(size - 1, (int)ceil((std::min(projection.maximum[0], east0 + tile_size) - east0) / tile_size * size));
+        const int y0 = std::max(0, (int)floor((1.0 - (std::min(projection.maximum[1], north0 + tile_size) - north0) / tile_size) * size));
+        const int y1 = std::min(size - 1, (int)ceil((1.0 - (std::max(projection.minimum[1], north0) - north0) / tile_size) * size));
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                const double fa = (x + 0.5) / size * (n - 1);
+                const double fb = (1.0 - (y + 0.5) / size) * (n - 1);
+                const int ia = std::min((int)fa, n - 2);
+                const int ib = std::min((int)fb, n - 2);
+                const size_t k00 = (size_t)ib * n + ia, k10 = k00 + 1, k01 = k00 + n, k11 = k01 + 1;
+                if (!(tile.lattice_valid[k00] && tile.lattice_valid[k10] && tile.lattice_valid[k01] && tile.lattice_valid[k11]))
+                    continue;
+                const double wa = fa - ia, wb = fb - ib;
+                const double up = (1.0 - wb) * ((1.0 - wa) * tile.lattice_up[k00] + wa * tile.lattice_up[k10])
+                                  + wb * ((1.0 - wa) * tile.lattice_up[k01] + wa * tile.lattice_up[k11]);
+                double u, v;
+                if (!project_point(projection, east0 + (x + 0.5) / size * tile_size, north0 + (1.0 - (y + 0.5) / size) * tile_size, up, &u, &v))
+                    continue;
+                if (u < 0.0 || v < 0.0 || u > projection.width - 1.0 || v > projection.height - 1.0)
+                    continue;
+                const double du = (u - 0.5 * projection.width) / (0.5 * projection.width);
+                const double dv = (v - 0.5 * projection.height) / (0.5 * projection.height);
+                const float score = (float)(1.0 - sqrt(du * du + dv * dv) / sqrt(2.0));
+                const size_t t = (size_t)y * size + x;
+                if (score > best[t]) {
+                    best[t] = score;
+                    best_u[t] = (float)u;
+                    best_v[t] = (float)v;
+                    owner[t] = (int)p;
+                }
+            }
+    }
+
+    /* take the pixels, an image at a time */
+    std::map<int, std::vector<size_t>> texels;
+    for (size_t t = 0; t < ntexels; t++)
+        if (owner[t] >= 0)
+            texels[owner[t]].push_back(t);
+    int npainted = 0;
+    for (const auto &entry : texels) {
+        const Mat image = cached_image(cache, planes, (size_t)entry.first, calibration);
+        if (image.empty() || image.type() != CV_8UC3)
+            continue;
+        for (size_t t : entry.second) {
+            const double u = std::min(std::max((double)best_u[t], 0.0), image.cols - 1.0);
+            const double v = std::min(std::max((double)best_v[t], 0.0), image.rows - 1.0);
+            const int u0 = (int)u, v0 = (int)v;
+            const int u1 = std::min(u0 + 1, image.cols - 1), v1 = std::min(v0 + 1, image.rows - 1);
+            const double fu = u - u0, fv = v - v0;
+            const cv::Vec3b &p00 = image.at<cv::Vec3b>(v0, u0), &p10 = image.at<cv::Vec3b>(v0, u1);
+            const cv::Vec3b &p01 = image.at<cv::Vec3b>(v1, u0), &p11 = image.at<cv::Vec3b>(v1, u1);
+            cv::Vec3b &out = mosaic->at<cv::Vec3b>((int)(t / size), (int)(t % size));
+            for (int c = 0; c < 3; c++)
+                out[c] = (unsigned char)floor((1.0 - fv) * ((1.0 - fu) * p00[c] + fu * p10[c]) + fv * ((1.0 - fu) * p01[c] + fu * p11[c]) + 0.5);
+            npainted++;
+        }
+    }
+    return npainted;
+}
+
 /* Write a tile of the surface as a GLB: one primitive with positions, normals and texture coordinates, in the east-up-south frame of the
-   GeoOrigin, and a material of the grey that MeshLab gives a mesh with no color, lit. Returns false for a failure to write the file. */
+   GeoOrigin. The material is the grey that MeshLab gives a mesh with no color, lit, or with the encoded image of a texture (JPEG or PNG) its
+   texture, unlit as the image planes are so that the colors of the photographs are not changed. Returns false for a failure to write the file. */
 static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_tile_struct &tile, const struct mbp2t_frame_struct &frame,
-                              const double origin_lonlath[3])
+                              const double origin_lonlath[3], const std::vector<unsigned char> *texture, bool texture_png)
 {
     const size_t nvertices = tile.position.size() / 3;
     const size_t nindices = tile.index.size();
@@ -1289,11 +1511,19 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
         put_uint16(&bin, tile.index[i]);
     const size_t index_length = bin.size() - index_offset;
     pad_to_four(&bin, 0);
+    size_t image_offset = 0, image_length = 0;
+    if (texture != NULL) {
+        image_offset = bin.size();
+        bin.insert(bin.end(), texture->begin(), texture->end());
+        image_length = texture->size();
+        pad_to_four(&bin, 0);
+    }
 
     std::ostringstream json;
     json.precision(10);
     json << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"MB-System mbphoto2tiles\",\"extras\":{\"MB-System\":{"
-         << "\"content\":{\"role\":\"surface\",\"description\":\"A tile of the seafloor surface of a topography grid\",\"vertices\":" << nvertices
+         << "\"content\":{\"role\":\"surface\",\"description\":\"A tile of the seafloor surface of a topography grid\",\"textured\":"
+         << (texture != NULL ? "true" : "false") << ",\"vertices\":" << nvertices
          << ",\"triangles\":" << nindices / 3 << "},"
          << "\"vertexConvention\":\"Vertices are meters in the local east-up-south frame at the GeoOrigin (glTF Y up): X east, Y up, Z south.\","
          << "\"verticalReference\":\"A depth is negated and used as a height above the WGS 84 ellipsoid. No geoid correction is applied.\","
@@ -1302,11 +1532,20 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
          << ",\"height\":" << origin_lonlath[2] << "},\"extent\":{\"west\":" << tile.west << ",\"east\":" << tile.east << ",\"south\":" << tile.south
          << ",\"north\":" << tile.north << "},\"heightReference\":\"ellipsoid\",\"vertexCoordinates\":\"localEastUpSouth\",\"schemaVersion\":1},"
          << "\"schemaVersion\":1}}},"
+         << (texture != NULL ? "\"extensionsUsed\":[\"KHR_materials_unlit\"]," : "")
          << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":\"surface\"}],"
          << "\"meshes\":[{\"name\":\"surface\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,"
-         << "\"material\":0,\"mode\":4}]}],"
-         << "\"materials\":[{\"name\":\"surface\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.75,0.75,0.75,1.0],\"metallicFactor\":0.0,"
-         << "\"roughnessFactor\":1.0},\"doubleSided\":true}],"
+         << "\"material\":0,\"mode\":4}]}],";
+    if (texture != NULL)
+        json << "\"materials\":[{\"name\":\"surface\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0.0,"
+             << "\"roughnessFactor\":1.0},\"doubleSided\":true,\"extensions\":{\"KHR_materials_unlit\":{}}}],"
+             << "\"textures\":[{\"sampler\":0,\"source\":0}],"
+             << "\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":33071,\"wrapT\":33071}],"
+             << "\"images\":[{\"bufferView\":4,\"mimeType\":\"" << (texture_png ? "image/png" : "image/jpeg") << "\",\"name\":\"surface\"}],";
+    else
+        json << "\"materials\":[{\"name\":\"surface\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.75,0.75,0.75,1.0],\"metallicFactor\":0.0,"
+             << "\"roughnessFactor\":1.0},\"doubleSided\":true}],";
+    json << ""
          << "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" << nvertices << ",\"type\":\"VEC3\",\"min\":[" << minimum[0] << ","
          << minimum[1] << "," << minimum[2] << "],\"max\":[" << maximum[0] << "," << maximum[1] << "," << maximum[2] << "]},"
          << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << nvertices << ",\"type\":\"VEC3\"},"
@@ -1315,8 +1554,10 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
          << "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << 12 * nvertices << ",\"target\":34962},"
          << "{\"buffer\":0,\"byteOffset\":" << normal_offset << ",\"byteLength\":" << 12 * nvertices << ",\"target\":34962},"
          << "{\"buffer\":0,\"byteOffset\":" << texcoord_offset << ",\"byteLength\":" << 8 * nvertices << ",\"target\":34962},"
-         << "{\"buffer\":0,\"byteOffset\":" << index_offset << ",\"byteLength\":" << index_length << ",\"target\":34963}],"
-         << "\"buffers\":[{\"byteLength\":" << bin.size() << "}]}";
+         << "{\"buffer\":0,\"byteOffset\":" << index_offset << ",\"byteLength\":" << index_length << ",\"target\":34963}";
+    if (texture != NULL)
+        json << ",{\"buffer\":0,\"byteOffset\":" << image_offset << ",\"byteLength\":" << image_length << "}";
+    json << "],\"buffers\":[{\"byteLength\":" << bin.size() << "}]}";
     std::string json_text = json.str();
     while (json_text.size() % 4 != 0)
         json_text += ' ';
@@ -1352,8 +1593,12 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
    written, 0 if there are none, or -1 for a failure. */
 static int write_surface_tileset(int verbose, const char *directory, void *topogrid_ptr, int lonflip,
                                  const std::vector<mbp2t_plane_struct> &planes, const double origin_lonlath[3], double lift,
-                                 double tile_size, int nvertices, const char *command_line, int *nlevels_out)
+                                 double tile_size, int nvertices, const struct mbp2t_calibration_struct *calibration, int texture_size,
+                                 bool texture_png, int jpeg_quality, const char *command_line, int *nlevels_out, int *ntextured_out,
+                                 int *nimages_failed_out)
 {
+    *ntextured_out = 0;
+    *nimages_failed_out = 0;
     mbp2t_frame_struct frame;
     make_frame(origin_lonlath, &frame);
     const double spacing0 = tile_size / (nvertices - 1);
@@ -1418,7 +1663,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                 char path[2 * MB_PATH_MAXLINE];
                 snprintf(uri, sizeof(uri), "L%d/tile_%d_%d.glb", k, cell.i, cell.j);
                 snprintf(path, sizeof(path), "%s/%s", directory, uri);
-                if (!write_surface_glb(path, tile, frame, origin_lonlath))
+                if (texture_size == 0 && !write_surface_glb(path, tile, frame, origin_lonlath, NULL, false))
                     return -1;
                 cell.uri = uri;
                 ntiles++;
@@ -1470,11 +1715,83 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
         return 0;
     }
 
+    /* the textures and the files of the tiles, from the top down so that only the textures along one branch are held at a time: a tile of L0 is
+       painted from the images and a coarser one is made of the textures of the four tiles under it, each reduced to half the size */
+    int ntextured = 0;
+    if (texture_size > 0) {
+        struct mbp2t_image_cache_struct cache;
+        std::vector<mbp2t_projection_struct> projections(planes.size());
+        for (size_t p = 0; p < planes.size(); p++)
+            make_projection(verbose, calibration, frame, planes[p], &projections[p]);
+        const double spacings_top = spacing0;
+        std::function<int(int, int, int, cv::Mat *)> render = [&](int k, int i, int j, cv::Mat *mosaic) -> int {
+            *mosaic = cv::Mat(texture_size, texture_size, CV_8UC3, cv::Scalar(MBP2T_TEXTURE_FILL, MBP2T_TEXTURE_FILL, MBP2T_TEXTURE_FILL));
+            const mbp2t_cell_struct &cell = levels[k].at(std::make_pair(i, j));
+            mbp2t_surface_tile_struct tile;
+            bool painted = false;
+            if (k == 0) {
+                if (!build_surface_tile(verbose, topogrid_ptr, lonflip, frame, origin_lonlath, i, j, spacings_top, nvertices, &tile))
+                    return 0;
+                painted = paint_texture(tile, i, j, tile_size, nvertices, texture_size, planes, projections, calibration, &cache, mosaic) > 0;
+            }
+            else
+                for (int dy = 0; dy < 2; dy++)
+                    for (int dx = 0; dx < 2; dx++) {
+                        if (levels[k - 1].count(std::make_pair(2 * i + dx, 2 * j + dy)) == 0)
+                            continue;
+                        cv::Mat child;
+                        const int result = render(k - 1, 2 * i + dx, 2 * j + dy, &child);
+                        if (result < 0)
+                            return -1;
+                        if (result == 0)
+                            continue;
+                        cv::Mat half;
+                        cv::resize(child, half, cv::Size(texture_size / 2, texture_size / 2), 0.0, 0.0, cv::INTER_AREA);
+                        half.copyTo((*mosaic)(cv::Rect(dx * (texture_size / 2), (1 - dy) * (texture_size / 2), texture_size / 2, texture_size / 2)));
+                        painted = true;
+                    }
+            if (!cell.uri.empty()) {
+                if (k > 0 && !build_surface_tile(verbose, topogrid_ptr, lonflip, frame, origin_lonlath, i, j, spacings_top * pow(2.0, k), nvertices, &tile))
+                    return painted ? 1 : 0;
+                std::vector<unsigned char> encoded;
+                if (painted) {
+                    std::vector<int> parameters;
+                    if (texture_png) {
+                        parameters.push_back(IMWRITE_PNG_COMPRESSION);
+                        parameters.push_back(3);
+                    }
+                    else {
+                        parameters.push_back(IMWRITE_JPEG_QUALITY);
+                        parameters.push_back(jpeg_quality);
+                    }
+                    if (!imencode(texture_png ? ".png" : ".jpg", *mosaic, encoded, parameters)) {
+                        fprintf(stderr, "\nUnable to encode the texture of tile %s\n", cell.uri.c_str());
+                        return -1;
+                    }
+                    ntextured++;
+                }
+                char path[2 * MB_PATH_MAXLINE];
+                snprintf(path, sizeof(path), "%s/%s", directory, cell.uri.c_str());
+                if (!write_surface_glb(path, tile, frame, origin_lonlath, painted ? &encoded : NULL, texture_png))
+                    return -1;
+            }
+            return painted ? 1 : 0;
+        };
+        for (const auto &entry : levels[top]) {
+            cv::Mat mosaic;
+            if (render(top, entry.first.first, entry.first.second, &mosaic) < 0)
+                return -1;
+        }
+        *nimages_failed_out = (int)cache.failed.size();
+    }
+    *ntextured_out = ntextured;
+
     std::ostringstream role;
     role.precision(12);
     role << "\"surface\":{\"role\":\"surface\",\"description\":\"The seafloor surface of a topography grid, in tiles of levels of detail\","
          << "\"source\":\"grid\",\"levels\":" << top + 1 << ",\"tiles\":" << ntiles << ",\"tileSizeMeters\":" << tile_size
-         << ",\"verticesPerEdge\":" << nvertices << ",\"vertexSpacingMeters\":[";
+         << ",\"verticesPerEdge\":" << nvertices << ",\"textureSizePixels\":" << texture_size << ",\"texturedTiles\":" << ntextured
+         << ",\"vertexSpacingMeters\":[";
     for (int k = 0; k <= top; k++)
         role << (k ? "," : "") << spacing0 * pow(2.0, k);
     role << "]}";
@@ -1583,6 +1900,8 @@ int main(int argc, char** argv)
     bool    surface_specified = false;   // --surface-tileset: the seafloor surface of the topography grid as a tileset
     double  surface_tile_size = 16.0;    // meters across at the finest level
     int     surface_vertices = 65;       // vertices on a side of a tile
+    int     surface_texture_size = 1024; // pixels on a side of the texture of a tile, 0 for tiles of the geometry alone
+    bool    surface_texture_png = false; // PNG, not JPEG, for the textures of the surface
     double  tile_size = 0.0;   // meters across at the finest level, 0 for twice the mean width of a plane
     bool    lift_requested = false;   // --lift, as --geoorigin works: not given, no lift; given without a value, the lift is decided from the lowest
     bool    lift_given = false;       // point of the planes (the tileset stage); given with a value, that many meters. For the tileset only: a GLB is never lifted
@@ -1641,6 +1960,8 @@ int main(int argc, char** argv)
         {"surface-tileset",                 required_argument,    NULL, 0},
         {"surface-tile-size",               required_argument,    NULL, 0},
         {"surface-vertices",                required_argument,    NULL, 0},
+        {"surface-texture-size",            required_argument,    NULL, 0},
+        {"surface-texture-format",          required_argument,    NULL, 0},
         {"lift",                            optional_argument,    NULL, 0},
         {"texture-size",                    required_argument,    NULL, 0},
         {"jpeg-quality",                    required_argument,    NULL, 0},
@@ -1814,6 +2135,26 @@ int main(int argc, char** argv)
                 else
                     surface_vertices = (int)value;
             }
+            else if (strcmp("surface-texture-size", options[option_index].name) == 0) {
+                char *end = NULL;
+                const long value = strtol(optarg, &end, 10);
+                if (end == optarg || *end != '\0' || !(value == 0 || (value >= 16 && value <= 8192 && value % 2 == 0))) {
+                    fprintf(stderr,"\n--surface-texture-size=%s is not an even number of pixels from 16 to 8192, or 0 for no texture\n", optarg);
+                    errflg++;
+                }
+                else
+                    surface_texture_size = (int)value;
+            }
+            else if (strcmp("surface-texture-format", options[option_index].name) == 0) {
+                if (strcmp(optarg, "jpeg") == 0)
+                    surface_texture_png = false;
+                else if (strcmp(optarg, "png") == 0)
+                    surface_texture_png = true;
+                else {
+                    fprintf(stderr,"\n--surface-texture-format=%s is not jpeg or png\n", optarg);
+                    errflg++;
+                }
+            }
             else if (strcmp("tile-size", options[option_index].name) == 0) {
                 if (sscanf(optarg, "%lf", &tile_size) != 1 || !(tile_size > 0.0)) {
                     fprintf(stderr,"\n--tile-size=%s is not a size in meters greater than zero\n", optarg);
@@ -1954,6 +2295,8 @@ int main(int argc, char** argv)
         fprintf(stderr,"     SurfaceDirectory:                 %s\n", surface_specified ? SurfaceDirectory : "(none)");
         fprintf(stderr,"     surface_tile_size:                %f\n", surface_tile_size);
         fprintf(stderr,"     surface_vertices:                 %d\n", surface_vertices);
+        fprintf(stderr,"     surface_texture_size:             %d\n", surface_texture_size);
+        fprintf(stderr,"     surface_texture_format:           %s\n", surface_texture_png ? "png" : "jpeg");
         fprintf(stderr,"     lift:                             %s\n", !lift_requested ? "none"
                                                                  : lift_given ? "given" : "decided from the lowest plane");
         if (lift_given)
@@ -2379,6 +2722,12 @@ int main(int argc, char** argv)
                 snprintf(plane.imageFile, sizeof(mb_path), "%s", files[iimage]);
                 plane.camera = cameras[iimage];
                 plane.rectified = rectified;
+                plane.camera_lon = camera_navlon;
+                plane.camera_lat = camera_navlat;
+                plane.camera_depth = camera_sensordepth;
+                plane.camera_heading = camera_heading;
+                plane.camera_roll = camera_roll;
+                plane.camera_pitch = camera_pitch;
                 for (int icorner = 0; icorner < 4; icorner++) {
                     plane.lon[icorner] = corner_lon[icorner];
                     plane.lat[icorner] = corner_lat[icorner];
@@ -2448,6 +2797,8 @@ int main(int argc, char** argv)
     /* the tileset of the seafloor surface of the topography grid, in the frame of the image planes, with the same lift */
     int nsurface_tiles = 0;
     int nsurface_levels = 0;
+    int nsurface_textured = 0;
+    int nsurface_failed = 0;
     int surface_result = 0;
     if (surface_specified && !planes.empty()) {
         if (topogrid_ptr == NULL) {
@@ -2473,7 +2824,9 @@ int main(int argc, char** argv)
             }
             else
                 surface_result = write_surface_tileset(verbose, SurfaceDirectory, topogrid_ptr, lonflip, planes, origin, surface_lift,
-                                                       surface_tile_size, surface_vertices, command_line.c_str(), &nsurface_levels);
+                                                       surface_tile_size, surface_vertices, &calibration, surface_texture_size,
+                                                       surface_texture_png, jpeg_quality, command_line.c_str(), &nsurface_levels,
+                                                       &nsurface_textured, &nsurface_failed);
             if (surface_result == 0) {
                 fprintf(stderr, "\nNo surface tileset written: the topography grid does not cover the image planes\n");
                 surface_result = -1;
@@ -2505,6 +2858,10 @@ int main(int argc, char** argv)
         fprintf(stderr, "Tiles in the tileset:             %d\n", ntiles);
     if (surface_specified)
         fprintf(stderr, "Tiles in the surface tileset:     %d\n", nsurface_tiles);
+    if (surface_specified && surface_texture_size > 0) {
+        fprintf(stderr, "Tiles with a texture:             %d\n", nsurface_textured);
+        fprintf(stderr, "Surface planes, image not read:   %d\n", nsurface_failed);
+    }
     if (glb_specified || tileset_specified)
         fprintf(stderr, "Planes left out, image not read:  %d\n", nplanes_failed);
 

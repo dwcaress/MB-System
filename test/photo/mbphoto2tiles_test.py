@@ -14,6 +14,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+import zlib
 
 EPOCH = 1537890930.0
 LON = -122.3044
@@ -176,6 +177,44 @@ def write_image(path):
     f.write(b'P5\n200 100\n255\n' + bytes(200 * 100))
 
 
+def read_png(data):
+  """The size and the rows of RGB bytes of an 8 bit truecolor PNG, which is what mbphoto2tiles writes with --surface-texture-format=png."""
+  assert data[:8] == b'\x89PNG\r\n\x1a\n'
+  position, idat = 8, b''
+  width = height = 0
+  while position < len(data):
+    length, kind = struct.unpack('>I4s', data[position:position + 8])
+    body = data[position + 8:position + 8 + length]
+    position += 12 + length
+    if kind == b'IHDR':
+      width, height, depth, color_type = struct.unpack('>IIBB', body[:10])
+      assert depth == 8 and color_type == 2, (depth, color_type)
+    elif kind == b'IDAT':
+      idat += body
+  raw = zlib.decompress(idat)
+  stride = 3 * width
+  rows, previous = [], bytearray(stride)
+  for y in range(height):
+    kind = raw[y * (stride + 1)]
+    line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+    for i in range(stride):
+      a = line[i - 3] if i >= 3 else 0
+      b = previous[i]
+      c = previous[i - 3] if i >= 3 else 0
+      if kind == 1:
+        line[i] = (line[i] + a) & 255
+      elif kind == 2:
+        line[i] = (line[i] + b) & 255
+      elif kind == 3:
+        line[i] = (line[i] + ((a + b) >> 1)) & 255
+      elif kind == 4:
+        pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+        line[i] = (line[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 255
+    rows.append(line)
+    previous = line
+  return width, height, rows
+
+
 class Mbphoto2tilesTest(unittest.TestCase):
 
   def setUp(self):
@@ -234,6 +273,8 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertIn('--surface-tileset=directory', result.stderr)
     self.assertIn('--surface-tile-size=meters', result.stderr)
     self.assertIn('--surface-vertices=n', result.stderr)
+    self.assertIn('--surface-texture-size=pixels', result.stderr)
+    self.assertIn('--surface-texture-format=jpeg|png', result.stderr)
     self.assertIn('--standoff=meters', result.stderr)
     self.assertIn('--glb=file', result.stderr)
     self.assertIn('--no-glb', result.stderr)
@@ -1045,7 +1086,8 @@ class Mbphoto2tilesTest(unittest.TestCase):
 
   def surface(self, grid, *args, directory='surface'):
     result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
-                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb', *args)
+                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb',
+                          '--surface-texture-size=0', *args)
     self.assertEqual(result.returncode, 0, result.stderr)
     with open(os.path.join(self.dir, directory, 'tileset.json')) as f:
       return json.load(f), result
@@ -1253,6 +1295,162 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertEqual(surface['tileSizeMeters'], 16)
     self.assertEqual(surface['verticesPerEdge'], 65)
 
+  def patternImages(self):
+    """The images of the survey replaced by a gradient: red is the column and green twice the row, so that a texel of a texture says which
+    pixel of the image it was taken from. The image of the first pose is a gradient and that of the second, taken from the same place, is black."""
+    data = bytearray()
+    for y in range(100):
+      for x in range(200):
+        data += bytes((x, 2 * y, 128))
+    with open(os.path.join(self.dir, 'left_1.pgm'), 'wb') as f:
+      f.write(b'P6\n200 100\n255\n' + bytes(data))
+
+  def seen(self, pose, east, north, height):
+    """The pixel (column, row) of the image of a pose where a point at the east and north of the GeoOrigin and a height above the ellipsoid is seen: the ray from the camera to the
+    point meets the plane of the pose, whose corners are those of the image in the order of its columns and rows. This uses the pose and the corners
+    that the program wrote, not its projection."""
+    def enu(lon, lat, height):
+      phi = math.radians(self.ORIGIN[1])
+      meters_lat = 111132.92 - 559.82 * math.cos(2 * phi) + 1.175 * math.cos(4 * phi)
+      meters_lon = 111412.84 * math.cos(phi) - 93.5 * math.cos(3 * phi)
+      return [(lon - self.ORIGIN[0]) * meters_lon, (lat - self.ORIGIN[1]) * meters_lat, height - self.ORIGIN[2]]
+    camera = enu(pose['lon'], pose['lat'], -pose['depth'])
+    corners = [enu(lon, lat, -depth) for lon, lat, depth in pose['corners']]
+    along_u = [corners[1][i] - corners[0][i] for i in range(3)]
+    along_v = [corners[3][i] - corners[0][i] for i in range(3)]
+    normal = [along_u[1] * along_v[2] - along_u[2] * along_v[1], along_u[2] * along_v[0] - along_u[0] * along_v[2],
+              along_u[0] * along_v[1] - along_u[1] * along_v[0]]
+    ray = [[east, north, height - self.ORIGIN[2]][i] - camera[i] for i in range(3)]
+    t = sum(normal[i] * (corners[0][i] - camera[i]) for i in range(3)) / sum(normal[i] * ray[i] for i in range(3))
+    hit = [camera[i] + t * ray[i] - corners[0][i] for i in range(3)]
+    if t <= 0.0:
+      return (-1000.0, -1000.0)   # behind the camera
+    return (sum(hit[i] * along_u[i] for i in range(3)) / sum(a * a for a in along_u) * 200.0,
+            sum(hit[i] * along_v[i] for i in range(3)) / sum(a * a for a in along_v) * 100.0)
+
+  def texture(self, node, directory='surface'):
+    """The size and the rows of the PNG texture of a tile, and its glTF document."""
+    document, binary = read_glb(os.path.join(self.dir, directory, node['content']['uri']))
+    view = document['bufferViews'][document['images'][0]['bufferView']]
+    start = view.get('byteOffset', 0)
+    return read_png(binary[start:start + view['byteLength']]), document
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTextureIsTakenFromTheImageThatSeesTheSurface(self):
+    self.patternImages()
+    grid = self.makeGrid('flat.grd', '-840')
+    tileset, result = self.surface(grid, '--surface-texture-size=64', '--surface-texture-format=png')
+    pose = self.poses(result.stdout)[0]
+    compared, fills = 0, 0
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' not in node or self.level(node) != 0:
+        continue
+      (width, height, rows), document = self.texture(node)
+      self.assertEqual((width, height), (64, 64))
+      self.assertIn('KHR_materials_unlit', document['extensionsUsed'])
+      self.assertIn('KHR_materials_unlit', document['materials'][0]['extensions'])
+      self.assertEqual(document['materials'][0]['pbrMetallicRoughness']['baseColorTexture'], {'index': 0})
+      i, j = (int(v) for v in os.path.basename(node['content']['uri'])[5:-4].split('_'))
+      for y in range(0, 64, 3):
+        for x in range(0, 64, 3):
+          east = (i + (x + 0.5) / 64) * 8.0
+          north = (j + 1 - (y + 0.5) / 64) * 8.0
+          u, v = self.seen(pose, east, north, -840.0)
+          color = tuple(rows[y][3 * x:3 * x + 3])
+          if 3 < u < 196 and 3 < v < 96:
+            self.assertLessEqual(abs(color[0] - u), 3, (i, j, x, y, u, v, color))
+            self.assertLessEqual(abs(color[1] - 2 * v), 5, (i, j, x, y, u, v, color))
+            self.assertEqual(color[2], 128)
+            compared += 1
+          elif u < -3 or v < -3 or u > 203 or v > 103:
+            self.assertEqual(color, (192, 192, 192), (i, j, x, y, u, v, color))
+            fills += 1
+    self.assertGreater(compared, 50)
+    self.assertGreater(fills, 50)
+    self.assertIn('Tiles with a texture:', result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTextureOfACoarseTileIsTheReducedTexturesBelowIt(self):
+    self.patternImages()
+    tileset, _ = self.surface(self.makeGrid('flat.grd', '-840'), '--surface-texture-size=64', '--surface-texture-format=png')
+    compared = 0
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' not in node or self.level(node) != 1:
+        continue
+      parent_name = os.path.basename(node['content']['uri'])[5:-4].split('_')
+      pi, pj = int(parent_name[0]), int(parent_name[1])
+      (_, _, parent_rows), _ = self.texture(node)
+      for child in node.get('children', []):
+        if 'content' not in child:
+          continue
+        document, _ = read_glb(os.path.join(self.dir, 'surface', child['content']['uri']))
+        if 'images' not in document:
+          continue
+        (_, _, child_rows), _ = self.texture(child)
+        name = os.path.basename(child['content']['uri'])[5:-4].split('_')
+        ci, cj = int(name[0]), int(name[1])
+        column0, row0 = (ci - 2 * pi) * 32, (1 - (cj - 2 * pj)) * 32
+        for y in range(0, 32, 3):
+          for x in range(0, 32, 3):
+            for channel in range(3):
+              block = [child_rows[2 * y + dy][3 * (2 * x + dx) + channel] for dy in (0, 1) for dx in (0, 1)]
+              self.assertLessEqual(abs(parent_rows[row0 + y][3 * (column0 + x) + channel] - sum(block) / 4.0), 1.0, (ci, cj, x, y))
+            compared += 1
+    self.assertGreater(compared, 50)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTextureDefaultsToAnUnlitJpeg(self):
+    self.patternImages()
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + self.makeGrid('flat.grd', '-840'), '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
+                          '--surface-tileset=surface', '--surface-tile-size=8', '--surface-vertices=9', '--no-glb')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(os.path.join(self.dir, 'surface', 'tileset.json')) as f:
+      tileset = json.load(f)
+    surface = tileset['extras']['surface']
+    self.assertEqual(surface['textureSizePixels'], 1024)
+    self.assertGreater(surface['texturedTiles'], 0)
+    textured = 0
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' not in node:
+        continue
+      document, binary = read_glb(os.path.join(self.dir, 'surface', node['content']['uri']))
+      if 'images' in document:
+        textured += 1
+        self.assertEqual(document['images'][0]['mimeType'], 'image/jpeg')
+        view = document['bufferViews'][document['images'][0]['bufferView']]
+        self.assertEqual(binary[view['byteOffset']:view['byteOffset'] + 2], b'\xff\xd8')
+        self.assertEqual(document['samplers'][0]['wrapS'], 33071)
+        self.assertEqual(document['meshes'][0]['primitives'][0]['attributes']['TEXCOORD_0'], 2)
+        self.assertTrue(document['asset']['extras']['MB-System']['content']['textured'])
+    self.assertEqual(textured, surface['texturedTiles'])
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTilesWithoutAnImageStayGrey(self):
+    # the vehicle moves 90 m east between the two images, so that their planes are apart, and the second image cannot be read
+    write(os.path.join(self.dir, 'navigation.fnv'), ''.join(
+        '2018 09 25 15 55 %09.6f %.6f %.10f %.10f %.3f 0.500 %.4f %.3f %.3f 0.0000\n'
+        % (t - 1537890900.0, t, lon, LAT, HEADING, DEPTH, ROLL, PITCH)
+        for t, lon in ((EPOCH - 20.0, LON), (EPOCH + 20.0, LON + 0.0016))))
+    with open(os.path.join(self.dir, 'left_2.pgm'), 'w') as f:
+      f.write('not an image')
+    grid = self.makeGrid('flat.grd', '-840', region='-R-122.31/-122.29/36.38/36.40')
+    tileset, result = self.surface(grid, '--surface-texture-size=64')
+    self.assertIn('Unable to read image', result.stderr)
+    self.assertIn('Surface planes, image not read:   1', result.stderr)
+    textured, grey = 0, 0
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' in node:
+        document, _ = read_glb(os.path.join(self.dir, 'surface', node['content']['uri']))
+        if 'images' in document:
+          textured += 1
+        else:
+          grey += 1
+          self.assertEqual(document['materials'][0]['pbrMetallicRoughness']['baseColorFactor'], [0.75, 0.75, 0.75, 1.0])
+          self.assertNotIn('extensionsUsed', document)
+    self.assertGreater(textured, 0)
+    self.assertGreater(grey, 0)
+    self.assertEqual(tileset['extras']['surface']['texturedTiles'], textured)
+
   def testBadSurfaceOptions(self):
     for option, value, message in (('--surface-tile-size', '0', 'is not a size in meters greater than zero'),
                                    ('--surface-tile-size', '-4', 'is not a size in meters greater than zero'),
@@ -1262,6 +1460,11 @@ class Mbphoto2tilesTest(unittest.TestCase):
                                    ('--surface-vertices', '256', 'is not a whole number from 2 to 255'),
                                    ('--surface-vertices', '9.5', 'is not a whole number from 2 to 255'),
                                    ('--surface-vertices', 'many', 'is not a whole number from 2 to 255'),
+                                   ('--surface-texture-size', '15', 'is not an even number of pixels from 16 to 8192, or 0 for no texture'),
+                                   ('--surface-texture-size', '1025', 'is not an even number of pixels from 16 to 8192, or 0 for no texture'),
+                                   ('--surface-texture-size', '9000', 'is not an even number of pixels from 16 to 8192, or 0 for no texture'),
+                                   ('--surface-texture-size', 'big', 'is not an even number of pixels from 16 to 8192, or 0 for no texture'),
+                                   ('--surface-texture-format', 'tiff', 'is not jpeg or png'),
                                    ('--surface-tileset', '', '--surface-tileset needs the name of a directory')):
       result = self.run_cmd('--input=imagelist.mb-2', option + '=' + value)
       self.assertNotEqual(result.returncode, 0, option + value)

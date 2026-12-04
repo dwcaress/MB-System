@@ -17,6 +17,7 @@ mbphoto2tiles [\fB\-\-verbose\fP \fB\-\-help\fP \fB\-\-input=\fP\fIimagelist\fP
 \fB\-\-tileset=\fP\fIdirectory\fP \fB\-\-tile\-size=\fP\fImeters\fP
 \fB\-\-surface\-tileset=\fP\fIdirectory\fP \fB\-\-surface\-tile\-size=\fP\fImeters\fP
 \fB\-\-surface\-vertices=\fP\fIn\fP
+\fB\-\-surface\-texture\-size=\fP\fIpixels\fP \fB\-\-surface\-texture\-format=\fP\fIjpeg|png\fP
 \fB\-\-glb=\fP\fIfile\fP | \fB\-\-no\-glb\fP \fB\-\-geoorigin=\fP\fIlon,lat,height\fP \fB\-\-local\-frame\fP
 \fB\-\-lift\fP[=\fImeters\fP]
 \fB\-\-texture\-size=\fP\fIpixels\fP \fB\-\-jpeg\-quality=\fP\fIpercent\fP
@@ -109,8 +110,14 @@ The height of a vertex is the height of the grid at its east and north, found as
 so that a tile at the edge of the grid is partial, and a square that the grid does not reach has no tile. A grid that does not reach any plane is an error. The vertices of squares of a level that are neighbors are the same on their shared edge, and so are the normals, which are
 found from the vertices around each one, including those just outside the tile. Neighbors of different levels have different vertices on their edge and may show a crack between them, which this version does not fill.
 .P
-A tile has positions, normals and texture coordinates, one material that is a grey (0.75, as MeshLab shows a mesh with no color) and is lit, not unlit like the image planes, so that the relief shows, and triangles that are counterclockwise as seen from above.
-The texture coordinates are 0 to 1 over the square of the tile, with 0 for v at its north edge, so that an image of the tile with north at the top fits it; no tile has a texture yet. The extras of \fItileset.json\fP give the number of levels and tiles, the tile size, the number of vertices and the spacing of each level.
+A tile has positions, normals and texture coordinates, and triangles that are counterclockwise as seen from above. The texture coordinates are 0 to 1 over the square of the tile, with 0 for v at its north edge, so that an image of the tile with north at the top fits it.
+A tile with a texture has a material that is unlit, like that of the image planes, so that the colors of the photographs are not changed. A tile with no texture has a material that is a grey (0.75, as MeshLab shows a mesh with no color) and is lit, so that the relief shows.
+The extras of \fItileset.json\fP give the number of levels and tiles, the tile size, the number of vertices, the spacing of each level, the size of the textures and the number of tiles that have one.
+.P
+The texture of a tile of L0 is a mosaic of the photographs, \fB\-\-surface\-texture\-size\fP pixels on a side (1024 by default), made as \fBmbphotomosaic\fP does, but for the tile: each texel is where the surface of the tile is at its east and north, with the height of its mesh, and each
+plane whose image can show it projects it into its image with the camera matrix, the calibration and the attitude of its pose, undistorting the image as the planes of the GLB do. The image that shows the texel nearest its center gives it (bilinear interpolation; with the same distance, the
+plane first in the imagelist), and the images are not blended or corrected for brightness. A texel that no image shows has a grey of 192. The texture of a coarser tile is made of the textures of the four tiles under it, each reduced to half the size, so
+the images are read only for L0. An image that cannot be read is reported, and the texels that it would have given keep the grey. The most recently used undistorted images are kept in memory, up to 512 MB, as the tiles are made in order of the lattice. A tile that no image shows has no texture and the lit grey.
 
 .SH GLB
 The image planes are also written to a GLB, a glTF 2.0 binary file, with one primitive for each
@@ -237,6 +244,14 @@ Sets the width of a tile of the surface at the finest level. It must be greater 
 .br
 Sets the number of vertices on a side of a tile of the surface, from 2 to 255. The default is 65. A larger number follows the grid more closely and makes larger tiles.
 .TP
+.B \-\-surface\-texture\-size=\fIpixels\fP
+.br
+Sets the size in pixels of the side of the square texture of a tile of the surface: an even number from 16 to 8192. The default is 1024, which is 1.6 cm for a tile of 16 m. 0 writes tiles of the geometry alone, lit grey, with no images read.
+.TP
+.B \-\-surface\-texture\-format=\fIjpeg|png\fP
+.br
+Sets the format of the texture of a tile of the surface: jpeg (the default), with the quality of \fB\-\-jpeg\-quality\fP, or png, which is lossless and larger.
+.TP
 .B \-\-glb=\fIfile\fP
 .br
 Writes the image planes to a GLB file, as described in the section GLB. The default is \fIimages.glb\fP. Nothing is written if there are no planes.
@@ -264,7 +279,7 @@ Sets the largest size in pixels of the image of a texture. The default is 1024.
 .TP
 .B \-\-jpeg\-quality=\fIpercent\fP
 .br
-Sets the quality of the JPEG of a texture, from 1 to 100. The default is 85.
+Sets the quality of the JPEG of a texture, of the image planes and of the surface, from 1 to 100. The default is 85.
 .TP
 .B \-\-platform\-file=\fIplatform.plf\fP
 .br
