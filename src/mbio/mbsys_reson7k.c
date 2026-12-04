@@ -5357,7 +5357,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
             rx_orientation.roll = beamroll;
             rx_orientation.pitch = beampitch;
             rx_orientation.heading = beamheading;
-            reference_heading = heading;
+            reference_heading = headingc; /* the stored sonar heading */
 //fprintf(stderr,"%s:%4.4d:%s: beam:%d tx:%f %f %f %f rx:%f %f %f %f hdg:%f\n",
 //__FILE__, __LINE__, __func__,
 //j, tx_steer, tx_orientation.roll, tx_orientation.pitch, tx_orientation.heading,
@@ -5467,7 +5467,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
             rx_orientation.roll = beamroll;
             rx_orientation.pitch = beampitch;
             rx_orientation.heading = beamheading;
-            reference_heading = heading;
+            reference_heading = headingc; /* the stored sonar heading */
 
             status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                  reference_heading, &beamAzimuth, &beamDepression, error);
@@ -5567,7 +5567,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
             rx_orientation.roll = beamroll;
             rx_orientation.pitch = beampitch;
             rx_orientation.heading = beamheading;
-            reference_heading = heading;
+            reference_heading = headingc; /* the stored sonar heading */
 
             status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                  reference_heading, &beamAzimuth, &beamDepression, error);
@@ -5668,7 +5668,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
               rx_orientation.roll = beamroll;
               rx_orientation.pitch = beampitch;
               rx_orientation.heading = beamheading;
-              reference_heading = heading;
+              reference_heading = headingc; /* the stored sonar heading */
 
               status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                    reference_heading, &beamAzimuth, &beamDepression, error);

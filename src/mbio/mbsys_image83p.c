@@ -627,7 +627,7 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
           rx_orientation.roll = beamroll;
           rx_orientation.pitch = beampitch + ((double)store->profile_tilt_angle - 180.0);
           rx_orientation.heading = beamheading;
-          double reference_heading = heading;
+          double reference_heading = headingc; /* the stored sonar heading */
           double beamAzimuth;
           double beamDepression;
           status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,

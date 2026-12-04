@@ -6225,7 +6225,7 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
           rx_orientation.roll = beamroll;
           rx_orientation.pitch = beampitch;
           rx_orientation.heading = beamheading;
-          reference_heading = heading;
+          reference_heading = headingc; /* the stored sonar heading */
 
           status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                reference_heading, &beamAzimuth, &beamDepression, error);
@@ -6311,7 +6311,7 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
           rx_orientation.roll = beamroll;
           rx_orientation.pitch = beampitch;
           rx_orientation.heading = beamheading;
-          reference_heading = heading;
+          reference_heading = headingc; /* the stored sonar heading */
 
           status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                reference_heading, &beamAzimuth, &beamDepression, error);
