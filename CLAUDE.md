@@ -147,6 +147,11 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   mb_io_preprocess, or mb_preprocess_generic() (lever-arm repositioning and
   attitude rotation) if none is registered. Lever-arm logic belongs here,
   not in generic read/write APIs.
+  Terminology: a platform file holds positional and angular offsets. The
+  angular offsets are bias parameters (errors in the mounting angles, as
+  found by patch tests), not the mounting angles themselves. Call them
+  "angular offsets" or "bias parameters" in ChangeLog text, commit
+  messages, man pages and comments, never "mount angles".
 - Keyword matching: when using strncmp() to match a keyword, pass the
   keyword's exact length, and keep reader and writer keyword names
   identical (e.g. platform file keywords in mb_platform_read/write).

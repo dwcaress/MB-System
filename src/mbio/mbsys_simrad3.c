@@ -1657,6 +1657,14 @@ int mbsys_simrad3_preprocess(int verbose,     /* in: verbosity level set on comm
 			heading -= 360.0;
 		ping->png_heading = (int)rint(heading * 100);
 
+		/* the stored acrosstrack and alongtrack distances are relative to the position
+		    sensor: get the sonar lever arm with the vessel attitude, so that the soundings
+		    are rotated about the sonar below */
+		double lever_across_v = 0.0, lever_along_v = 0.0;
+		ping->png_roll = (int)rint(roll / 0.01);
+		ping->png_pitch = (int)rint(pitch / 0.01);
+		mbsys_simrad3_sonar_lever(verbose, store, ping, &lever_across_v, &lever_along_v);
+
 		/* insert roll pitch and heave */
 		roll += d_rx_r_p;
 		pitch += d_rx_p_p;
@@ -1828,23 +1836,31 @@ int mbsys_simrad3_preprocess(int verbose,     /* in: verbosity level set on comm
 				if (!hisas) {
 					double alphar = 0.0;
 					double betar = 0.5 * M_PI;
+					const double acrosstrack_s = ping->png_acrosstrack[i] - lever_across_v;
+					const double alongtrack_s = ping->png_alongtrack[i] - lever_along_v;
 					double range = sqrt(ping->png_depth[i] * ping->png_depth[i]
-										+ ping->png_acrosstrack[i] * ping->png_acrosstrack[i]
-										+ ping->png_alongtrack[i] * ping->png_alongtrack[i]);
-					if (fabs(ping->png_range[i]) >= 0.001) {
-					  alphar = asin(MAX(-1.0, MIN(1.0, (ping->png_alongtrack[i] / range))));
-					  betar = acos(MAX(-1.0, MIN(1.0, (ping->png_acrosstrack[i] / range / cos(alphar)))));
+										+ acrosstrack_s * acrosstrack_s
+										+ alongtrack_s * alongtrack_s);
+					if (fabs(ping->png_range[i]) >= 0.001 && range > 0.0) {
+					  alphar = asin(MAX(-1.0, MIN(1.0, (alongtrack_s / range))));
+					  betar = acos(MAX(-1.0, MIN(1.0, (acrosstrack_s / range / cos(alphar)))));
 					}
 					if (ping->png_depth[i] < 0.0)
 					  betar = 2.0 * M_PI - betar;
-					/* apply roll pitch corrections */
+					/* apply roll correction (rotation about the alongtrack axis) */
 					betar += DTR * d_tx_r_p;
-					alphar += DTR * d_tx_p_p;
-	
+
 					/* recalculate bathymetry */
-					ping->png_depth[i] = range * cos(alphar) * sin(betar);
-					ping->png_alongtrack[i] = range * sin(alphar);
-					ping->png_acrosstrack[i] = range * cos(alphar) * cos(betar);
+					const double depth_r = range * cos(alphar) * sin(betar);
+					const double alongtrack_r = range * sin(alphar);
+					ping->png_acrosstrack[i] = range * cos(alphar) * cos(betar) + lever_across_v;
+
+					/* apply pitch correction as a rigid rotation about the
+						acrosstrack axis, so every beam tilts by the same angle */
+					const double cos_p = cos(DTR * d_tx_p_p);
+					const double sin_p = sin(DTR * d_tx_p_p);
+					ping->png_depth[i] = depth_r * cos_p - alongtrack_r * sin_p;
+					ping->png_alongtrack[i] = alongtrack_r * cos_p + depth_r * sin_p + lever_along_v;
 				}
 			}
 			

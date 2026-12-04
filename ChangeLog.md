@@ -21,6 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
+- Version 5.8.3beta34    December 4, 2026
 - Version 5.8.3beta33    November 29, 2026
 - Version 5.8.3beta32    November 29, 2026
 - Version 5.8.3beta31    November 20, 2026
@@ -87,6 +88,41 @@ or beta, are equally accessible as tarballs through the Github interface.
 - Version 5.8.1beta02    February 7, 2024
 - Version 5.8.1beta01    February 1, 2024
 - **Version 5.8.0          January 22, 2024**
+
+---
+
+#### 5.8.3beta34 (December 4, 2026)
+
+MBIO library, formats 88, 89 and 191 (MBF\_RESON7KR, MBF\_RESON7K3, MBF\_IMAGE83P,
+src/mbio/mbsys\_reson7k.c, mbsys\_reson7k3.c, mbsys\_image83p.c): when mbpreprocess
+recalculated bathymetry using a platform file, the sonar heading angular offset was
+applied twice (formats 88, 89, 191), and so was the transmit pitch angular offset
+(formats 89 and 191), so an angular offset of a rotated or tilted the soundings by 2a.
+Format 89 has had the pitch error since it was added in 5.5.2348 (August 2018); format 88
+had it too until 5.6.002, but the fix was never carried over. Format 191 has had it since
+5.7.9beta45. Heading and pitch angular offsets (bias parameters) found by patch tests run
+with earlier versions compensate for the error and should be doubled when the data are
+reprocessed (heading only for format 88). Format 88
+could also store undefined heading, roll and pitch values when run without a platform
+file or without attitude data. Reported by Eric Patton.
+
+MBIO library, formats 58 and 59 (MBF\_EM710RAW, MBF\_EM710MBA, src/mbio/mbsys\_simrad3.c):
+when mbpreprocess applied a platform file pitch angular offset differing from the one in
+the installation parameters, the logged soundings were tilted by more than the change at
+large beam angles (2.1 degrees at 60-75 degrees for a 1 degree change), and the roll and
+pitch changes were applied about the position sensor rather than the sonar. The soundings are
+now rotated rigidly about the sonar.
+
+MBIO library, formats 231, 232, 233 and 234 (MBF\_3DDEPTHP, MBF\_3DWISSLR, MBF\_3DWISSLP,
+MBF\_3DWISSL2, src/mbio/mbsys\_3datdepthlidar.c, mbsys\_3ddwissl1.c, mbsys\_3ddwissl2.c):
+when mbpreprocess was given a platform file but no navigation, sensordepth, heading or
+attitude data, the lidar positional and angular offsets were applied twice (formats 232-234)
+or repeatedly (format 231), and formats 231-233 could use undefined attitude values.
+Processing with external navigation and attitude data is unchanged.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
+(Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision
+and review.
 
 ---
 
