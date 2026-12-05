@@ -130,6 +130,8 @@ add_library(
   mbvq.h
   mbvq_backend.h
   mbvq_backend_null.cc
+  mbvq_choice.cc
+  mbvq_choice.h
   mbvq_input.cc
   mbvq_input.h
   mbvq_lists.cc
@@ -170,7 +172,7 @@ endif()
 if(mbvq_rhi)
   target_sources(mbview-qt PRIVATE mbvq_rhi.h mbvq_rhi_model.cc mbvq_rhi_model.h mbvq_rhi_glu.cc mbvq_rhi_glu.h
                                    mbvq_rhi_frame.cc mbvq_rhi_frame.h mbvq_rhi_renderer.cc mbvq_rhi_renderer.h
-                                   mbvq_backend_rhi.cc)
+                                   mbvq_backend_rhi.cc mbvq_rhi_probe.cc)
   # GLU's marker vertices are float products, matched bit for bit: no fused
   # multiply-adds (GCC contracts them by default, Clang within expressions)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

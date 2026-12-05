@@ -32,7 +32,12 @@
  *        tile order
  *   mbview_qt_rhi_test --widgets       the QRhi views without drawing: the API,
  *        the deferred drawing, the failure label and message, input before
- *        the first frame, the mouse buttons after a lost release; returns 77
+ *        the first frame, the mouse buttons after a lost release; 8c: the
+ *        programs' message box (none without a failure parent or with one
+ *        cleared or deleted before the queued call; with one, a single
+ *        non-modal box per process with a message box's window flags,
+ *        without an event loop of its own, also after it was closed and
+ *        with another parent; its text, with the view's API); returns 77
  *        (skipped) on a platform where a QRhi can be made
  *   mbview_qt_rhi_test --render-null   the renderer with a Null QRhi: its
  *        resources, upload counts, split uploads, a failed create(), tile
@@ -74,7 +79,9 @@
  *        window opens and when it opens again after Dismiss, then a million
  *        soundings in that window ended by mb3dsoundings_end with the
  *        memory it frees, and a second map of the grid in a window of its
- *        own closed by mbview_destroy with the memory its view frees
+ *        own closed by mbview_destroy with the memory its view frees; 8c:
+ *        with the map's window as the failure parent, the failure label's
+ *        renderFailed also brings the message box, which it closes
  *   mbview_qt_rhi_test --quit close|quit|exit|float
  *        [--maps-only | [--point-size p] [--splat auto|off|on]] [grid]
  *        a program with a QRhi map, its profile window and the 3D soundings
@@ -151,6 +158,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPointer>
@@ -9708,6 +9716,227 @@ class PaintCount : public QObject {
   }
 };
 
+/* 8c: the message boxes shown among the top-level widgets (a closed box
+   waits hidden for its deferred deletion) */
+std::vector<QMessageBox *> shown_message_boxes() {
+  std::vector<QMessageBox *> boxes;
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *box = qobject_cast<QMessageBox *>(widget);
+    if (box != nullptr && box->isVisible())
+      boxes.push_back(box);
+  }
+  return boxes;
+}
+
+/* 8c: the programs' message on renderFailed (mbvq::set_failure_parent), with
+   standalone map views of instances without a map, which fail at every paint
+   on the offscreen platform: a parent deleted while set claims nothing; a
+   parent cleared again, or cleared or deleted (with the view) before the
+   queued call, gives no box; with a parent, the first view that fails in its
+   paint opens one box after it, without an event loop of its own, a
+   non-modal warning with a message box's window flags and one Close button
+   over the parent whose text names the program, the view's API (not the
+   platform's) and what this build can draw with instead; a second failing
+   view opens none, nor does a failure after the box was closed, with the
+   parent still set or with another one. The box is closed (and so deleted),
+   the parent cleared, the views and the parents deleted. */
+void widgets_failure_message() {
+  /* a parent deleted while it is set: nothing to claim (the parent is held
+     weakly) */
+  {
+    auto *gone = new QWidget;
+    mbvq::set_failure_parent(gone);
+    delete gone;
+    const bool claimed = mbvq::claim_failure_message();
+    check(!claimed, std::string("8c: a failure parent deleted while set: nothing to claim (claimed: ") +
+                        (claimed ? "yes" : "no") + ")");
+    mbvq::set_failure_parent(nullptr);
+  }
+
+  /* a parent set, then cleared with nullptr: the view claims no message */
+  {
+    auto *parent = new QWidget;
+    QWidget *hidden = mbvq::rhi_backend::create_map_view(MBVQ_MAX_WINDOWS - 1, nullptr);
+    mbvq::set_failure_parent(parent);
+    mbvq::set_failure_parent(nullptr);
+    emit static_cast<QRhiWidget *>(hidden)->renderFailed();
+    spin(50);
+    check(shown_message_boxes().empty(), "8c: set_failure_parent(nullptr) clears the parent: no message box");
+    delete hidden;
+    delete parent;
+  }
+
+  /* the call is queued at the emit (renderFailed comes inside a paint, where
+     no box may open); the view and the parent go before it runs (the call
+     captures no view) */
+  {
+    auto *parent = new QWidget;
+    QWidget *hidden = mbvq::rhi_backend::create_map_view(MBVQ_MAX_WINDOWS - 1, nullptr);
+    mbvq::set_failure_parent(parent);
+    emit static_cast<QRhiWidget *>(hidden)->renderFailed();
+    const size_t at_emit = shown_message_boxes().size();
+    const bool label = mbvq::view_state(hidden).failure_shown;
+    delete hidden;
+    delete parent;
+    spin(50);
+    check(at_emit == 0, "8c: the message is queued: no box yet when renderFailed returns (" +
+                            std::to_string(at_emit) + " shown)");
+    check(shown_message_boxes().empty() && label,
+          "8c: a failure parent deleted before the queued call: no message box");
+  }
+
+  /* a parent cleared between the claim and the queued call: the call reads
+     the parent when it runs, so no box */
+  {
+    auto *cleared = new QWidget;
+    QWidget *hidden = mbvq::rhi_backend::create_map_view(MBVQ_MAX_WINDOWS - 1, nullptr);
+    mbvq::set_failure_parent(cleared);
+    emit static_cast<QRhiWidget *>(hidden)->renderFailed();
+    mbvq::set_failure_parent(nullptr);
+    spin(50);
+    const size_t shown = shown_message_boxes().size();
+    check(shown == 0, "8c: a failure parent cleared before the queued call: no message box (" +
+                          std::to_string(shown) + " shown)");
+    delete hidden;
+    delete cleared;
+  }
+
+  /* a parent, and a view shown that fails in its paint, with an API other
+     than the platform's, set before show() (the view sets its API only when
+     it is made): the text must name the view's API */
+  auto *parent = new QWidget;
+  parent->resize(240, 120);
+  parent->show();
+  mbvq::set_failure_parent(parent);
+  QWidget *first = mbvq::rhi_backend::create_map_view(MBVQ_MAX_WINDOWS - 1, nullptr);
+  static_cast<QRhiWidget *>(first)->setApi(QRhiWidget::Api::Direct3D12);
+  first->resize(200, 150);
+  /* a box with an event loop of its own (exec()) would hold the queued call:
+     a timer closes such a modal box, so that the check below names it rather
+     than the watchdog */
+  bool blocked = false;
+  QTimer unblock;
+  unblock.setSingleShot(true);
+  QObject::connect(&unblock, &QTimer::timeout, [&blocked] {
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+      auto *modal_box = qobject_cast<QMessageBox *>(widget);
+      if (modal_box != nullptr && modal_box->isVisible() && modal_box->isModal()) {
+        blocked = true;
+        modal_box->done(QMessageBox::Close);
+      }
+    }
+  });
+  unblock.start(1500);
+  first->show();
+  QElapsedTimer timer;
+  timer.start();
+  while (shown_message_boxes().empty() && timer.elapsed() < 3000)
+    spin(20);
+  spin(50);
+  unblock.stop();
+  check(!blocked, std::string("8c: the message box does not hold the program in an event loop of its own (closed by "
+                              "the test's timer: ") + (blocked ? "yes" : "no") + ")");
+  const std::vector<QMessageBox *> boxes = shown_message_boxes();
+  QMessageBox *box = boxes.size() == 1 ? boxes[0] : nullptr;
+  check(box != nullptr && mbvq::view_state(first).failure_shown,
+        "8c: with a failure parent, a view that fails in its paint opens one message box after it (" +
+            std::to_string(boxes.size()) + " shown)");
+#ifdef MBVQ_HAVE_GL
+  const QString advice = QStringLiteral("Quit and start the program again with --renderer=legacy-gl to draw the "
+                                        "views with OpenGL.");
+#else
+  const QString advice = QStringLiteral("This build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON).");
+#endif
+  const QString program = QCoreApplication::applicationName();
+  const QString expected = program + QStringLiteral(": the views could not be drawn with QRhi (") +
+                           QString::fromLatin1(mbvq::rhi_api_name(mbvq::RhiApi::Direct3D12)) + QStringLiteral("). ") +
+                           advice;
+  const QString text = box != nullptr ? box->text() : QString();
+  check(text == expected,
+        "8c: the message names the program, the API and what this build can draw with instead (" +
+            text.toStdString() + ")");
+  /* a box shown before setModal(false) still blocks the other windows, with
+     the property NonModal: Qt's active modal widget shows it */
+  const QWidget *modal = QApplication::activeModalWidget();
+  check(box != nullptr && box->windowModality() == Qt::NonModal && !box->isModal() && modal == nullptr,
+        "8c: the message box is not modal (windowModality " +
+            std::to_string(box != nullptr ? static_cast<int>(box->windowModality()) : -1) + ", modal widget " +
+            (modal == nullptr ? "none" : modal == box ? "the box" : "another") + ")");
+  /* setModal(false), not setWindowModality(), which resets a QMessageBox's
+     window flags to those of a plain dialog: the box has the flags of a box
+     made the same way, the fixed-size frame (Windows) among them */
+  const Qt::WindowFlags message_flags =
+      QMessageBox(QMessageBox::Warning, QString(), QString(), QMessageBox::Close, parent).windowFlags();
+  const std::string flags =
+      box != nullptr ? "0x" + QString::number(box->windowFlags().toInt(), 16).toStdString() : std::string("none");
+  check(box != nullptr && box->windowFlags() == message_flags &&
+            box->windowFlags().testFlag(Qt::MSWindowsFixedSizeDialogHint),
+        "8c: the message box keeps a message box's window flags, with the fixed-size frame on Windows (flags " +
+            flags + ", a new box's 0x" + QString::number(message_flags.toInt(), 16).toStdString() + ")");
+  const QString title = box != nullptr ? box->windowTitle() : QString();
+  /* standardButtons() does not show a button added with addButton():
+     buttons() counts them all */
+  check(box != nullptr && box->icon() == QMessageBox::Warning &&
+            box->standardButtons() == QMessageBox::StandardButtons(QMessageBox::Close) &&
+            box->buttons().size() == 1 && box->textFormat() == Qt::PlainText &&
+            box->testAttribute(Qt::WA_DeleteOnClose) && box->parentWidget() == parent,
+        "8c: the message box is a warning with one Close button, in plain text, over the parent, and deleted when "
+        "closed (icon " + std::to_string(box != nullptr ? static_cast<int>(box->icon()) : -1) + ", buttons " +
+            std::to_string(box != nullptr ? static_cast<int>(box->standardButtons()) : -1) + " (" +
+            std::to_string(box != nullptr ? static_cast<int>(box->buttons().size()) : -1) + " in all), parent " +
+            (box != nullptr && box->parentWidget() == parent ? "yes" : "no") + ")");
+  /* QMessageBox drops the title on macOS, which shows none */
+#if defined(__APPLE__)
+  const QString expected_title;
+#else
+  const QString expected_title = program;
+#endif
+  check(box != nullptr && title == expected_title,
+        "8c: the message box's title is the program's name, except on macOS (" + title.toStdString() + ")");
+
+  /* a second view that fails in its paint, and the first one's failure
+     again */
+  QWidget *second = mbvq::rhi_backend::create_map_view(MBVQ_MAX_WINDOWS - 2, nullptr);
+  second->resize(200, 150);
+  second->show();
+  timer.restart();
+  while (!mbvq::view_state(second).failure_shown && timer.elapsed() < 3000)
+    spin(20);
+  emit static_cast<QRhiWidget *>(first)->renderFailed();
+  spin(50);
+  const size_t after = shown_message_boxes().size();
+  check(mbvq::view_state(second).failure_shown && after == 1,
+        "8c: a second failing view opens none: one message box per process (" + std::to_string(after) + " shown)");
+
+  /* closed, the box goes, and a later failure opens none, with the parent
+     still set or with another one (a program's window made again): once per
+     process; then no parent, as before */
+  const QPointer<QMessageBox> closed = box;
+  if (box != nullptr)
+    box->close();
+  spin(20);
+  const bool deleted = box != nullptr && closed.isNull();
+  emit static_cast<QRhiWidget *>(second)->renderFailed();
+  spin(50);
+  const size_t later = shown_message_boxes().size();
+  check(later == 0, "8c: after the box was closed, a later failing view opens none: one message per process (" +
+                        std::to_string(later) + " shown)");
+  auto *other = new QWidget;
+  mbvq::set_failure_parent(other);
+  emit static_cast<QRhiWidget *>(second)->renderFailed();
+  spin(50);
+  const size_t again = shown_message_boxes().size();
+  check(again == 0, "8c: another failure parent after the message opens none: one message per process (" +
+                        std::to_string(again) + " shown)");
+  mbvq::set_failure_parent(nullptr);
+  delete other;
+  delete second;
+  delete first;
+  delete parent;
+  spin(20);
+  check(deleted && shown_message_boxes().empty(), "8c: the message box closed is deleted, and none is left");
+}
+
 int test_widgets() {
   /* the checks need a platform where no QRhi can be made */
   if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
@@ -9758,6 +9987,10 @@ int test_widgets() {
                       QString::fromLatin1(mbvq::rhi_api_name(mbvq::RhiApi::Default)) + QLatin1Char(')') + advice,
           "the label says what this build can draw with instead (" + text.toStdString() + ")");
   }
+  /* 8c: without a failure parent (hosts and tests) no message box, also
+     once a queued call would have run */
+  spin(50);
+  check(shown_message_boxes().empty(), "8c: without a failure parent a failing view opens no message box");
   size_t second = MBV_NO_WINDOW;
   check(open_grid(grid, nullptr, &second), "a second map under QRhi");
   QWidget *view2 = mbvq::map_view(second);
@@ -10210,6 +10443,10 @@ int test_widgets() {
     delete b;
     delete a;
   }
+
+  /* 8c: the programs' message, last: a box shown may change the active
+     window, which the checks above do not expect */
+  widgets_failure_message();
   return result();
 }
 
@@ -16612,10 +16849,38 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
                           : std::string("the Metal device's allocations could not be read")));
   }
 
-  /* the failure label: shown on renderFailed, hidden again by a working initialize() */
+  /* the failure label: shown on renderFailed, hidden again by a working
+     initialize(); 8c: with a failure parent (the map's window here, the main
+     window in the programs) the first renderFailed of the process also
+     brings one message box over it, queued after the call, closed here */
+  QWidget *top = mbvq::window(instance);
+  mbvq::set_failure_parent(top);
   emit rhi_widget->renderFailed();
   const bool shown = mbvq::view_state(view).failure_shown;
-  QWidget *top = mbvq::window(instance);
+  timer.restart();
+  while (shown_message_boxes().empty() && timer.elapsed() < 5000)
+    spin(20);
+  {
+    const std::vector<QMessageBox *> boxes = shown_message_boxes();
+    QMessageBox *box = boxes.size() == 1 ? boxes[0] : nullptr;
+    /* information: whether the box's own window is exposed (a native alert
+       would have none) */
+    QWindow *handle = box != nullptr ? box->windowHandle() : nullptr;
+    timer.restart();
+    while (handle != nullptr && !handle->isExposed() && timer.elapsed() < 2000)
+      spin(20);
+    const char *window_state = handle == nullptr ? "none" : handle->isExposed() ? "exposed" : "not exposed";
+    /* not modal also for Qt (the active modal widget), as in --widgets */
+    const QWidget *modal = QApplication::activeModalWidget();
+    check(box != nullptr && box->parentWidget() == top && box->windowModality() == Qt::NonModal && modal == nullptr,
+          "8c: with a failure parent, renderFailed brings one non-modal message box over it (" +
+              std::to_string(boxes.size()) + " shown; modal widget " +
+              (modal == nullptr ? "none" : modal == box ? "the box" : "another") + "; its window " + window_state +
+              ", information)");
+    if (box != nullptr)
+      box->close();
+    mbvq::set_failure_parent(nullptr);
+  }
   top->resize(top->width() + 40, top->height() + 30);
   timer.restart();
   while (mbvq::view_state(view).failure_shown && timer.elapsed() < 5000)

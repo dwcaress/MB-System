@@ -35,6 +35,9 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
+#include <utility>
+#include <vector>
 
 class QString;
 class QWidget;
@@ -44,10 +47,17 @@ namespace mbvq {
 class MapWidget;
 class SoundingsWidget;
 
-/* The renderer of the program. One backend per process: call
+/* The renderer of the program. One backend per process, in two steps. First
+   call choose_backend() (after take_renderer_option()),
    set_backend_from_environment() or set_backend() in main() before creating
    the QApplication, because the OpenGL backend sets the default surface
-   format there. */
+   format there. Then, after the QApplication and before the first widget,
+   check_renderer() confirms the QRhi API that can draw here or ends the
+   start, and after the QApplication's scope finish_renderer_check() makes a
+   restart it decided on. The check is optional: a host that skips it draws
+   as asked, and one that calls it without the argument copy of
+   take_renderer_option() ends with status 14 where a restart would be due.
+   Of the tests, only mbview_qt_choice_test calls it, with its hooks. */
 enum class Backend {
   LegacyGL, /* the mbview OpenGL drawing code in a 2.1 compatibility context */
   Null,     /* draws nothing, for tests without a display */
@@ -68,8 +78,65 @@ bool backend_built(Backend backend);
    d3d11, d3d12, vulkan, opengl, legacy-gl or null), else the default of this
    build: on macOS QRhi where it is built, elsewhere the legacy OpenGL backend
    where it is built, otherwise the other one; in main() before creating the
-   QApplication */
+   QApplication. It is choose_backend() without --renderer; the programs
+   confirm the QRhi API after the QApplication with check_renderer(). */
 void set_backend_from_environment();
+
+/* --renderer of the command line, taken out of argv before the program parses
+   its options */
+struct RendererOption {
+  bool given = false; /* a valid --renderer was taken out */
+  std::string value;  /* its value: the last one given */
+  /* argv as the pre-pass left it, before getopt_long and the QApplication
+     change it: for a restart */
+  std::vector<std::string> arguments;
+  /* the launcher's variables DESKTOP_STARTUP_ID and XDG_ACTIVATION_TOKEN as
+     main() found them, those that were set, with their values: a restart
+     sets them again */
+  std::vector<std::pair<std::string, std::string>> launcher_env;
+};
+/* first in main(): every --renderer=V and --renderer V with a valid V (a value
+   of MB_RENDERER) before "--" leaves argv (argc lowered, argv[argc] stays
+   nullptr, the order of the rest kept); a missing or unknown value stays,
+   after one line on stderr, for the program's own parser to reject. It also
+   keeps the launcher's variables, for a restart. */
+RendererOption take_renderer_option(int *argc, char **argv);
+/* before the QApplication: --renderer's value, else MB_RENDERER, else this
+   build's default. check_follows: check_renderer() follows (the programs
+   pass true), so a line about the value that gives QRhi with the platform's
+   API says that the views are drawn with the first API that works here. */
+void choose_backend(const RendererOption &option, bool check_follows = false);
+/* what the program does after check_renderer(): open its windows, or end
+   this start with *status */
+enum class StartNext { Go, End };
+/* After the QApplication and before any widget (not even a menu): where QRhi
+   is to draw with the platform's API, the first API of this platform that
+   works here (Metal on macOS; Direct3D 11, Direct3D 12, Direct3D 11 on the
+   software adapter, then OpenGL on Windows; OpenGL, then Vulkan elsewhere),
+   with one line on stderr where it is not the first or is a software
+   renderer. Where none works: a restart with --renderer=legacy-gl where an
+   OpenGL QRhi could be made and the legacy OpenGL drawing is built (never on
+   Apple Silicon), else one line and status 14. Nothing for the other
+   backends, a named API, a platform that composes without QRhi (offscreen)
+   or a call after the first widget. verbose 2 or more writes dbg2 lines. */
+StartNext check_renderer(const RendererOption &option, int verbose, int *status);
+/* after the QApplication's scope: a pending restart (POSIX: the program
+   replaces this process, and the call returns only on failure, with a line
+   and 14), else status */
+int finish_renderer_check(int status);
+/* the MB_RENDERER value for a program this one starts; empty: the environment
+   unchanged */
+std::string renderer_for_tools();
+/* For the programs, after their main window is made: with a parent, the
+   first renderFailed after the call (a QRhi view whose window has no QRhi)
+   brings one non-modal message over the parent, once per process and after
+   the paint or grab, that says what to do instead (start again with
+   --renderer=legacy-gl where the legacy OpenGL drawing is built; otherwise
+   that this build has none). The parent is held weakly: nothing is shown
+   once it is deleted, and nullptr clears it. Without one (the default: hosts
+   and tests) a view that cannot be drawn shows only its label and the one
+   line on stderr. */
+void set_failure_parent(QWidget *parent);
 
 /* The point size of the 3D soundings view in logical pixels, 0.5 to 8 (3 by
    default; the core draws 3 pixel points), times the screen's pixel ratio:
