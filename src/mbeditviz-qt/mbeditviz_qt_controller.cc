@@ -34,6 +34,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cstring>
 
 #include "mbeditviz_qt_bridge.h"
 #include "mbeditviz_qt_dialogs.h"
@@ -100,6 +101,51 @@ SwathController::~SwathController() {
 
 SwathController *SwathController::current() { return the_controller; }
 
+bool asks_for_help(int argc, char **argv) {
+  if (argv == nullptr)
+    return false;
+  for (int i = 1; i < argc && argv[i] != nullptr; i++) {
+    const char *element = argv[i];
+    /* getopt_long stops at "--"; it skips "-" and the other elements, which
+       it permutes behind the options */
+    if (std::strcmp(element, "--") == 0)
+      return false;
+    if (element[0] != '-' || element[1] == '\0')
+      continue;
+    if (element[1] == '-') {
+      /* each long option has its own first letter, so every prefix from
+         --h is --help, and --help takes no value; --format and --input, and
+         their prefixes, take the next element unless written with "=" */
+      const char *name = element + 2;
+      const char *equals = std::strchr(name, '=');
+      const size_t length = equals != nullptr ? static_cast<size_t>(equals - name) : std::strlen(name);
+      if (length == 0)
+        continue;
+      if (length <= 4 && std::strncmp(name, "help", length) == 0) {
+        if (equals == nullptr)
+          return true;
+        continue;
+      }
+      if (equals == nullptr && ((length <= 6 && std::strncmp(name, "format", length) == 0) ||
+                                (length <= 5 && std::strncmp(name, "input", length) == 0)))
+        i++;
+      continue;
+    }
+    /* a cluster of short options: F, f, I and i take the rest of the cluster
+       or the next element as their value and end the cluster */
+    for (const char *letter = element + 1; *letter != '\0'; letter++) {
+      if (*letter == 'H' || *letter == 'h')
+        return true;
+      if (std::strchr("FfIi", *letter) != nullptr) {
+        if (letter[1] == '\0')
+          i++;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
 int SwathController::init(int argc, char **argv) {
   static char program_name[] = "mbeditviz-qt";
   static char help_message[] = "MBeditviz is a bathymetry editor and ptch test tool";
@@ -109,6 +155,7 @@ int SwathController::init(int argc, char **argv) {
       "\t--format=format_id {-Fformat_id}\n"
       "\t--help {-H}\n"
       "\t--input=file {-Ifile}\n"
+      "\t--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null\n"
       "\t--simple-mean-grid {-G}\n"
       "\t--verbose {-V}\n";
   char *no_options[] = {program_name, nullptr};

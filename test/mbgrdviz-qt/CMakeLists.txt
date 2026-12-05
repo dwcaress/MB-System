@@ -27,8 +27,10 @@
 # read again through the shared mbgrdviz core; with --gl (the legacy OpenGL
 # backend) or --rhi (QRhi), which need a display and are not run by ctest,
 # also the comparison with files the Motif mbgrdviz saved; each mode exits
-# with 77 (skipped) where the build lacks its backend.
-# mbgrdviz_qt_test.py checks the usage text and a bad option.
+# with 77 (skipped) where the build lacks its backend; without drawing it also
+# checks that a tool it starts gets --renderer's value as MB_RENDERER.
+# mbgrdviz_qt_test.py checks the usage text, a bad option and --renderer
+# (60 s per run).
 
 if(APPLE)
   list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/build-utils")
@@ -46,7 +48,8 @@ set_tests_properties(mbgrdviz_qt_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=of
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME mbgrdviz_qt_usage_test COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/mbgrdviz_qt_test.py")
-  set_tests_properties(mbgrdviz_qt_usage_test PROPERTIES ENVIRONMENT "MBGRDVIZ_QT=$<TARGET_FILE:mbgrdviz-qt>")
+  set_tests_properties(mbgrdviz_qt_usage_test PROPERTIES ENVIRONMENT "MBGRDVIZ_QT=$<TARGET_FILE:mbgrdviz-qt>"
+                                                         TIMEOUT 120)
 endif()
 
 # mbgrdviz inside another program's window (null backend, offscreen platform)
