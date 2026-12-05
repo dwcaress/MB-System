@@ -1,4 +1,4 @@
-.TH mbpy_wcdview 1 "1 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbpy_wcdview 1 "30 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbpy_wcdview\fP \- Python water column viewer, an example of the mbio_py Python API.
 
@@ -40,11 +40,13 @@ soundings include (the roll between transmit and echo, the pitch, differing moun
 angles and sound speed corrections; see \fBmbio\fP(3)), so the soundings may lie off
 the seafloor echo.
 
-The window has an Open button, Save Image (twice the screen resolution, with the
+The window has an \fBOpen MBES data\fP button, Save Image (twice the screen resolution, with the
 file name and ping information), check boxes \fBBottom\fP (soundings of the
 matching survey ping: red amplitude and dark blue phase detections, filled good,
 hollow flagged), \fBWC bottom\fP (the bottom detections recorded in the water
-column), \fBRay trace (SVP)\fP (samples traced through the logged sound velocity
+column), \fB1:1\fP (on: the wedge view at the same metres per pixel across track and
+in depth, the axis with room to spare showing more; off: each axis fills the
+plot), \fBRay trace (SVP)\fP (samples traced through the logged sound velocity
 profile; on when a profile is found) and \fBPick\fP (positions clicked in the
 image go into a table that can be saved as text), the depth and amplitude ranges,
 a fixed across track scale, a replay rate, and a slider that steps one swath at a

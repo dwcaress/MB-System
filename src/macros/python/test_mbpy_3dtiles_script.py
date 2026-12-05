@@ -43,10 +43,10 @@ def main():
             f"mbgrd2gltf --input multibeam/ZTopo.grd --html --cesium-html {G} --output multibeam/ZTopo",
             f"mbgrd2gltf --input lidar/ZTopo.grd --html --cesium-html {G} --output lidar/ZTopo",
             mbmesh("multibeam"), mbmesh("lidar"),
-            "mbglb2tiles --input multibeam/ZTopo.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift 856 --output multibeam/ZTopo_tileset",
-            "mbglb2tiles --input lidar/ZTopo.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift 856 --output lidar/ZTopo_tileset",
-            "mbglb2tiles --input multibeam/mbmesh_output/mesh.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift 856",
-            "mbglb2tiles --input lidar/mbmesh_output/mesh.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift 856",
+            "mbglb2tiles --input multibeam/ZTopo.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift=856 --output multibeam/ZTopo_tileset",
+            "mbglb2tiles --input lidar/ZTopo.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift=856 --output lidar/ZTopo_tileset",
+            "mbglb2tiles --input multibeam/mbmesh_output/mesh.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift=856",
+            "mbglb2tiles --input lidar/mbmesh_output/mesh.glb --html --cesium-html --x3dom-url ./x3dom-full.js --lift=856",
             f"mbmesh --input . --html --cesium-html {G} --x3dom-url ./x3dom-full.js",
         ]
         ok &= check("the commands are those of the example, in its order", lines == expected, "\n".join(lines))
@@ -61,6 +61,14 @@ def main():
                     "\n".join(lines))
         ok &= check("a subdirectory that is not there is left out", script.existing_subdirectories(
             script.TilesOptions(survey_directory=str(survey), subdirectories=("lidar", "multibeam", "sidescan"))) == ["lidar", "multibeam"])
+
+        try:
+            script.plan(script.TilesOptions(survey_directory=str(survey), geoorigin=ORIGIN))
+            raised = False
+        except ValueError:
+            raised = True
+        ok &= check("without a lift thert  is no plan: no program is left to decide its own", raised)
+        ok &= check("the lift is attached with an equals sign, which the programs need to take it", script.lift_option(968.0) == ["--lift=968"], str(script.lift_option(968.0)))
 
         print("\n=== missing inputs ===")
         other_survey = Path(tmp) / "other_survey"
@@ -77,6 +85,33 @@ def main():
         touch(other_survey / "lidar" / "ZTopo.grd")
         ok &= check("nothing is warned about when the inputs are there", script.missing_inputs(warn_options) == [], "\n".join(script.missing_inputs(warn_options)))
 
+        print("\n=== the images ===")
+        imaged = Path(tmp) / "imaged"
+        touch(imaged / "multibeam" / "ZTopo.grd")
+        touch(imaged / "images" / "imagelist.mb-2")
+        options = script.TilesOptions(survey_directory=str(imaged), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
+        commands = script.plan(options)
+        images = [c for c in commands if c.program == "mbphoto2tiles"]
+        ok &= check("a subdirectory images with an imagelist gets one mbphoto2tiles, with the GeoOrigin and lift of the others, after the tilesets",
+                    len(images) == 1 and commands[-1] is images[0] and images[0].line() ==
+                    f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/images.glb --tileset images/tileset {G} --lift=856",
+                    "\n".join(c.line() for c in commands))
+        ok &= check("its outputs are the GLB, the tileset and the poses; its inputs the imagelist and the grid",
+                    images[0].outputs == ["images/images.glb", "images/tileset/tileset.json", "images/poses.txt"] and
+                    images[0].inputs == ["images/imagelist.mb-2", "multibeam/ZTopo.grd"], str(images[0]))
+        (imaged / "multibeam" / "ZTopo.grd").unlink()
+        touch(imaged / "multibeam" / "datalistp.mb-1")
+        line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("without a grid the planes are at the standoff: no --topography-grid", "--topography-grid" not in line, line)
+        options.images_subdirectory = None
+        ok &= check("images_subdirectory None leaves the images out", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
+        options.images_subdirectory = "images"
+        options.survey_page = True
+        commands = script.plan(options)
+        ok &= check("the survey page is stale when the images are made again", commands[-1].program == "mbmesh" and "images/images.glb" in commands[-1].inputs, str(commands[-1]))
+        (imaged / "images" / "imagelist.mb-2").unlink()
+        ok &= check("without the imagelist there is no mbphoto2tiles", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
+
         print("\n=== options ===")
         touch(survey / "multibeam" / "ZTopo.grd")
         options = script.TilesOptions(survey_directory=str(survey), subdirectories=("multibeam",), geoorigin=ORIGIN, lift_meters=12.5, threads=2, lod=None,
@@ -84,7 +119,7 @@ def main():
         lines = [c.line() for c in script.plan(options)]
         ok &= check("the options change the commands",
                     lines[1] == f"mbmesh --input multibeam/datalistp.mb-1 --html --threads 2 {G} --raw-mesh-glb --pointcloud-glb --track-glb --output multibeam/mbmesh_output --decimate 0.05" and
-                    lines[2] == "mbglb2tiles --input multibeam/ZTopo.glb --html --lift 12.5 --output multibeam/ZTopo_tileset" and len(lines) == 4, "\n".join(lines))
+                    lines[2] == "mbglb2tiles --input multibeam/ZTopo.glb --html --lift=12.5 --output multibeam/ZTopo_tileset" and len(lines) == 4, "\n".join(lines))
         options.cesium_html, options.cesium_url = True, "./cesium"
         lines = [c.line() for c in script.plan(options)]
         ok &= check("--cesium-html and --cesium-url are in every command that writes a page",
@@ -99,6 +134,16 @@ def main():
             ok &= check("no GeoOrigin is an error", False)
         except ValueError:
             ok &= check("no GeoOrigin is an error", True)
+
+        print("\n=== more options for the survey page ===")
+        options = script.TilesOptions(survey_directory=str(survey), subdirectories=("multibeam",), geoorigin=ORIGIN, lift_meters=856.0, cesium_html=False,
+                                      extra_mbmesh=["--decimate", "0.05"], extra_survey_page=["--geoviewpoint=-122.4,36.6,-900,-122.39,36.61,-950"])
+        commands = script.plan(options)
+        page = commands[-1].line()
+        ok &= check("the options of the survey page are in its command only",
+                    page == f"mbmesh --input . --html {G} --x3dom-url ./x3dom-full.js --geoviewpoint=-122.4,36.6,-900,-122.39,36.61,-950"
+                    and not any("--geoviewpoint" in c.line() for c in commands[:-1]), "\n".join(c.line() for c in commands))
+        ok &= check("--mbmesh-args do not reach the survey page", "--decimate" not in page and any("--decimate" in c.line() for c in commands[:-1]))
 
         print("\n=== freshness: the shellscript with stand-in programs ===")
         fresh = Path(tmp) / "fresh"

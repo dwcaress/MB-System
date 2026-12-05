@@ -27,10 +27,15 @@
 
 #include <string>
 
+#include "wcd_curtain.h"
+
 namespace wcd {
 
-/* print a summary of the line of path (mbwcdview --dump); returns the exit code */
-int dump(const std::string &path, int format, int ping_index);
+/* print a summary of the line of path (mbwcdview --dump), with its curtain of the beams of
+   curtain_options; returns the exit code */
+int dump(const std::string &path, int format, int ping_index, const CurtainOptions &curtain_options = CurtainOptions(),
+         SingleBeamValue value = SingleBeamValue::Sv, int channel = -1, bool heave = true,
+         const SegyOptions &segy = SegyOptions());
 
 }  // namespace wcd
 

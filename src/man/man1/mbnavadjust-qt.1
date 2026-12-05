@@ -1,4 +1,4 @@
-.TH mbnavadjust-qt 1 "10 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbnavadjust-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbnavadjust-qt\fP \- Interactive adjustment of the navigation of swath sonar surveys, using the bathymetry where the surveys overlap.
 
@@ -37,11 +37,15 @@ tables: a click on a column header sorts the table.
 
 Clicking a section, crossing or tie in the list loads it in the crossing editor. A click on a survey, block, file or
 reference grid selects it. In the crossing editor the left mouse button drags the second section over the first, the
-middle mouse button (or Alt with the left button) drags out a box to zoom, and the right mouse button picks the
+middle mouse button drags out a box to zoom, and the right mouse button picks the
 navigation points nearest the mouse for the tie. A click in the misfit or vertical misfit plot sets the working offset.
 
 In the model plot the left mouse button picks a tie, the middle button picks an untied crossing, or a block in
 the Tie Offsets plot, and the right button drags out the range to zoom.
+
+For trackpads without middle and right buttons, in the crossing editor and the model plot the left button pressed
+with Shift (or Alt) acts as the middle button and pressed with Control (Command on macOS) as the right button. The
+button chosen at the press holds until the release, so the key can be let go during a drag.
 
 Auto-Pick, Invert Navigation, Update Grids and the other long steps run in the background, and the window stays
 alive while they run. Edit > Undo takes back the tie edits and status changes made by hand; it does not take back the
@@ -50,7 +54,12 @@ long steps.
 The project is written after every 10 tie edits, at once for status changes and for Apply in the Controls form, and when the
 project or the window is closed. Closing does not ask: the edits are written.
 
-The map of \fBmbnavadjust\fP (Visualize Survey) is not yet available in this program.
+View > Visualize Survey, available once the project grids exist, opens a map of the project grid (or of the
+selected survey's grid in the Show Only Selected Survey view) with the navigation of every section and the ties, as in
+\fBmbnavadjust\fP. Picking a tie in the map, or two sections that have a crossing, loads that crossing in the crossing
+editor; in the section lists one picked section loads that section. Picking two sections that have no crossing unloads
+the crossing editor and makes the map's Action > Add and open new crossing available, which adds that crossing and
+loads it.
 
 .SH MB-SYSTEM AUTHORSHIP
 David W. Caress

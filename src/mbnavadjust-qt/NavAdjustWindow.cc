@@ -218,8 +218,10 @@ void NavAdjustWindow::createMenus() {
     viewGroup_->addAction(action);
   }
   view->addSeparator();
-  QAction *visualize = addMenuAction(view, "pushButton_visualize", "Visualize Survey", [] {});
-  visualize->setToolTip("The map view needs mbview-qt, which is added in a later step");
+  addMenuAction(view, "pushButton_visualize", "Visualize Survey", [this, &session] {
+    if (!controller_.busy())
+      session.visualize();
+  });
   addMenuAction(view, "pushButton_showmodelplot", "Show Modelplot", [this] { showModelPlot(); });
 
   QMenu *action = menuBar()->addMenu("Action");
@@ -274,7 +276,6 @@ void NavAdjustWindow::refreshActions() {
     }
     it.value()->setEnabled(!busy && session.isEnabled(name.toStdString()));
   }
-  actions_.value("pushButton_visualize")->setEnabled(false);
   undo_->setEnabled(!busy && session.canUndo());
   redo_->setEnabled(!busy && session.canRedo());
 

@@ -47,6 +47,7 @@
 #include "mbnaq_core.h"
 #include "mbnaq_plots.h"
 #include "mbnaq_terminal.h"
+#include "mbvq.h"
 
 using namespace mbnaq;
 
@@ -339,8 +340,11 @@ int main(int argc, char **argv) {
 
   /* the program with its windows */
   if (replay.empty() && !dump && export_prefix.empty()) {
+    /* the renderer of the map view is chosen before the QApplication exists */
+    mbvq::set_backend_from_environment();
     int qt_argc = 1;
     QApplication app(qt_argc, argv);
+    mbvq::start(verbose);
     ProjectController *controller = ProjectController::create();
     controller->session().setVerbose(verbose);
     controller->session().setResetCrossings(reset);

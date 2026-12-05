@@ -132,6 +132,7 @@ if(buildOpenCV)
         mbgetphotocorrection.1
         mbimagecorrect.1
         mbm_makeimagelist.1
+        mbphoto2tiles.1
         mbphotogrammetry.1
         mbphotomosaic.1)
 endif()
@@ -142,6 +143,8 @@ if(buildQt6Tools)
         mbvelocitytool-qt.1
         mbedit-qt.1
         mbnavedit-qt.1
+        mbgrdviz-qt.1
+        mbeditviz-qt.1
         mbnavadjust-qt.1)
 endif()
 

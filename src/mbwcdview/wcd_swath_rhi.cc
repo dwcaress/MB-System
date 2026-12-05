@@ -137,13 +137,13 @@ void SwathRhi::upload(QRhiResourceUpdateBatch *updates, const std::vector<float>
   nindices_ = (quint32)indices.size();
 }
 
-void SwathRhi::update(QRhiResourceUpdateBatch *updates, const WcdPlot &plot) {
-  if (!lut_uploaded_) {
-    updates->uploadTexture(lut_.get(), colormap_image());
-    lut_uploaded_ = true;
+void SwathRhi::update(QRhiResourceUpdateBatch *updates, const WcdPlot &plot, const QSize &size) {
+  if (lut_palette_ != (int)plot.palette()) {
+    updates->uploadTexture(lut_.get(), colormap_image(plot.palette()));
+    lut_palette_ = (int)plot.palette();
   }
   float sx, ox, sz, oz;
-  plot.deviceTransform(sx, ox, sz, oz);
+  plot.deviceTransform(size, sx, ox, sz, oz);
   /* the transform of SwathGL, then to the clip space of the backend */
   const QMatrix4x4 transform = rhi_->clipSpaceCorrMatrix() * QMatrix4x4(sx, 0.0f, 0.0f, ox,
                                                                        0.0f, sz, 0.0f, oz,
@@ -199,7 +199,7 @@ bool render_swath_rhi(const WcdPlot &plot, const QSize &size, double scale, QIma
       return false;
     QRhiResourceUpdateBatch *updates = rhi->nextResourceUpdateBatch();
     swath.upload(updates, vertices, indices);
-    swath.update(updates, copy);
+    swath.update(updates, copy, size);
     cb->beginPass(target.get(), Qt::white, {1.0f, 0}, updates);
     swath.draw(cb, copy.deviceViewport(size, scale));
     QRhiResourceUpdateBatch *readback = rhi->nextResourceUpdateBatch();

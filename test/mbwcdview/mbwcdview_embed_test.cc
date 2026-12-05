@@ -32,7 +32,9 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDockWidget>
+#include <QFormLayout>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QHideEvent>
@@ -54,6 +56,7 @@
 #include <initializer_list>
 
 #include "WcdView.h"
+#include "wcd_curtain_view.h"
 #include "mb_define.h"
 #include "mb_status.h"
 #include "wcd_widget.h"
@@ -142,12 +145,13 @@ QCheckBox *box(WaterColumnWidget *v, const QString &text) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 4) {
-    fprintf(stderr, "usage: mbwcdview_embed_test file1.kmall file2.kmall directory\n");
+  if (argc < 4 || argc > 6) {
+    fprintf(stderr, "usage: mbwcdview_embed_test file1.kmall file2.kmall directory [single_beam.raw [sub_bottom.sgy]]\n");
     return 2;
   }
   QApplication app(argc, argv);
-  const QString a_path = argv[1], b_path = argv[2], dir = argv[3];
+  const QString a_path = argv[1], b_path = argv[2], dir = argv[3], raw = argc >= 5 ? argv[4] : QString();
+  const QString segy = argc >= 6 ? argv[5] : QString();  // sub-bottom profiler data
 
   /* what a program with several tools has to do */
   int error = MB_ERROR_NO_ERROR;
@@ -193,7 +197,7 @@ int main(int argc, char **argv) {
   CHECK(b->findChild<QToolBar *>("panel_bar") != nullptr);
   CHECK(a->findChild<QToolBar *>("panel_bar") == nullptr);
   CHECK(b->findChild<QToolButton *>("panel_scales") != nullptr);
-  CHECK(b->findChild<QWidget *>("panel_scales_controls")->findChildren<QDoubleSpinBox *>().size() == 6);
+  CHECK(b->findChild<QWidget *>("panel_scales_controls")->findChildren<QDoubleSpinBox *>().size() == 8);  // with the slant range window
   CHECK(b->focusProxy() == b->findChild<wcd::WcdView *>());
   CHECK(box(b, "Ray trace") != nullptr && box(a, "Ray trace (SVP)") != nullptr);
 
@@ -321,6 +325,57 @@ int main(int argc, char **argv) {
     CHECK(box(&c, "Pick")->isChecked());
     c.pickTableClosed();
     CHECK(!box(&c, "Pick")->isChecked());
+  }
+
+  /* single beam data in the panel: the curtain although the panel has none by default, and
+     the channel in the curtain popup instead of the beam range; the swath entries leave the bar */
+  if (!raw.isEmpty()) {
+    auto *bar = b->findChild<QToolBar *>("panel_bar");
+    auto *controls = b->findChild<QWidget *>("panel_curtain_controls");
+    auto *form = controls != nullptr ? qobject_cast<QFormLayout *>(controls->layout()) : nullptr;
+    auto *channel = b->findChild<QComboBox *>("channel");
+    auto *curtain = b->findChild<wcd::CurtainView *>();
+    const auto action_of = [bar](const QString &text) -> QAction * {
+      for (QAction *action : bar->actions())
+        if (auto *button = qobject_cast<QAbstractButton *>(bar->widgetForAction(action)))
+          if (button->text() == text)
+            return action;
+      return nullptr;
+    };
+    CHECK(bar != nullptr && form != nullptr && channel != nullptr && curtain != nullptr);
+    if (bar != nullptr && form != nullptr && channel != nullptr && curtain != nullptr) {
+      CHECK(curtain->isHidden() && action_of("Replay") != nullptr && action_of("Replay")->isVisible());
+      CHECK(!form->isRowVisible(channel));
+      CHECK(b->openFile(raw));
+      wait_for({b});
+      CHECK(b->loaded() && b->singleBeam());
+      CHECK(!curtain->isHidden() && b->findChild<wcd::WcdView *>()->isHidden());
+      CHECK(!action_of("Replay")->isVisible() && !action_of("Ray trace")->isVisible());
+      CHECK(action_of("Bottom")->isVisible() && action_of("Pick")->isVisible());  // Pick works in the curtain
+      CHECK(form->isRowVisible(channel) && form->isRowVisible(b->findChild<QComboBox *>("value")));
+      b->waitUntilIdle();
+      CHECK(b->curtain() != nullptr && b->curtain()->first_beam == 0 && b->curtain()->last_beam == 0);
+      CHECK(action_of("Heave") != nullptr && action_of("Heave")->isVisible());
+      /* sub-bottom profiler data: the same, with the envelope or amplitude, and no heave */
+      if (!segy.isEmpty()) {
+        auto *value = b->findChild<QComboBox *>("value");
+        CHECK(b->openFile(segy));
+        wait_for({b});
+        CHECK(b->loaded() && b->singleBeam() && !curtain->isHidden() && b->findChild<wcd::WcdView *>()->isHidden());
+        CHECK(!action_of("Replay")->isVisible() && !action_of("Heave")->isVisible() && action_of("Bottom")->isVisible());
+        CHECK(form->isRowVisible(channel) && form->isRowVisible(value) && value->count() == 2 &&
+              value->currentText() == "Envelope" && channel->currentText() == "SEG-Y traces");
+        b->waitUntilIdle();
+        CHECK(b->curtain() != nullptr && b->curtain()->first_beam == 0 && b->curtain()->last_beam == 0);
+        CHECK(b->openFile(raw));
+        wait_for({b});
+        CHECK(b->singleBeam() && action_of("Heave")->isVisible() && value->count() == 5);
+      }
+      /* back to the multibeam line: the panel's default without a curtain again */
+      CHECK(b->openFile(b_path));
+      wait_for({b});
+      CHECK(!b->singleBeam() && curtain->isHidden() && action_of("Replay")->isVisible() && !form->isRowVisible(channel));
+    }
   }
 
   /* a file that cannot be read */

@@ -67,6 +67,9 @@ ProjectController::ProjectController(Session *session, QObject *parent)
   callbacks.crossingChanged = [this] {
     onGuiThread([this] { emit crossingChanged(); }, true);
   };
+  /* mbview-qt runs on the thread of the windows */
+  callbacks.onMapThread = [this](const std::function<void()> &call) { onGuiThread(call, true); };
+  callbacks.busy = [this] { return busy_; };
   last_ = session_->selection();
   session_->setCallbacks(callbacks);
   session_->updateStatus();

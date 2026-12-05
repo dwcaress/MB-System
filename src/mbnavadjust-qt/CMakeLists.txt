@@ -32,7 +32,6 @@ add_library(
   mbnaq_bridge.cc
   mbnaq_core.cc
   mbnaq_core.h
-  mbnaq_noview.c
   mbnaq_prog.c)
 
 set_target_properties(mbnavadjust-qt-core PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -43,7 +42,9 @@ target_include_directories(
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${CMAKE_SOURCE_DIR}/src/mbview ${CMAKE_SOURCE_DIR}/src/mbnavadjust)
 
-target_link_libraries(mbnavadjust-qt-core PUBLIC mbnavadjust_core mbaux mbio ${MB_SYSLIBS})
+# The map view is mbview-qt; with it come its MBVIEW_NO_MOTIF stand-in X11
+# types, which the x11 header then uses.
+target_link_libraries(mbnavadjust-qt-core PUBLIC mbnavadjust_core mbaux mbio mbview-qt ${MB_SYSLIBS})
 
 # On macOS Qt uses the system OpenGL framework. build-utils/FindOpenGL.cmake finds
 # the X11 Mesa libGL of the Motif programs, so in this directory let Qt's

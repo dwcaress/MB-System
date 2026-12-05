@@ -21,6 +21,9 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
+- Version 5.8.3beta34    December 4, 2026
+- Version 5.8.3beta33    November 29, 2026
+- Version 5.8.3beta32    November 29, 2026
 - Version 5.8.3beta31    November 20, 2026
 - Version 5.8.3beta30    November 17, 2026
 - Version 5.8.3beta29    November 11, 2026
@@ -85,6 +88,204 @@ or beta, are equally accessible as tarballs through the Github interface.
 - Version 5.8.1beta02    February 7, 2024
 - Version 5.8.1beta01    February 1, 2024
 - **Version 5.8.0          January 22, 2024**
+
+---
+
+#### 5.8.3beta34 (December 4, 2026)
+
+MBIO library, formats 88, 89 and 191 (MBF\_RESON7KR, MBF\_RESON7K3, MBF\_IMAGE83P,
+src/mbio/mbsys\_reson7k.c, mbsys\_reson7k3.c, mbsys\_image83p.c): when mbpreprocess
+recalculated bathymetry using a platform file, the sonar heading angular offset was
+applied twice (formats 88, 89, 191), and so was the transmit pitch angular offset
+(formats 89 and 191), so an angular offset of a rotated or tilted the soundings by 2a.
+Format 89 has had the pitch error since it was added in 5.5.2348 (August 2018); format 88
+had it too until 5.6.002, but the fix was never carried over. Format 191 has had it since
+5.7.9beta45. Heading and pitch angular offsets (bias parameters) found by patch tests run
+with earlier versions compensate for the error and should be doubled when the data are
+reprocessed (heading only for format 88). Format 88
+could also store undefined heading, roll and pitch values when run without a platform
+file or without attitude data. Reported by Eric Patton.
+
+MBIO library, formats 58 and 59 (MBF\_EM710RAW, MBF\_EM710MBA, src/mbio/mbsys\_simrad3.c):
+when mbpreprocess applied a platform file pitch angular offset differing from the one in
+the installation parameters, the logged soundings were tilted by more than the change at
+large beam angles (2.1 degrees at 60-75 degrees for a 1 degree change), and the roll and
+pitch changes were applied about the position sensor rather than the sonar. The soundings are
+now rotated rigidly about the sonar.
+
+MBIO library, formats 231, 232, 233 and 234 (MBF\_3DDEPTHP, MBF\_3DWISSLR, MBF\_3DWISSLP,
+MBF\_3DWISSL2, src/mbio/mbsys\_3datdepthlidar.c, mbsys\_3ddwissl1.c, mbsys\_3ddwissl2.c):
+when mbpreprocess was given a platform file but no navigation, sensordepth, heading or
+attitude data, the lidar positional and angular offsets were applied twice (formats 232-234)
+or repeatedly (format 231), and formats 231-233 could use undefined attitude values.
+Processing with external navigation and attitude data is unchanged.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
+(Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision
+and review.
+
+---
+
+#### 5.8.3beta33 (November 29, 2026)
+
+Program mbnavadjust-qt (src/mbnavadjust-qt, src/man/man1/mbnavadjust-qt.1): View >
+Visualize Survey now works. It is available whenever the project grids exist and opens
+an mbview-qt map of the project grid with the section navigation and ties, as in the
+Motif mbnavadjust. Picking a tie or two sections in the map loads their crossing in the
+analysis window. Picking two sections with no crossing unloads the analysis window and
+enables the map's "Add and open new crossing" action, which creates that crossing and
+loads it. In the Motif mbnavadjust (src/mbnavadjust/mbnavadjust\_prog.c) this action is
+unchanged.
+
+Program mbwcdview (src/mbwcdview, src/man/man1/mbwcdview.1): a second display, the
+curtain, shows the water column of a whole file from the side as an echogram, below or
+beside the swath view or alone, with zoom, exaggeration, an axis by along-track distance
+or ping, and a click that picks a cell or shows its ping. A beam range limits the curtain,
+the swath view and picking. New colour palettes (Haxby, Rainbow, Grayscale), and
+datalists open with Previous file and Next file buttons. The water column can be exported
+as 3D points (fans, curtain, and the bottom of single beam data) in mbgrdviz vector, PLY
+and LAS 1.4 files, from the command line (--export-3d) or an Export 3D dialog, limited by
+pings, amplitude, a point budget or lasso polygons drawn in either view. Contributed by
+Christian Ferreira.
+
+Program mbwcdview (src/mbwcdview, src/man/man1/mbwcdview.1): opens single beam
+echosounder files (format 177) and sub-bottom profiler data as a curtain of one channel,
+with the detected bottom drawn over it. Single beam files show Sv, received power, target
+strength or the split-beam angles, with or without the heave. Sub-bottom data can be
+SEG-Y (format 160), Atlas PARASOUND *.ps3 files (their compressed samples decoded),
+EdgeTech *.jsf and Reson *.s7k sub-bottom pings, shown as envelope or amplitude. New
+options correct the vendor positions, sound speed, source depth and water depth of the
+trace headers, or take positions from a navigation file (--nav). Contributed by Christian
+Ferreira.
+
+MBIO library, format 177 (MBF\_SIMEKRAW, src/mbio/mbr\_simekraw.c, mbsys\_simradek.c,
+src/man/man3/mbio.3): new read-only format for the *.raw files of Simrad EK60, ES60,
+ES70, EK80 and ES80 and Kongsberg EA640 and EA440 single beam echosounders. Each channel
+(frequency) is a beam. The water column is returned as Sv (the default), received power,
+target strength or split-beam angles, calibrated as echopype computes them, with FM pings
+pulse compressed. Positions, heading, heave and bottom depths come from the file or its
+*.bot/*.out file. Checked against echopype on public NOAA and echopype files. The format
+and system ids (177, MB\_SYS\_SIMRADEK 43) are new. Contributed by Christian Ferreira.
+
+MBIO library, SEG-Y reading (src/mbio/mb\_segy.c, mbr\_segysegy.c,
+src/utilities/mbsegyinfo.cc, mbsegylist.cc, mbsegygrid.cc, mbsegypsd.cc): IBM floating
+point samples, the SEG-Y default, were decoded as IEEE floats and so were wrong; every
+sample format of SEG-Y rev 2 is now decoded. Little-endian files, the revision, extended
+textual headers, rev 2 additional trace headers and the file header's sample count and
+interval are now handled. Positions are read in the coordinate units the headers give, in
+double precision. mbsegyinfo reports the byte order, revision and sample format names.
+Contributed by Christian Ferreira.
+
+MBIO library, formats 132 and 133 (src/mbio/mbr\_edgjstar.c): EdgeTech Jstar sub-bottom
+pings followed by NMEA sentences the reader does not parse were returned two or three
+times, and an empty NMEA sentence crashed the reader. Both are fixed. Contributed by
+Christian Ferreira.
+
+MBIO library (src/mbio/mb\_proj.c): mb\_proj\_init() crashed when PROJ did not know the
+coordinate reference system given; it now returns MB\_ERROR\_BAD\_PROJECTION. Contributed
+by Christian Ferreira.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
+(Anthropic, model claude-opus-5-5), operating as Claude Code under developer
+supervision and review.
+
+---
+
+#### 5.8.3beta32 (November 29, 2026)
+
+Programs mbgrdviz-qt and mbeditviz-qt and library mbview-qt (src/mbgrdviz-qt,
+src/mbeditviz-qt, src/mbview-qt, src/man/man1/mbgrdviz-qt.1, mbeditviz-qt.1): new Qt6
+versions of mbgrdviz and mbeditviz, with the same options, menus and dialogs, built on
+mbview-qt, a Qt6 user interface for the unchanged mbview core. mbgrdviz-qt starts
+mbedit-qt and mbvelocitytool-qt where they exist, and the Motif tools otherwise. The
+maps, the 3D soundings editor and the program controllers can also be embedded in a
+host program. Built by CMake with -DbuildQt6Tools=ON. Contributed by Christian
+Ferreira.
+
+Library mbview-qt (src/mbview-qt): the maps, profiles and 3D soundings of the Qt6 tools
+can now be drawn with Qt's QRhi (Metal, Direct3D 11/12, Vulkan or OpenGL), with tiled
+levels of detail, view culling, a GPU-time fallback for slow GPUs and compute splatting
+of large sounding sets. QRhi is the default on macOS, where the legacy OpenGL backend is
+no longer built unless -DbuildQt6LegacyGL=ON; Linux and Windows keep the OpenGL backend
+by default. The environment variable MB\_RENDERER selects the backend. Map colours
+sometimes computed before the first projection of a map (dark speckles and streaks) have
+been fixed. Contributed by Christian Ferreira.
+
+Library mbview and programs mbgrdviz and mbeditviz (src/mbview, src/mbgrdviz,
+src/mbeditviz): the toolkit-free logic was moved into core files shared by the Motif and
+Qt6 programs. Motif calls, GLX context handling and X input events now pass through
+small user interface, renderer and input interfaces, and the camera, picking, contours,
+3D soundings and overlay drawing can be produced as data for a renderer without OpenGL.
+The Motif programs behave as before. Contributed by Christian Ferreira.
+
+MBIO library, format 212 (MBF\_HISASALL, src/mbio/mbr\_hisasall.c, mbsys\_hisas.c,
+src/man/man3/mbio.3): new read-only format for the sidescan and navigation of Kongsberg
+HISAS 2040 synthetic aperture sonar files in Kongsberg .all framing, which carry no
+bathymetry. Navigation and attitude are interpolated from the navigation datagrams (from
+the sibling HISAS-N file for raw per-side files) and ranges use the sound speed measured
+by the vehicle. Positions are those of the vehicle navigation, without lever arm
+correction. Contributed by Christian Ferreira.
+
+MBIO library, formats 58 and 59 (src/mbio/mbr\_em710raw.c, mbr\_em710mba.c,
+mbsys\_simrad3.c, mb\_format.c): Kongsberg HISAS 1032 and 2040 files are now recognised
+(only HISAS 1034 was before, so HISAS 1032 files read no records). Invalid HISAS
+soundings are flagged rather than accepted, the sonar depth is the logged transducer
+depth (depths were 1-31 m instead of 315-345 m), and the HISAS raw range and angle
+datagram is read so that the soundings can be re-raytraced by mbprocess. Contributed by
+Christian Ferreira.
+
+MBIO library, formats 58 and 59 (src/mbio/mbsys\_simrad3.c, mbr\_em710raw.c): Kongsberg
+single-head systems with system transducer configuration 5, 6 or 9 (such as EM2040P) were
+preprocessed with uninitialised array angles, giving wrong take-off angles and
+re-raytraced depths. When a depth sensor is selected but no depth data are present,
+preprocessing now keeps the logged transducer depth instead of an uninitialised value.
+Contributed by Christian Ferreira.
+
+MBIO library, format 211 (MBF\_XTFB1624, src/mbio/mbr\_xtfb1624.c, mbsys\_benthos.c):
+sidescan channels are now checked against the buffer and array sizes, which oversized
+channels overflowed. One- and multi-channel sonar packets are read by channel type, so
+single-sided synthetic aperture sonar files are read correctly. Each side uses its own
+sample spacing, the Weight scaling of Kongsberg SAS sidescan (sonar type 48) is applied,
+and navigation fix times include their hundredths of a second. Contributed by Christian
+Ferreira.
+
+Programs mbprocess and mbpreprocess and MBIO library (src/utilities/mbprocess.cc,
+src/mbio/mb\_navint.c, src/man/man1/mbprocess.1, mbpreprocess.1): new navigation file
+format 13 reads the #SKM records of Kongsberg kmall navigation files, including those
+written with Kongsberg AUV data. Navigation format 12 (Kongsberg NavLab binary) is now
+read little-endian by mbprocess on all hosts (it was byte-swapped on little-endian
+machines), roll and pitch come from the correct fields instead of the velocities, and
+speed is computed from the velocities. Programs mbnavlab2fnv and mbfnv2navlab use the
+same corrected field layout. Contributed by Christian Ferreira.
+
+Programs mbprocess, mbpreprocess and mbbackangle and MBIO library
+(src/utilities/mbprocess.cc, mbpreprocess.cc, mbbackangle.cc, src/mbio/mb\_process.c):
+eight parameter file keywords were compared with wrong lengths, so that sensor depth
+merging failed for every parameter file written by mbset and SSCUTNUMBER and
+SSCUTDISTANCE were never read. Pings at exactly the last amplitude or sidescan correction
+table time were corrected with extrapolated nonsense, and topography grid sidescan
+correction used beam rather than pixel distances. mbpreprocess no longer replaces a
+format given with --format by its own guess, and mbbackangle no longer overwrites its
+stack in mb\_format\_info(). Contributed by Christian Ferreira.
+
+Build system (build-utils/FindOpenGL.cmake): on macOS with Homebrew or MacPorts, CMake
+now stops at configure time when the OpenGL headers (GL/gl.h, GL/glu.h, GL/glx.h) or the
+GL and GLU libraries needed by the Motif graphical programs are missing, instead of
+reporting OpenGL as found and failing later in make. The message suggests
+-DmacosUseMbMesa=ON, the standard Homebrew mesa and mesa-glu formulae, or
+-DbuildGUIs=OFF.
+
+Qt6 programs mbgrdviz-qt, mbeditviz-qt, mbedit-qt, mbnavedit-qt, mbvelocitytool-qt and
+mbnavadjust-qt (src/mbview-qt/mbvq\_input.cc, src/mbedit-qt, src/mbnavedit-qt,
+src/mbvelocitytool-qt, src/mbnavadjust-qt, src/man/man1): for laptop trackpads without
+middle and right buttons, the left button with Shift now acts as the middle button and
+with Control (Command on macOS) as the right button, on macOS, Linux and Windows alike.
+The button chosen at the press holds until the release. In mbnavadjust-qt the existing
+Alt-click still acts as the middle button.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
+(Anthropic, model claude-opus-5-5), operating as Claude Code under developer
+supervision and review.
 
 ---
 

@@ -371,7 +371,18 @@ bool VelocityPlot::deleteNode(int node) {
 }
 
 void VelocityPlot::mousePressEvent(QMouseEvent *event) {
-  if (event->button() == Qt::LeftButton) {
+  /* trackpads without middle and right buttons: the left button with
+     Control (Command on macOS) opens the right button's menu and with Shift
+     adds a node as the middle button does */
+  if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
+    QContextMenuEvent menu(QContextMenuEvent::Mouse, event->position().toPoint(), event->globalPosition().toPoint(),
+                           event->modifiers());
+    contextMenuEvent(&menu);
+  }
+  else if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ShiftModifier)) {
+    addNodeAt(event->position());
+  }
+  else if (event->button() == Qt::LeftButton) {
     active_ = nodeAt(event->position());
     if (active_ >= 0)
       setCursor(Qt::ClosedHandCursor);
@@ -414,6 +425,9 @@ void VelocityPlot::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void VelocityPlot::mouseDoubleClickEvent(QMouseEvent *event) {
+  /* not where the first click was Shift's or Control's (mousePressEvent) */
+  if (event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+    return;
   if (event->button() == Qt::LeftButton && nodeAt(event->position()) < 0)
     addNodeAt(event->position());
 }

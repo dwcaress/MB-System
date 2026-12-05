@@ -12,11 +12,12 @@
 #
 # Purpose:
 #   Macro to generate a shellscript which, when executed, makes the standard
-#   3D products of a survey with mbgrd2gltf, mbmesh and mbglb2tiles: GLBs of
+#   3D products of a survey with mbgrd2gltf, mbmesh, mbglb2tiles and mbphoto2tiles: GLBs of
 #   the grid and the mesh of each kind of data, OGC 3D Tiles tilesets of levels
 #   of detail, and X3DOM and CesiumJS pages, including a survey page that offers all of it.
 #   The inputs of each subdirectory of the survey directory (multibeam and
-#   lidar) are a grid, ZTopo.grd, and a datalist, datalistp.mb-1.
+#   lidar) are a grid, ZTopo.grd, and a datalist, datalistp.mb-1. A subdirectory
+#   images with an imagelist, imagelist.mb-2, gives the posed image planes.
 #   Like the other macros it writes the shellscript and, with -X, runs it. The shellscript runs each command only if one of its outputs is missing or older than
 #   one of its inputs (modification times); --force makes everything again.
 #   See src/macros/python/mbpy_3dtiles_script.py for the commands.
@@ -24,7 +25,7 @@
 # Usage:
 #   mbpy_3dtiles                      (in a survey directory)
 #   mbpy_3dtiles -I survey_directory -O root -X
-#   mbpy_3dtiles --geoorigin=-122.304,36.3928,-842.845 --lift 856 -X
+#   mbpy_3dtiles --geoorigin=-122.304,36.3928,-842.845 --lift=856 -X
 #
 import argparse
 import os
@@ -63,7 +64,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     g = p.add_argument_group("products")
     g.add_argument("--geoorigin", metavar="LON,LAT,ELEV", help="the GeoOrigin of every program, with the height above the ellipsoid; there is one for the survey [the center of the grid of the reference subdirectory and the mean of its heights, from gmt grdinfo]")
-    g.add_argument("--lift", metavar="METERS", help="how far every tileset is lifted above the ellipsoid, so that GeoTileset refines it [enough to put the lowest point of the grid of the reference subdirectory 10 m above it, to a meter]")
+    g.add_argument("--lift", metavar="METERS", help="how far every tileset is lifted above the ellipsoid, so that GeoTileset refines it [enough to put the lowest point of the lowest grid of the survey 10 m above it, to a meter]")
     g.add_argument("--reference-subdir", default=script.DEFAULT_REFERENCE_SUBDIR, metavar="NAME", help="the subdirectory whose grid sets the GeoOrigin and the lift of the whole survey [multibeam]")
     g.add_argument("-L", "--lod", type=float, default=0.1, metavar="METERS", help="mbmesh: the smallest feature size [0.1]")
     g.add_argument("--threads", type=int, default=8, metavar="N", help="mbmesh: chunks reconstructed at once [8]")
@@ -72,10 +73,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    "It is relative to each page, so that every page needs to find it there")
     g.add_argument("--no-cesium-html", action="store_true", help="do not make the pages for CesiumJS (--cesium-html of each program)")
     g.add_argument("--cesium-url", metavar="URL", help="the directory of the CesiumJS build of the pages for CesiumJS [each program's default, release 1.114 from Cesium's web site]")
+    g.add_argument("--images-subdir", default="images", metavar="NAME", help="the subdirectory with the imagelist of stereo images, which mbphoto2tiles makes into a GLB and a tileset with the same GeoOrigin and lift [images]")
+    g.add_argument("--imagelist", default="imagelist.mb-2", metavar="NAME", help="the imagelist of the images subdirectory [imagelist.mb-2]")
+    g.add_argument("--no-images", action="store_true", help="do not make the tileset and the GLB of the images")
     g.add_argument("--no-survey-page", action="store_true", help="do not make the survey page, mbmesh_survey.html")
     g.add_argument("--mbgrd2gltf-args", default="", metavar="ARGS", help="more options for each mbgrd2gltf, as one quoted string, with '=' after the option: --mbgrd2gltf-args='-E 2'")
     g.add_argument("--mbmesh-args", default="", metavar="ARGS", help="more options for each mbmesh that reads a datalist")
     g.add_argument("--mbglb2tiles-args", default="", metavar="ARGS", help="more options for each mbglb2tiles")
+    g.add_argument("--mbphoto2tiles-args", default="", metavar="ARGS", help="more options for mbphoto2tiles")
+    g.add_argument("--survey-page-args", default="", metavar="ARGS", help="more options for the survey page only, the mbmesh --input . command, as one quoted string, for example "
+                   "--survey-page-args='--geoviewpoint=...' (--mbmesh-args is for the mbmesh commands that read a datalist)")
     return p
 
 
@@ -92,7 +99,9 @@ def main(argv=None) -> int:
         label_chunks=not args.no_label_chunks, x3dom_url=args.x3dom_url, survey_page=not args.no_survey_page,
         cesium_html=not args.no_cesium_html, cesium_url=args.cesium_url, force=args.force,
         extra_mbgrd2gltf=shlex.split(args.mbgrd2gltf_args), extra_mbmesh=shlex.split(args.mbmesh_args),
-        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args))
+        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args), extra_mbphoto2tiles=shlex.split(args.mbphoto2tiles_args), extra_survey_page=shlex.split(args.survey_page_args),
+        images_subdirectory=None if args.no_images else args.images_subdir, imagelist_name=args.imagelist,
+        reference_subdirectory=args.reference_subdir)
 
     subdirectories = script.existing_subdirectories(options)
     if not subdirectories:
@@ -117,8 +126,13 @@ def main(argv=None) -> int:
             return 1
         if args.lift:
             options.lift_meters = float(args.lift)
+            if not options.lift_meters >= 0.0:
+                raise ValueError(f"invalid --lift {args.lift}: not a number of meters, zero or more")
         elif extent:
-            options.lift_meters = script.lift_of([extent])
+            # Every grid of the survey, not only the reference one: a deeper grid in another subdirectory must also clear the ellipsoid
+            extents = [extent] + [script.read_grid_extent(g) for g in (os.path.join(survey, d, options.grid_name) for d in subdirectories)
+                                  if os.path.isfile(g) and os.path.abspath(g) != os.path.abspath(reference)]
+            options.lift_meters = script.lift_of(extents)
         else:
             print(f"\n{reference} not found to take the lift from: give --lift, or --reference-subdir\nmbpy_3dtiles aborted", file=sys.stderr)
             return 1

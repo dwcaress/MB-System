@@ -31,6 +31,8 @@
 #include <QPainterPath>
 #include <QStringList>
 
+#include "wcd_lasso.h"
+
 #ifdef MBWCD_HAVE_GL
 #include <QOffscreenSurface>
 #include <QOpenGLBuffer>
@@ -40,7 +42,6 @@
 #include <QOpenGLTexture>
 #endif
 
-#include "viridis.h"
 #ifdef MBWCD_HAVE_RHI
 #include "wcd_swath_rhi.h"
 #endif
@@ -75,6 +76,8 @@ const char *fragment_shader =
     "}\n";
 #endif
 
+}  // namespace
+
 /* tick spacing 1, 2 or 5 x 10^n giving about n ticks over span */
 double tick_step(double span, int n) {
   if (!(span > 0.0))
@@ -88,15 +91,6 @@ double tick_step(double span, int n) {
 QString tick_label(double v, double step) {
   const int decimals = step >= 1.0 ? 0 : std::min(3, (int)std::ceil(-std::log10(step)));
   return QString::number(std::fabs(v) < 0.5 * step * 1.0e-6 ? 0.0 : v, 'f', decimals);
-}
-
-}  // namespace
-
-QImage colormap_image() {
-  QImage lut(256, 1, QImage::Format_RGBA8888);
-  for (int i = 0; i < 256; i++)
-    lut.setPixelColor(i, 0, QColor(viridis_rgb[i][0], viridis_rgb[i][1], viridis_rgb[i][2]));
-  return lut;
 }
 
 bool use_rhi() {
@@ -139,6 +133,15 @@ void SwathGL::upload(const std::vector<float> &vertices, const std::vector<unsig
   ibo_->allocate(indices.data(), (int)(indices.size() * sizeof(unsigned int)));
   ibo_->release();
   nindices_ = (int)indices.size();
+}
+
+void SwathGL::setPalette(Palette palette) {
+  if (palette == palette_ || lut_ == nullptr)
+    return;
+  palette_ = palette;
+  lut_ = std::make_unique<QOpenGLTexture>(colormap_image(palette));
+  lut_->setMinMagFilters(QOpenGLTexture::Linear, QOpenGLTexture::Linear);
+  lut_->setWrapMode(QOpenGLTexture::ClampToEdge);
 }
 
 void SwathGL::draw(float sx, float ox, float sz, float oz, float vmin, float vmax) {
@@ -185,6 +188,11 @@ void WcdPlot::setDepthWindow(double dmin, double dmax) {
   updateView();
 }
 
+void WcdPlot::setBeamRange(int first, int last) {
+  first_beam_ = std::max(0, first);
+  last_beam_ = last;
+}
+
 void WcdPlot::setAcrossMax(double xmax) {
   xmax_ = xmax;
   updateView();
@@ -200,6 +208,18 @@ void WcdPlot::updateView() {
       x0 = std::min(x0, (double)x);
       x1 = std::max(x1, (double)x);
       z1 = std::max(z1, (double)z);
+    }
+  }
+  if (x0 > x1) {
+    /* nothing to draw (fill values or a range window before the first echo): the frame of the samples' positions,
+       so that the view keeps the size of the wedge */
+    for (size_t i = 0; i < n; i++) {
+      const float x = data_.across[i], z = data_.depth[i];
+      if (std::isfinite(x) && std::isfinite(z) && z >= dmin_ && z <= dmax_) {
+        x0 = std::min(x0, (double)x);
+        x1 = std::max(x1, (double)x);
+        z1 = std::max(z1, (double)z);
+      }
     }
   }
   if (x0 > x1) {
@@ -219,6 +239,22 @@ void WcdPlot::updateView() {
     view_z1_ = view_z0_ + 1.0e-3;
 }
 
+/* the data's extent at one scale (1:1): the larger of the metres per pixel across and down, the axis with pixels
+   to spare showing more, across about the middle of the data (0 with a fixed across range), depth from the top
+   of the window down */
+WcdPlot::ViewRange WcdPlot::viewRange(const QSize &size) const {
+  ViewRange v = {view_x0_, view_x1_, view_z0_, view_z1_};
+  if (!equal_scale_)
+    return v;
+  const QRectF r = plotRect(size);
+  const double scale = std::max((v.x1 - v.x0) / r.width(), (v.z1 - v.z0) / r.height());
+  const double middle = 0.5 * (v.x0 + v.x1);
+  v.x0 = middle - 0.5 * scale * r.width();
+  v.x1 = middle + 0.5 * scale * r.width();
+  v.z1 = v.z0 + scale * r.height();
+  return v;
+}
+
 QRectF WcdPlot::plotRect(const QSize &size) const {
   return QRectF(MARGIN_LEFT, MARGIN_TOP, std::max(10.0, size.width() - MARGIN_LEFT - MARGIN_RIGHT),
                 std::max(10.0, size.height() - MARGIN_TOP - MARGIN_BOTTOM - CAPTION_HEIGHT));
@@ -228,9 +264,25 @@ bool WcdPlot::toData(const QPointF &pixel, const QSize &size, double &across, do
   const QRectF r = plotRect(size);
   if (!r.contains(pixel))
     return false;
-  across = view_x0_ + (pixel.x() - r.left()) / r.width() * (view_x1_ - view_x0_);
-  depth = view_z0_ + (pixel.y() - r.top()) / r.height() * (view_z1_ - view_z0_);
+  const ViewRange v = viewRange(size);
+  across = v.x0 + (pixel.x() - r.left()) / r.width() * (v.x1 - v.x0);
+  depth = v.z0 + (pixel.y() - r.top()) / r.height() * (v.z1 - v.z0);
   return true;
+}
+
+void WcdPlot::toDataClamped(const QPointF &pixel, const QSize &size, double &across, double &depth) const {
+  const QRectF r = plotRect(size);
+  const QPointF q(std::min(std::max(pixel.x(), r.left()), r.right()), std::min(std::max(pixel.y(), r.top()), r.bottom()));
+  const ViewRange v = viewRange(size);
+  across = v.x0 + (q.x() - r.left()) / r.width() * (v.x1 - v.x0);
+  depth = v.z0 + (q.y() - r.top()) / r.height() * (v.z1 - v.z0);
+}
+
+QPointF WcdPlot::toPixel(double across, double depth, const QSize &size) const {
+  const QRectF r = plotRect(size);
+  const ViewRange v = viewRange(size);
+  return QPointF(r.left() + (across - v.x0) / (v.x1 - v.x0) * r.width(),
+                 r.top() + (depth - v.z0) / (v.z1 - v.z0) * r.height());
 }
 
 /*--------------------------------------------------------------------*/
@@ -271,12 +323,13 @@ QRect WcdPlot::deviceViewport(const QSize &size, double dpr) const {
                (int)std::lround(r.width() * dpr), (int)std::lround(r.height() * dpr));
 }
 
-void WcdPlot::deviceTransform(float &sx, float &ox, float &sz, float &oz) const {
+void WcdPlot::deviceTransform(const QSize &size, float &sx, float &ox, float &sz, float &oz) const {
   /* depth increases downward */
-  sx = (float)(2.0 / (view_x1_ - view_x0_));
-  ox = (float)(-1.0 - view_x0_ * sx);
-  sz = (float)(-2.0 / (view_z1_ - view_z0_));
-  oz = (float)(1.0 - view_z0_ * sz);
+  const ViewRange v = viewRange(size);
+  sx = (float)(2.0 / (v.x1 - v.x0));
+  ox = (float)(-1.0 - v.x0 * sx);
+  sz = (float)(-2.0 / (v.z1 - v.z0));
+  oz = (float)(1.0 - v.z0 * sz);
 }
 
 #ifdef MBWCD_HAVE_GL
@@ -285,7 +338,8 @@ void WcdPlot::drawGL(SwathGL &gl, const QSize &size, double dpr) {
   QOpenGLFunctions *f = QOpenGLContext::currentContext()->functions();
   f->glViewport(v.x(), v.y(), v.width(), v.height());
   float sx, ox, sz, oz;
-  deviceTransform(sx, ox, sz, oz);
+  deviceTransform(size, sx, ox, sz, oz);
+  gl.setPalette(palette_);
   gl.draw(sx, ox, sz, oz, (float)vmin_, (float)vmax_);
 }
 #endif
@@ -294,8 +348,9 @@ void WcdPlot::drawGL(SwathGL &gl, const QSize &size, double dpr) {
 void WcdPlot::drawOverlay(QPainter &p, const QSize &size, const QString &caption) const {
   const QRectF r = plotRect(size);
   p.setRenderHint(QPainter::Antialiasing, true);
-  auto px = [&](double x) { return r.left() + (x - view_x0_) / (view_x1_ - view_x0_) * r.width(); };
-  auto pz = [&](double z) { return r.top() + (z - view_z0_) / (view_z1_ - view_z0_) * r.height(); };
+  const ViewRange v = viewRange(size);
+  auto px = [&](double x) { return r.left() + (x - v.x0) / (v.x1 - v.x0) * r.width(); };
+  auto pz = [&](double z) { return r.top() + (z - v.z0) / (v.z1 - v.z0) * r.height(); };
 
   /* water column bottom detections and soundings, clipped to the image area */
   p.save();
@@ -324,7 +379,68 @@ void WcdPlot::drawOverlay(QPainter &p, const QSize &size, const QString &caption
     p.setBrush(s.filled ? QBrush(s.color) : Qt::NoBrush);
     p.drawEllipse(QPointF(px(s.across), pz(s.depth)), 2.5, 2.5);
   }
+
+  /* beams outside of the curtain's range under a light veil, the two boundary beams as lines */
+  const int nb = data_.nbeams, ns = data_.nsamples;
+  const int first = std::min(first_beam_, nb), last = last_beam_ < 0 ? nb - 1 : std::min(last_beam_, nb - 1);
+  if (nb > 0 && (first > 0 || last < nb - 1)) {
+    auto valid = [&](int b, int k) {
+      const size_t i = (size_t)b * ns + k;
+      return std::isfinite(data_.across[i]) && std::isfinite(data_.depth[i]) && std::isfinite(data_.amplitude[i]);
+    };
+    auto point = [&](int b, int k) {
+      const size_t i = (size_t)b * ns + k;
+      return QPointF(px(data_.across[i]), pz(data_.depth[i]));
+    };
+    auto ends = [&](int b, int &k0, int &k1) {
+      k0 = 0;
+      while (k0 < ns && !valid(b, k0))
+        k0++;
+      k1 = ns - 1;
+      while (k1 >= k0 && !valid(b, k1))
+        k1--;
+      return k0 <= k1;
+    };
+    /* the outline of beams b0 .. b1: their first samples, along beam b1, their last samples back */
+    auto veil = [&](int b0, int b1) {
+      QPolygonF starts, ends_out;
+      for (int b = b0; b <= b1; b++) {
+        int k0, k1;
+        if (ends(b, k0, k1)) {
+          starts << point(b, k0);
+          ends_out << point(b, k1);
+        }
+      }
+      if (starts.size() < 2)
+        return;
+      QPolygonF outline = starts;
+      for (int k = (int)ends_out.size() - 1; k >= 0; k--)
+        outline << ends_out[k];
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(255, 255, 255, 170));
+      p.drawPolygon(outline);
+    };
+    if (first > 0)
+      veil(0, std::min(first, nb - 1));
+    if (last < nb - 1)
+      veil(std::max(last, 0), nb - 1);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(255, 140, 0), 1.5));
+    for (const int b : {first, last}) {
+      if (b < 0 || b >= nb)
+        continue;
+      QPolygonF ray;
+      for (int k = 0; k < ns; k++)
+        if (valid(b, k))
+          ray << point(b, k);
+      p.drawPolyline(ray);
+    }
+  }
   p.restore();
+
+  /* the lasso of the swath view */
+  if (lasso_ != nullptr)
+    lasso_->draw(p, r, [&](double x, double z) { return QPointF(px(x), pz(z)); });
 
   /* frame, ticks and labels */
   p.setRenderHint(QPainter::Antialiasing, false);
@@ -332,15 +448,15 @@ void WcdPlot::drawOverlay(QPainter &p, const QSize &size, const QString &caption
   p.setBrush(Qt::NoBrush);
   p.drawRect(r);
   const QFontMetricsF fm(p.font());
-  const double xs = tick_step(view_x1_ - view_x0_, 8);
-  for (double x = std::ceil(view_x0_ / xs) * xs; x <= view_x1_ + 1.0e-9; x += xs) {
+  const double xs = tick_step(v.x1 - v.x0, 8);
+  for (double x = std::ceil(v.x0 / xs) * xs; x <= v.x1 + 1.0e-9; x += xs) {
     p.drawLine(QPointF(px(x), r.bottom()), QPointF(px(x), r.bottom() + 4));
     const QString t = tick_label(x, xs);
     p.drawText(QPointF(px(x) - fm.horizontalAdvance(t) / 2, r.bottom() + 6 + fm.ascent()), t);
   }
-  const double zs = tick_step(view_z1_ - view_z0_, 8);
+  const double zs = tick_step(v.z1 - v.z0, 8);
   double tick_width = 0.0;
-  for (double z = std::ceil(view_z0_ / zs) * zs; z <= view_z1_ + 1.0e-9; z += zs) {
+  for (double z = std::ceil(v.z0 / zs) * zs; z <= v.z1 + 1.0e-9; z += zs) {
     p.drawLine(QPointF(r.left() - 4, pz(z)), QPointF(r.left(), pz(z)));
     const QString t = tick_label(z, zs);
     tick_width = std::max(tick_width, fm.horizontalAdvance(t));
@@ -383,7 +499,7 @@ void WcdPlot::drawOverlay(QPainter &p, const QSize &size, const QString &caption
   const QRectF cb(r.right() + 16, r.top() + 0.1 * r.height(), 16, 0.8 * r.height());
   QImage bar(1, 256, QImage::Format_RGB32);
   for (int i = 0; i < 256; i++)
-    bar.setPixelColor(0, 255 - i, QColor(viridis_rgb[i][0], viridis_rgb[i][1], viridis_rgb[i][2]));
+    bar.setPixel(0, 255 - i, palette_color(palette_, i));
   p.drawImage(cb, bar);
   p.drawRect(cb);
   const double vs = tick_step(vmax_ - vmin_, 6);

@@ -4984,7 +4984,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
 
       /* interpolate heading */
       int jheading = 0;
-      double heading;
+      double heading = 0.0;
       interp_status &= mb_linear_interp_heading(verbose, pars->heading_time_d - 1, pars->heading_heading - 1,
                                                pars->n_heading, time_d, &heading, &jheading, &interp_error);
 
@@ -4996,10 +4996,10 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
 
       /* interpolate attitude */
       int jattitude = 0;
-      double roll;
+      double roll = 0.0;
       interp_status &= mb_linear_interp(verbose, pars->attitude_time_d - 1, pars->attitude_roll - 1, pars->n_attitude,
                                        time_d, &roll, &jattitude, &interp_error);
-      double pitch;
+      double pitch = 0.0;
       interp_status &= mb_linear_interp(verbose, pars->attitude_time_d - 1, pars->attitude_pitch - 1, pars->n_attitude,
                                        time_d, &pitch, &jattitude, &interp_error);
       double heave = 0.0;
@@ -5013,9 +5013,9 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
                                        time_d, &soundspeednew, &jsoundspeed, &interp_error);
 
       /* do lever arm correction */
-      double pitchc;
-      double rollc;
-      double headingc;
+      double pitchc = pitch;
+      double rollc = roll;
+      double headingc = heading;
       if (platform != NULL) {
         /* calculate sonar position position */
         status &= mb_platform_position(verbose, (void *)platform, pars->target_sensor, 0, navlon, navlat, sensordepth,
@@ -5357,7 +5357,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
             rx_orientation.roll = beamroll;
             rx_orientation.pitch = beampitch;
             rx_orientation.heading = beamheading;
-            reference_heading = heading;
+            reference_heading = headingc; /* the stored sonar heading */
 //fprintf(stderr,"%s:%4.4d:%s: beam:%d tx:%f %f %f %f rx:%f %f %f %f hdg:%f\n",
 //__FILE__, __LINE__, __func__,
 //j, tx_steer, tx_orientation.roll, tx_orientation.pitch, tx_orientation.heading,
@@ -5467,7 +5467,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
             rx_orientation.roll = beamroll;
             rx_orientation.pitch = beampitch;
             rx_orientation.heading = beamheading;
-            reference_heading = heading;
+            reference_heading = headingc; /* the stored sonar heading */
 
             status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                  reference_heading, &beamAzimuth, &beamDepression, error);
@@ -5567,7 +5567,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
             rx_orientation.roll = beamroll;
             rx_orientation.pitch = beampitch;
             rx_orientation.heading = beamheading;
-            reference_heading = heading;
+            reference_heading = headingc; /* the stored sonar heading */
 
             status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                  reference_heading, &beamAzimuth, &beamDepression, error);
@@ -5668,7 +5668,7 @@ int mbsys_reson7k_preprocess(int verbose,     /* in: verbosity level set on comm
               rx_orientation.roll = beamroll;
               rx_orientation.pitch = beampitch;
               rx_orientation.heading = beamheading;
-              reference_heading = heading;
+              reference_heading = headingc; /* the stored sonar heading */
 
               status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                    reference_heading, &beamAzimuth, &beamDepression, error);

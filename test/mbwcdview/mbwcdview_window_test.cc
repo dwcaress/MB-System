@@ -31,23 +31,33 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QRadioButton>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QSlider>
+#include <QSpinBox>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTextStream>
+#include <QToolButton>
 #include <QWheelEvent>
 
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 #include "WcdView.h"
+#include "wcd_curtain_view.h"
+#include "wcd_export3d_dialog.h"
 #include "wcd_window.h"
 
 namespace {
@@ -103,15 +113,38 @@ void key(QWidget &w, int code) {
   QApplication::sendEvent(&w, &event);
 }
 
+void mouse(QWidget *target, QEvent::Type type, const QPointF &pos, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+  const Qt::MouseButton button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+  const Qt::MouseButtons buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+  QMouseEvent event(type, pos, target->mapToGlobal(pos), button, buttons, modifiers);
+  QApplication::sendEvent(target, &event);
+}
+
+/* a left-button drag through the corners, in steps of a few pixels */
+void drag(QWidget *target, const std::vector<QPointF> &corners, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+  mouse(target, QEvent::MouseButtonPress, corners.front(), modifiers);
+  for (size_t i = 1; i < corners.size(); i++)
+    for (int k = 1; k <= 10; k++)
+      mouse(target, QEvent::MouseMove, corners[i - 1] + (corners[i] - corners[i - 1]) * (k / 10.0), modifiers);
+  mouse(target, QEvent::MouseButtonRelease, corners.back(), modifiers);
+}
+
+/* corners of a rectangle at fractions fx0 .. fx1, fz0 .. fz1 of a plot area */
+std::vector<QPointF> box_corners(const QRectF &r, double fx0, double fx1, double fz0, double fz1) {
+  auto at = [&](double fx, double fz) { return QPointF(r.left() + fx * r.width(), r.top() + fz * r.height()); };
+  return {at(fx0, fz0), at(fx1, fz0), at(fx1, fz1), at(fx0, fz1)};
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory\n");
+  if (argc < 3 || argc > 5) {
+    fprintf(stderr, "usage: mbwcdview_window_test file.kmall directory [single_beam.raw [sub_bottom.sgy]]\n");
     return 2;
   }
   QApplication app(argc, argv);
-  const QString kmall = argv[1], dir = argv[2];
+  const QString kmall = argv[1], dir = argv[2], raw = argc >= 4 ? argv[3] : QString();
+  const QString segy = argc >= 5 ? argv[4] : QString();  // sub-bottom profiler data
 
   wcd::WaterColumnWindow window;
   wcd::WaterColumnWidget &w = *window.editor();
@@ -120,8 +153,9 @@ int main(int argc, char **argv) {
   QStatusBar *status = window.statusBar();
   auto *view = window.findChild<wcd::WcdView *>();
   auto *slider = window.findChild<QSlider *>();
-  const auto spins = window.findChildren<QDoubleSpinBox *>();  // depth, amplitude, across-track, replay rate
-  CHECK(view != nullptr && slider != nullptr && spins.size() == 6);
+  /* depth, amplitude, across-track, replay rate, the slant range window, then the curtain's vertical exaggeration */
+  const auto spins = window.findChildren<QDoubleSpinBox *>();
+  CHECK(view != nullptr && slider != nullptr && spins.size() == 9);
 
   /* the swath is drawn with QRhi where it is built, unless MB_RENDERER=legacy-gl asks for OpenGL */
 #if defined(MBWCD_HAVE_RHI) && defined(MBWCD_HAVE_GL)
@@ -223,6 +257,113 @@ int main(int argc, char **argv) {
   CHECK(view->plot().data().show_wc_bottom);
   box(window, "WC bottom")->click();
 
+  /* the wedge view at 1:1 (the default): the same metres per pixel across and down at any size, the data's
+     extent inside the image area, the top of the depth window at its top; 1:1 off: each axis fills it */
+  {
+    CHECK(box(window, "1:1")->isChecked() && view->plot().equalScale());
+    const wcd::PlotData &d = view->plot().data();
+    double x0 = 1.0e30, x1 = -1.0e30, z1 = -1.0e30;
+    for (size_t i = 0; i < d.amplitude.size(); i++)
+      if (std::isfinite(d.amplitude[i]) && std::isfinite(d.across[i]) && std::isfinite(d.depth[i])) {
+        x0 = std::min(x0, (double)d.across[i]);
+        x1 = std::max(x1, (double)d.across[i]);
+        z1 = std::max(z1, (double)d.depth[i]);
+      }
+    CHECK(x1 > x0);
+    const double z0 = 0.0;  // the depth window's top (no window set)
+    for (const QSize size : {QSize(1200, 400), QSize(400, 1200), QSize(800, 600)}) {
+      const wcd::WcdPlot &plot = view->plot();
+      const QRectF r = plot.plotRect(size);
+      const QPointF a = plot.toPixel(0.5 * (x0 + x1), 0.5 * z1, size);
+      const QPointF across = plot.toPixel(0.5 * (x0 + x1) + 10.0, 0.5 * z1, size);
+      const QPointF down = plot.toPixel(0.5 * (x0 + x1), 0.5 * z1 + 10.0, size);
+      CHECK(std::fabs((across.x() - a.x()) - (down.y() - a.y())) < 1.0e-6 * (across.x() - a.x()));
+      CHECK(std::fabs(plot.toPixel(x0, z0, size).y() - r.top()) < 1.0e-6);
+      CHECK(plot.toPixel(x0, z0, size).x() >= r.left() - 1.0e-6 && plot.toPixel(x1, z0, size).x() <= r.right() + 1.0e-6);
+      CHECK(plot.toPixel(x0, z1, size).y() <= r.bottom() + 1.0e-6);
+      /* the axis that limits the scale is filled exactly */
+      CHECK(std::fabs(plot.toPixel(x0, z0, size).x() - r.left()) < 1.0e-6 || std::fabs(plot.toPixel(x0, z1, size).y() - r.bottom()) < 1.0e-6);
+      double bx, bz;
+      CHECK(plot.toData(a, size, bx, bz) && std::fabs(bx - 0.5 * (x0 + x1)) < 1.0e-6 && std::fabs(bz - 0.5 * z1) < 1.0e-6);
+      /* the renderers' transform maps the data where the overlays are drawn */
+      float sx, ox, sz, oz;
+      plot.deviceTransform(size, sx, ox, sz, oz);
+      const double nx = (0.5 * (x0 + x1) + 10.0) * sx + ox, nz = (0.5 * z1 + 10.0) * sz + oz;
+      CHECK(std::fabs(r.left() + 0.5 * (nx + 1.0) * r.width() - across.x()) < 1.0e-3);
+      CHECK(std::fabs(r.top() + 0.5 * (1.0 - nz) * r.height() - down.y()) < 1.0e-3);
+    }
+    box(window, "1:1")->click();
+    CHECK(!view->plot().equalScale());
+    {
+      const QSize size(1200, 400);
+      const wcd::WcdPlot &plot = view->plot();
+      const QRectF r = plot.plotRect(size);
+      CHECK(std::fabs(plot.toPixel(x0, z1, size).x() - r.left()) < 1.0e-6 && std::fabs(plot.toPixel(x1, z1, size).x() - r.right()) < 1.0e-6);
+      CHECK(std::fabs(plot.toPixel(x0, z1, size).y() - r.bottom()) < 1.0e-6);
+    }
+    box(window, "1:1")->click();
+    CHECK(view->plot().equalScale());
+  }
+
+  /* the slant range window: all by default; the boxes and the two-handle slider in step; samples outside it not
+     drawn; back to all */
+  {
+    const auto finite = [&]() {
+      const wcd::PlotData &d = view->plot().data();
+      size_t n = 0;
+      for (size_t i = 0; i < d.amplitude.size(); i++)
+        n += std::isfinite(d.amplitude[i]) ? 1 : 0;
+      return n;
+    };
+    wcd::RangeSlider *range_slider = nullptr;
+    for (wcd::RangeSlider *s : window.findChildren<wcd::RangeSlider *>())
+      if (s->toolTip().contains("distance from the transducer"))
+        range_slider = s;
+    CHECK(range_slider != nullptr);
+    CHECK(w.slantRangeMin() == 0.0 && std::isinf(w.slantRangeMax()));
+    const size_t all = finite();
+    w.setSlantRange(400.0, 900.0);
+    CHECK(w.slantRangeMin() == 400.0 && w.slantRangeMax() == 900.0);
+    CHECK(range_slider != nullptr && range_slider->lower() == 4000 && range_slider->upper() == 9000);
+    const size_t kept = finite();
+    CHECK(kept > 0 && kept < all);
+    /* the curtain is made again from the samples in the window */
+    const auto cells = [&]() {
+      w.waitUntilIdle();
+      size_t n = 0;
+      if (w.curtain() != nullptr)
+        for (const float v : w.curtain()->mean)
+          n += std::isfinite(v) ? 1 : 0;
+      return n;
+    };
+    const size_t cells_kept = cells();
+    w.setSlantRange(0.0, 1.0e9);
+    const size_t cells_all = cells();
+    CHECK(cells_kept > 0 && cells_kept < cells_all);
+    w.setSlantRange(400.0, 900.0);
+    if (range_slider != nullptr) {
+      emit range_slider->valuesChanged(5000, 8000);  // as a drag of the handles
+      CHECK(w.slantRangeMin() == 500.0 && w.slantRangeMax() == 800.0);
+      CHECK(finite() < kept);
+    }
+    /* a window before the first sample: nothing drawn, and the view keeps the frame of the wedge (not the
+       whole depth window) */
+    const QSize frame_size(800, 600);
+    const QRectF frame = view->plot().plotRect(frame_size);
+    double full_across, full_depth;
+    w.setSlantRange(0.0, 1.0e9);
+    view->plot().toDataClamped(frame.bottomRight(), frame_size, full_across, full_depth);
+    w.setSlantRange(0.0, 50.0);
+    CHECK(finite() == 0);
+    {
+      double across, depth;
+      view->plot().toDataClamped(frame.bottomRight(), frame_size, across, depth);
+      CHECK(std::fabs(across - full_across) < 1.0e-6 && std::fabs(depth - full_depth) < 1.0e-6);
+    }
+    w.setSlantRange(0.0, 1.0e9);
+    CHECK(w.slantRangeMin() == 0.0 && std::isinf(w.slantRangeMax()) && finite() == all);
+  }
+
   /* picking the cell nearest to a point */
   const wcd::PlotData &data = view->plot().data();
   size_t cell = 0;
@@ -286,6 +427,239 @@ int main(int argc, char **argv) {
   button(*dialog, "Close")->click();
   CHECK(table->rowCount() == 0);
 
+  /* the curtain: one column per water column ping, all beams, at 1:1 */
+  {
+    const wcd::Curtain *c = w.curtain();
+    CHECK(c != nullptr);
+    CHECK(c != nullptr && c->ncols > 2 && c->first_beam == 0 && c->last_beam == c->beams_max - 1);
+    CHECK(c != nullptr && c->along_is_distance && c->along.back() > c->along.front());
+    auto *curtain_view = w.curtainView();
+    CHECK(curtain_view->plot().exaggeration() == 1.0 && spins[8]->value() == 1.0);
+    const auto beam_boxes = window.findChildren<QSpinBox *>();
+    CHECK(beam_boxes.size() == 2 && c != nullptr && beam_boxes[1]->maximum() == c->beams_max - 1);
+
+    /* a range of beams: the curtain is made again, the swath view dims the others */
+    w.setBeamRange(4, 11);
+    w.waitUntilIdle();
+    c = w.curtain();
+    CHECK(c != nullptr && c->first_beam == 4 && c->last_beam == 11);
+    CHECK(beam_boxes[0]->value() == 4 && beam_boxes[1]->value() == 11);
+    CHECK(!view->plot().inBeamRange(3) && view->plot().inBeamRange(4) && view->plot().inBeamRange(11) &&
+          !view->plot().inBeamRange(12));
+    /* the first beam never after the last */
+    beam_boxes[0]->setValue(13);
+    w.waitUntilIdle();
+    CHECK(beam_boxes[1]->value() == 13 && w.curtain()->first_beam == 13 && w.curtain()->last_beam == 13);
+    w.setBeamRange(0, -1);
+    w.waitUntilIdle();
+    CHECK(w.curtain()->first_beam == 0 && w.curtain()->last_beam == w.curtain()->beams_max - 1);
+
+    /* a click in the curtain shows that ping, the line follows the ping */
+    emit curtain_view->pingClicked(2);
+    CHECK(slider->value() > 0 && curtain_view->plot().current() == 2);
+    w.setStep(0);
+    CHECK(curtain_view->plot().current() == 0);
+
+    /* exaggeration, layout, palette and the strongest value */
+    spins[8]->setValue(2.5);
+    CHECK(curtain_view->plot().exaggeration() == 2.5);
+    button(window, "1:1")->click();
+    CHECK(curtain_view->plot().exaggeration() == 1.0);
+    auto *splitter = window.findChild<QSplitter *>();
+    w.setCurtainLayout(wcd::CurtainLayout::Beside);
+    CHECK(splitter->orientation() == Qt::Horizontal && !curtain_view->isHidden());
+    w.setCurtainLayout(wcd::CurtainLayout::Off);
+    CHECK(curtain_view->isHidden());
+    w.setCurtainLayout(wcd::CurtainLayout::Below);
+    CHECK(splitter->orientation() == Qt::Vertical && !curtain_view->isHidden());
+    w.setPalette(wcd::Palette::Haxby);
+    CHECK(view->plot().palette() == wcd::Palette::Haxby);
+    w.setPalette(wcd::Palette::Viridis);
+    w.setCombineMax(true);
+    w.setCombineMax(false);
+    CHECK(w.saveCurtainImage(dir + "/curtain.png") && QFile::exists(dir + "/curtain.png"));
+  }
+
+  /* the lasso: drawn with the left button in both views while the Lasso button is on */
+  {
+    auto *lasso_button = window.findChild<QToolButton *>("lasso");
+    CHECK(lasso_button != nullptr && lasso_button->isCheckable() && !lasso_button->isChecked());
+    CHECK(w.lasso().empty());
+    QWidget *drawing = view->drawingWidget();
+    auto *curtain_view = w.curtainView();
+    /* the window is never shown: give the views the sizes a layout would */
+    drawing->resize(800, 600);
+    curtain_view->resize(800, 400);
+    int clicks = 0;
+    QObject::connect(view, &wcd::WcdView::clicked, [&clicks](double, double) { clicks++; });
+    int changes = 0;
+    QObject::connect(&w, &wcd::WaterColumnWidget::lassoChanged, [&changes]() { changes++; });
+    const QRectF r = view->plot().plotRect(drawing->size());
+    const std::vector<QPointF> square = box_corners(r, 0.3, 0.7, 0.2, 0.6);
+
+    /* without lasso mode a press is a click, and draws nothing */
+    drag(drawing, square);
+    CHECK(clicks == 1 && w.lasso().empty());
+
+    lasso_button->click();
+    CHECK(w.lassoMode() && view->lassoMode() && curtain_view->lassoMode());
+    drag(drawing, square);
+    CHECK(clicks == 1);
+    CHECK(changes == 1);
+    wcd::Lasso lasso = w.lasso();
+    CHECK(lasso.polygons.size() == 1 && !lasso.polygons[0].curtain && lasso.polygons[0].x.size() >= 25);
+    if (lasso.polygons.size() == 1 && !lasso.polygons[0].x.empty()) {
+      double across, depth;
+      CHECK(view->plot().toData(square[0], drawing->size(), across, depth));
+      CHECK(std::fabs(lasso.polygons[0].x[0] - across) < 1.0e-6 && std::fabs(lasso.polygons[0].z[0] - depth) < 1.0e-6);
+      /* the centre of the square is in, a point outside it is out */
+      double cx, cz, ox, oz;
+      view->plot().toData(QPointF(r.left() + 0.5 * r.width(), r.top() + 0.4 * r.height()), drawing->size(), cx, cz);
+      view->plot().toData(QPointF(r.left() + 0.9 * r.width(), r.top() + 0.4 * r.height()), drawing->size(), ox, oz);
+      CHECK(lasso.contains(false, cx, cz) && !lasso.contains(false, ox, oz) && !lasso.contains(true, cx, cz));
+    }
+    /* Shift adds a polygon, a plain drag replaces them, a click draws none */
+    drag(drawing, box_corners(r, 0.05, 0.2, 0.7, 0.9), Qt::ShiftModifier);
+    CHECK(view->lasso().polygons().size() == 2);
+    drag(drawing, box_corners(r, 0.05, 0.2, 0.7, 0.9));
+    CHECK(view->lasso().polygons().size() == 1);
+    drag(drawing, square, Qt::ShiftModifier);
+    CHECK(view->lasso().polygons().size() == 2);
+    mouse(drawing, QEvent::MouseButtonPress, square[0]);
+    mouse(drawing, QEvent::MouseButtonRelease, square[0]);
+    CHECK(view->lasso().polygons().size() == 2 && !view->lasso().drawing());
+    /* Alt removes the polygon under the pointer, and nothing elsewhere */
+    const QPointF centre(r.left() + 0.5 * r.width(), r.top() + 0.4 * r.height());
+    mouse(drawing, QEvent::MouseButtonPress, QPointF(r.left() + 0.95 * r.width(), r.top() + 0.05 * r.height()),
+          Qt::AltModifier);
+    CHECK(view->lasso().polygons().size() == 2);
+    mouse(drawing, QEvent::MouseButtonPress, centre, Qt::AltModifier);
+    mouse(drawing, QEvent::MouseButtonRelease, centre, Qt::AltModifier);
+    CHECK(view->lasso().polygons().size() == 1);
+    /* a press outside of the plot area starts nothing */
+    drag(drawing, {QPointF(2, 2), QPointF(r.center()), QPointF(r.right(), r.bottom())});
+    CHECK(view->lasso().polygons().size() == 1);
+
+    /* the curtain draws instead of moving */
+    const double start = curtain_view->plot().start();
+    const QRectF cr = curtain_view->plot().plotRect(curtain_view->size());
+    drag(curtain_view, box_corners(cr, 0.1, 0.6, 0.1, 0.5));
+    CHECK(curtain_view->plot().start() == start);
+    lasso = w.lasso();
+    CHECK(lasso.polygons.size() == 2 && lasso.has(false) && lasso.has(true));
+
+    /* saved and loaded */
+    const QString path = dir + "/window.lasso";
+    CHECK(w.saveLasso(path) && QFile::exists(path));
+    w.clearLasso();
+    CHECK(w.lasso().empty() && view->lasso().empty() && curtain_view->lasso().empty());
+    CHECK(w.loadLasso(path));
+    const wcd::Lasso loaded = w.lasso();
+    CHECK(loaded.polygons.size() == 2);
+    for (size_t i = 0; i < loaded.polygons.size() && i < lasso.polygons.size(); i++) {
+      CHECK(loaded.polygons[i].curtain == lasso.polygons[i].curtain &&
+            loaded.polygons[i].x.size() == lasso.polygons[i].x.size());
+      for (size_t j = 0; j < loaded.polygons[i].x.size() && j < lasso.polygons[i].x.size(); j++)
+        CHECK(std::fabs(loaded.polygons[i].x[j] - lasso.polygons[i].x[j]) < 6.0e-4 &&
+              std::fabs(loaded.polygons[i].z[j] - lasso.polygons[i].z[j]) < 6.0e-4);
+    }
+    QString message;
+    CHECK(!w.loadLasso(dir + "/missing.lasso", &message) && !message.isEmpty());
+    CHECK(w.lasso().polygons.size() == 2);
+
+    /* off: presses click again, and the curtain moves */
+    lasso_button->click();
+    CHECK(!w.lassoMode() && !view->lassoMode() && !curtain_view->lassoMode());
+    mouse(drawing, QEvent::MouseButtonPress, centre);
+    mouse(drawing, QEvent::MouseButtonRelease, centre);
+    CHECK(clicks == 2);
+    CHECK(w.lasso().polygons.size() == 2);
+
+    /* another file keeps the swath view's polygons and clears the curtain's, which belong to a track */
+    CHECK(w.openFile(kmall));
+    w.waitUntilIdle();
+    CHECK(view->lasso().polygons().size() == 1 && curtain_view->lasso().empty());
+    w.clearLasso();
+  }
+
+  /* the Export 3D dialog: counts and writes in the background with the window's settings */
+  {
+    QWidget *drawing = view->drawingWidget();
+    const QRectF r = view->plot().plotRect(drawing->size());
+    w.setLassoMode(true);
+    drag(drawing, box_corners(r, 0.0, 0.5, 0.0, 1.0));  // the port half of the fans
+    w.setLassoMode(false);
+    CHECK(w.lasso().polygons.size() == 1);
+    wcd::Export3dDialog *d = w.showExport3dDialog();
+    CHECK(d != nullptr);
+    if (d != nullptr) {
+      d->setConfirmReplace(false);
+      CHECK(d->lassoOnly()->isEnabled() && d->lassoOnly()->isChecked());
+      CHECK(d->name()->text().endsWith("/0001_20250101_120000"));
+      CHECK(d->valueMin()->value() == spins[2]->value() && d->valueMax()->value() == spins[3]->value());
+      CHECK(d->currentPing()->isChecked() && d->lastPing()->maximum() == 3);
+      d->name()->setText(dir + "/dialog");
+      d->what()->setCurrentIndex(2);
+      d->pingRange()->setChecked(true);
+      d->firstPing()->setValue(0);
+      d->lastPing()->setValue(3);
+      d->lassoOnly()->setChecked(false);
+      d->count();
+      d->waitUntilIdle();
+      CHECK(d->lastOk());
+      const size_t all_fan = d->lastResult().fan.points, all_curtain = d->lastResult().curtain.points;
+      CHECK(all_fan > 100 && all_curtain > 10 && d->lastResult().fan.pings == 4);
+      CHECK(!QFile::exists(dir + "/dialog_fan.vec"));
+      CHECK(d->resultLabel()->text().startsWith("Wedges: "));
+      /* the lasso: about half of the fans, no curtain cells (no polygon there) */
+      d->lassoOnly()->setChecked(true);
+      d->count();
+      d->waitUntilIdle();
+      CHECK(d->lastOk() && d->lastResult().fan.points > all_fan / 4 && d->lastResult().fan.points < all_fan * 3 / 4);
+      CHECK(d->lastResult().curtain.points == 0);
+      /* written in the three formats; the window refuses another file meanwhile */
+      d->formatPly()->setChecked(true);
+      CHECK(d->formatVec()->isChecked() && d->formatLas()->isChecked());
+      d->exportFiles();
+      if (d->running())
+        CHECK(!w.openFile(kmall));
+      d->waitUntilIdle();
+      CHECK(d->lastOk() && !w.exporting());
+      for (const char *ext : {"vec", "ply", "las"})
+        CHECK(QFile::exists(dir + "/dialog_fan." + ext) && !QFile::exists(dir + "/dialog_curtain." + ext));
+      CHECK(d->lastResult().files.size() == 3 && d->resultLabel()->text().contains("Written: dialog_fan.vec"));
+      /* the budget thins evenly */
+      d->lassoOnly()->setChecked(false);
+      d->budgetOn()->setChecked(true);
+      d->budget()->setValue(10);
+      d->count();
+      d->waitUntilIdle();
+      CHECK(d->lastOk() && d->lastResult().fan.written <= 10 && d->lastResult().fan.stride > 1);
+      d->budgetOn()->setChecked(false);
+      /* the current ping only */
+      d->currentPing()->setChecked(true);
+      d->count();
+      d->waitUntilIdle();
+      CHECK(d->lastOk() && d->lastResult().fan.pings == 1);
+      /* settings that make no export */
+      d->pingRange()->setChecked(true);
+      d->firstPing()->setValue(3);
+      d->lastPing()->setValue(1);
+      d->count();
+      d->waitUntilIdle();
+      CHECK(d->resultLabel()->text() == "The first ping is after the last");
+      d->firstPing()->setValue(0);
+      d->formatVec()->setChecked(false);
+      d->formatPly()->setChecked(false);
+      d->formatLas()->setChecked(false);
+      d->exportFiles();
+      d->waitUntilIdle();
+      CHECK(d->resultLabel()->text() == "No format chosen");
+      d->close();
+    }
+    w.clearLasso();
+  }
+
   /* replay goes round the steps */
   spins[5]->setValue(10.0);
   w.setStep(last);
@@ -320,6 +694,234 @@ int main(int argc, char **argv) {
   w.showPing(2);
   w.waitUntilIdle();
   CHECK(slider->value() > 1);
+
+  /* a datalist: the line listed twice counts once */
+  {
+    const QString list = dir + "/lines.mb-1";
+    QFile file(list);
+    CHECK(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    QTextStream(&file) << kmall << " 261\n" << kmall << " 261\n";
+    file.close();
+    CHECK(button(window, "Next file")->isHidden());
+    CHECK(w.openFile(list));
+    w.waitUntilIdle();
+    CHECK(w.fileCount() == 1 && w.fileIndex() == 0 && w.loaded());
+    CHECK(!button(window, "Next file")->isHidden() && !button(window, "Next file")->isEnabled());
+    CHECK(has_label(window, "File 1 / 1"));
+    CHECK(!w.openListedFile(1));
+    CHECK(w.openFile(kmall));
+    w.waitUntilIdle();
+    CHECK(w.fileCount() == 0 && button(window, "Next file")->isHidden());
+  }
+
+  /* single beam echosounder data: the curtain alone, a channel and Sv or Pr instead of the beam range */
+  if (!raw.isEmpty()) {
+    auto *channel = window.findChild<QComboBox *>("channel");
+    auto *value = window.findChild<QComboBox *>("value");
+    auto *curtain_view = window.findChild<wcd::CurtainView *>();
+    QCheckBox *raytrace = box(window, "Ray trace (SVP)");
+    QPushButton *save_image = button(window, "Save Image");
+    QPushButton *replay_button = button(window, "Replay");
+    CHECK(channel != nullptr && value != nullptr && curtain_view != nullptr && raytrace != nullptr);
+    const auto shown = [&](QWidget *widget) { return widget != nullptr && widget->isVisibleTo(&window); };
+    CHECK(!w.singleBeam() && !shown(channel) && shown(view) && shown(raytrace));
+    const double amp_max_multibeam = spins[3]->value();
+
+    CHECK(w.openFile(raw));
+    w.waitUntilIdle();
+    CHECK(w.loaded() && w.singleBeam());
+    CHECK(!shown(view) && shown(curtain_view));
+    CHECK(shown(channel) && shown(value) && value->currentText() == "Sv");
+    CHECK(!shown(raytrace) && !raytrace->isChecked() && !shown(save_image) && !shown(replay_button));
+    CHECK(!shown(spins[4]) && !shown(window.findChild<QSpinBox *>()));  // across-track maximum, beam range
+    CHECK(!shown(box(window, "WC bottom")) && shown(box(window, "Pick")) && shown(box(window, "Bottom")));
+    CHECK(shown(box(window, "Heave")) && w.heave() && w.curtain() != nullptr);
+    /* without the heave (0.1 m, positive down) the samples move up by half a cell: the cells
+       of the first column change, and come back with it */
+    if (w.curtain() != nullptr) {
+      const std::vector<float> with(w.curtain()->mean.begin(), w.curtain()->mean.begin() + w.curtain()->nz);
+      const auto same = [&with](const wcd::Curtain *k) {
+        for (int z = 0; z < k->nz && z < (int)with.size(); z++)
+          if (!(k->mean[z] == with[z] || (std::isnan(k->mean[z]) && std::isnan(with[z]))))
+            return false;
+        return true;
+      };
+      box(window, "Heave")->setChecked(false);
+      w.waitUntilIdle();
+      CHECK(!w.heave() && w.curtain() != nullptr && !same(w.curtain()));
+      w.setHeave(true);
+      w.waitUntilIdle();
+      CHECK(box(window, "Heave")->isChecked() && w.curtain() != nullptr && same(w.curtain()));
+    }
+    CHECK(channel->count() == 2 && channel->currentIndex() == 0 && w.channel() == 0);
+    CHECK(channel->itemText(0).startsWith("38 kHz") && channel->itemText(1).startsWith("120 kHz"));
+    /* the usual echogram range of Sv */
+    CHECK(spins[2]->value() == -80.0 && spins[3]->value() == -30.0 && spins[3]->value() != amp_max_multibeam);
+    const wcd::Curtain *c = w.curtain();
+    CHECK(c != nullptr && c->first_beam == 0 && c->last_beam == 0);
+    CHECK(c != nullptr && (int)c->bottom.size() == c->ncols && std::isfinite(c->bottom[0]));
+    CHECK(c != nullptr && c->dz <= 0.2);  // cells as fine as the samples (0.19 m)
+
+    /* another channel */
+    channel->setCurrentIndex(1);
+    w.waitUntilIdle();
+    c = w.curtain();
+    CHECK(w.channel() == 1 && c != nullptr && c->first_beam == 1 && c->last_beam == 1);
+    w.setChannel(0);
+    w.waitUntilIdle();
+    CHECK(channel->currentIndex() == 0 && w.curtain() != nullptr && w.curtain()->first_beam == 0);
+    w.setChannel(1);
+    w.waitUntilIdle();
+
+    /* Pick in the curtain: the cell under a position, with its value; nothing in an empty cell */
+    {
+      const wcd::Curtain *k = w.curtain();
+      int filled = -1;
+      for (int z = k != nullptr ? k->nz - 1 : -1; z >= 0 && filled < 0; z--)
+        if (std::isfinite(k->mean[(size_t)2 * k->nz + z]))
+          filled = z;
+      CHECK(filled >= 0);
+      if (filled >= 0) {
+        const QStringList row = w.pickCurtain(k->along[2], (filled + 0.5) * k->dz);
+        CHECK(row.size() == wcd::PickTable::columns.size() && wcd::PickTable::columns.last() == "Value");
+        CHECK(row.size() > 9 && row[0].endsWith("(3)") && row[2] == "0.00" &&
+              std::fabs(row[3].toDouble() - (filled + 0.5) * k->dz) < 0.006 &&
+              std::fabs(row[9].toDouble() - k->mean[(size_t)2 * k->nz + filled]) < 0.006);
+        CHECK(w.pickCurtain(k->along[2], (k->nz + 5) * k->dz).isEmpty());
+      }
+    }
+
+    /* the curtain's axis: the moving synthetic line has a distance axis; Ping makes it the ping
+       index and clears the curtain's lasso polygons */
+    {
+      auto *axis = window.findChild<QComboBox *>("axis");
+      CHECK(axis != nullptr && axis->currentText() == "Auto" && w.curtain() != nullptr &&
+            w.curtain()->along_is_distance);
+      wcd::Lasso with_curtain;
+      wcd::LassoPolygon polygon;
+      polygon.curtain = true;
+      polygon.x = {0.0, 5.0, 5.0};
+      polygon.z = {1.0, 1.0, 30.0};
+      with_curtain.polygons.push_back(polygon);
+      w.setLasso(with_curtain);
+      CHECK(w.lasso().has(true));
+      w.setCurtainAxis(wcd::CurtainAxis::Ping);
+      w.waitUntilIdle();
+      CHECK(axis->currentText() == "Ping" && !w.lasso().has(true) && w.curtain() != nullptr &&
+            !w.curtain()->along_is_distance && w.curtain()->along[3] == 3.0);
+      axis->setCurrentIndex(0);
+      w.waitUntilIdle();
+      CHECK(w.curtainAxis() == wcd::CurtainAxis::Auto && w.curtain()->along_is_distance);
+    }
+
+    /* the bottom line in the curtain */
+    box(window, "Bottom")->setChecked(true);
+    CHECK(curtain_view->plot().showBottom());
+    const QString curtain_image = dir + "/single_beam_curtain.png";
+    CHECK(w.saveCurtainImage(curtain_image) && QFile::exists(curtain_image));
+
+    /* received power: the file is read again, the channel kept */
+    value->setCurrentIndex(1);
+    CHECK(w.busy());
+    w.waitUntilIdle();
+    CHECK(w.loaded() && w.singleBeam() && w.singleBeamValue() == wcd::SingleBeamValue::Pr);
+    CHECK(value->currentText() == "Pr" && channel->currentIndex() == 1 && w.channel() == 1);
+    /* received power levels (5 % and 99.9 % of the samples), not the Sv range */
+    CHECK(spins[2]->value() < -100.0 && spins[3]->value() > -65.0 && spins[3]->value() < -55.0);
+    /* the alongship angle: degrees, a colour range symmetric about 0; TS: its echogram range */
+    CHECK(value->count() == 5 && value->itemText(3) == "Along angle");
+    value->setCurrentIndex(3);
+    w.waitUntilIdle();
+    CHECK(w.singleBeamValue() == wcd::SingleBeamValue::Along && has_label(window, "Amp Min (deg):"));
+    CHECK(spins[2]->value() == -spins[3]->value() && spins[3]->value() > 0.0 && w.curtain() != nullptr);
+    w.setSingleBeamValue(wcd::SingleBeamValue::Ts);
+    w.waitUntilIdle();
+    CHECK(value->currentText() == "TS" && has_label(window, "Amp Min (dB):") && spins[3]->value() == -20.0);
+    w.setSingleBeamValue(wcd::SingleBeamValue::Sv);
+    w.waitUntilIdle();
+    CHECK(value->currentText() == "Sv" && spins[3]->value() == -30.0);
+
+    /* the 3D export: the curtain only */
+    wcd::Export3dDialog *dialog = w.showExport3dDialog();
+    CHECK(dialog != nullptr);
+    if (dialog != nullptr) {
+      /* by default the curtain and the bottom of all pings */
+      CHECK(dialog->what()->currentIndex() == 4 && dialog->what()->currentText() == "Curtain and bottom");
+      CHECK(dialog->pingRange()->isChecked() && dialog->firstPing()->value() == 0 &&
+            dialog->lastPing()->value() == dialog->lastPing()->maximum());
+      dialog->setConfirmReplace(false);
+      dialog->name()->setText(dir + "/single_beam");
+      dialog->formatVec()->setChecked(true);
+      dialog->formatLas()->setChecked(false);
+      dialog->formatPly()->setChecked(false);
+      dialog->exportFiles();
+      dialog->waitUntilIdle();
+      CHECK(dialog->lastOk() && dialog->lastResult().curtain.pings == dialog->lastPing()->maximum() + 1);
+      CHECK(dialog->lastResult().bottom.written == (size_t)dialog->lastPing()->maximum());  // a ping without channel 1
+      CHECK(QFile::exists(dir + "/single_beam_curtain.vec") && QFile::exists(dir + "/single_beam_bottom.vec") &&
+            !QFile::exists(dir + "/single_beam_fan.vec"));
+      CHECK(dialog->resultLabel()->text().contains("Bottom: "));
+      /* no fans, even when asked for */
+      dialog->what()->setCurrentIndex(0);
+      wcd::Export3dOptions o;
+      QString why;
+      CHECK(!dialog->options(o, &why) && why.startsWith("Single beam"));
+      dialog->close();
+    }
+
+    /* sub-bottom profiler data (SEG-Y): the curtain alone, the envelope or amplitude, no heave */
+    if (!segy.isEmpty()) {
+      CHECK(w.openFile(segy));
+      w.waitUntilIdle();
+      CHECK(w.loaded() && w.singleBeam() && !shown(view) && shown(curtain_view));
+      CHECK(shown(channel) && channel->count() == 1 && channel->currentText() == "SEG-Y traces");
+      CHECK(shown(value) && value->count() == 2 && value->itemText(0) == "Envelope" &&
+            value->itemText(1) == "Amplitude" && value->currentText() == "Envelope");
+      CHECK(w.singleBeamValue() == wcd::SingleBeamValue::Envelope && has_label(window, "Amp Min (dB):"));
+      CHECK(!shown(box(window, "Heave")) && shown(box(window, "Pick")) && shown(box(window, "Bottom")));
+      CHECK(!shown(raytrace) && !shown(save_image) && w.curtain() != nullptr);
+      const double envelope_max = spins[3]->value();
+      value->setCurrentIndex(1);
+      CHECK(w.busy());
+      w.waitUntilIdle();
+      CHECK(w.loaded() && w.singleBeamValue() == wcd::SingleBeamValue::Amplitude &&
+            value->currentText() == "Amplitude" && value->count() == 2);
+      CHECK(spins[3]->value() != envelope_max);
+      /* the single beam file again: its own values, Sv as it is read */
+      CHECK(w.openFile(raw));
+      w.waitUntilIdle();
+      CHECK(w.loaded() && w.singleBeam() && value->count() == 5 && value->currentText() == "Sv" &&
+            w.singleBeamValue() == wcd::SingleBeamValue::Sv && shown(box(window, "Heave")));
+    }
+
+    /* a multibeam file again: the swath view and the beam range are back */
+    CHECK(w.openFile(kmall));
+    w.waitUntilIdle();
+    CHECK(!w.singleBeam() && shown(view) && shown(raytrace) && !shown(channel) && shown(save_image));
+    CHECK(w.channel() == -1 && shown(box(window, "Pick")));
+    /* a swath file's curtain picks too, without across-track distance */
+    if (w.curtain() != nullptr) {
+      const wcd::Curtain *k = w.curtain();
+      int filled = -1;
+      for (int z = 0; z < k->nz && filled < 0; z++)
+        if (std::isfinite(k->mean[(size_t)1 * k->nz + z]))
+          filled = z;
+      const QStringList row = filled >= 0 ? w.pickCurtain(k->along[1], (filled + 0.5) * k->dz) : QStringList();
+      CHECK(row.size() == wcd::PickTable::columns.size() && row[2].isEmpty());
+    }
+    if (dialog != nullptr) {
+      /* fans of the current ping again, and no bottom */
+      w.showExport3dDialog();
+      CHECK(dialog->what()->currentIndex() == 0 && dialog->currentPing()->isChecked());
+      wcd::Export3dOptions o;
+      CHECK(dialog->options(o) && o.fan && !o.bottom);
+      dialog->what()->setCurrentIndex(3);
+      QString why;
+      CHECK(!dialog->options(o, &why) && why.startsWith("The bottom"));
+      dialog->what()->setCurrentIndex(0);
+      dialog->close();
+    }
+  }
 
   printf("%d checks, %d failed\n", checks, failures);
   return failures != 0;

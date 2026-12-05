@@ -147,6 +147,11 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   mb_io_preprocess, or mb_preprocess_generic() (lever-arm repositioning and
   attitude rotation) if none is registered. Lever-arm logic belongs here,
   not in generic read/write APIs.
+  Terminology: a platform file holds positional and angular offsets. The
+  angular offsets are bias parameters (errors in the mounting angles, as
+  found by patch tests), not the mounting angles themselves. Call them
+  "angular offsets" or "bias parameters" in ChangeLog text, commit
+  messages, man pages and comments, never "mount angles".
 - Keyword matching: when using strncmp() to match a keyword, pass the
   keyword's exact length, and keep reader and writer keyword names
   identical (e.g. platform file keywords in mb_platform_read/write).
@@ -163,6 +168,15 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   Guard POSIX-only calls (mkdir mode, gethostname, sockets, unistd.h). Any
   __declspec(dllexport) seen by MinGW disables its automatic export of all
   other DLL symbols. Keep line endings as they are (check with `file`).
+- Qt6 GUI mouse buttons (for trackpads without middle/right buttons, on
+  macOS, Linux and Windows alike): left button + Shift = middle, left +
+  Qt::ControlModifier (Command on macOS) = right; Control wins if both. Fix
+  the button at the press and keep it until the release. Real buttons and
+  the platform right click must keep working. Do not use Alt (Linux window
+  managers grab Alt+drag) or the Mac Control key (Qt already reports
+  Control-click as RightButton); mbnavadjust-qt keeps Alt only for backward
+  compatibility. mbview-qt does this in mbvq_input.cc; other tools in their
+  own mouse handlers. Document it in the man page.
 - Command-line options: utilities support short and long options
   (getopt_long). When adding/changing an option, update the option string,
   long_options[], the -H usage text, the man page, and any test that checks
