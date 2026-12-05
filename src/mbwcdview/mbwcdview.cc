@@ -48,6 +48,7 @@
 #include <QString>
 
 #include "mb_define.h"
+#include "mb_icons_qt.h"
 #include "mb_status.h"
 #include "wcd_curtain.h"
 #include "wcd_curtain_view.h"
@@ -571,6 +572,7 @@ int main(int argc, char **argv) {
   }
 
   QApplication app(argc, argv);
+  mbicons::set_application_icon("mbwcdview");
 
   /* write the curtain to an image without a window */
   if (!export_curtain.empty()) {

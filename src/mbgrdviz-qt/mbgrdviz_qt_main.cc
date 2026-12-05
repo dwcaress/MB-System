@@ -37,6 +37,7 @@
 
 #include <QFile>
 
+#include "mb_icons_qt.h"
 #include "mbgrdviz_qt_controller.h"
 #include "mbgrdviz_qt_window.h"
 #include "mbvq.h"
@@ -164,6 +165,7 @@ int main(int argc, char **argv) {
   mbvq::set_backend_from_environment();
   QApplication app(argc, argv);
   QApplication::setApplicationName(QStringLiteral("mbgrdviz-qt"));
+  mbicons::set_application_icon("mbgrdviz-qt");
 
   /* the controller holds the menus and opens the maps; the window shows them */
   mbgvq::Controller controller;

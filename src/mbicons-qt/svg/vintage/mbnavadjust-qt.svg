@@ -1,0 +1,27 @@
+<!-- MB-System application icon for mbnavadjust-qt, vintage style (after the MB-System logo; Haxby colours). -->
+<!-- Source of icons/vintage/<size>x<size>/mbnavadjust-qt.png, made by render_icons.sh. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>mbnavadjust-qt</title>
+  <defs>
+    <clipPath id="clip"><rect x="24" y="24" width="208" height="208"/></clipPath>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" fill="#000000"/>
+  <rect x="19" y="19" width="218" height="218" fill="#7ce2fb"/>
+  <path d="M19,237 L19,19 L237,19 L232,24 L24,24 L24,232 Z" fill="#d8f7ff"/>
+  <path d="M237,19 L237,237 L19,237 L24,232 L232,232 L232,24 Z" fill="#2a8fb0"/>
+  <g clip-path="url(#clip)">
+    <path d="M30,102 C100,90 160,106 230,96" fill="none" stroke="#000000" stroke-width="16"/>
+    <path d="M30,102 C100,90 160,106 230,96" fill="none" stroke="#2668c0" stroke-width="11"/>
+    <path d="M30,148 C100,136 160,152 230,142" fill="none" stroke="#000000" stroke-width="16"/>
+    <path d="M30,148 C100,136 160,152 230,142" fill="none" stroke="#46c3ca" stroke-width="11"/>
+    <path d="M30,194 C100,182 160,198 230,188" fill="none" stroke="#000000" stroke-width="16"/>
+    <path d="M30,194 C100,182 160,198 230,188" fill="none" stroke="#ade878" stroke-width="11"/>
+    <path d="M84,236 C110,182 156,122 196,62" fill="none" stroke="#000000" stroke-width="16"/>
+    <path d="M84,236 C110,182 156,122 196,62" fill="none" stroke="#ff9e51" stroke-width="11"/>
+    <circle cx="164" cy="102" r="9" fill="#ffffff" stroke="#000000" stroke-width="3"/>
+    <circle cx="136" cy="147" r="9" fill="#ffffff" stroke="#000000" stroke-width="3"/>
+    <circle cx="108" cy="193" r="9" fill="#ffffff" stroke="#000000" stroke-width="3"/>
+  </g>
+  <text x="30" y="66" font-family="Times New Roman, Times, serif" font-weight="bold"
+        font-style="italic" font-size="50" fill="#000000" letter-spacing="-2">MB</text>
+</svg>

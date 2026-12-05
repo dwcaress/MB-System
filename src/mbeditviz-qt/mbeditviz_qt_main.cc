@@ -30,6 +30,7 @@
 
 #include <QApplication>
 
+#include "mb_icons_qt.h"
 #include "mbeditviz_qt_controller.h"
 #include "mbeditviz_qt_window.h"
 #include "mbvq.h"
@@ -44,6 +45,7 @@ int main(int argc, char **argv) {
   mbvq::set_backend_from_environment();
   QApplication app(qt_argc, argv);
   QApplication::setApplicationName(QStringLiteral("mbeditviz-qt"));
+  mbicons::set_application_icon("mbeditviz-qt");
 
   MbeditvizWindow window;
   QObject::connect(&window, &MbeditvizWindow::closed, &app, &QApplication::quit);

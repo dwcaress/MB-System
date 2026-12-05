@@ -43,6 +43,7 @@
 #include <QString>
 
 #include "NavAdjustWindow.h"
+#include "mb_icons_qt.h"
 #include "mbnaq_controller.h"
 #include "mbnaq_core.h"
 #include "mbnaq_plots.h"
@@ -344,6 +345,7 @@ int main(int argc, char **argv) {
     mbvq::set_backend_from_environment();
     int qt_argc = 1;
     QApplication app(qt_argc, argv);
+    mbicons::set_application_icon("mbnavadjust-qt");
     mbvq::start(verbose);
     ProjectController *controller = ProjectController::create();
     controller->session().setVerbose(verbose);

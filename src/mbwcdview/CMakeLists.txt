@@ -140,4 +140,6 @@ target_link_libraries(mbwcdview PRIVATE mbwcdview-ui)
 # Qt6 needs C++17
 set_target_properties(mbwcdview-core mbwcdview-ui mbwcdview PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
+mb_qt_app_icon(mbwcdview mbwcdview "Display water column, single-beam echosounder and sub-bottom profiler data")
+
 install(TARGETS mbwcdview DESTINATION ${CMAKE_INSTALL_BINDIR})
