@@ -1121,7 +1121,7 @@ void check_restart_lines() {
 }
 
 /* a restart only with the argument copy of take_renderer_option(): a host
-   that calls check_renderer() without it gets row 9 (spec 4.2.8); no
+   that calls check_renderer() without it gets row 9 (mbvq.h); no
    QApplication exists here, so start_input() asks no probe */
 void check_restart_copy() {
   const bool without = mbvq::start_input(mbvq::RendererOption(), 0).can_restart;
