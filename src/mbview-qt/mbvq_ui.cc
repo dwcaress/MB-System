@@ -40,6 +40,7 @@
 #include "mbvq.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
+#include "mbvq_choice.h"
 #include "mbvq_dialogs.h"
 #include "mbvq_lists.h"
 #include "mbvq_window.h"
@@ -52,10 +53,10 @@ namespace mbvq {
 
 namespace {
 
-/* the backend of this build and platform when MB_RENDERER names none: QRhi on
-   Apple where it is built; elsewhere the legacy OpenGL backend where it is
-   built, since QRhi has no run-time fallback to it yet; otherwise the other
-   one. Always a backend this build has. */
+/* the backend of this build and platform when no --renderer or MB_RENDERER
+   names one: QRhi on Apple where it is built; elsewhere the legacy OpenGL
+   backend where it is built, since QRhi has no run-time fallback to it yet;
+   otherwise the other one. Always a backend this build has. */
 #if defined(__APPLE__) && defined(MBVQ_HAVE_RHI)
 constexpr Backend default_backend = Backend::Rhi;
 #elif defined(MBVQ_HAVE_GL)
@@ -136,6 +137,14 @@ RhiApi platform_api() {
 #endif
 }
 
+/* the end of M1, M2 and M4 where the views are drawn with QRhi and the
+   platform's API: that API, or where the start-up check follows
+   (check_renderer()) whichever API it finds */
+std::string rhi_tail(bool check_follows) {
+  return std::string("the views are drawn with QRhi and ") +
+         (check_follows ? "the first API that works here" : rhi_api_name(RhiApi::Default));
+}
+
 MapWidget *widget_of(size_t instance) { return instance < MBVQ_MAX_WINDOWS ? widgets[instance] : nullptr; }
 
 /* the standalone window if there is one, otherwise the widget */
@@ -186,31 +195,36 @@ bool backend_built(Backend backend) {
   return false;
 }
 
-void choose_renderer(const char *value, Backend *backend, RhiApi *api, std::string *message) {
+void choose_renderer(const char *value, Backend *backend, RhiApi *api, std::string *message, const char *source,
+                     bool check_follows) {
   /* the default of this build and platform, without a line */
   *backend = default_backend;
   *api = RhiApi::Default;
   message->clear();
   if (value == nullptr || value[0] == '\0')
     return;
-  const std::string name(value);
+  /* the variable or the option with its value, as the line names it */
+  const std::string name = std::string(source != nullptr ? source : "MB_RENDERER") + "=" + value;
   if (!parse_renderer(value, backend, api)) {
     *backend = default_backend;
     *api = RhiApi::Default;
-    *message = "mbview-qt: MB_RENDERER=" + name +
-               " is not one of auto, metal, d3d11, d3d12, vulkan, opengl, legacy-gl and null; the views are drawn "
-               "with " +
-               (default_backend == Backend::Rhi ? std::string("QRhi and ") + rhi_api_name(RhiApi::Default)
-                                                : std::string("OpenGL"));
+    *message = "mbview-qt: " + name + " is not one of auto, metal, d3d11, d3d12, vulkan, opengl, legacy-gl and null; " +
+               (default_backend == Backend::Rhi ? rhi_tail(check_follows)
+                                                : std::string("the views are drawn with OpenGL"));
   }
   else if (!backend_built(*backend)) {
-    /* the other backend, and a line saying so */
+    /* the other backend, and a line saying so; where it is QRhi with the
+       platform's API and the check follows, the check finds the API */
     resolve_backend(backend, api, message);
+    const std::string today = rhi_tail(false);
+    if (check_follows && *backend == Backend::Rhi && message->size() >= today.size() &&
+        message->compare(message->size() - today.size(), today.size(), today) == 0)
+      message->replace(message->size() - today.size(), today.size(), rhi_tail(true));
   }
   else if (*backend == Backend::Rhi && !rhi_api_possible(*api)) {
     *api = RhiApi::Default;
-    *message = "mbview-qt: MB_RENDERER=" + name + " is not possible on this platform, which has " +
-               possible_api_names() + "; the views are drawn with QRhi and " + rhi_api_name(RhiApi::Default);
+    *message = "mbview-qt: " + name + " is not possible on this platform, which has " + possible_api_names() + "; " +
+               rhi_tail(check_follows);
   }
 }
 
@@ -233,15 +247,8 @@ void resolve_backend(Backend *backend, RhiApi *api, std::string *message) {
   }
 }
 
-void set_backend_from_environment() {
-  Backend chosen = default_backend;
-  RhiApi api = RhiApi::Default;
-  std::string message;
-  choose_renderer(std::getenv("MB_RENDERER"), &chosen, &api, &message);
-  if (!message.empty())
-    std::fprintf(stderr, "%s\n", message.c_str());
-  set_backend(chosen, api);
-}
+/* for hosts and tests: the choice without --renderer (mbvq_choice.cc) */
+void set_backend_from_environment() { choose_backend({}); }
 
 bool parse_renderer(const char *value, Backend *backend, RhiApi *api) {
   const struct {
@@ -298,6 +305,9 @@ bool rhi_api_possible(RhiApi api) {
 }
 
 RhiApi rhi_api() { return current_api; }
+
+/* the start-up check: the API of the views made from now on (mbvq_choice.h) */
+void set_rhi_api(RhiApi api) { current_api = api; }
 
 const char *rhi_api_name(RhiApi api) {
   switch (api == RhiApi::Default ? platform_api() : api) {

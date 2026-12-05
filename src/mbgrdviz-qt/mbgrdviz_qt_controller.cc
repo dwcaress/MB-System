@@ -230,7 +230,18 @@ void Controller::launch(const QStringList &argv) {
     return;
   }
   fprintf(stderr, "Starting %s\n", QFile::encodeName(program).constData());
-  if (!QProcess::startDetached(program, arguments)) {
+  /* the tool inherits the environment; where this program was started with
+     --renderer, its value becomes the tool's MB_RENDERER */
+  QProcess process;
+  process.setProgram(program);
+  process.setArguments(arguments);
+  const QString renderer = QString::fromStdString(mbvq::renderer_for_tools());
+  if (!renderer.isEmpty()) {
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("MB_RENDERER"), renderer);
+    process.setProcessEnvironment(environment);
+  }
+  if (!process.startDetached()) {
     fprintf(stderr, "Unable to start %s\n", QFile::encodeName(program).constData());
     emit statusMessage(tr("Unable to start %1").arg(program));
     QApplication::beep();

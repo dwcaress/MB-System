@@ -50,7 +50,10 @@
  *     the survey dialog, and picks a region and opens it as a new view.
  *   Both forms also check which programs the Action menu starts: the Qt
  *   versions of mbedit, mbeditviz and mbvelocitytool, found in the CMake build
- *   tree.
+ *   tree. Without drawing (and not on Windows) a stand-in mbnavedit, first on
+ *   PATH in <directory>/launch_path, shows the environment a started tool
+ *   gets: the program's own, with MB_RENDERER set to --renderer's value where
+ *   the option was given.
  */
 
 #include <algorithm>
@@ -67,7 +70,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QEventLoop>
 #include <QTimer>
@@ -199,6 +204,101 @@ bool save_and_compare(int save_mode, int open_mode, const std::string &first, co
   const std::string body_a = body(first);
   return !body_a.empty() && body_a == body(second);
 }
+
+#ifndef _WIN32
+/* a path in single quotes for the shell */
+QString quoted(QString path) {
+  return QLatin1Char('\'') + path.replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\'');
+}
+
+/* the MB_RENDERER and the marker of a tool that launch() starts without a
+   host, as the stand-in mbnavedit writes them to seen, waited for up to 5 s */
+std::string tool_renderer(mbgvq::Controller *controller, const QString &seen) {
+  QFile::remove(seen);
+  controller->launch({QStringLiteral("mbnavedit"), QStringLiteral("-Ifile.mb-1")});
+  QElapsedTimer timer;
+  timer.start();
+  while (!QFileInfo::exists(seen) && timer.elapsed() < 5000)
+    spin(50);
+  QFile file(seen);
+  if (!file.open(QIODevice::ReadOnly))
+    return "(nothing within 5 s)";
+  return file.readAll().trimmed().toStdString();
+}
+
+/* the environment of the tools started without a host: the program's own,
+   with MB_RENDERER set to --renderer's value where the option was given. A
+   stand-in mbnavedit first on PATH writes the MB_RENDERER it gets; findTool()
+   gives the -qt name only to mbedit, mbeditviz and mbvelocitytool, so for
+   mbnavedit it looks for that name only. launch() is called only where
+   findTool() finds the stand-in, so an installed mbnavedit is never started.
+   It also writes a marker variable that this program sets: a tool started
+   with MB_RENDERER alone, without the rest of the environment, lacks it. */
+void check_launch(mbgvq::Controller *controller, const std::string &dir) {
+  const QString base = QFileInfo(QString::fromStdString(dir)).absoluteFilePath();
+  const QString bin = base + QStringLiteral("/launch_path");
+  const QString seen = base + QStringLiteral("/launch_renderer.txt");
+  const QString part = seen + QStringLiteral(".part");
+  QDir().mkpath(bin);
+  QFile script(bin + QStringLiteral("/mbnavedit"));
+  const QString command = QStringLiteral("#!/bin/sh\nprintf '%s %s\\n' \"${MB_RENDERER-unset}\" ") +
+                          QStringLiteral("\"${MBGRDVIZ_QT_TEST_MARK-unset}\" > ") + quoted(part) +
+                          QStringLiteral(" && mv ") + quoted(part) + QStringLiteral(" ") + quoted(seen) +
+                          QStringLiteral("\n");
+  const QByteArray text = command.toLocal8Bit();
+  const bool written = script.open(QIODevice::WriteOnly | QIODevice::Truncate) && script.write(text) == text.size();
+  script.close();
+  script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                        QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                        QFileDevice::ExeOther);
+  check(written && QFileInfo(script.fileName()).isExecutable(), "a stand-in mbnavedit in " + bin.toStdString());
+
+  /* the stand-in first on PATH, this program's own MB_RENDERER, and the
+     marker */
+  const QByteArray path = qgetenv("PATH");
+  const bool had_renderer = qEnvironmentVariableIsSet("MB_RENDERER");
+  const QByteArray old_renderer = qgetenv("MB_RENDERER");
+  const QByteArray stand_in_path = QFile::encodeName(bin) + ':' + path;
+  qputenv("PATH", stand_in_path);
+  qputenv("MB_RENDERER", "opengl");
+  qputenv("MBGRDVIZ_QT_TEST_MARK", "kept");
+
+  /* launch() starts what findTool() finds (in this program's directory,
+     next to it, then on PATH): only the stand-in may be started */
+  const QString found =
+      mbgvq::Controller::findTool(QStringLiteral("mbnavedit"), QCoreApplication::applicationDirPath());
+  const bool stand_in = written && !found.isEmpty() &&
+                        QFileInfo(found).canonicalFilePath() == QFileInfo(script.fileName()).canonicalFilePath();
+  check(stand_in, "launch() finds the stand-in, not an installed mbnavedit (" + found.toStdString() + ")");
+
+  check(mbvq::renderer_for_tools().empty(), "before any choice there is no value for the tools");
+  if (stand_in) {
+    const std::string inherited = tool_renderer(controller, seen);
+    check(inherited == "opengl kept",
+          "without --renderer a started tool gets the environment as it is (MB_RENDERER, marker: " + inherited + ")");
+
+    /* the null backend again, which this mode draws with: the choice after
+       the QApplication sets no OpenGL attribute for it */
+    char program[] = "mbgrdviz_qt_test";
+    char option[] = "--renderer=null";
+    char *option_argv[] = {program, option, nullptr};
+    int option_argc = 2;
+    mbvq::choose_backend(mbvq::take_renderer_option(&option_argc, option_argv));
+    const std::string given = tool_renderer(controller, seen);
+    check(mbvq::backend() == mbvq::Backend::Null && mbvq::renderer_for_tools() == "null" && given == "null kept",
+          "after --renderer=null a started tool gets MB_RENDERER=null though this program's is opengl, and the rest "
+          "of the environment as it is (MB_RENDERER, marker: " +
+              given + ")");
+  }
+
+  qputenv("PATH", path);
+  qunsetenv("MBGRDVIZ_QT_TEST_MARK");
+  if (had_renderer)
+    qputenv("MB_RENDERER", old_renderer);
+  else
+    qunsetenv("MB_RENDERER");
+}
+#endif
 
 }  // namespace
 
@@ -459,6 +559,12 @@ int main(int argc, char **argv) {
   check(tool_is("mbeditviz", "mbeditviz-qt"), "Open mbeditviz starts mbeditviz-qt");
   check(mbgvq::Controller::findTool(QStringLiteral("mbgrdviz_no_such_tool"), program_dir).isEmpty(),
         "a missing tool is not found");
+#ifndef _WIN32
+  /* the environment of a started tool (the stand-in is a shell script: not on
+     Windows); only without drawing, whose null backend it chooses again */
+  if (!draws)
+    check_launch(window.controller(), dir);
+#endif
 
   /* Quit closes all instances */
   window.close();

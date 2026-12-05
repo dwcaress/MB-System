@@ -14,6 +14,8 @@ Version 5.0
 .br
 --overlay-file=grdfile {-Jgrdfile}
 .br
+--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null
+.br
 --test {-T}
 .br
 --verbose {-V}]
@@ -63,6 +65,16 @@ Prints a description of the program and its options, then exits.
 Sets a GMT grid file to be read and displayed as an overlay at startup.
 This option has no effect unless \fB\-\-grid\-file\fP also sets a primary grid.
 .TP
+.B \-\-renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy\-gl|null
+Chooses how the maps and profiles are drawn, with the values of
+\fBMB_RENDERER\fP (see ENVIRONMENT), which it overrides. The value can also
+follow as the next argument (\fB\-\-renderer metal\fP); if the option is
+given more than once, the last one counts. An unknown or missing value is a
+usage error. The option has no short form and cannot be abbreviated, and it
+is looked for before the other options: a grid file whose name is
+\fB\-\-renderer\fP or begins with \fB\-\-renderer=\fP is given as
+\fB./\-\-renderer...\fP.
+.TP
 .B \-\-test \-T
 Calculates and displays a test grid at startup, so that the program can be
 tried without a grid file.
@@ -75,6 +87,8 @@ stderr stream. Give it twice for debugging output.
 .TP
 .B MB_RENDERER
 Chooses how the maps and profiles are drawn, once when the program starts.
+The option \fB\-\-renderer\fP takes the same values and comes first: where it
+is given, \fBMB_RENDERER\fP is not read.
 \fBauto\fP draws with QRhi and the platform's graphics API (Metal on macOS,
 Direct3D 11 on Windows, OpenGL on Linux); \fBmetal\fP, \fBd3d11\fP,
 \fBd3d12\fP, \fBvulkan\fP and \fBopengl\fP draw with QRhi and that API
@@ -84,19 +98,49 @@ draws with the legacy OpenGL drawing; \fBnull\fP draws nothing (for tests).
 cannot draw with OpenGL, whose context there lacks instancing: the views show
 the message described below, so there \fBopengl\fP is only for tests.
 .IP
-Without \fBMB_RENDERER\fP, or with a value not listed above, the program draws
+Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
+not listed above, the program draws
 with QRhi on macOS and with the legacy OpenGL drawing on Linux and Windows; a
 program built with only one of the two draws with that one. A value it cannot
 follow gives one line on the stderr stream saying what it draws with instead.
+.IP
+Where the program is to draw with QRhi and the platform's graphics API
+(without \fB\-\-renderer\fP and \fBMB_RENDERER\fP where QRhi is the
+default, with \fBauto\fP, or with a value that gives the platform's API
+instead, as above), it checks before its first window which QRhi graphics
+API can draw here, in this order: Metal on macOS; QRhi's OpenGL, then Vulkan
+on Linux; Direct3D 11, Direct3D 12, Direct3D 11 on a software adapter, then
+OpenGL on Windows. It draws with the first that works, and writes one line on
+the stderr stream where that is not the first one, or where it is a software
+renderer, which can be slow. A named API (\fBmetal\fP, \fBd3d11\fP,
+\fBd3d12\fP, \fBvulkan\fP, \fBopengl\fP) is used as given, without
+this check.
+.IP
+Where no QRhi graphics API can draw but an OpenGL context can be made, and
+the program has the legacy OpenGL drawing, it writes one line and starts
+again with \fB\-\-renderer=legacy\-gl\fP; it never does so on Apple
+Silicon (on an Intel Mac built with the legacy OpenGL drawing it does so as
+on Linux, not tested). Where nothing can draw, it writes one line and ends
+with exit status 14 before any window: on Apple Silicon without Metal, where
+the legacy OpenGL drawing is not built, and where the OpenGL context that
+drawing needs cannot be made. Where the program cannot be started again, a
+second line gives the cause, and the exit status is 14 too.
+.IP
+With \fBQT_WIDGETS_RHI\fP set, Qt composes every window with its own choice
+of graphics API, and a view whose API differs cannot draw.
 .IP
 The legacy OpenGL drawing is built in two cases: with
 \fB\-DbuildQt6LegacyGL=ON\fP (the default except on macOS), and when QRhi is
 not built. QRhi needs \fB\-DbuildQt6Rhi=ON\fP (the default), Qt 6.8 or later,
 Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
 qt6-base-private-dev). Where QRhi cannot draw (for example in a virtual machine
-without Metal), each view shows a message instead of the
-drawing and one line goes to the stderr stream; the program does not change
-to the legacy OpenGL drawing by itself.
+without Metal), the program starts again with the legacy OpenGL drawing or
+ends, as described above. A view that still cannot draw (with a named
+graphics API such as \fBopengl\fP on macOS, with \fBQT_WIDGETS_RHI\fP set,
+or after a failure that the check cannot see, in the window's own surface or
+in the shaders) shows a message instead of the drawing; a window that cannot
+make the QRhi of a named API at all (for example \fB\-\-renderer=metal\fP
+without Metal) stays empty. In each case one line goes to the stderr stream.
 
 .SH MOUSE BUTTONS ON LAPTOPS
 Where a trackpad has no middle or right button, the left button (a click or a
@@ -114,7 +158,11 @@ MBeditviz" and "Open Selected Nav in MBvelocitytool" start the Qt6 versions
 swath files of the selected navigation. "Open Selected Nav in MBnavedit"
 starts \fBmbnavedit\fP. A program is looked for in the directory
 of \fBmbgrdviz-qt\fP, then on the PATH; if a Qt6 version is not found, the
-Motif program is started instead.
+Motif program is started instead. Where \fBmbgrdviz-qt\fP was started with
+\fB\-\-renderer\fP, a program it starts gets the option's value as
+\fBMB_RENDERER\fP, which \fBmbeditviz-qt\fP follows and the other programs
+ignore; after a start again with \fB\-\-renderer=legacy\-gl\fP (see
+ENVIRONMENT) that value is \fBlegacy-gl\fP.
 
 .SH DIFFERENCES FROM MBGRDVIZ
 The realtime display is not implemented in \fBmbgrdviz\fP either: its Start,
@@ -150,4 +198,9 @@ the whole map, as in \fBmbgrdviz\fP.
 
 .SH BUGS
 Tested on macOS; on Linux (Ubuntu) only in automated tests with software
-rendering; not yet run on Windows.
+rendering; not yet run on Windows. Where the OpenGL context that can be made
+is too old for the legacy OpenGL drawing too (for example with indirect
+OpenGL over a remote X11 connection), the start again with
+\fB\-\-renderer=legacy\-gl\fP gives windows that cannot show the drawing
+(inferred, not tested); where no OpenGL context can be made, the program ends
+with exit status 14 instead.
