@@ -248,6 +248,24 @@ class MbnavadjustQtTest(unittest.TestCase):
                              stderr=subprocess.STDOUT, universal_newlines=True)
         self.assertEqual(run.returncode, 0, run.stdout[-4000:])
 
+    def grid_project(self):
+        """A fresh copy of the project with the project grids, which View > Visualize Survey needs; the other
+        cases keep the project without grids."""
+        path = self.project()
+        run = subprocess.run([MERGE, "--input=" + path, "--update-grids"], cwd=os.path.dirname(path), env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout[-3000:])
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(path), "p.dir", "ProjectTopoAdj.grd")),
+                        run.stdout[-3000:])
+        return path
+
+    def test_map_in_a_dock(self):
+        path = self.grid_project()
+        run = subprocess.run([WINDOW_TEST, "--map", path], cwd=os.path.dirname(path), env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout[-4000:])
+        self.assertIn("map: the map is the widget of the dock mapDock", run.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

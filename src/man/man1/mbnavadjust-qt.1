@@ -1,4 +1,4 @@
-.TH mbnavadjust-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbnavadjust-qt 1 "6 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbnavadjust-qt\fP \- Interactive adjustment of the navigation of swath sonar surveys, using the bathymetry where the surveys overlap.
 
@@ -32,8 +32,9 @@ the same project code as \fBmbnavadjust\fP, so the two programs can be used on o
 The project is a *.nvh file with a directory *.dir beside it.
 
 The window holds the project status and the list of the project, the crossing being analyzed, the messages and,
-when it is shown, the model plot. These are docks that can be moved, or floated out of the window. The lists are
-tables: a click on a column header sorts the table.
+when they are shown, the model plot and the map of View > Visualize Survey. These are docks that can be moved, or
+floated out of the window; the map's dock moves between the dock areas of the window but does not float. The lists
+are tables: a click on a column header sorts the table.
 
 Clicking a section, crossing or tie in the list loads it in the crossing editor. A click on a survey, block, file or
 reference grid selects it. In the crossing editor the left mouse button drags the second section over the first, the
@@ -56,7 +57,9 @@ project or the window is closed. Closing does not ask: the edits are written.
 
 View > Visualize Survey, available once the project grids exist, opens a map of the project grid (or of the
 selected survey's grid in the Show Only Selected Survey view) with the navigation of every section and the ties, as in
-\fBmbnavadjust\fP. Picking a tie in the map, or two sections that have a crossing, loads that crossing in the crossing
+\fBmbnavadjust\fP. The map opens in a dock of the window, right of the crossing editor until the dock is moved, with
+the map's menus in a bar inside the dock; its Dismiss menu closes it, as does closing the project.
+Picking a tie in the map, or two sections that have a crossing, loads that crossing in the crossing
 editor; in the section lists one picked section loads that section. Picking two sections that have no crossing unloads
 the crossing editor and makes the map's Action > Add and open new crossing available, which adds that crossing and
 loads it.
