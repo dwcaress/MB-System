@@ -39,6 +39,10 @@ VIEW_TEST = os.environ["MBNAVADJUST_QT_VIEW_TEST"]
 WINDOW_TEST = os.environ["MBNAVADJUST_QT_WINDOW_TEST"]
 EMBED_TEST = os.environ["MBNAVADJUST_QT_EMBED_TEST"]
 
+# the usage line of --renderer, and its values as the line about a bad one lists them
+RENDERER_USAGE = "--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null"
+RENDERER_VALUES = "auto, metal, d3d11, d3d12, vulkan, opengl, legacy-gl and null"
+
 CROSSINGS = [
     "U     0 00:000:000 01:001:000   1  0",
     "U     1 00:000:001 01:001:000  69  0",
@@ -133,7 +137,25 @@ class MbnavadjustQtTest(unittest.TestCase):
         out = subprocess.check_output([PROGRAM, "--help"], universal_newlines=True)
         self.assertIn("Program mbnavadjust-qt", out)
         self.assertIn("--input=project", out)
+        self.assertIn(RENDERER_USAGE, out)
         self.assertNotEqual(subprocess.call([PROGRAM, "--nosuchoption"], stderr=subprocess.DEVNULL), 0)
+        # --renderer leaves argv before getopt_long reads it, in both forms; a bad value stays there, and
+        # getopt_long's usage error also wins over -H. No case gets to the window (offscreen in case one did).
+        env = dict(self.env)
+        env.pop("MB_RENDERER", None)
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        for arguments, status, stream in ((["--renderer=null", "-H"], 0, "stdout"),
+                                          (["--renderer", "null", "-H"], 0, "stdout"),
+                                          (["--renderer=bogus"], 1, "stderr"),
+                                          (["--renderer=bogus", "-H"], 1, "stderr")):
+            with self.subTest(arguments=arguments):
+                run = subprocess.run([PROGRAM] + arguments, env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+                self.assertEqual(run.returncode, status, run.stderr[-2000:])
+                self.assertIn("usage:", getattr(run, stream))
+                lines = [line for line in run.stderr.splitlines() if line.startswith("mbview-qt:")]
+                self.assertEqual(lines, [] if status == 0 else
+                                 ["mbview-qt: --renderer=bogus is not one of " + RENDERER_VALUES])
 
     def test_bad_script_line(self):
         path = self.project()

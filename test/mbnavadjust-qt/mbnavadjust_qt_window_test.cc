@@ -21,15 +21,20 @@
  * usage: mbnavadjust_qt_window_test project.nvh [screenshot.png]
  *        mbnavadjust_qt_window_test --map project.nvh
  *        mbnavadjust_qt_window_test --display=moves|drag-area|drag-tab|drag-back|drag-quit [--legacy-gl] project.nvh
+ *        mbnavadjust_qt_window_test --display=check [--hooks | --expect=api] project.nvh
  * The project needs an inversion and crossings. --map checks the map of View >
  * Visualize Survey in its dock with the null backend, without a display;
  * --display=... does it on the display with QRhi (or the legacy OpenGL
  * backend): the dock moved by code (moves), or dragged by its title bar and
  * dropped beside the Project dock, as a tab of the Messages dock, or where Qt
  * refuses the drop, each drop followed by a project close (drag-area,
- * drag-tab, drag-back), or Quit during a drag (drag-quit). It is run by hand
- * (not by ctest). Both need the project grids (mbnavadjustmerge
- * --update-grids).
+ * drag-tab, drag-back), or Quit during a drag (drag-quit). --display=check
+ * makes the start-up check of the program's main (check_renderer() right
+ * after the QApplication), then opens the map and compares the API of its
+ * view with the check's: with --hooks on a scripted platform, otherwise on
+ * this one, where --expect names the API the check must choose (metal,
+ * d3d11, d3d12, vulkan or opengl). It is run by hand (not by ctest). All
+ * need the project grids (mbnavadjustmerge --update-grids).
  */
 
 #include <algorithm>
@@ -63,6 +68,10 @@
 
 #include <QDockWidget>
 #include <QKeyEvent>
+#include <QMessageBox>
+#ifdef MBVQ_HAVE_RHI
+#include <QRhiWidget>
+#endif
 
 #include "NavAdjustWindow.h"
 #include "mbnaq_controller.h"
@@ -72,6 +81,8 @@
 #include "mbnaq_views.h"
 #include "mbnaq_widgets.h"
 #include "mbvq.h"
+#include "mbvq_backend.h"
+#include "mbvq_choice.h"
 #include "mbvq_window.h"
 #ifdef MBVQ_HAVE_RHI
 #include "mbvq_rhi.h"
@@ -782,15 +793,233 @@ static int displayMode(int argc, char **argv) {
   return failures == 0 ? 0 : 1;
 }
 
+/*--------------------------------------------------------------------*/
+/* --display=check: the start-up check in the order of the program's main
+   (mbnavadjust-qt.cc), then the map, whose view must have the API that the
+   check chose. */
+
+#ifdef MBVQ_HAVE_RHI
+/* --hooks: a Linux platform whose first API, QRhi's OpenGL, works on a
+   software renderer, and whose other steps fail: the check chooses OpenGL,
+   with its line about the software renderer, where the platform's own API
+   is Metal or Direct3D 11 */
+static mbvq::ProbeResult scriptedProbe(mbvq::RhiApi api, bool software) {
+  mbvq::ProbeResult result;
+  result.api = api;
+  result.software = software;
+  if (api == mbvq::RhiApi::OpenGL) {
+    result.made = result.works = result.cpu_device = true;
+    result.device = "a scripted software renderer";
+  }
+  else {
+    result.reason = "scripted to fail";
+  }
+  return result;
+}
+
+/* the API of a QRhi view made after the check chose this one (Default: the
+   platform's, as mbvq_backend_rhi.cc sets it) */
+static QRhiWidget::Api widgetApi(mbvq::RhiApi api) {
+  switch (api) {
+  case mbvq::RhiApi::OpenGL:
+    return QRhiWidget::Api::OpenGL;
+  case mbvq::RhiApi::Metal:
+    return QRhiWidget::Api::Metal;
+  case mbvq::RhiApi::Vulkan:
+    return QRhiWidget::Api::Vulkan;
+  case mbvq::RhiApi::Direct3D11:
+    return QRhiWidget::Api::Direct3D11;
+  case mbvq::RhiApi::Direct3D12:
+    return QRhiWidget::Api::Direct3D12;
+  case mbvq::RhiApi::Default:
+    break;
+  }
+#if defined(__APPLE__)
+  return QRhiWidget::Api::Metal;
+#elif defined(_WIN32)
+  return QRhiWidget::Api::Direct3D11;
+#else
+  return QRhiWidget::Api::OpenGL;
+#endif
+}
+
+static const char *widgetApiName(QRhiWidget::Api api) {
+  switch (api) {
+  case QRhiWidget::Api::OpenGL:
+    return "OpenGL";
+  case QRhiWidget::Api::Metal:
+    return "Metal";
+  case QRhiWidget::Api::Vulkan:
+    return "Vulkan";
+  case QRhiWidget::Api::Direct3D11:
+    return "Direct3D 11";
+  case QRhiWidget::Api::Direct3D12:
+    return "Direct3D 12";
+  default:
+    return "another API";
+  }
+}
+#endif
+
+static int checkMode(int argc, char **argv) {
+  bool hooks = false;
+  const char *expect = nullptr;
+  const char *project = nullptr;
+  for (int i = 2; i < argc; i++) {
+    if (std::strcmp(argv[i], "--hooks") == 0)
+      hooks = true;
+    else if (std::strncmp(argv[i], "--expect=", std::strlen("--expect=")) == 0)
+      expect = argv[i] + std::strlen("--expect=");
+    else
+      project = argv[i];
+  }
+  /* --expect: a QRhi API, named as --renderer names it */
+  mbvq::Backend expectedBackend = mbvq::Backend::Null;
+  mbvq::RhiApi expected = mbvq::RhiApi::Default;
+  const bool named = expect != nullptr && mbvq::parse_renderer(expect, &expectedBackend, &expected) &&
+                     expectedBackend == mbvq::Backend::Rhi && expected != mbvq::RhiApi::Default;
+  if (project == nullptr || (hooks && expect != nullptr) || (expect != nullptr && !named)) {
+    fprintf(stderr, "usage: %s --display=check [--hooks | --expect=metal|d3d11|d3d12|vulkan|opengl] project.nvh\n",
+            argv[0]);
+    return 2;
+  }
+#ifndef MBVQ_HAVE_RHI
+  printf("skipped: this build has no QRhi drawing\n");
+  return 77;
+#else
+  startWatchdog(120, "check");
+  /* the program's choice without --renderer and MB_RENDERER: QRhi with the
+     platform's API, the check to follow. This option has no argument copy:
+     where the check would start the program again (with
+     --renderer=legacy-gl, which this test has no mode for) it ends with
+     status 14 instead (mbvq.h) */
+  qunsetenv("MB_RENDERER");
+  const mbvq::RendererOption option{};
+  mbvq::choose_backend(option, true);
+  int status = EXIT_SUCCESS;
+  const std::string m = std::string("display check") + (hooks ? " with hooks" : "") + ": ";
+  {
+    int qt_argc = 1;
+    QApplication app(qt_argc, argv);
+    /* the window's Quit is a step of the test, not its end */
+    QApplication::setQuitOnLastWindowClosed(false);
+    mbvq::StartDecision scripted;
+    if (hooks) {
+      mbvq::CheckHooks replacements;
+      replacements.replace_rhi_platform = true;
+      replacements.rhi_platform = true;
+      replacements.replace_platform = true;
+      replacements.platform = mbvq::Platform::Linux;
+      replacements.probe = scriptedProbe;
+      mbvq::set_check_hooks(replacements);
+      /* what the check is to decide with these hooks (decide_start() is pure) */
+      mbvq::StartInput input;
+      input.platform = replacements.platform;
+      input.legacy_built = mbvq::backend_built(mbvq::Backend::LegacyGL);
+      input.rhi_platform = true;
+      input.possible = mbvq::rhi_api_possible;
+      input.probeable = mbvq::rhi_backend::probe_built;
+      input.probe = scriptedProbe;
+      scripted = mbvq::decide_start(input);
+      expected = scripted.api;
+      check(scripted.action == mbvq::StartAction::Draw && scripted.api == mbvq::RhiApi::OpenGL,
+            m + "the hooks' decision is a draw with QRhi's OpenGL");
+    }
+    /* right after the QApplication and before any widget, as in the program */
+    check(QApplication::topLevelWidgets().isEmpty(), m + "no widget before the check");
+    const mbvq::StartNext next = mbvq::check_renderer(option, 0, &status);
+    const mbvq::RhiApi chosen = mbvq::rhi_api();
+    printf("info\tthe check: %s, status %d, %d probe calls, the views' API %s\n",
+           next == mbvq::StartNext::Go ? "go" : "end", status, mbvq::check_probe_calls(), mbvq::rhi_api_name(chosen));
+    check(next == mbvq::StartNext::Go && status == EXIT_SUCCESS, m + "the check lets the program open its window");
+    if (hooks)
+      check(chosen == expected && mbvq::check_probe_calls() == static_cast<int>(scripted.probes.size()),
+            m + "the views' API is the hooks' decision, after as many probes");
+    else if (named)
+      check(chosen == expected, m + "the views' API is " + mbvq::rhi_api_name(expected));
+    if (next == mbvq::StartNext::Go) {
+      mbvq::start(0);
+      ProjectController *controller = ProjectController::create();
+      Session &session = controller->session();
+      {
+        NavAdjustWindow window(*controller, false);
+        /* as in the program: a QRhi view whose window has no QRhi brings one
+           message over the window */
+        mbvq::set_failure_parent(&window);
+        window.show();
+        window.raise();
+        window.activateWindow();
+        controller->openProject(project);
+        controller->waitUntilIdle();
+        QApplication::processEvents();
+        window.action("pushButton_visualize")->trigger();
+        /* the view is made by the trigger: its paint events are counted from
+           here, up to its first frame, or its failure label where its API
+           cannot draw here (QRhi's OpenGL on macOS), or 20 s */
+        QWidget *view = mbvq::map_view(0);
+        auto *rhiView = qobject_cast<QRhiWidget *>(view);
+        PaintCounter counter;
+        if (view != nullptr)
+          view->installEventFilter(&counter);
+        QElapsedTimer timer;
+        timer.start();
+        bool painted = false;
+        while (view != nullptr && !painted && timer.elapsed() < 20000) {
+          spin(20);
+          painted = counter.paints > 0 && (mbvq::view_state(view).drawn || mbvq::view_state(view).failure_shown);
+        }
+        check(rhiView != nullptr && window.mapDock() != nullptr && window.mapDock()->widget() == mbvq::map_widget(0) &&
+                  view->window() == &window,
+              m + "the map's view is a QRhi view, docked in the main window");
+        if (rhiView != nullptr) {
+          const mbvq::ViewState state = mbvq::view_state(view);
+          printf("info\tthe map's view: %s, %d paint events in %lld ms, a frame drawn %d, its failure label shown %d\n",
+                 widgetApiName(rhiView->api()), counter.paints, static_cast<long long>(timer.elapsed()),
+                 state.drawn ? 1 : 0, state.failure_shown ? 1 : 0);
+          check(rhiView->api() == widgetApi(chosen), m + "the map's view has the API that the check chose");
+          check(painted, m + "the map's view painted: a frame, or its failure label");
+          /* the program's message comes only where the window has no QRhi
+             for the view (renderFailed, mbvq.h), not for a view whose
+             renderer cannot be made in a window that has one (QRhi's OpenGL
+             on macOS): counted, not checked, and closed */
+          spin(500);
+          int boxes = 0;
+          for (QMessageBox *box : window.findChildren<QMessageBox *>()) {
+            if (box->isVisible()) {
+              boxes++;
+              box->close();
+            }
+          }
+          printf("info\tmessage windows over the main window: %d\n", boxes);
+        }
+        window.action("pushButton_quit")->trigger();
+        QApplication::processEvents();
+        check(!window.isVisible() && !session.selection().projectIsOpen && !session.visualizationOpen() &&
+                  mbvq::map_widget(0) == nullptr,
+              m + "Quit closes the window, the project and the map");
+        spin(300);
+      }
+      delete controller;
+    }
+  }
+  printf("%d failures\n", failures);
+  fflush(stdout);
+  return failures == 0 ? 0 : 1;
+#endif
+}
+
 int main(int argc, char **argv) {
   if (argc > 2 && std::strcmp(argv[1], "--map") == 0)
     return mapMode(argv[2], argv[0]);
+  if (argc > 2 && std::strcmp(argv[1], "--display=check") == 0)
+    return checkMode(argc, argv);
   if (argc > 2 && std::strncmp(argv[1], "--display=", std::strlen("--display=")) == 0)
     return displayMode(argc, argv);
   if (argc < 2) {
     fprintf(stderr, "usage: %s project.nvh [screenshot.png]\n", argv[0]);
     fprintf(stderr, "       %s --map project.nvh\n", argv[0]);
     fprintf(stderr, "       %s --display=moves|drag-area|drag-tab|drag-back|drag-quit [--legacy-gl] project.nvh\n", argv[0]);
+    fprintf(stderr, "       %s --display=check [--hooks | --expect=api] project.nvh\n", argv[0]);
     return 2;
   }
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
