@@ -64,7 +64,7 @@ set(mbvq_gl ${buildQt6LegacyGL})
 if(NOT mbvq_rhi)
   set(mbvq_gl ON)
 endif()
-# for the tests (test/mbview-qt is added later from the same scope)
+# for the tests (test/mbview-qt is added later from the same scope), and for mbwcdview's check
 set(MBVQ_RHI ${mbvq_rhi} PARENT_SCOPE)
 set(MBVQ_GL ${mbvq_gl} PARENT_SCOPE)
 
