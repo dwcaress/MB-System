@@ -23,3 +23,6 @@ mbimagecorrect_SOURCES = mbimagecorrect.cc
 # mbimagelist_SOURCES = mbimagelist.cc
 mbtiff2png_SOURCES = mbtiff2png.cc
 mbphoto2tiles_SOURCES = mbphoto2tiles.cc
+# the header-only logger of mbmesh, which needs C++17
+mbphoto2tiles_CXXFLAGS = -std=c++17
+mbphoto2tiles_CPPFLAGS = $(AM_CPPFLAGS) -I${top_srcdir}/src/mbmesh/include

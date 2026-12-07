@@ -73,14 +73,24 @@ extern "C"
 #include "opencv2/opencv.hpp"
 #include "opencv2/core/utils/filesystem.hpp"
 
+#include "util/logger.h"   // the logger of mbmesh and mbglb2tiles, header only
+
+// a message in the printf style, to the log at the level given, with the file, function and line of the caller
+#define MBP2T_LOG(level, ...) \
+    do { \
+        char mbp2t_log_text[2048]; \
+        snprintf(mbp2t_log_text, sizeof(mbp2t_log_text), __VA_ARGS__); \
+        ::mbmesh::Logger::log(level, __FILE__, __func__, __LINE__, std::string(mbp2t_log_text)); \
+    } while (0)
+
 using namespace std;
 using namespace cv;
 
 char program_name[] = "mbphoto2tiles";
 char help_message[] = "mbphoto2tiles writes the pose and image plane of each navigated image of an imagelist, as text that begins in the layout of an MB-System navigation file.";
 char usage_message[] = "mbphoto2tiles \n"
-                        "\t--verbose\n"
-                        "\t--help\n"
+                        "\t--verbose | -V\n"
+                        "\t--help | -H\n"
                         "\t--input=imagelist\n"
                         "\t--start=yyyy/mm/dd/hh/mm/ss.ssssss\n"
                         "\t--end=yyyy/mm/dd/hh/mm/ss.ssssss\n"
@@ -576,7 +586,7 @@ static int write_glb(int verbose, const char *glb_file, const std::vector<mbp2t_
         const mbp2t_plane_struct &plane = planes[i];
         Mat image = imread(plane.imageFile, IMREAD_COLOR);
         if (image.empty()) {
-            fprintf(stderr, "Unable to read image %s for the GLB\n", plane.imageFile);
+            MBP2T_LOG(mbmesh::LogLevel::WARN, "Unable to read image %s for the GLB", plane.imageFile);
             (*nplanes_failed)++;
             continue;
         }
@@ -595,7 +605,7 @@ static int write_glb(int verbose, const char *glb_file, const std::vector<mbp2t_
         std::vector<unsigned char> encoded;
         std::vector<int> parameters = {IMWRITE_JPEG_QUALITY, jpeg_quality};
         if (!imencode(".jpg", image, encoded, parameters)) {
-            fprintf(stderr, "Unable to encode image %s as a JPEG\n", plane.imageFile);
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to encode image %s as a JPEG", plane.imageFile);
             (*nplanes_failed)++;
             continue;
         }
@@ -736,7 +746,7 @@ static int write_glb(int verbose, const char *glb_file, const std::vector<mbp2t_
 
     FILE *gfp = fopen(glb_file, "wb");
     if (gfp == NULL || fwrite(glb.data(), 1, glb.size(), gfp) != glb.size()) {
-        fprintf(stderr, "\nUnable to write GLB file <%s>\n", glb_file);
+        MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to write GLB file <%s>", glb_file);
         if (gfp != NULL)
             fclose(gfp);
         return -1;
@@ -936,7 +946,7 @@ static bool write_tileset_json(const char *directory, const mbp2t_frame_struct &
     FILE *jfp = fopen(json_path, "wb");
     const std::string text = json.str();
     if (jfp == NULL || fwrite(text.data(), 1, text.size(), jfp) != text.size()) {
-        fprintf(stderr, "\nUnable to write tileset file <%s>\n", json_path);
+        MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to write tileset file <%s>", json_path);
         if (jfp != NULL)
             fclose(jfp);
         return false;
@@ -1000,9 +1010,9 @@ static int write_tileset(int verbose, const char *directory, const std::vector<m
     /* X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, so a tileset of the seafloor that is not lifted loads nothing
        there, with no error; the lift must also be the lift of the survey's other tilesets */
     if (lowest_height + lift < 0.0)
-        fprintf(stderr, "\nWarning: the lowest image plane is %.1f m below the ellipsoid and the tileset is lifted %.1f m, so X3DOM shows none of "
+        MBP2T_LOG(mbmesh::LogLevel::WARN, "the lowest image plane is %.1f m below the ellipsoid and the tileset is lifted %.1f m, so X3DOM shows none of "
                         "it. Use --lift=<the lift of the survey's other tilesets> (or --lift to decide it), or the tileset will not line up "
-                        "with them\n", -(lowest_height + lift), lift);
+                        "with them", -(lowest_height + lift), lift);
 
     /* the levels: the lattice doubles until one tile holds all the planes, or a tile is at least twice as wide as they are spread so
        that no more than four tiles do (the lattice is anchored at the origin, so planes around it are never in one tile at any size) */
@@ -1076,7 +1086,7 @@ static int write_tileset(int verbose, const char *directory, const std::vector<m
         char level_directory[MB_PATH_MAXLINE];
         snprintf(level_directory, sizeof(level_directory), "%s/L%d", directory, k);
         if (!cv::utils::fs::createDirectories(level_directory) && !cv::utils::fs::isDirectory(level_directory)) {
-            fprintf(stderr, "\nUnable to make the tileset directory <%s>\n", level_directory);
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to make the tileset directory <%s>", level_directory);
             return -1;
         }
         // a texel on the seafloor at this level; none at the finest
@@ -1382,7 +1392,7 @@ static cv::Mat cached_image(struct mbp2t_image_cache_struct *cache, const std::v
     const mbp2t_plane_struct &plane = planes[index];
     Mat image = imread(plane.imageFile, IMREAD_COLOR);
     if (image.empty()) {
-        fprintf(stderr, "Unable to read image %s for the surface texture\n", plane.imageFile);
+        MBP2T_LOG(mbmesh::LogLevel::WARN, "Unable to read image %s for the surface texture", plane.imageFile);
         cache->failed.insert(index);
     }
     else if (!plane.rectified && calibration->distCoeffs[plane.camera].total() > 0) {
@@ -1575,7 +1585,7 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
 
     FILE *gfp = fopen(glb_file, "wb");
     if (gfp == NULL || fwrite(glb.data(), 1, glb.size(), gfp) != glb.size()) {
-        fprintf(stderr, "\nUnable to write GLB file <%s>\n", glb_file);
+        MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to write GLB file <%s>", glb_file);
         if (gfp != NULL)
             fclose(gfp);
         return false;
@@ -1645,7 +1655,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
         char level_directory[MB_PATH_MAXLINE];
         snprintf(level_directory, sizeof(level_directory), "%s/L%d", directory, k);
         if (!cv::utils::fs::createDirectories(level_directory) && !cv::utils::fs::isDirectory(level_directory)) {
-            fprintf(stderr, "\nUnable to make the tileset directory <%s>\n", level_directory);
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to make the tileset directory <%s>", level_directory);
             return -1;
         }
         for (const auto &square : wanted) {
@@ -1765,7 +1775,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                         parameters.push_back(jpeg_quality);
                     }
                     if (!imencode(texture_png ? ".png" : ".jpg", *mosaic, encoded, parameters)) {
-                        fprintf(stderr, "\nUnable to encode the texture of tile %s\n", cell.uri.c_str());
+                        MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to encode the texture of tile %s", cell.uri.c_str());
                         return -1;
                     }
                     ntextured++;
@@ -1990,7 +2000,7 @@ int main(int argc, char** argv)
     memset(SurfaceDirectory, 0, sizeof(mb_path));
 
     /* process argument list */
-    while ((c = getopt_long(argc, argv, "", options, &option_index)) != -1)
+    while ((c = getopt_long(argc, argv, "VHh", options, &option_index)) != -1)
       switch (c)
         {
         /* long options all return c=0 */
@@ -2207,9 +2217,19 @@ int main(int argc, char** argv)
             else if (strcmp("use-both-cameras", options[option_index].name) == 0)
                 use_camera_mode = MBP2T_USE_STEREO;
             break;
+        case 'V':
+            verbose++;
+            break;
+        case 'H':
+        case 'h':
+            help = true;
+            break;
         case '?':
             errflg++;
         }
+
+    /* the log goes to the standard error: the stages at INFO and each image at DEBUG, which --verbose turns on */
+    mbmesh::Logger::set_level(verbose > 0 ? mbmesh::LogLevel::DEBUG : mbmesh::LogLevel::INFO);
 
     /* an argument that is not an option is an error: an option that takes an optional value, like --lift, takes it only if it is
        attached with an equals sign, so that "--lift 900" would leave 900 here to be ignored */
@@ -2246,7 +2266,7 @@ int main(int argc, char** argv)
         if (slash != std::string::npos)
             name = name.substr(slash + 1);
         if (name == "tiles" || name == "chunks" || (!name.empty() && name[0] == '.'))
-            fprintf(stderr,"\nWarning: the survey page of mbmesh does not offer a directory called %s as a tileset; call it for example tileset\n", name.c_str());
+            MBP2T_LOG(mbmesh::LogLevel::WARN, "the survey page of mbmesh does not offer a directory called %s as a tileset; call it for example tileset", name.c_str());
     }
 
     if (surface_specified && tileset_specified && strcmp(SurfaceDirectory, TilesetDirectory) == 0) {
@@ -2273,6 +2293,13 @@ int main(int argc, char** argv)
         exit(error);
     }
 
+    {
+        std::string command_line;
+        for (int i = 0; i < argc; i++)
+            command_line += (i ? " " : "") + std::string(argv[i]);
+        LOG_INFO("[command]", command_line);
+    }
+
     if (verbose > 0) {
         fprintf(stderr,"\nProgram <%s>\n", program_name);
         fprintf(stderr,"MB-system Version %s\n", MB_VERSION);
@@ -2283,7 +2310,7 @@ int main(int argc, char** argv)
         fprintf(stderr,"     end_time_d:                       %s\n", use_end_time ? "set" : "none");
         fprintf(stderr,"     stride:                           %d\n", stride);
         fprintf(stderr,"     max_overlap:                      %s\n", use_max_overlap ? "set" : "none");
-        fprintf(stderr,"     PosesFile:                        %s\n", poses_file_specified ? PosesFile : "(standard output)");
+        fprintf(stderr,"     PosesFile:                        %s\n", poses_file_specified ? PosesFile : "(none: the poses are in the log at DEBUG)");
         fprintf(stderr,"     use_camera_mode:                  %d\n", use_camera_mode);
         fprintf(stderr,"     TopographyGridFile:               %s\n", topography_specified ? TopographyGridFile : "(none)");
         fprintf(stderr,"     fixed_standoff:                   %f\n", fixed_standoff);
@@ -2305,8 +2332,9 @@ int main(int argc, char** argv)
         fprintf(stderr,"     jpeg_quality:                     %d\n", jpeg_quality);
     }
 
-    /* the poses go to the poses file or to standard output; everything else goes to standard error */
-    FILE *pfp = stdout;
+    /* the poses go to the poses file, if there is one; the log, with a line for each pose at DEBUG, goes to the standard error, and nothing to
+       the standard output */
+    FILE *pfp = NULL;
     if (poses_file_specified) {
         if ((pfp = fopen(PosesFile, "w")) == NULL) {
             fprintf(stderr,"\nUnable to open poses file <%s> for writing\n", PosesFile);
@@ -2314,10 +2342,12 @@ int main(int argc, char** argv)
             exit(MB_ERROR_OPEN_FAIL);
         }
     }
-    fprintf(pfp, "## Camera poses written by program %s, MB-System Version %s\n", program_name, MB_VERSION);
-    fprintf(pfp, "## Imagelist: %s\n", ImageListFile);
-    fprintf(pfp, "## The first fifteen columns are those of a navigation file: <yyyy mm dd hh mm ss.ssssss> <epoch seconds> <longitude (deg)> <latitude (deg)> <heading (deg)> <speed (km/hr)> <depth of the camera (m, positive down)> <roll (deg)> <pitch (deg)> <heave (m), zero: the depth has it>\n");
-    fprintf(pfp, "## followed by: <camera: 0 left, 1 right> <horizontal field of view (deg)> <vertical field of view (deg)> <range along the optical axis to the image plane (m)> <range source: g grid, f fixed standoff, n none> <the four corners of the image plane: upper left, upper right, lower right, lower left, each as longitude (deg) latitude (deg) depth (m)> <image file>\n");
+    if (pfp != NULL) {
+        fprintf(pfp, "## Camera poses written by program %s, MB-System Version %s\n", program_name, MB_VERSION);
+        fprintf(pfp, "## Imagelist: %s\n", ImageListFile);
+        fprintf(pfp, "## The first fifteen columns are those of a navigation file: <yyyy mm dd hh mm ss.ssssss> <epoch seconds> <longitude (deg)> <latitude (deg)> <heading (deg)> <speed (km/hr)> <depth of the camera (m, positive down)> <roll (deg)> <pitch (deg)> <heave (m), zero: the depth has it>\n");
+        fprintf(pfp, "## followed by: <camera: 0 left, 1 right> <horizontal field of view (deg)> <vertical field of view (deg)> <range along the optical axis to the image plane (m)> <range source: g grid, f fixed standoff, n none> <the four corners of the image plane: upper left, upper right, lower right, lower left, each as longitude (deg) latitude (deg) depth (m)> <image file>\n");
+    }
 
     /* load the topography grid, if there is one */
     if (topography_specified) {
@@ -2434,6 +2464,7 @@ int main(int argc, char** argv)
             const double record_time_d = has_left_image ? left_time_d : right_time_d;
             if ((use_start_time && record_time_d < start_time_d) || (use_end_time && record_time_d > end_time_d)) {
                 nskipped_time += (imageStatus == MB_IMAGESTATUS_STEREO) ? 2 : 1;
+                LOG_DEBUG("[skip]", "outside --start and --end:", imageLeftFile);
                 continue;
             }
         }
@@ -2446,6 +2477,7 @@ int main(int argc, char** argv)
             nentries_in_range++;
             if (!keep) {
                 nskipped_stride += (imageStatus == MB_IMAGESTATUS_STEREO) ? 2 : 1;
+                LOG_DEBUG("[skip]", "left out by --stride:", imageLeftFile);
                 continue;
             }
         }
@@ -2483,7 +2515,7 @@ int main(int argc, char** argv)
                     platform_initialized = false;
                 }
                 if (mb_platform_read(verbose, PlatformFile, (void **)&platform, &error) == MB_SUCCESS) {
-                    fprintf(stderr, "\nRead platform model from: %s\n", PlatformFile);
+                    LOG_INFO("[input]", "read platform model from", PlatformFile);
                     platform_specified = false;
                     platform_initialized = true;
                 }
@@ -2526,7 +2558,7 @@ int main(int argc, char** argv)
 
             if (calibration_specified) {
                 load_calibration(verbose, StereoCameraCalibrationFile, &calibration, &error);
-                fprintf(stderr, "\nStereo camera calibration model read from: %s\n", StereoCameraCalibrationFile);
+                LOG_INFO("[input]", "read stereo camera calibration model from", StereoCameraCalibrationFile);
                 calibration_specified = false;
             }
             if (!calibration.initialized) {
@@ -2543,7 +2575,7 @@ int main(int argc, char** argv)
                                 &nnav, &ntime, &nlon, &nlat, &nheading, &nspeed, &ndraft,
                                 &nroll, &npitch, &nheave, &error);
                 if (nnav > 0) {
-                    fprintf(stderr, "\nRead %d navigation records from %s\n", nnav, NavigationFile);
+                    LOG_INFO("[input]", "read", nnav, "navigation records from", NavigationFile);
                     navigation_initialized = true;
                     navigation_specified = false;
                 }
@@ -2561,7 +2593,7 @@ int main(int argc, char** argv)
                 load_tide(verbose, TideFile, &ntide, &ttime, &ttide, &error);
                 if (ntide > 0) {
                     tide_initialized = true;
-                    fprintf(stderr, "\nRead %d tide records from %s\n", ntide, TideFile);
+                    LOG_INFO("[input]", "read", ntide, "tide records from", TideFile);
                 } else {
                     tide_initialized = false;
                 }
@@ -2575,6 +2607,7 @@ int main(int argc, char** argv)
             const double time_d = times[iimage];
             if (entry_dropped) {
                 nskipped_overlap++;
+                LOG_DEBUG("[skip]", "left out by --max-overlap:", files[iimage]);
                 continue;
             }
 
@@ -2588,6 +2621,7 @@ int main(int argc, char** argv)
             /* navigation and attitude must exist at the image time */
             if (!(nnav > 0 && time_d >= ntime[0] && time_d <= ntime[nnav-1])) {
                 nskipped_nonav++;
+                LOG_DEBUG("[skip]", "no navigation at the time of", files[iimage]);
                 continue;
             }
             double navlon, navlat, heading, speed, draft, roll, pitch, heave;
@@ -2700,6 +2734,7 @@ int main(int argc, char** argv)
                 if (too_close) {
                     entry_dropped = true;
                     nskipped_overlap++;
+                    LOG_DEBUG("[skip]", "left out by --max-overlap:", files[iimage]);
                     continue;
                 }
                 kept_lon.push_back(center_lon);
@@ -2709,13 +2744,20 @@ int main(int argc, char** argv)
 
             int time_i[7];
             mb_get_date(verbose, time_d, time_i);
-            fprintf(pfp, "%4.4d %2.2d %2.2d %2.2d %2.2d %2.2d.%6.6d %.6f %.10f %.10f %.3f %.3f %.4f %.3f %.3f %.4f %d %.3f %.3f %.3f %c",
-                    time_i[0], time_i[1], time_i[2], time_i[3], time_i[4], time_i[5], time_i[6],
-                    time_d, camera_navlon, camera_navlat, camera_heading, speed, camera_sensordepth,
-                    camera_roll, camera_pitch, 0.0, cameras[iimage], fovx, fovy, range, range_source);
-            for (int icorner = 0; icorner < 4; icorner++)
-                fprintf(pfp, " %.10f %.10f %.4f", corner_lon[icorner], corner_lat[icorner], corner_depth[icorner]);
-            fprintf(pfp, " %s\n", files[iimage]);
+            if (pfp != NULL || mbmesh::Logger::should_log(mbmesh::LogLevel::DEBUG)) {
+                char row[2048];
+                int length = snprintf(row, sizeof(row), "%4.4d %2.2d %2.2d %2.2d %2.2d %2.2d.%6.6d %.6f %.10f %.10f %.3f %.3f %.4f %.3f %.3f %.4f %d %.3f %.3f %.3f %c",
+                        time_i[0], time_i[1], time_i[2], time_i[3], time_i[4], time_i[5], time_i[6],
+                        time_d, camera_navlon, camera_navlat, camera_heading, speed, camera_sensordepth,
+                        camera_roll, camera_pitch, 0.0, cameras[iimage], fovx, fovy, range, range_source);
+                for (int icorner = 0; icorner < 4 && length > 0 && length < (int)sizeof(row); icorner++)
+                    length += snprintf(row + length, sizeof(row) - length, " %.10f %.10f %.4f", corner_lon[icorner], corner_lat[icorner], corner_depth[icorner]);
+                std::string text(row);
+                text += std::string(" ") + files[iimage];
+                if (pfp != NULL)
+                    fprintf(pfp, "%s\n", text.c_str());
+                LOG_DEBUG("[pose]", text);
+            }
             nposes++;
             if ((glb_specified || tileset_specified || surface_specified) && range_source != 'n') {
                 mbp2t_plane_struct plane;
@@ -2739,7 +2781,7 @@ int main(int argc, char** argv)
     }
 
     status = mb_imagelist_close(verbose, &imagelist_ptr, &error);
-    if (poses_file_specified)
+    if (pfp != NULL)
         fclose(pfp);
 
     /* the GeoOrigin of the GLB and the tileset: given, or the center of the planes, as mbmesh takes the center of its data */
@@ -2765,8 +2807,10 @@ int main(int argc, char** argv)
         glb_result = write_glb(verbose, GlbFile, planes, &calibration, origin, local_frame, texture_size, jpeg_quality, &nplanes_failed);
         if (glb_result >= 0) {
             nplanes_glb = glb_result;
-            fprintf(stderr, "\nGLB with %d image planes written to %s (GeoOrigin %.8f %.8f %.3f%s)\n", nplanes_glb, GlbFile,
-                    origin[0], origin[1], origin[2], local_frame ? ", local frame" : "");
+            char text[1024];
+            snprintf(text, sizeof(text), "GLB with %d image planes written to %s (GeoOrigin %.8f %.8f %.3f%s)", nplanes_glb, GlbFile,
+                     origin[0], origin[1], origin[2], local_frame ? ", local frame" : "");
+            LOG_INFO("[output]", text);
         }
     }
 
@@ -2780,7 +2824,7 @@ int main(int argc, char** argv)
         for (int i = 0; i < argc; i++)
             command_line += (i ? " " : "") + std::string(argv[i]);
         if (!cv::utils::fs::createDirectories(TilesetDirectory) && !cv::utils::fs::isDirectory(TilesetDirectory)) {
-            fprintf(stderr, "\nUnable to make the tileset directory <%s>\n", TilesetDirectory);
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to make the tileset directory <%s>", TilesetDirectory);
             tileset_result = -1;
         }
         else
@@ -2789,8 +2833,10 @@ int main(int argc, char** argv)
                                            &nplanes_failed);
         if (tileset_result >= 0) {
             ntiles = tileset_result;
-            fprintf(stderr, "\nTileset of %d tiles in %d levels written to %s/tileset.json (GeoOrigin %.8f %.8f %.3f, lift %.3f m)\n",
-                    ntiles, nlevels, TilesetDirectory, origin[0], origin[1], origin[2], tileset_lift);
+            char text[1024];
+            snprintf(text, sizeof(text), "Tileset of %d tiles in %d levels written to %s/tileset.json (GeoOrigin %.8f %.8f %.3f, lift %.3f m)",
+                     ntiles, nlevels, TilesetDirectory, origin[0], origin[1], origin[2], tileset_lift);
+            LOG_INFO("[output]", text);
         }
     }
 
@@ -2802,7 +2848,7 @@ int main(int argc, char** argv)
     int surface_result = 0;
     if (surface_specified && !planes.empty()) {
         if (topogrid_ptr == NULL) {
-            fprintf(stderr, "\n--surface-tileset needs a topography grid: use --topography-grid\n");
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "--surface-tileset needs a topography grid: use --topography-grid");
             surface_result = -1;
         }
         else {
@@ -2815,11 +2861,11 @@ int main(int argc, char** argv)
                     lowest_height = std::min(lowest_height, -planes[i].depth[c]);
             const double surface_lift = decide_lift(lift_requested, lift_given, lift, lowest_height);
             if (!tileset_specified && lowest_height + surface_lift < 0.0)
-                fprintf(stderr, "\nWarning: the lowest point of the surface is %.1f m below the ellipsoid and the tileset is lifted %.1f m, so X3DOM "
+                MBP2T_LOG(mbmesh::LogLevel::WARN, "the lowest point of the surface is %.1f m below the ellipsoid and the tileset is lifted %.1f m, so X3DOM "
                                 "shows none of it. Use --lift=<the lift of the survey's other tilesets> (or --lift to decide it), or the tileset "
-                                "will not line up with them\n", -(lowest_height + surface_lift), surface_lift);
+                                "will not line up with them", -(lowest_height + surface_lift), surface_lift);
             if (!cv::utils::fs::createDirectories(SurfaceDirectory) && !cv::utils::fs::isDirectory(SurfaceDirectory)) {
-                fprintf(stderr, "\nUnable to make the tileset directory <%s>\n", SurfaceDirectory);
+                MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to make the tileset directory <%s>", SurfaceDirectory);
                 surface_result = -1;
             }
             else
@@ -2828,13 +2874,15 @@ int main(int argc, char** argv)
                                                        surface_texture_png, jpeg_quality, command_line.c_str(), &nsurface_levels,
                                                        &nsurface_textured, &nsurface_failed);
             if (surface_result == 0) {
-                fprintf(stderr, "\nNo surface tileset written: the topography grid does not cover the image planes\n");
+                MBP2T_LOG(mbmesh::LogLevel::ERROR, "No surface tileset written: the topography grid does not cover the image planes");
                 surface_result = -1;
             }
             if (surface_result >= 0) {
                 nsurface_tiles = surface_result;
-                fprintf(stderr, "\nSurface tileset of %d tiles in %d levels written to %s/tileset.json (GeoOrigin %.8f %.8f %.3f, lift %.3f m)\n",
-                        nsurface_tiles, nsurface_levels, SurfaceDirectory, origin[0], origin[1], origin[2], surface_lift);
+                char text[1024];
+                snprintf(text, sizeof(text), "Surface tileset of %d tiles in %d levels written to %s/tileset.json (GeoOrigin %.8f %.8f %.3f, lift %.3f m)",
+                         nsurface_tiles, nsurface_levels, SurfaceDirectory, origin[0], origin[1], origin[2], surface_lift);
+                LOG_INFO("[output]", text);
             }
         }
     }
@@ -2844,7 +2892,10 @@ int main(int argc, char** argv)
         status = mb_topogrid_deall(verbose, &topogrid_ptr, &error);
 
     fprintf(stderr, "\nImages in the imagelist:          %d\n", nimages_listed);
-    fprintf(stderr, "Poses written:                    %d\n", nposes);
+    if (poses_file_specified)
+        fprintf(stderr, "Poses written:                    %d\n", nposes);
+    else
+        fprintf(stderr, "Poses (no --poses-file, none written): %d\n", nposes);
     fprintf(stderr, "Images without navigation:        %d\n", nskipped_nonav);
     if (use_start_time || use_end_time)
         fprintf(stderr, "Images outside --start and --end: %d\n", nskipped_time);

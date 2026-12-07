@@ -233,8 +233,26 @@ class Mbphoto2tilesTest(unittest.TestCase):
   def tearDown(self):
     self.tmp.cleanup()
 
-  def run_cmd(self, *args):
+  def run_raw(self, *args):
     return subprocess.run([self.cmd] + list(args), cwd=self.dir, capture_output=True, text=True)
+
+  def run_cmd(self, *args):
+    """Runs the program. The poses go only to a poses file, so one is added unless the test names its own, and what it holds
+    is in result.poses_text (empty if none was written); the standard output must be empty."""
+    self.nruns = getattr(self, 'nruns', 0) + 1
+    name = 'poses_run_%d.txt' % self.nruns
+    if not any(a.startswith('--poses-file') for a in args):
+      args = args + ('--poses-file=' + name,)
+    else:
+      name = [a.split('=', 1)[1] for a in args if a.startswith('--poses-file=')][0]
+    result = self.run_raw(*args)
+    path = os.path.join(self.dir, name)
+    self.assertEqual(result.stdout, '', 'nothing goes to the standard output')
+    result.poses_text = ''
+    if os.path.exists(path):
+      with open(path) as f:
+        result.poses_text = f.read()
+    return result
 
   def poses(self, output):
     """The rows of the pose output: date and time (six columns), then epoch seconds, lon, lat, heading, speed, depth, roll,
@@ -291,7 +309,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
   def testLeftCameraIsTheDefault(self):
     result = self.run_cmd('--input=imagelist.mb-2')
     self.assertEqual(result.returncode, 0, result.stderr)
-    rows = self.poses(result.stdout)
+    rows = self.poses(result.poses_text)
     self.assertEqual(len(rows), 2)
     self.assertEqual([r['camera'] for r in rows], [0, 0])
     self.assertEqual([r['image'] for r in rows], ['left_1.pgm', 'left_2.pgm'])
@@ -301,15 +319,15 @@ class Mbphoto2tilesTest(unittest.TestCase):
 
   def testHeaderAndColumns(self):
     result = self.run_cmd('--input=imagelist.mb-2')
-    headers = [line for line in result.stdout.splitlines() if line.startswith('##')]
+    headers = [line for line in result.poses_text.splitlines() if line.startswith('##')]
     self.assertTrue(any('navigation file' in line for line in headers))
     # the fifteen columns of a navigation file, then camera, two fields of view, range, range source, twelve corner values and the image: 33
-    self.assertTrue(all(r['columns'] == 33 for r in self.poses(result.stdout)))
+    self.assertTrue(all(r['columns'] == 33 for r in self.poses(result.poses_text)))
 
   def testPoseBothCameras(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras')
     self.assertEqual(result.returncode, 0, result.stderr)
-    rows = self.poses(result.stdout)
+    rows = self.poses(result.poses_text)
     self.assertEqual(len(rows), 4)
     left, right = rows[0], rows[1]
     self.assertEqual((left['camera'], right['camera']), (0, 1))
@@ -336,23 +354,58 @@ class Mbphoto2tilesTest(unittest.TestCase):
 
   def testRightCameraOnly(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--use-right-camera')
-    rows = self.poses(result.stdout)
+    rows = self.poses(result.poses_text)
     self.assertEqual([r['camera'] for r in rows], [1, 1])
     self.assertEqual([r['image'] for r in rows], ['right_1.pgm', 'right_2.pgm'])
 
   def testFieldOfView(self):
     result = self.run_cmd('--input=imagelist.mb-2')
-    for r in self.poses(result.stdout):
+    for r in self.poses(result.poses_text):
       self.assertAlmostEqual(r['fovx'], 90.0, places=2)
       self.assertAlmostEqual(r['fovy'], math.degrees(2.0 * math.atan(0.5)), places=2)
 
   def testPosesFile(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--poses-file=poses.txt')
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('#')], [])
+    self.assertEqual(result.stdout, '')
     with open(os.path.join(self.dir, 'poses.txt')) as f:
       rows = self.poses(f.read())
     self.assertEqual(len(rows), 2)
+
+  def testNoPosesFileWritesNoPoses(self):
+    result = self.run_raw('--input=imagelist.mb-2')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(result.stdout, '')
+    self.assertNotIn('## Camera poses', result.stderr)
+    self.assertIn('Poses (no --poses-file, none written): 2', result.stderr)
+    self.assertIn('[command]', result.stderr)
+    self.assertNotIn('[pose]', result.stderr)
+    self.assertFalse([name for name in os.listdir(self.dir) if name.startswith('poses')])
+
+  def testVerboseLogsEachPoseAtDebug(self):
+    for option in ('--verbose', '-V'):
+      result = self.run_raw('--input=imagelist.mb-2', option)
+      self.assertEqual(result.returncode, 0, result.stderr)
+      self.assertEqual(result.stdout, '')
+      logged = [line for line in result.stderr.splitlines() if 'DEBUG' in line and '[pose]' in line]
+      self.assertEqual(len(logged), 2, option)
+      rows = self.poses(' '.join(line.split('[pose]', 1)[1] for line in logged[:1]))
+      self.assertEqual(len(rows), 1)
+      self.assertEqual(rows[0]['image'], 'left_1.pgm')
+
+  def testVerboseLogsTheImagesLeftOut(self):
+    result = self.run_raw('--input=imagelist.mb-2', '--stride=2', '--verbose')
+    self.assertIn('[skip] left out by --stride:', result.stderr)
+    result = self.run_raw('--input=imagelist.mb-2', '--stride=2')
+    self.assertNotIn('[skip]', result.stderr)
+
+  def testShortOptionsAreTheLongOnes(self):
+    result = self.run_raw('-H')
+    self.assertEqual(result.returncode, 0)
+    self.assertIn('usage: mbphoto2tiles', result.stderr)
+    self.assertIn('--verbose | -V', result.stderr)
+    self.assertIn('--help | -H', result.stderr)
+    self.assertEqual(self.run_raw('-h').stderr, result.stderr)
 
   def testImageOutsideTheNavigation(self):
     # the second pair is 5 s later; shorten the navigation so that it ends before it
@@ -360,7 +413,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
           '2018 09 25 15 55 31.000000 %.6f %.10f %.10f 0.000 0.500 837.0000 -2.160 7.730 0.0000\n' % (EPOCH + 1.0, LON, LAT))
     result = self.run_cmd('--input=imagelist.mb-2')
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual(len(self.poses(result.stdout)), 1)
+    self.assertEqual(len(self.poses(result.poses_text)), 1)
     self.assertIn('Images without navigation:        1', result.stderr)
 
   def meters(self, corner, origin):
@@ -393,14 +446,14 @@ class Mbphoto2tilesTest(unittest.TestCase):
 
   def testFixedStandoffIsTheDefault(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras')
-    for r in self.poses(result.stdout):
+    for r in self.poses(result.poses_text):
       self.assertEqual(r['source'], 'f')
       self.assertAlmostEqual(r['range'], 3.0, places=3)
       self.checkImagePlane(r, 3.0)
 
   def testFixedStandoff(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--standoff=5.5')
-    for r in self.poses(result.stdout):
+    for r in self.poses(result.poses_text):
       self.assertEqual(r['source'], 'f')
       self.assertAlmostEqual(r['range'], 5.5, places=3)
       self.checkImagePlane(r, 5.5)
@@ -414,7 +467,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
   def testOffsetDrawsThePlaneCloserToTheCamera(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=0.5')
     self.assertEqual(result.returncode, 0, result.stderr)
-    rows = self.poses(result.stdout)
+    rows = self.poses(result.poses_text)
     self.assertTrue(rows)
     for r in rows:
       # the range written is that of the seafloor; the plane is 0.5 m nearer, with the size the field of view gives there
@@ -425,14 +478,14 @@ class Mbphoto2tilesTest(unittest.TestCase):
   def testNoOffsetIsTheDefault(self):
     plain = self.run_cmd('--input=imagelist.mb-2', '--standoff=3')
     zero = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=0')
-    self.assertEqual(plain.stdout.replace('--offset=0', ''), zero.stdout.replace('--offset=0', ''))
-    for r in self.poses(zero.stdout):
+    self.assertEqual(plain.poses_text.replace('--offset=0', ''), zero.poses_text.replace('--offset=0', ''))
+    for r in self.poses(zero.poses_text):
       self.checkImagePlane(r, 3.0)
 
   def testOffsetReachingTheCameraLeavesNoPlane(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--standoff=3', '--offset=3', '--glb=none.glb')
     self.assertEqual(result.returncode, 0, result.stderr)
-    for r in self.poses(result.stdout):
+    for r in self.poses(result.poses_text):
       self.assertEqual(r['source'], 'n')
     self.assertFalse(os.path.exists(os.path.join(self.dir, 'none.glb')))
 
@@ -460,7 +513,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     for name in ('left_1.pgm', 'left_2.pgm'):
       os.remove(os.path.join(self.dir, name))
     result = self.run_cmd('--input=imagelist.mb-2')
-    for r in self.poses(result.stdout):
+    for r in self.poses(result.poses_text):
       self.assertEqual(r['source'], 'n')
       self.assertEqual(r['range'], 0.0)
       self.assertEqual(r['fovx'], 0.0)
@@ -474,7 +527,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertEqual(made.returncode, 0, made.stderr)
     result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras', '--topography-grid=flat.grd', '--standoff=3.0')
     self.assertEqual(result.returncode, 0, result.stderr)
-    rows = self.poses(result.stdout)
+    rows = self.poses(result.poses_text)
     self.assertEqual(len(rows), 4)
     for r in rows:
       self.assertEqual(r['source'], 'g')
@@ -496,7 +549,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertEqual(made.returncode, 0, made.stderr)
     result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=elsewhere.grd', '--standoff=4.0')
     self.assertEqual(result.returncode, 0, result.stderr)
-    for r in self.poses(result.stdout):
+    for r in self.poses(result.poses_text):
       self.assertEqual(r['source'], 'f')
       self.assertAlmostEqual(r['range'], 4.0, places=3)
 
@@ -522,7 +575,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
                           '--geoorigin=%.6f,%.6f,%.3f' % origin)
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertIn('Planes in the GLB:                4', result.stderr)
-    rows = self.poses(result.stdout)
+    rows = self.poses(result.poses_text)
     document, binary = read_glb(glb)
     self.assertEqual(document['asset']['version'], '2.0')
     self.assertIn('KHR_materials_unlit', document['extensionsUsed'])
@@ -591,7 +644,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     write(os.path.join(self.dir, 'right_1.pgm'), 'this is not an image\n')
     result = self.run_cmd('--input=imagelist.mb-2', '--use-both-cameras', '--glb=images.glb')
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual(len(self.poses(result.stdout)), 4)
+    self.assertEqual(len(self.poses(result.poses_text)), 4)
     self.assertIn('Planes in the GLB:                3', result.stderr)
     self.assertIn('Planes left out, image not read:  1', result.stderr)
     document, binary = read_glb(os.path.join(self.dir, 'images.glb'))
@@ -825,12 +878,13 @@ class Mbphoto2tilesTest(unittest.TestCase):
     # the planes are at a depth of about 840 m: with no lift X3DOM shows none of the tileset, so the user is told
     origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
     _, result = self.tileset(origin, directory='plain')
-    self.assertIn('Warning: the lowest image plane is', result.stderr)
+    self.assertIn('the lowest image plane is', result.stderr)
+    self.assertIn('WARN ', result.stderr)
     self.assertIn('--lift=<the lift of the survey', result.stderr)
     _, result = self.tileset(origin, '--lift=900', directory='lifted')
-    self.assertNotIn('Warning: the lowest image plane', result.stderr)
+    self.assertNotIn('the lowest image plane', result.stderr)
     _, result = self.tileset(origin, '--lift', directory='decided')
-    self.assertNotIn('Warning: the lowest image plane', result.stderr)
+    self.assertNotIn('the lowest image plane', result.stderr)
 
   def testTilesetLiftWithoutAValueIsDecidedFromTheLowestPlane(self):
     # the planes are at a depth of about 840 m, so 10 m above the ellipsoid is a lift of 850 m or a little more, to a meter
@@ -906,14 +960,14 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertEqual(georeference['geodeticCenter']['height'], -842.845)
     self.assertEqual(set(georeference['extent']), {'west', 'east', 'south', 'north'})
     self.assertIn('Planes in the GLB:                2', result.stderr)
-    self.assertEqual(len(self.poses(result.stdout)), 2)
+    self.assertEqual(len(self.poses(result.poses_text)), 2)
 
   def testNoGlbWritesNone(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb')
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
     self.assertNotIn('Planes in the GLB', result.stderr)
-    self.assertEqual(len(self.poses(result.stdout)), 2)
+    self.assertEqual(len(self.poses(result.poses_text)), 2)
 
   def testNoGlbWithATileset(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--tileset=tileset')
@@ -946,30 +1000,30 @@ class Mbphoto2tilesTest(unittest.TestCase):
   def testStartLeavesOutEarlierImages(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--start=2018/09/25/15/55/33')
     self.assertEqual(result.returncode, 0, result.stderr)
-    rows = self.poses(result.stdout)
+    rows = self.poses(result.poses_text)
     self.assertEqual([r['image'] for r in rows], ['left_2.pgm'])
     self.assertIn('Images outside --start and --end: 2', result.stderr)   # both images of the first pair
 
   def testEndLeavesOutLaterImages(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--end=2018/09/25/15/55/33')
-    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_1.pgm'])
+    self.assertEqual([r['image'] for r in self.poses(result.poses_text)], ['left_1.pgm'])
     self.assertIn('Images outside --start and --end: 2', result.stderr)
 
   def testStartAndEndAreInclusiveAndSecondsMayBeFractional(self):
     # a time range that has both pairs, to the microsecond at the ends
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras',
                           '--start=2018/09/25/15/55/30.000000', '--end=2018/09/25/15/55/35.000000')
-    self.assertEqual(len(self.poses(result.stdout)), 4)
+    self.assertEqual(len(self.poses(result.poses_text)), 4)
     self.assertIn('Images outside --start and --end: 0', result.stderr)
     # starting a microsecond after the first pair leaves it out
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--start=2018/09/25/15/55/30.000001')
-    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_2.pgm'])
+    self.assertEqual([r['image'] for r in self.poses(result.poses_text)], ['left_2.pgm'])
 
   def testStartAndEndSelectWhatTheGlbAndTheTilesetHold(self):
     self.spread(8)   # images at 5 s intervals from 15:55:30
     result = self.run_cmd('--input=imagelist.mb-2', '--start=2018/09/25/15/55/40', '--end=2018/09/25/15/55/50', '--tileset=tileset')
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual(len(self.poses(result.stdout)), 3)   # 40, 45 and 50 seconds
+    self.assertEqual(len(self.poses(result.poses_text)), 3)   # 40, 45 and 50 seconds
     document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
     self.assertEqual(len(document['meshes'][0]['primitives']), 3)
     with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
@@ -978,7 +1032,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
   def testNothingInTheTimeRange(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--start=2019/01/01/00/00/00')
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual(self.poses(result.stdout), [])
+    self.assertEqual(self.poses(result.poses_text), [])
     self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
     self.assertIn('Images outside --start and --end: 4', result.stderr)
 
@@ -999,25 +1053,25 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.spread(10)
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=3')
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_s0.pgm', 'left_s3.pgm', 'left_s6.pgm', 'left_s9.pgm'])
+    self.assertEqual([r['image'] for r in self.poses(result.poses_text)], ['left_s0.pgm', 'left_s3.pgm', 'left_s6.pgm', 'left_s9.pgm'])
     self.assertIn('Images left out by --stride=3:     12', result.stderr)   # six pairs, both images of each
     # a stride of one is no stride, and it is the default
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=1')
-    self.assertEqual(len(self.poses(result.stdout)), 10)
-    self.assertNotIn('--stride', result.stderr)
+    self.assertEqual(len(self.poses(result.poses_text)), 10)
+    self.assertNotIn('Images left out by --stride', result.stderr)
 
   def testStrideKeepsWholePairsAndCountsAfterTheTimeRange(self):
     self.spread(10)   # at 5 s intervals from 15:55:30
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras', '--stride=3', '--start=2018/09/25/15/55/40')
     self.assertEqual(result.returncode, 0, result.stderr)
-    images = sorted(r['image'] for r in self.poses(result.stdout))
+    images = sorted(r['image'] for r in self.poses(result.poses_text))
     self.assertEqual(images, ['left_s2.pgm', 'left_s5.pgm', 'left_s8.pgm', 'right_s2.pgm', 'right_s5.pgm', 'right_s8.pgm'])
 
   def testStrideSelectsWhatTheGlbAndTheTilesetHold(self):
     self.spread(10)
     result = self.run_cmd('--input=imagelist.mb-2', '--stride=2', '--tileset=tileset')
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual(len(self.poses(result.stdout)), 5)
+    self.assertEqual(len(self.poses(result.poses_text)), 5)
     document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
     self.assertEqual(len(document['meshes'][0]['primitives']), 5)
     with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
@@ -1035,18 +1089,18 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.spread(10)
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.4')   # 3.6 m: every second image
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertEqual([r['image'] for r in self.poses(result.stdout)], ['left_s0.pgm', 'left_s2.pgm', 'left_s4.pgm', 'left_s6.pgm', 'left_s8.pgm'])
+    self.assertEqual([r['image'] for r in self.poses(result.poses_text)], ['left_s0.pgm', 'left_s2.pgm', 'left_s4.pgm', 'left_s6.pgm', 'left_s8.pgm'])
     self.assertIn('Images left out by --max-overlap=0.4: 5', result.stderr)   # the left image of five pairs
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.6')   # 2.4 m: all of them
-    self.assertEqual(len(self.poses(result.stdout)), 10)
+    self.assertEqual(len(self.poses(result.poses_text)), 10)
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--max-overlap=0.1')   # 5.4 m: every second
-    self.assertEqual(len(self.poses(result.stdout)), 5)
+    self.assertEqual(len(self.poses(result.poses_text)), 5)
 
   def testMaxOverlapKeepsWholePairs(self):
     self.spread(10)
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--use-both-cameras', '--max-overlap=0.4')
     self.assertEqual(result.returncode, 0, result.stderr)
-    images = sorted(r['image'] for r in self.poses(result.stdout))
+    images = sorted(r['image'] for r in self.poses(result.poses_text))
     self.assertEqual(images, sorted(['left_s%d.pgm' % n for n in (0, 2, 4, 6, 8)] + ['right_s%d.pgm' % n for n in (0, 2, 4, 6, 8)]))
     self.assertIn('Images left out by --max-overlap=0.4: 10', result.stderr)   # both images of five pairs
 
@@ -1054,10 +1108,10 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.spread(10)
     # every second image first, 6 m apart, which all clear 3.6 m
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=2', '--max-overlap=0.4')
-    self.assertEqual(len(self.poses(result.stdout)), 5)
+    self.assertEqual(len(self.poses(result.poses_text)), 5)
     # every third, 9 m apart, with the planes 6 m wide that cannot overlap
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=3', '--max-overlap=0')
-    self.assertEqual(len(self.poses(result.stdout)), 4)
+    self.assertEqual(len(self.poses(result.poses_text)), 4)
 
   def testMaxOverlapSelectsWhatTheGlbAndTheTilesetHold(self):
     self.spread(10)
@@ -1274,15 +1328,15 @@ class Mbphoto2tilesTest(unittest.TestCase):
     tileset, result = self.surface(grid, '--lift')
     # the lowest plane is about 840 m below the ellipsoid: lifted 850 m to put it 10 m above
     self.assertAlmostEqual(tileset['extras']['georeference']['liftMeters'], 850.0, delta=1.0)
-    self.assertNotIn('Warning', result.stderr)
+    self.assertNotIn('WARN ', result.stderr)
 
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
   def testSurfaceTilesetBelowTheEllipsoidIsWarnedAboutUnlessLifted(self):
     grid = self.makeGrid('flat.grd', '-840')
     _, result = self.surface(grid)
-    self.assertIn('Warning: the lowest point of the surface is', result.stderr)
+    self.assertIn('the lowest point of the surface is', result.stderr)
     _, lifted = self.surface(grid, '--lift=856')
-    self.assertNotIn('Warning', lifted.stderr)
+    self.assertNotIn('WARN ', lifted.stderr)
 
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
   def testSurfaceDefaults(self):
@@ -1340,7 +1394,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.patternImages()
     grid = self.makeGrid('flat.grd', '-840')
     tileset, result = self.surface(grid, '--surface-texture-size=64', '--surface-texture-format=png')
-    pose = self.poses(result.stdout)[0]
+    pose = self.poses(result.poses_text)[0]
     compared, fills = 0, 0
     for node, _ in self.nodes(tileset['root']):
       if 'content' not in node or self.level(node) != 0:

@@ -6,7 +6,7 @@
 Version 5.0
 
 .SH SYNOPSIS
-mbphoto2tiles [\fB\-\-verbose\fP \fB\-\-help\fP \fB\-\-input=\fP\fIimagelist\fP
+mbphoto2tiles [\fB\-V\fP|\fB\-\-verbose\fP \fB\-H\fP|\fB\-\-help\fP \fB\-\-input=\fP\fIimagelist\fP
 \fB\-\-start=\fP\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP \fB\-\-end=\fP\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP
 .br
 \fB\-\-stride=\fP\fIn\fP
@@ -167,13 +167,15 @@ Christian do Santos Ferreira
 
 .SH OPTIONS
 .TP
-.B \-\-verbose
+.B \-V, \-\-verbose
 .br
-Increments the verbosity. Prints the control parameters.
+Increments the verbosity. Prints the control parameters, and raises the level of the log from INFO to DEBUG, so that the log has a line
+for each pose (with the image it is of, as the line of the poses file) and for each image that is left out, and why. Each use of the option
+raises the verbosity by one; the higher levels also print the details that the MBIO functions print.
 .TP
-.B \-\-help
+.B \-H, \-\-help
 .br
-Prints a description of the program and its options, and exits.
+Prints a description of the program and its options, and exits. \fB\-h\fP is the same.
 .TP
 .B \-\-input=\fIimagelist\fP
 .br
@@ -195,8 +197,10 @@ Leave out an image whose plane overlaps the planes of the images already kept by
 .TP
 .B \-\-poses\-file=\fIfile\fP
 .br
-Sets the name of the file that the poses are written to. By default they are written to the standard output. The
-messages and the counts of images go to the standard error.
+Sets the name of the file that the poses are written to. Without it no poses are written: they are then in the log
+only, at the DEBUG level of \fB\-\-verbose\fP. Nothing is written to the standard output. The log, which has a line for each stage
+(the command line, the files read, the GLB and the tilesets written), the warnings, the errors and the counts of images go to the
+standard error, as for \fBmbmesh\fP and \fBmbglb2tiles\fP.
 .TP
 .B \-\-navigation\-file=\fIfile\fP
 .br
