@@ -54,6 +54,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <list>
 #include <map>
@@ -110,6 +111,8 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--surface-tileset=directory\n"
                         "\t--surface-tile-size=meters\n"
                         "\t--surface-vertices=n\n"
+                        "\t--surface-soundings=datalist|file\n"
+                        "\t--surface-min-soundings=n\n"
                         "\t--surface-texture-size=pixels\n"
                         "\t--surface-texture-format=jpeg|png\n"
                         "\t--tile-size=meters\n"
@@ -1167,13 +1170,288 @@ static bool surface_point(int verbose, void *topogrid_ptr, int lonflip, const st
     return true;
 }
 
+/* STOPGAP, TO BE REPLACED BY mbgrid AND mbmesh. Everything from here to the end of read_soundings_of() (mbp2t_vertex_sums,
+   mbp2t_sounding_grid_struct, read_soundings, read_soundings_of), with the options --surface-soundings and --surface-min-soundings, is a quick
+   way to see the surface of the photogrammetry soundings. It is a plain mean of the soundings in each vertex, and it does the processing of the
+   soundings poorly, as mbgrid and mbmesh do it better:
+     - no outlier rejection: a few bad stereo matches pull a vertex up or down, which shows as spikes and walls. mbgrid has the median, minimum
+       and maximum filters, --clip and the CUBE algorithm (-F9) for that, and mbmesh estimates normals from the neighbors of each sounding;
+     - no editing of its own: only the beam flags stored in the swath files are honored. The place to remove bad soundings is mbclean and
+       mbedit (with mbprocess applying the edits), so that every program that reads the files gets them;
+     - a height field only, one height for each east and north, so no overhangs. mbmesh fits a 3D surface (screened Poisson reconstruction) that
+       can show them, which the LASS photographs under overhangs call for, and fills voids and removes islands;
+     - no handling of gaps (the vertices of too few soundings are holes), no uncertainty, and a spread of the heights that is only logged.
+   The plan is to make the surface from the grid of mbgrid, which --topography-grid already takes, or from the mesh of mbmesh, and to keep this
+   program to the texturing. Once that works, this code and its tests can be removed, apart from mbp2t_height_source if a mesh is to be a source.
+   The log line "heights of the soundings minus those of the topography grid" is of use meanwhile as a check of the frame and of the offset
+   between the photogrammetry and the multibeam.
+
+   The soundings of swath files (those of photogrammetry, format 251, for example) binned onto the vertices of the lattice of the surface tiles, as
+   the sum of their heights in the frame of the GeoOrigin, the sum of the squares and their number, for each vertex the soundings within half a
+   spacing of it on each side. The vertices are kept in blocks of n1 on a side, a block owning those from its index times n1 up to the next, so that
+   each vertex of the lattice has one owner whatever tile it is on the edge of. Only the blocks of the L0 squares of the tiles and those around them
+   take soundings. A coarser level is made from the level below it on demand: a vertex is the weighted sum of the nine vertices around the one at
+   the same place below, with weights 1/2, 1 and 1/2 on each axis, which is the average over its own larger cell. */
+struct mbp2t_vertex_sums {
+    double sum = 0.0;
+    double sum2 = 0.0;
+    double count = 0.0;
+};
+
+struct mbp2t_sounding_grid_struct {
+    int n1 = 64;               // vertices on a side of a block: the vertices of a tile less one
+    double spacing0 = 0.25;    // the spacing of the vertices of L0, in meters
+    double min_soundings = 10.0;
+    std::set<std::pair<int, int>> allowed;   // the L0 blocks that take soundings
+    mutable std::vector<std::map<std::pair<int, int>, std::vector<mbp2t_vertex_sums>>> blocks;   // by level
+    /* what was read */
+    long nfiles = 0, npings = 0, nread = 0, nflagged = 0, nbad = 0, ninside = 0, noutside = 0;
+    /* the block that the last sounding was in, for the next one, which is usually in it too */
+    int last_i = 0, last_j = 0;
+    std::vector<mbp2t_vertex_sums> *last_block = NULL;
+
+    void init(int nvertices, double spacing, int min_count, const std::set<std::pair<int, int>> &squares)
+    {
+        n1 = nvertices - 1;
+        spacing0 = spacing;
+        min_soundings = min_count;
+        blocks.assign(32, std::map<std::pair<int, int>, std::vector<mbp2t_vertex_sums>>());
+        allowed.clear();
+        for (const auto &square : squares)
+            for (int di = -1; di <= 1; di++)
+                for (int dj = -1; dj <= 1; dj++)
+                    allowed.insert(std::make_pair(square.first + di, square.second + dj));
+        last_block = NULL;
+    }
+
+    /* a sounding at the east and north of the frame, with its height in it */
+    void add(double east, double north, double up)
+    {
+        const double fi = floor(east / spacing0 + 0.5), fj = floor(north / spacing0 + 0.5);
+        if (!(fabs(fi) < 1.0e8 && fabs(fj) < 1.0e8)) {
+            noutside++;
+            return;
+        }
+        const int vi = (int)fi, vj = (int)fj;
+        const int bi = floor_div(vi, n1), bj = floor_div(vj, n1);
+        std::vector<mbp2t_vertex_sums> *block;
+        if (last_block != NULL && bi == last_i && bj == last_j)
+            block = last_block;
+        else {
+            const std::pair<int, int> key(bi, bj);
+            auto found = blocks[0].find(key);
+            if (found != blocks[0].end())
+                block = &found->second;
+            else if (allowed.count(key)) {
+                block = &blocks[0][key];
+                block->assign((size_t)n1 * n1, mbp2t_vertex_sums());
+            }
+            else {
+                noutside++;
+                return;
+            }
+            last_i = bi;
+            last_j = bj;
+            last_block = block;
+        }
+        mbp2t_vertex_sums &v = (*block)[(size_t)(vj - bj * n1) * n1 + (vi - bi * n1)];
+        v.sum += up;
+        v.sum2 += up * up;
+        v.count += 1.0;
+        ninside++;
+    }
+
+    /* the sums at the vertex (vi, vj) of the level; zeros if there is none */
+    mbp2t_vertex_sums at(int level, int vi, int vj) const
+    {
+        const std::pair<int, int> key(floor_div(vi, n1), floor_div(vj, n1));
+        auto found = blocks[level].find(key);
+        if (found == blocks[level].end()) {
+            if (level == 0)
+                return mbp2t_vertex_sums();
+            std::vector<mbp2t_vertex_sums> block((size_t)n1 * n1);
+            const double weight[3] = {0.5, 1.0, 0.5};
+            bool any = false;
+            for (int b = 0; b < n1; b++)
+                for (int a = 0; a < n1; a++) {
+                    mbp2t_vertex_sums &v = block[(size_t)b * n1 + a];
+                    const int wi = key.first * n1 + a, wj = key.second * n1 + b;
+                    for (int db = -1; db <= 1; db++)
+                        for (int da = -1; da <= 1; da++) {
+                            const mbp2t_vertex_sums u = at(level - 1, 2 * wi + da, 2 * wj + db);
+                            const double w = weight[da + 1] * weight[db + 1];
+                            v.sum += w * u.sum;
+                            v.sum2 += w * u.sum2;
+                            v.count += w * u.count;
+                        }
+                    any = any || v.count > 0.0;
+                }
+            if (!any)
+                block.clear();   // a mark that there is nothing here
+            found = blocks[level].insert(std::make_pair(key, block)).first;
+        }
+        if (found->second.empty())
+            return mbp2t_vertex_sums();
+        return found->second[(size_t)(vj - key.second * n1) * n1 + (vi - key.first * n1)];
+    }
+
+    /* the mean height at the vertex, if it has the minimum number of soundings */
+    bool vertex(int level, int vi, int vj, double *up) const
+    {
+        if (level < 0 || level >= (int)blocks.size())
+            return false;
+        const mbp2t_vertex_sums v = at(level, vi, vj);
+        if (!(v.count >= min_soundings) || !(v.count > 0.0))
+            return false;
+        *up = v.sum / v.count;
+        return true;
+    }
+};
+
+/* Where the heights of the vertices come from: the topography grid or the binned soundings (a stopgap, see above). The grid is the way to go,
+   from mbgrid for a height field. A mesh from mbmesh would be another source here, with the texture of a tile found by projecting its triangles
+   into the images instead of the vertices of a lattice. */
+struct mbp2t_height_source {
+    void *topogrid_ptr = NULL;
+    int lonflip = 0;
+    const struct mbp2t_sounding_grid_struct *soundings = NULL;
+};
+
+/* Read the soundings of one swath file into the grid. The position of each is that of the camera of its ping, in the frame, with its offsets
+   across and along the track turned by the heading; its height is the depth of the sensor less the depth of the sounding. Beams that are flagged
+   or have no depth are left out. Returns false if the file cannot be read. */
+static bool read_soundings(int verbose, const char *file, int format, int lonflip, const struct mbp2t_frame_struct &frame,
+                           struct mbp2t_sounding_grid_struct *grid)
+{
+    int error = MB_ERROR_NO_ERROR;
+    void *mbio = NULL;
+    double begin_time_d, end_time_d;
+    int max_beams, max_amp, max_pixels;
+    double bounds[4] = {-360.0, 360.0, -90.0, 90.0};
+    int begin_time_i[7] = {1930, 1, 1, 0, 0, 0, 0}, end_time_i[7] = {3000, 1, 1, 0, 0, 0, 0};
+    if (mb_read_init(verbose, (char *)file, format, 1, lonflip, bounds, begin_time_i, end_time_i, 0.0, 1.0e9, &mbio, &begin_time_d,
+                     &end_time_d, &max_beams, &max_amp, &max_pixels, &error) != MB_SUCCESS) {
+        char *message = NULL;
+        mb_error(verbose, error, &message);
+        MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to open the swath file <%s> of format %d for the soundings: %s", file, format, message);
+        return false;
+    }
+    char *flags = NULL;
+    double *bath = NULL, *amp = NULL, *across = NULL, *along = NULL, *ss = NULL, *ssacross = NULL, *ssalong = NULL;
+    if (mb_register_array(verbose, mbio, MB_MEM_TYPE_BATHYMETRY, sizeof(char), (void **)&flags, &error) != MB_SUCCESS
+        || mb_register_array(verbose, mbio, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&bath, &error) != MB_SUCCESS
+        || mb_register_array(verbose, mbio, MB_MEM_TYPE_AMPLITUDE, sizeof(double), (void **)&amp, &error) != MB_SUCCESS
+        || mb_register_array(verbose, mbio, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&across, &error) != MB_SUCCESS
+        || mb_register_array(verbose, mbio, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&along, &error) != MB_SUCCESS
+        || mb_register_array(verbose, mbio, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ss, &error) != MB_SUCCESS
+        || mb_register_array(verbose, mbio, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssacross, &error) != MB_SUCCESS
+        || mb_register_array(verbose, mbio, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssalong, &error) != MB_SUCCESS) {
+        MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to allocate the memory to read the swath file <%s>", file);
+        mb_close(verbose, &mbio, &error);
+        return false;
+    }
+    bool ok = true;
+    while (true) {
+        void *store = NULL;
+        int kind, time_i[7], nbath, namp, nss;
+        double time_d, lon, lat, speed, heading, distance, altitude, sensordepth;
+        char comment[MB_COMMENT_MAXLINE];
+        int status = mb_get_all(verbose, mbio, &store, &kind, time_i, &time_d, &lon, &lat, &speed, &heading, &distance, &altitude,
+                                &sensordepth, &nbath, &namp, &nss, flags, bath, amp, across, along, ss, ssacross, ssalong, comment, &error);
+        if (error == MB_ERROR_TIME_GAP) {
+            error = MB_ERROR_NO_ERROR;
+            status = MB_SUCCESS;
+        }
+        if (status != MB_SUCCESS) {
+            if (error == MB_ERROR_EOF)
+                break;
+            if (error < MB_ERROR_NO_ERROR)
+                continue;   // a non-fatal error: reading can go on
+            char *message = NULL;
+            mb_error(verbose, error, &message);
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "Error reading the swath file <%s>: %s", file, message);
+            ok = false;
+            break;
+        }
+        if (kind != MB_DATA_DATA)
+            continue;
+        grid->npings++;
+        if (!(isfinite(lon) && isfinite(lat) && isfinite(heading) && isfinite(sensordepth))) {
+            grid->nbad += nbath;
+            continue;
+        }
+        double ping[3];
+        to_enu(&frame, lon, lat, sensordepth, ping);
+        const double heading_x = sin(heading * DTR), heading_y = cos(heading * DTR);
+        for (int i = 0; i < nbath; i++) {
+            grid->nread++;
+            if (!mb_beam_ok(flags[i])) {
+                grid->nflagged++;
+                continue;
+            }
+            if (!(isfinite(bath[i]) && isfinite(across[i]) && isfinite(along[i]))) {
+                grid->nbad++;
+                continue;
+            }
+            grid->add(ping[0] + heading_y * across[i] + heading_x * along[i], ping[1] - heading_x * across[i] + heading_y * along[i],
+                      ping[2] + sensordepth - bath[i]);
+        }
+    }
+    mb_close(verbose, &mbio, &error);
+    return ok;
+}
+
+/* Read the soundings of a swath file or of the swath files of a datalist, as other programs do, into the grid. Returns the number of files read, or
+   -1 for a failure. */
+static int read_soundings_of(int verbose, const char *path, int lonflip, const struct mbp2t_frame_struct &frame,
+                             struct mbp2t_sounding_grid_struct *grid)
+{
+    int error = MB_ERROR_NO_ERROR;
+    int format = 0;
+    mb_path name;
+    snprintf(name, sizeof(name), "%s", path);
+    if (mb_get_format(verbose, name, NULL, &format, &error) == MB_SUCCESS && format > 0) {
+        if (!read_soundings(verbose, path, format, lonflip, frame, grid))
+            return -1;
+        grid->nfiles++;
+        return 1;
+    }
+    void *datalist = NULL;
+    if (mb_datalist_open(verbose, &datalist, name, MB_DATALIST_LOOK_UNSET, &error) != MB_SUCCESS) {
+        MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to open the swath file or datalist <%s> of the soundings", path);
+        return -1;
+    }
+    mb_path file, processed_file, alternate_file, directory;
+    int processed_status, alternate_status;
+    double weight;
+    const auto begin = std::chrono::steady_clock::now();
+    bool ok = true;
+    while (mb_datalist_read3(verbose, datalist, &processed_status, file, processed_file, &alternate_status, alternate_file, directory,
+                             &format, &weight, &error) == MB_SUCCESS) {
+        if (format <= 0 || file[0] == '#')
+            continue;
+        const char *use = (processed_status == MB_PROCESSED_USE) ? processed_file : file;
+        const long before = grid->nread;
+        if (!read_soundings(verbose, use, format, lonflip, frame, grid)) {
+            ok = false;
+            break;
+        }
+        grid->nfiles++;
+        LOG_DEBUG("[soundings]", use, ": pings so far", grid->npings, ", soundings read in it", grid->nread - before);
+        if (grid->nfiles % 20 == 0)
+            LOG_INFO("[soundings]", grid->nfiles, "files read,", grid->nread, "soundings,", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(), "s");
+    }
+    mb_datalist_close(verbose, &datalist, &error);
+    return ok ? (int)grid->nfiles : -1;
+}
+
 /* Make the mesh of one tile. The vertices are on a lattice of nvertices on a side with the given spacing in meters, in the east and north
    of the frame; the tile of the lattice square (level_i, level_j) has the vertices of integer multiples of the spacing, so that neighbors of
    a level have the same vertices on their shared edge. The normals come from the vertices around each one, including a ring outside the tile,
    so that they agree across a shared edge too. A vertex where the grid has no data is left out with its triangles. Returns false if the tile has no
    triangle. */
-static bool build_surface_tile(int verbose, void *topogrid_ptr, int lonflip, const struct mbp2t_frame_struct &frame, const double origin_lonlath[3],
-                               int level_i, int level_j, double spacing, int nvertices, struct mbp2t_surface_tile_struct *tile)
+static bool build_surface_tile(int verbose, const struct mbp2t_height_source &source, const struct mbp2t_frame_struct &frame, const double origin_lonlath[3],
+                               int level, int level_i, int level_j, double spacing, int nvertices, struct mbp2t_surface_tile_struct *tile)
 {
     const int n = nvertices;
     const int nside = n + 2;   // a ring of one around the tile
@@ -1185,7 +1463,22 @@ static bool build_surface_tile(int verbose, void *topogrid_ptr, int lonflip, con
             const double east = ((double)level_i * (n - 1) + a) * spacing;
             const double north = ((double)level_j * (n - 1) + b) * spacing;
             double lon, lat, height;
-            if (surface_point(verbose, topogrid_ptr, lonflip, frame, origin_lonlath, east, north, &lon, &lat, &height)) {
+            if (source.soundings != NULL) {
+                /* the soundings are in the frame already: a vertex with enough of them is where their mean puts it */
+                double up;
+                if (source.soundings->vertex(level, level_i * (n - 1) + a, level_j * (n - 1) + b, &up)) {
+                    valid[k] = 1;
+                    enu[3 * k] = east;
+                    enu[3 * k + 1] = north;
+                    enu[3 * k + 2] = up;
+                    double ecef[3], h;
+                    for (int c = 0; c < 3; c++)
+                        ecef[c] = frame.center[c] + east * frame.east[c] + north * frame.north[c] + up * frame.up[c];
+                    ecef_to_geodetic(ecef, &lons[k], &lats[k], &h);
+                    mb_apply_lonflip(verbose, source.lonflip, &lons[k]);
+                }
+            }
+            else if (surface_point(verbose, source.topogrid_ptr, source.lonflip, frame, origin_lonlath, east, north, &lon, &lat, &height)) {
                 valid[k] = 1;
                 to_enu(&frame, lon, lat, -height, &enu[3 * k]);
                 lons[k] = lon;
@@ -1602,6 +1895,7 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
    in the frame of the GeoOrigin with the lift only in the transform of tileset.json, as for the image planes. Returns the number of tiles
    written, 0 if there are none, or -1 for a failure. */
 static int write_surface_tileset(int verbose, const char *directory, void *topogrid_ptr, int lonflip,
+                                 const char *soundings_path, int min_soundings, struct mbp2t_sounding_grid_struct *soundings,
                                  const std::vector<mbp2t_plane_struct> &planes, const double origin_lonlath[3], double lift,
                                  double tile_size, int nvertices, const struct mbp2t_calibration_struct *calibration, int texture_size,
                                  bool texture_png, int jpeg_quality, const char *command_line, int *nlevels_out, int *ntextured_out,
@@ -1636,6 +1930,77 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                 squares.insert(std::make_pair(i, j));
     }
 
+    /* where the heights come from: the soundings, binned onto the vertices of the lattice, or the grid */
+    mbp2t_height_source source;
+    source.topogrid_ptr = topogrid_ptr;
+    source.lonflip = lonflip;
+    if (soundings_path != NULL) {
+        soundings->init(nvertices, spacing0, min_soundings, squares);
+        const auto begin = std::chrono::steady_clock::now();
+        LOG_INFO("[soundings]", "reading the soundings of", soundings_path, "onto the lattice of the surface, spacing", spacing0, "m at L0");
+        if (read_soundings_of(verbose, soundings_path, lonflip, frame, soundings) < 0)
+            return -1;
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        LOG_INFO("[soundings]", soundings->nfiles, "files,", soundings->npings, "pings,", soundings->nread, "soundings read in", seconds, "s:",
+                 soundings->ninside, "binned,", soundings->nflagged, "flagged,", soundings->nbad, "not finite,", soundings->noutside,
+                 "outside the tiles");
+        size_t nblocks = soundings->blocks[0].size(), nvalid = 0, nvertices_with = 0;
+        std::vector<double> spreads;
+        for (const auto &block : soundings->blocks[0])
+            for (const auto &v : block.second)
+                if (v.count > 0.0) {
+                    nvertices_with++;
+                    if (v.count >= soundings->min_soundings) {
+                        nvalid++;
+                        const double mean = v.sum / v.count;
+                        spreads.push_back(sqrt(std::max(0.0, v.sum2 / v.count - mean * mean)));
+                    }
+                }
+        std::sort(spreads.begin(), spreads.end());
+        LOG_INFO("[soundings]", nblocks, "blocks of L0 held (", (double)nblocks * (nvertices - 1) * (nvertices - 1) * sizeof(mbp2t_vertex_sums) / 1048576.0,
+                 "MiB ),", nvertices_with, "vertices with soundings,", nvalid, "with at least", soundings->min_soundings,
+                 "(the others are holes), median spread of the heights within a vertex", spreads.empty() ? 0.0 : spreads[spreads.size() / 2], "m");
+        source.soundings = soundings;
+        if (nvalid == 0) {
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "No vertex of the surface has %d soundings: check --surface-soundings and --surface-min-soundings", min_soundings);
+            *nlevels_out = 0;
+            return 0;
+        }
+
+        /* how the soundings compare with the topography grid, if one was given: logged, not corrected */
+        if (topogrid_ptr != NULL) {
+            std::vector<double> differences;
+            double sum = 0.0;
+            for (const auto &block : soundings->blocks[0])
+                for (int b = 0; b < soundings->n1; b++)
+                    for (int a = 0; a < soundings->n1; a++) {
+                        const int vi = block.first.first * soundings->n1 + a, vj = block.first.second * soundings->n1 + b;
+                        double up;
+                        if (!soundings->vertex(0, vi, vj, &up))
+                            continue;
+                        double lon, lat, height, enu[3];
+                        if (!surface_point(verbose, topogrid_ptr, lonflip, frame, origin_lonlath, vi * spacing0, vj * spacing0, &lon, &lat, &height))
+                            continue;
+                        to_enu(&frame, lon, lat, -height, enu);
+                        differences.push_back(up - enu[2]);
+                        sum += up - enu[2];
+                    }
+            if (differences.empty())
+                LOG_INFO("[soundings]", "the topography grid has no data where the soundings are, so they cannot be compared");
+            else {
+                std::sort(differences.begin(), differences.end());
+                const double mean = sum / differences.size();
+                double variance = 0.0;
+                for (double d : differences)
+                    variance += (d - mean) * (d - mean);
+                const size_t m = differences.size();
+                LOG_INFO("[soundings]", "heights of the soundings minus those of the topography grid at", m, "vertices of L0: mean", mean, "m, median",
+                         differences[m / 2], "m, standard deviation", sqrt(variance / m), "m, 5th and 95th percentiles", differences[m / 20], "and",
+                         differences[(m * 19) / 20], "m. The surface is not corrected for the difference");
+            }
+        }
+    }
+
     const int max_levels = 24;
     int top = 0;
     int ntiles = 0;
@@ -1668,7 +2033,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                 cell.maximum[axis] = -1e30;
             }
             mbp2t_surface_tile_struct tile;
-            if (build_surface_tile(verbose, topogrid_ptr, lonflip, frame, origin_lonlath, cell.i, cell.j, spacing, nvertices, &tile)) {
+            if (build_surface_tile(verbose, source, frame, origin_lonlath, k, cell.i, cell.j, spacing, nvertices, &tile)) {
                 char uri[MB_PATH_MAXLINE];
                 char path[2 * MB_PATH_MAXLINE];
                 snprintf(uri, sizeof(uri), "L%d/tile_%d_%d.glb", k, cell.i, cell.j);
@@ -1740,7 +2105,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
             mbp2t_surface_tile_struct tile;
             bool painted = false;
             if (k == 0) {
-                if (!build_surface_tile(verbose, topogrid_ptr, lonflip, frame, origin_lonlath, i, j, spacings_top, nvertices, &tile))
+                if (!build_surface_tile(verbose, source, frame, origin_lonlath, 0, i, j, spacings_top, nvertices, &tile))
                     return 0;
                 painted = paint_texture(tile, i, j, tile_size, nvertices, texture_size, planes, projections, calibration, &cache, mosaic) > 0;
             }
@@ -1761,7 +2126,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                         painted = true;
                     }
             if (!cell.uri.empty()) {
-                if (k > 0 && !build_surface_tile(verbose, topogrid_ptr, lonflip, frame, origin_lonlath, i, j, spacings_top * pow(2.0, k), nvertices, &tile))
+                if (k > 0 && !build_surface_tile(verbose, source, frame, origin_lonlath, k, i, j, spacings_top * pow(2.0, k), nvertices, &tile))
                     return painted ? 1 : 0;
                 std::vector<unsigned char> encoded;
                 if (painted) {
@@ -1798,8 +2163,8 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
 
     std::ostringstream role;
     role.precision(12);
-    role << "\"surface\":{\"role\":\"surface\",\"description\":\"The seafloor surface of a topography grid, in tiles of levels of detail\","
-         << "\"source\":\"grid\",\"levels\":" << top + 1 << ",\"tiles\":" << ntiles << ",\"tileSizeMeters\":" << tile_size
+    role << "\"surface\":{\"role\":\"surface\",\"description\":\"The seafloor surface of a topography grid or of soundings, in tiles of levels of detail\","
+         << "\"source\":\"" << (soundings_path != NULL ? "soundings" : "grid") << "\",\"levels\":" << top + 1 << ",\"tiles\":" << ntiles << ",\"tileSizeMeters\":" << tile_size
          << ",\"verticesPerEdge\":" << nvertices << ",\"textureSizePixels\":" << texture_size << ",\"texturedTiles\":" << ntextured
          << ",\"vertexSpacingMeters\":[";
     for (int k = 0; k <= top; k++)
@@ -1907,6 +2272,11 @@ int main(int argc, char** argv)
     mb_path TilesetDirectory;
     bool    tileset_specified = false;
     mb_path SurfaceDirectory;
+    // --surface-soundings and --surface-min-soundings are a stopgap: prefer mbgrid (a grid for --topography-grid) or mbmesh, see the comment
+    // before mbp2t_vertex_sums
+    mb_path SurfaceSoundings;                  // --surface-soundings: a swath file or a datalist of the soundings that make the surface
+    bool    surface_soundings_specified = false;
+    int     surface_min_soundings = 10;        // the fewest soundings that make a vertex of the surface
     bool    surface_specified = false;   // --surface-tileset: the seafloor surface of the topography grid as a tileset
     double  surface_tile_size = 16.0;    // meters across at the finest level
     int     surface_vertices = 65;       // vertices on a side of a tile
@@ -1970,6 +2340,8 @@ int main(int argc, char** argv)
         {"surface-tileset",                 required_argument,    NULL, 0},
         {"surface-tile-size",               required_argument,    NULL, 0},
         {"surface-vertices",                required_argument,    NULL, 0},
+        {"surface-soundings",               required_argument,    NULL, 0},
+        {"surface-min-soundings",           required_argument,    NULL, 0},
         {"surface-texture-size",            required_argument,    NULL, 0},
         {"surface-texture-format",          required_argument,    NULL, 0},
         {"lift",                            optional_argument,    NULL, 0},
@@ -1998,6 +2370,7 @@ int main(int argc, char** argv)
     memset(GlbFile, 0, sizeof(mb_path));
     memset(TilesetDirectory, 0, sizeof(mb_path));
     memset(SurfaceDirectory, 0, sizeof(mb_path));
+    memset(SurfaceSoundings, 0, sizeof(mb_path));
 
     /* process argument list */
     while ((c = getopt_long(argc, argv, "VHh", options, &option_index)) != -1)
@@ -2145,6 +2518,24 @@ int main(int argc, char** argv)
                 else
                     surface_vertices = (int)value;
             }
+            else if (strcmp("surface-soundings", options[option_index].name) == 0) {
+                snprintf(SurfaceSoundings, sizeof(SurfaceSoundings), "%s", optarg);
+                surface_soundings_specified = (strlen(SurfaceSoundings) > 0);
+                if (!surface_soundings_specified) {
+                    fprintf(stderr,"\n--surface-soundings needs the name of a swath file or a datalist\n");
+                    errflg++;
+                }
+            }
+            else if (strcmp("surface-min-soundings", options[option_index].name) == 0) {
+                char *end = NULL;
+                const long value = strtol(optarg, &end, 10);
+                if (end == optarg || *end != '\0' || value < 1 || value > 1000000) {
+                    fprintf(stderr,"\n--surface-min-soundings=%s is not a whole number from 1 to 1000000\n", optarg);
+                    errflg++;
+                }
+                else
+                    surface_min_soundings = (int)value;
+            }
             else if (strcmp("surface-texture-size", options[option_index].name) == 0) {
                 char *end = NULL;
                 const long value = strtol(optarg, &end, 10);
@@ -2269,6 +2660,16 @@ int main(int argc, char** argv)
             MBP2T_LOG(mbmesh::LogLevel::WARN, "the survey page of mbmesh does not offer a directory called %s as a tileset; call it for example tileset", name.c_str());
     }
 
+    if (surface_soundings_specified && !surface_specified) {
+        fprintf(stderr,"\n--surface-soundings gives the soundings that --surface-tileset makes into a surface; use --surface-tileset too\n");
+        errflg++;
+    }
+    for (int i = 0; i < argc; i++)
+        if (strncmp(argv[i], "--surface-min-soundings", 23) == 0 && !surface_soundings_specified) {
+            fprintf(stderr,"\n--surface-min-soundings applies to the soundings of --surface-soundings; use it too\n");
+            errflg++;
+            break;
+        }
     if (surface_specified && tileset_specified && strcmp(SurfaceDirectory, TilesetDirectory) == 0) {
         fprintf(stderr,"\n--surface-tileset and --tileset write to the same directory: choose two\n");
         errflg++;
@@ -2322,6 +2723,8 @@ int main(int argc, char** argv)
         fprintf(stderr,"     SurfaceDirectory:                 %s\n", surface_specified ? SurfaceDirectory : "(none)");
         fprintf(stderr,"     surface_tile_size:                %f\n", surface_tile_size);
         fprintf(stderr,"     surface_vertices:                 %d\n", surface_vertices);
+        fprintf(stderr,"     SurfaceSoundings:                 %s\n", surface_soundings_specified ? SurfaceSoundings : "(none: the surface is of the topography grid)");
+        fprintf(stderr,"     surface_min_soundings:            %d\n", surface_min_soundings);
         fprintf(stderr,"     surface_texture_size:             %d\n", surface_texture_size);
         fprintf(stderr,"     surface_texture_format:           %s\n", surface_texture_png ? "png" : "jpeg");
         fprintf(stderr,"     lift:                             %s\n", !lift_requested ? "none"
@@ -2846,9 +3249,10 @@ int main(int argc, char** argv)
     int nsurface_textured = 0;
     int nsurface_failed = 0;
     int surface_result = 0;
+    mbp2t_sounding_grid_struct soundings_grid;
     if (surface_specified && !planes.empty()) {
-        if (topogrid_ptr == NULL) {
-            MBP2T_LOG(mbmesh::LogLevel::ERROR, "--surface-tileset needs a topography grid: use --topography-grid");
+        if (topogrid_ptr == NULL && !surface_soundings_specified) {
+            MBP2T_LOG(mbmesh::LogLevel::ERROR, "--surface-tileset needs a topography grid or soundings: use --topography-grid or --surface-soundings");
             surface_result = -1;
         }
         else {
@@ -2869,12 +3273,17 @@ int main(int argc, char** argv)
                 surface_result = -1;
             }
             else
-                surface_result = write_surface_tileset(verbose, SurfaceDirectory, topogrid_ptr, lonflip, planes, origin, surface_lift,
+                surface_result = write_surface_tileset(verbose, SurfaceDirectory, topogrid_ptr, lonflip,
+                                                       surface_soundings_specified ? (const char *)SurfaceSoundings : NULL, surface_min_soundings,
+                                                       &soundings_grid, planes, origin, surface_lift,
                                                        surface_tile_size, surface_vertices, &calibration, surface_texture_size,
                                                        surface_texture_png, jpeg_quality, command_line.c_str(), &nsurface_levels,
                                                        &nsurface_textured, &nsurface_failed);
             if (surface_result == 0) {
-                MBP2T_LOG(mbmesh::LogLevel::ERROR, "No surface tileset written: the topography grid does not cover the image planes");
+                if (surface_soundings_specified)
+                    MBP2T_LOG(mbmesh::LogLevel::ERROR, "No surface tileset written: the soundings do not cover the image planes");
+                else
+                    MBP2T_LOG(mbmesh::LogLevel::ERROR, "No surface tileset written: the topography grid does not cover the image planes");
                 surface_result = -1;
             }
             if (surface_result >= 0) {
@@ -2909,6 +3318,8 @@ int main(int argc, char** argv)
         fprintf(stderr, "Tiles in the tileset:             %d\n", ntiles);
     if (surface_specified)
         fprintf(stderr, "Tiles in the surface tileset:     %d\n", nsurface_tiles);
+    if (surface_soundings_specified && soundings_grid.nread > 0)
+        fprintf(stderr, "Soundings read, binned, flagged:  %ld, %ld, %ld\n", soundings_grid.nread, soundings_grid.ninside, soundings_grid.nflagged);
     if (surface_specified && surface_texture_size > 0) {
         fprintf(stderr, "Tiles with a texture:             %d\n", nsurface_textured);
         fprintf(stderr, "Surface planes, image not read:   %d\n", nsurface_failed);

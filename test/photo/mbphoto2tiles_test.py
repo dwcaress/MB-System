@@ -9,6 +9,7 @@ imagelist, and check the poses that mbphoto2tiles writes."""
 import math
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -177,6 +178,25 @@ def write_image(path):
     f.write(b'P5\n200 100\n255\n' + bytes(200 * 100))
 
 
+def write_mb251(path, pings):
+  """A swath file of format 251 (MBF_PHOTGRAM, soundings of photogrammetry) as mbr_photgram.c reads it: the 16-byte header, then for each ping a
+  survey record, all little-endian: the size of the record, the label DDPG, the time, longitude, latitude and sensor depth as doubles, the heading,
+  roll, pitch, speed and altitude as floats, the number of soundings, each as the across track, along track and depth (doubles, depth below the
+  sensor) and the beam flag and red, green and blue (bytes), then END! and a 16-bit checksum of the record. Each ping is a dict of time, lon, lat,
+  sensordepth, heading and soundings, a list of (across, along, depth, flag)."""
+  out = bytearray(b'##PHOTGRAM##V001')
+  for ping in pings:
+    body = struct.pack('<4sddddfffffI', b'DDPG', ping['time'], ping['lon'], ping['lat'], ping['sensordepth'], ping['heading'],
+                       0.0, 0.0, 0.0, 1.0, len(ping['soundings']))
+    for across, along, depth, flag in ping['soundings']:
+      body += struct.pack('<dddBBBB', across, along, depth, flag, 0, 0, 0)
+    body += b'END!'
+    record = struct.pack('<I', len(body) + 6) + body
+    out += record + struct.pack('<H', sum(record) & 0xFFFF)
+  with open(path, 'wb') as f:
+    f.write(out)
+
+
 def read_png(data):
   """The size and the rows of RGB bytes of an 8 bit truecolor PNG, which is what mbphoto2tiles writes with --surface-texture-format=png."""
   assert data[:8] == b'\x89PNG\r\n\x1a\n'
@@ -291,6 +311,8 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertIn('--surface-tileset=directory', result.stderr)
     self.assertIn('--surface-tile-size=meters', result.stderr)
     self.assertIn('--surface-vertices=n', result.stderr)
+    self.assertIn('--surface-soundings=datalist|file', result.stderr)
+    self.assertIn('--surface-min-soundings=n', result.stderr)
     self.assertIn('--surface-texture-size=pixels', result.stderr)
     self.assertIn('--surface-texture-format=jpeg|png', result.stderr)
     self.assertIn('--standoff=meters', result.stderr)
@@ -1504,6 +1526,156 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertGreater(textured, 0)
     self.assertGreater(grey, 0)
     self.assertEqual(tileset['extras']['surface']['texturedTiles'], textured)
+
+  def soundingsFile(self, name, depth=840.0, heading=0.0, slope=0.0, across=(-6.0, 6.0), along=(-6.0, 6.0), step=0.1, flag=0):
+    """A file of soundings, one ping at the camera of the survey, over a patch of the seafloor with the soundings step apart: the seafloor is
+    depth deep where it is level and rises by slope per meter to the east (the heading turns the offsets: at 90 degrees the track is to the east)."""
+    sounding_list = []
+    na = int(round((across[1] - across[0]) / step))
+    nl = int(round((along[1] - along[0]) / step))
+    for ia in range(na):
+      for il in range(nl):
+        a = across[0] + (ia + 0.5) * step
+        l = along[0] + (il + 0.5) * step
+        east = a * math.cos(math.radians(heading)) + l * math.sin(math.radians(heading))
+        sounding_list.append((a, l, depth - slope * east - DEPTH, flag))
+    write_mb251(os.path.join(self.dir, name), [{'time': EPOCH, 'lon': LON, 'lat': LAT, 'sensordepth': DEPTH, 'heading': heading,
+                                                 'soundings': sounding_list}])
+
+  def surfaceOfSoundings(self, path, *args, directory='surface'):
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-soundings=' + path, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
+                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb',
+                          '--surface-texture-size=0', '--standoff=3', *args)
+    return result
+
+  def surfaceTiles(self, directory='surface'):
+    with open(os.path.join(self.dir, directory, 'tileset.json')) as f:
+      tileset = json.load(f)
+    return tileset, [self.surfaceTile(n, directory) for n, _ in self.nodes(tileset['root']) if 'content' in n and self.level(n) == 0]
+
+  def testSurfaceOfLevelSoundings(self):
+    self.soundingsFile('level.mb251')
+    result = self.surfaceOfSoundings('level.mb251')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    tileset, tiles = self.surfaceTiles()
+    self.assertEqual(tileset['extras']['surface']['source'], 'soundings')
+    self.assertGreater(len(tiles), 0)
+    up = -840.0 - self.ORIGIN[2]
+    checked = 0
+    for tile in tiles:
+      for x, y, z in tile['position']:
+        self.assertAlmostEqual(x, round(x), places=3)   # on the lattice, a meter apart
+        if abs(x) <= 5.0 and abs(z) <= 5.0:
+          self.assertAlmostEqual(y, up, delta=0.002)
+          checked += 1
+    self.assertGreater(checked, 50)
+    self.assertIn('Soundings read, binned, flagged:  14400, 14400, 0', result.stderr)
+    self.assertIn('[soundings]', result.stderr)
+
+  def testSurfaceOfSoundingsFollowsTheSlopeWhateverTheHeading(self):
+    # the seafloor rises 0.1 m for each meter to the east; the track is to the east, so that along is east and across is south
+    for heading in (0.0, 90.0, 200.0):
+      self.soundingsFile('slope.mb251', slope=0.1, heading=heading)
+      result = self.surfaceOfSoundings('slope.mb251', directory='surface%d' % heading)
+      self.assertEqual(result.returncode, 0, result.stderr)
+      _, tiles = self.surfaceTiles('surface%d' % heading)
+      checked = 0
+      for tile in tiles:
+        for x, y, z in tile['position']:
+          if abs(x) <= 4.0 and abs(z) <= 4.0:
+            self.assertAlmostEqual(y, -840.0 - self.ORIGIN[2] + 0.1 * x, delta=0.003, msg='heading %g x %g z %g' % (heading, x, z))
+            checked += 1
+      self.assertGreater(checked, 30, heading)
+
+  def testSurfaceOfSoundingsHasHolesWhereThereAreNone(self):
+    # soundings only to the north of the camera: no vertex south of it, and none with fewer soundings than the minimum
+    self.soundingsFile('north.mb251', along=(0.0, 6.0))
+    result = self.surfaceOfSoundings('north.mb251')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    _, tiles = self.surfaceTiles()
+    self.assertGreater(len(tiles), 0)
+    for tile in tiles:
+      for x, y, z in tile['position']:
+        self.assertLessEqual(z, 0.001)   # glTF z is south
+    result = self.surfaceOfSoundings('north.mb251', '--surface-min-soundings=1000', directory='toomany')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('No vertex of the surface has 1000 soundings', result.stderr)
+
+  def testSurfaceOfSoundingsLeavesOutFlaggedBeams(self):
+    # the same patch twice: once at the right depth and once flagged and far too deep
+    self.soundingsFile('good.mb251')
+    self.soundingsFile('flagged.mb251', depth=890.0, flag=1)
+    with open(os.path.join(self.dir, 'both.mb-1'), 'w') as f:
+      f.write('good.mb251 251\nflagged.mb251 251\n')
+    result = self.surfaceOfSoundings('both.mb-1')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn('Soundings read, binned, flagged:  28800, 14400, 14400', result.stderr)
+    _, tiles = self.surfaceTiles()
+    for tile in tiles:
+      for x, y, z in tile['position']:
+        if abs(x) <= 5.0 and abs(z) <= 5.0:
+          self.assertAlmostEqual(y, -840.0 - self.ORIGIN[2], delta=0.002)
+
+  def testSurfaceOfSoundingsInSeveralFilesIsTheSameAsOne(self):
+    self.soundingsFile('all.mb251')
+    self.soundingsFile('west.mb251', across=(-6.0, 0.0))
+    self.soundingsFile('east.mb251', across=(0.0, 6.0))
+    with open(os.path.join(self.dir, 'halves.mb-1'), 'w') as f:
+      f.write('west.mb251 251\neast.mb251 251\n')
+    self.assertEqual(self.surfaceOfSoundings('all.mb251', directory='one').returncode, 0)
+    result = self.surfaceOfSoundings('halves.mb-1', directory='two')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn('Soundings read, binned, flagged:  14400, 14400, 0', result.stderr)
+    _, one = self.surfaceTiles('one')
+    _, two = self.surfaceTiles('two')
+    self.assertEqual(sorted(sorted(t['position']) for t in one), sorted(sorted(t['position']) for t in two))
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceOfSoundingsLogsTheDifferenceFromTheGrid(self):
+    # the grid is 840 m deep and the soundings 840.5 m: the surface follows the soundings, and the log says that they are 0.5 m lower
+    self.soundingsFile('deeper.mb251', depth=840.5)
+    result = self.surfaceOfSoundings('deeper.mb251', '--topography-grid=' + self.makeGrid('flat.grd', '-840'))
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn('heights of the soundings minus those of the topography grid', result.stderr)
+    match = re.search(r'vertices of L0: mean (\S+) m, median (\S+) m, standard deviation (\S+) m', result.stderr)
+    self.assertTrue(match, result.stderr)
+    self.assertAlmostEqual(float(match.group(1)), -0.5, delta=0.001)
+    self.assertAlmostEqual(float(match.group(2)), -0.5, delta=0.001)
+    self.assertLess(float(match.group(3)), 0.001)
+    self.assertIn('The surface is not corrected for the difference', result.stderr)
+    _, tiles = self.surfaceTiles()
+    for tile in tiles:
+      for x, y, z in tile['position']:
+        if abs(x) <= 5.0 and abs(z) <= 5.0:
+          self.assertAlmostEqual(y, -840.5 - self.ORIGIN[2], delta=0.002)
+
+  def testSurfaceOfSoundingsIsTextured(self):
+    self.patternImages()
+    self.soundingsFile('level.mb251')
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-soundings=level.mb251', '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
+                          '--surface-tileset=surface', '--surface-tile-size=8', '--surface-vertices=9', '--no-glb', '--standoff=3')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(os.path.join(self.dir, 'surface', 'tileset.json')) as f:
+      surface = json.load(f)['extras']['surface']
+    self.assertEqual(surface['source'], 'soundings')
+    self.assertGreater(surface['texturedTiles'], 0)
+
+  def testBadSurfaceSoundingsOptions(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-soundings=level.mb251')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--surface-soundings gives the soundings that --surface-tileset makes into a surface', result.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=surface', '--surface-min-soundings=5')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--surface-min-soundings applies to the soundings of --surface-soundings', result.stderr)
+    for value in ('0', '-3', '1000001', 'many', '5.5'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=surface', '--surface-soundings=level.mb251', '--surface-min-soundings=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('is not a whole number from 1 to 1000000', result.stderr, value)
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=surface', '--surface-soundings=')
+    self.assertIn('--surface-soundings needs the name of a swath file or a datalist', result.stderr)
+    result = self.surfaceOfSoundings('missing.mb251')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unable to open the swath file', result.stderr)
 
   def testBadSurfaceOptions(self):
     for option, value, message in (('--surface-tile-size', '0', 'is not a size in meters greater than zero'),
