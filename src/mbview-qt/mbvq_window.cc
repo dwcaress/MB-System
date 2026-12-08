@@ -157,6 +157,13 @@ MapWidget::MapWidget(size_t instance, QWidget *parent) : QWidget(parent), instan
     connect(mouse_button_[mode], &QRadioButton::clicked, this, [this, mode] { mbvq_c_set_mouse_mode(instance_, mode); });
   }
 
+  /* what each mouse button does in the chosen mode, below the mouse modes as
+     in the Motif window; every text has four lines, so the panel does not move */
+  mouse_help_ = new QLabel(QString::fromLatin1(state.mouse_help));
+  mouse_help_->setTextFormat(Qt::PlainText);
+  mouse_help_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  mouse_help_->setWordWrap(true);
+
   /* the Clear, Reset and Full buttons of the Motif window */
   auto *buttons = new QWidget;
   auto *buttons_layout = new QHBoxLayout(buttons);
@@ -187,6 +194,7 @@ MapWidget::MapWidget(size_t instance, QWidget *parent) : QWidget(parent), instan
   auto *left_layout = new QVBoxLayout(left);
   left_layout->addWidget(buttons);
   left_layout->addWidget(mouse_box);
+  left_layout->addWidget(mouse_help_);
   left_layout->addWidget(pick_info_);
   left_layout->addStretch(1);
   const QMargins margins = left_layout->contentsMargins();
@@ -298,6 +306,7 @@ void MapWidget::refresh_modes() {
     mouse_action_[mode]->setChecked(mode == state.mouse_mode);
     mouse_button_[mode]->setChecked(mode == state.mouse_mode);
   }
+  mouse_help_->setText(QString::fromLatin1(state.mouse_help));
 }
 
 void MapWidget::delete_map_view() {
