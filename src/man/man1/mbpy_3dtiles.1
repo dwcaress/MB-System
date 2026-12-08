@@ -66,6 +66,20 @@ option cannot be seen this way: use \fB\-\-force\fP, or \fBFORCE=1\fP in the env
 .PP
 The pages and their logs need a web server: from the
 survey directory, \fBpython3 \-m http.server\fP.
+.PP
+To put the survey pages on a web server without copying the survey directory, with its raw data, the shellscript ends by writing
+\fBpublish_list.txt\fP in the survey directory, if it makes the survey page. The list has the pages and what they refer to: the
+GLBs, the logs, the scripts and the style sheet of X3DOM and the tilesets, those that the pages refer to as the directory of each
+tileset, so that it follows whatever the survey directory holds, a tileset made by hand included. What is at other web sites,
+the scripts of CesiumJS for example, is not in it. The list is of what the pages refer to, so a file that a page names but that
+is missing is in the list, and \fBrsync\fP and \fBtar\fP report it. Copy it with, for example,
+.br
+\fBrsync \-av \-r \-\-files\-from=publish_list.txt . user@server:/path/to/directory/\fP
+.br
+or make a file to carry with \fBtar \-cf survey_3dtiles.tar \-T publish_list.txt\fP. The option \fB\-r\fP of \fBrsync\fP is needed, since
+\fB\-\-files\-from\fP does not recurse into the directories of the list without it. The GLBs and the tiles are
+compressed already, so \fB\-z\fP of \fBrsync\fP and \fBgzip\fP save little. The pages refer to the files by relative paths, so copy the whole list
+into one directory.
 
 .SH OPTIONS
 .TP

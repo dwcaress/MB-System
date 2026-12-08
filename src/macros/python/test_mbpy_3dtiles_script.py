@@ -128,6 +128,7 @@ def main():
         lines = [c.line() for c in script.plan(options)]
         ok &= check("without them no command has an option for CesiumJS", not any("cesium" in l for l in lines), "\n".join(lines))
         text = script.script_text(options, script.plan(options))
+        ok &= check("without the survey page there is no publish_list.txt", "publish_list.txt" not in text)
         ok &= check("the script stops on an error and starts in the survey directory", "set -euo pipefail" in text and f"cd {os.path.abspath(survey)}" in text)
         try:
             script.plan(script.TilesOptions(survey_directory=str(survey)))
@@ -164,7 +165,12 @@ case "$(basename $0)" in
   mbgrd2gltf) o=$(value --output); touch "$o.glb" "$o.html" "$o_cesium.html" "${o}_cesium.html" ;;
   mbmesh)
     i=$(value --input)
-    if [ "$i" = "." ]; then touch mbmesh_survey.html mbmesh_survey_cesium.html
+    if [ "$i" = "." ]; then
+      # a survey page that refers to a script and a style sheet, a log, a GLB, a tileset (once with the quotes of an HTML attribute) and a script of another web site
+      { echo "<script src='./x3dom-full.js'></script><link rel='stylesheet' href='./x3dom.css'>"
+        echo "<a href='multibeam/ZTopo.log'>log</a> uri: 'multibeam/ZTopo.glb' uri: 'multibeam/ZTopo_tileset/tileset.json'"
+        echo "uri: '&quot;lidar/mbmesh_output/tileset/tileset.json&quot;' <script src='https://example.org/x.js'></script>"; } > mbmesh_survey.html
+      touch mbmesh_survey_cesium.html
     else o=$(value --output); mkdir -p "$o"; touch "$o/mesh.glb" "$o/raw_mesh.glb" "$o/pointcloud.glb" "$o/track.glb" "$o.html" "${o}_cesium.html"; fi ;;
   mbglb2tiles)
     o=$(value --output); [ -z "$o" ] && o="$(dirname $(value --input))/tileset"
@@ -187,8 +193,16 @@ esac
 
         result, ran = run()
         ok &= check("a first run makes everything: 2 grids, 2 meshes, 2 tilesets of the grids, 2 of the meshes, the survey page", result.returncode == 0 and len(ran) == 9, result.stderr + "\n".join(ran))
+        listed = (fresh / "publish_list.txt").read_text().split() if (fresh / "publish_list.txt").exists() else []
+        ok &= check("publish_list.txt has the pages, and what they refer to on this web site, with the tilesets as directories",
+                    set(listed) == {"mbmesh_survey.html", "mbmesh_survey_cesium.html", "x3dom-full.js", "x3dom.css", "multibeam/ZTopo.log", "multibeam/ZTopo.glb",
+                                    "multibeam/ZTopo_tileset", "lidar/mbmesh_output/tileset"} and len(listed) == 8, str(listed))
+        ok &= check("a run says how to copy publish_list.txt, with rsync and with tar",
+                    "rsync -av -r --files-from=publish_list.txt . user@server:/path/to/directory/" in result.stdout and
+                    "tar -cf survey_3dtiles.tar -T publish_list.txt" in result.stdout, result.stdout)
         result, ran = run()
         ok &= check("a second run makes nothing, and says so", result.returncode == 0 and ran == [] and "Up to date, not made again" in result.stdout, result.stderr + "\n".join(ran))
+        ok &= check("a run that makes nothing still says how to copy publish_list.txt", "rsync -av -r --files-from=publish_list.txt" in result.stdout and "tar -cf" in result.stdout, result.stdout)
         # An input made newer: the grid of multibeam. Its GLB, its tileset and the survey page are stale; nothing else is.
         later = time.time() + 100
         os.utime(fresh / "multibeam" / "ZTopo.grd", (later, later))

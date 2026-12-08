@@ -27,6 +27,8 @@
 #        tileset, tileset/, with the same GeoOrigin and lift as the tilesets of 3.
 #        The grid of the reference subdirectory, if there is one, gives the distance of each image.
 #     5. mbmesh on the survey directory: the survey page that offers all of it.
+#     6. publish_list.txt, from the survey page: the files that a web server needs for the pages to work, so that the survey directory, with its
+#        raw data, need not be copied (see publish_list_text()). It is a step of the shellscript, not a program.
 #
 #   Each of these programs also writes a page for CesiumJS (--cesium-html), beside the page for X3DOM.
 #
@@ -376,12 +378,40 @@ def script_text(options: TilesOptions, commands: Sequence[Command], command_line
             out += [f"if {check}; then", f"  {command.line()}", "else", f"  echo {shlex.quote('Up to date, not made again (--force makes it again): ' + command.outputs[0])}", "fi", ""]
         else:
             out += [command.line(), ""]
+    if any(c.program == "mbmesh" and c.args[:2] == ["--input", "."] for c in commands):
+        out += publish_list_text()
     out += ["# All done! The pages and their logs need a web server: from this directory, run",
             "#   python3 -m http.server 8000",
             "# and open http://localhost:8000/mbmesh_survey.html (mbmesh_survey_cesium.html for CesiumJS)",
             "echo All done!",
             ""]
     return "\n".join(out)
+
+
+def publish_list_text() -> List[str]:
+    """The lines of the shellscript that write publish_list.txt: what a web server needs for the survey pages to work, so that the survey directory, with its
+    raw data, need not be copied. The list is made from what the pages refer to (the tilesets as directories, the GLBs, the logs and the scripts that are not on
+    another web site), so it follows whatever is in the survey directory, such as a tileset that was made by hand."""
+    return ["# The files that a web server needs for the survey pages to work, those that the pages refer to, so that the survey directory need not be copied.",
+            "# Scripts and style sheets at other web sites (CesiumJS) are not in it. The tilesets are listed as directories, which need rsync -r. To copy them, run",
+            "#   rsync -av -r --files-from=publish_list.txt . user@server:/path/to/directory/",
+            "# or, for a file to carry,",
+            "#   tar -cf survey_3dtiles.tar -T publish_list.txt",
+            "pages=()",
+            "for page in mbmesh_survey.html mbmesh_survey_cesium.html; do",
+            "  if [ -e \"$page\" ]; then pages+=(\"$page\"); fi",
+            "done",
+            "if [ ${#pages[@]} -gt 0 ]; then",
+            "  {",
+            "    printf '%s\\n' \"${pages[@]}\"",
+            "    grep -ohE \"(uri: |href=|url=|src=)'[^']+\" \"${pages[@]}\" | sed -E \"s/^[a-z: =]+'//; s/&quot;//g; s#^\\./##\" | grep -vE '^https?:' | sed -E 's#/tileset\\.json$##' || true",
+            "  } | sort -u > publish_list.txt",
+            "  echo \"Files for a web server: $(wc -l < publish_list.txt | tr -d ' ') entries in publish_list.txt. To copy them, run\"",
+            "  echo '  rsync -av -r --files-from=publish_list.txt . user@server:/path/to/directory/'",
+            "  echo 'or, for a file to carry,'",
+            "  echo '  tar -cf survey_3dtiles.tar -T publish_list.txt'",
+            "fi",
+            ""]
 
 
 def generate_and_write(options: TilesOptions, script_path: str, command_line: str = "") -> List[Command]:
