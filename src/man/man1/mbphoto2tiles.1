@@ -1,6 +1,6 @@
 .TH mbphoto2tiles 1 "7 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
-\fBmbphoto2tiles\fP \- Make the navigated stereo pairs or images of an imagelist into posed image planes, as poses, a GLB and an OGC 3D Tiles tileset, and the seafloor under them as a tileset textured with a mosaic of the images.
+\fBmbphoto2tiles\fP \- Make the navigated stereo pairs or images of an imagelist into posed image planes, as poses and a GLB, and the seafloor under them as an OGC 3D Tiles tileset textured with a mosaic of the images.
 
 .SH VERSION
 Version 5.0
@@ -14,7 +14,6 @@ mbphoto2tiles [\fB\-V\fP|\fB\-\-verbose\fP \fB\-H\fP|\fB\-\-help\fP \fB\-\-input
 \fB\-\-poses\-file=\fP\fIfile\fP \fB\-\-navigation\-file=\fP\fIfile\fP
 \fB\-\-tide\-file=\fP\fIfile\fP
 \fB\-\-topography\-grid=\fP\fIfile\fP \fB\-\-standoff=\fP\fImeters\fP \fB\-\-offset=\fP\fImeters\fP
-\fB\-\-tileset=\fP\fIdirectory\fP \fB\-\-tile\-size=\fP\fImeters\fP
 \fB\-\-surface\-tileset=\fP\fIdirectory\fP \fB\-\-surface\-tile\-size=\fP\fImeters\fP
 \fB\-\-surface\-vertices=\fP\fIn\fP
 \fB\-\-surface\-soundings=\fP\fIdatalist|file\fP \fB\-\-surface\-min\-soundings=\fP\fIn\fP
@@ -31,8 +30,8 @@ mbphoto2tiles [\fB\-V\fP|\fB\-\-verbose\fP \fB\-H\fP|\fB\-\-help\fP \fB\-\-input
 .SH DESCRIPTION
 \fBMbphoto2tiles\fP turns the navigated stereo pairs or single images of an imagelist into posed, sized image planes, to be shown in 3D with the
 \fBmbmesh\fP and \fBmbglb2tiles\fP tilesets of the seafloor. It computes the pose of each image and the four corners of the plane that the image is drawn on.
-It can write the poses as text (\fB\-\-poses\-file\fP), the planes as one GLB with each image as an embedded JPEG texture (\fB\-\-glb\fP, written by default), and as an OGC 3D Tiles tileset of levels of detail (\fB\-\-tileset\fP; see the section TILESET).
-With \fB\-\-surface\-tileset\fP it also writes the seafloor surface, from a topography grid or from soundings such as those of photogrammetry, under the image planes as a second tileset, textured with a mosaic of the images (see the section SURFACE TILESET).
+It can write the poses as text (\fB\-\-poses\-file\fP), the planes as one GLB with each image as an embedded JPEG texture (\fB\-\-glb\fP, written by default).
+With \fB\-\-surface\-tileset\fP it also writes the seafloor surface, from a topography grid or from soundings such as those of photogrammetry, under the image planes as an OGC 3D Tiles tileset, textured with a mosaic of the images (see the section SURFACE TILESET).
 .P
 The program logs to the standard error, as \fBmbmesh\fP and \fBmbglb2tiles\fP do, with a line for each stage, the warnings and the errors, and with \fB\-\-verbose\fP a line for each pose and for each image that is left out. Nothing is written to the standard output.
 .P
@@ -81,27 +80,10 @@ The poses of the two cameras of a pair come from the platform model and its sens
 the cameras. \fBMbphotomosaic\fP and \fBmbgetphotocorrection\fP also move each camera by half of the translation \fBT\fP of the
 calibration; this program does not.
 
-.SH TILESET
-With \fB\-\-tileset\fP the image planes are written as an OGC 3D Tiles tileset in a directory, in the layout that \fBmbglb2tiles\fP and \fBmbmesh\fP write: \fItileset.json\fP, and in a directory \fIL<level>\fP for each level of detail, L0 the finest, a GLB \fItile_I_J.glb\fP for each tile. A tile's GLB is in the
-local east-up-south frame at the GeoOrigin (glTF's Y up), as the tiles of \fBmbmesh\fP are, with the planes textured as in the GLB section above. The directory is made if it is not there. A tileset that is already in it is overwritten, but the tiles of
-levels that the new one does not have are not removed, so use a new directory. Do not call it \fItiles\fP or \fIchunks\fP, or start its name with a dot: the survey page of \fBmbmesh\fP leaves those directories out, and the program says so. The tilesets of \fBmbmesh\fP and \fBmbglb2tiles\fP are called \fItileset\fP or as the user says, and a directory with a \fItileset.json\fP anywhere beneath the survey directory is offered as a tileset.
-.P
-The tiles are squares of a lattice in the east and north of the frame at the GeoOrigin, anchored at the GeoOrigin, \fB\-\-tile\-size\fP meters across at L0 (by default twice the mean width of a plane) and twice as wide at each coarser level. A plane is in the tile that has its center.
-Level 0 shows every plane, with textures of \fB\-\-texture\-size\fP pixels. Each coarser level shows fewer planes, those whose centers are at
-least a quarter of a plane width, times 2 to the power of the level, apart, with textures half the size at each level (not less than 16 pixels), so that a viewer which
-is far away loads little. The levels go on until one tile holds all the planes, or a tile is twice as wide as they are spread, which can leave up to four
-tiles at the top level, since the lattice is anchored at the GeoOrigin and not at the planes. Then the root of the tileset has no content, and those tiles are its children. A coarse tile is replaced by the finer tiles under it (refinement REPLACE) as the camera comes
-near. The geometric error of a tile is the size of a texel of its textures on the seafloor, and zero at L0, and the box of a tile holds all the planes of the tiles under it.
-.P
-The tileset has the transform of the east-north-up frame at the GeoOrigin in WGS 84 ECEF, on the root, and the lift (\fB\-\-lift\fP) is in it, as the position of the frame is moved up along the local vertical, so that the tiles themselves are as they are with no lift. The lift
-is also in the tileset's extras, as \fBgeoreference.liftMeters\fP, which the page of \fBmbmesh\fP reads. The extras say how many planes, levels and tiles there are, and the textures sizes of the levels.
-To show the images with the seafloor of a survey, use the same GeoOrigin and the same lift as for the tilesets of the seafloor, as \fBmbpy_3dtiles\fP gives them to its programs.
-
 .SH SURFACE TILESET
 With \fB\-\-surface\-tileset\fP the program also writes the seafloor surface of the topography grid (\fB\-\-topography\-grid\fP) or of soundings (\fB\-\-surface\-soundings\fP), one of which is required, as an OGC 3D Tiles tileset in a second directory, to go with the tileset of the image planes
-and the tilesets of \fBmbmesh\fP and \fBmbglb2tiles\fP of the survey. It has the layout, the frame and the lift of the tileset of the image planes: \fItileset.json\fP and a GLB \fItile_I_J.glb\fP in a directory
-\fIL<level>\fP for each tile, a tile's GLB in the local east-up-south frame at the GeoOrigin, and the lift only in the transform of the root. Give it the same \fB\-\-geoorigin\fP and \fB\-\-lift\fP as the other tilesets of the survey.
-The directory is made if it is not there; use a new one, as for \fB\-\-tileset\fP, and not the directory of \fB\-\-tileset\fP.
+and the tilesets of \fBmbmesh\fP and \fBmbglb2tiles\fP of the survey. It has the layout that \fBmbglb2tiles\fP and \fBmbmesh\fP write: \fItileset.json\fP, and in a directory \fIL<level>\fP for each level of detail, L0 the finest, a GLB \fItile_I_J.glb\fP for each tile. A tile's GLB is in the local east-up-south frame at the GeoOrigin (glTF's Y up), as the tiles of \fBmbmesh\fP are. The tileset has the transform of the east-north-up frame at the GeoOrigin in WGS 84 ECEF on its root, and the lift (\fB\-\-lift\fP) is in it, as the position of the frame is moved up along the local vertical, so that the tiles themselves are as they are with no lift. The lift is also in the extras of \fItileset.json\fP, as \fBgeoreference.liftMeters\fP, which the page of \fBmbmesh\fP reads. Give it the same \fB\-\-geoorigin\fP and \fB\-\-lift\fP as the other tilesets of the survey, as \fBmbpy_3dtiles\fP gives them to its programs.
+The directory is made if it is not there. A tileset that is already in it is overwritten, but the tiles of levels that the new one does not have are not removed, so use a new directory. Do not call it \fItiles\fP or \fIchunks\fP, or start its name with a dot: the survey page of \fBmbmesh\fP leaves those directories out, and the program says so. A directory with a \fItileset.json\fP anywhere beneath the survey directory is offered there as a tileset.
 .P
 With \fB\-\-surface\-soundings\fP the heights of the surface come from the soundings of swath files, those of photogrammetry (format 251, from \fBmbphotogrammetry\fP) for example, and not from the grid. The files are read once, a ping at a time:
 the position of each sounding is that of the camera of its ping, in the frame, with its offsets across and along the track turned by the heading, and its height is the depth of the sensor less the depth of the sounding. Flagged beams are left out.
@@ -194,15 +176,15 @@ Sets the name of the input imagelist. Imagelists are recursive, as in \fBmbimage
 .TP
 .B \-\-end=\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP
 .br
-Restrict the images that get a pose, an image plane, a place in the GLB and in the tileset to those from the start time to the end time, both included, as for \fBmbimagelist\fP. The time of a stereo pair is that of its left image. All six fields are needed, and the seconds may have a fraction. The start must not be after the end. The images outside the range are counted on the standard error. This is the way to try a section of a long survey before the whole of it.
+Restrict the images that get a pose, an image plane and a place in the GLB to those from the start time to the end time, both included, as for \fBmbimagelist\fP. The time of a stereo pair is that of its left image. All six fields are needed, and the seconds may have a fraction. The start must not be after the end. The images outside the range are counted on the standard error. This is the way to try a section of a long survey before the whole of it.
 .TP
 .B \-\-stride=\fIn\fP
 .br
-Keep every \fIn\fP\-th image of the imagelist, the first of them included, and leave out the others, so that the poses, the image planes, the GLB and the tileset have fewer of them. The images within \fB\-\-start\fP and \fB\-\-end\fP are counted. A stereo pair is one image for this, so that with \fB\-\-use\-both\-cameras\fP both of its images stay or go together. The default is 1, every image; it is a whole number of one or more. The images left out are counted on the standard error. Thinning by the number of images is even in time and not in space: where the vehicle slows or stops the images that remain are close together.
+Keep every \fIn\fP\-th image of the imagelist, the first of them included, and leave out the others, so that the poses, the image planes and the GLB have fewer of them. The images within \fB\-\-start\fP and \fB\-\-end\fP are counted. A stereo pair is one image for this, so that with \fB\-\-use\-both\-cameras\fP both of its images stay or go together. The default is 1, every image; it is a whole number of one or more. The images left out are counted on the standard error. Thinning by the number of images is even in time and not in space: where the vehicle slows or stops the images that remain are close together.
 .TP
 .B \-\-max\-overlap=\fIfraction\fP
 .br
-Leave out an image whose plane overlaps the planes of the images already kept by more than this fraction of its width, a number from 0 to 1: 0 keeps only planes that at most touch, and 1 leaves nothing out. An image is kept if the horizontal distance from the center of its plane to the center of each kept plane is at least (1 \- \fIfraction\fP) times the mean of the two widths, so that it is the size of the images, which depends on the standoff and on the range to the grid, that sets the spacing, where \fB\-\-stride\fP counts them. The images are taken in the order of the imagelist, after \fB\-\-start\fP, \fB\-\-end\fP and \fB\-\-stride\fP, and are compared with all the planes kept, so that a track that doubles back does not pile up planes. A stereo pair is one image for this, kept or left out by its first image, so that with \fB\-\-use\-both\-cameras\fP both of its images stay or go together. The test is of the distance of the centers, not of the shapes of the planes, which is close for planes of one size that are not tilted far from the horizontal. The images left out are counted on the standard error. It chooses the planes that are shown, those of the GLB (\fB\-\-glb\fP) and of the tileset (\fB\-\-tileset\fP), and the poses. It does not thin the images that texture the surface of \fB\-\-surface\-tileset\fP: with that option every image still takes part, so that the mosaic has no gaps where the images that are not shown would have covered, and the area of the surface is that of all of the images (also those left out by \fB\-\-max\-overlap\fP, which are then counted as not shown). \fB\-\-start\fP, \fB\-\-end\fP and \fB\-\-stride\fP leave images out of everything.
+Leave out an image whose plane overlaps the planes of the images already kept by more than this fraction of its width, a number from 0 to 1: 0 keeps only planes that at most touch, and 1 leaves nothing out. An image is kept if the horizontal distance from the center of its plane to the center of each kept plane is at least (1 \- \fIfraction\fP) times the mean of the two widths, so that it is the size of the images, which depends on the standoff and on the range to the grid, that sets the spacing, where \fB\-\-stride\fP counts them. The images are taken in the order of the imagelist, after \fB\-\-start\fP, \fB\-\-end\fP and \fB\-\-stride\fP, and are compared with all the planes kept, so that a track that doubles back does not pile up planes. A stereo pair is one image for this, kept or left out by its first image, so that with \fB\-\-use\-both\-cameras\fP both of its images stay or go together. The test is of the distance of the centers, not of the shapes of the planes, which is close for planes of one size that are not tilted far from the horizontal. The images left out are counted on the standard error. It chooses the planes that are shown, those of the GLB (\fB\-\-glb\fP) and the poses. It does not thin the images that texture the surface of \fB\-\-surface\-tileset\fP: with that option every image still takes part, so that the mosaic has no gaps where the images that are not shown would have covered, and the area of the surface is that of all of the images (also those left out by \fB\-\-max\-overlap\fP, which are then counted as not shown). \fB\-\-start\fP, \fB\-\-end\fP and \fB\-\-stride\fP leave images out of everything.
 .TP
 .B \-\-poses\-file=\fIfile\fP
 .br
@@ -235,15 +217,7 @@ Sets the distance along the optical axis to the image plane when there is no top
 .TP
 .B \-\-offset=\fImeters\fP
 .br
-Draws each image plane this distance closer to the camera than the seafloor, along the optical axis, so that the planes do not flicker against a mesh of the seafloor where the two are at the same depth (z-fighting). The corners stay on the rays through the corners of the image, so the image looks the same from the camera, and the plane is smaller by the ratio of the offset to the range. The range written in the poses file is still that of the seafloor; the corners, the GLB and the tileset have the offset. An image whose range is not greater than the offset has no plane, as if its size were unknown. It must be zero or more. The default is 0, no offset; a few centimeters is enough to separate a plane from a mesh.
-.TP
-.B \-\-tileset=\fIdirectory\fP
-.br
-Writes the image planes as a tileset in the directory, as described in the section TILESET.
-.TP
-.B \-\-tile\-size=\fImeters\fP
-.br
-Sets the width of a tile at the finest level. The default is twice the mean width of a plane.
+Draws each image plane this distance closer to the camera than the seafloor, along the optical axis, so that the planes do not flicker against a mesh of the seafloor where the two are at the same depth (z-fighting). The corners stay on the rays through the corners of the image, so the image looks the same from the camera, and the plane is smaller by the ratio of the offset to the range. The range written in the poses file is still that of the seafloor; the corners and the GLB have the offset. An image whose range is not greater than the offset has no plane, as if its size were unknown. It must be zero or more. The default is 0, no offset; a few centimeters is enough to separate a plane from a mesh.
 .TP
 .B \-\-surface\-tileset=\fIdirectory\fP
 .br
@@ -291,8 +265,8 @@ Writes the vertices of the GLB in the local east-up-south frame at the GeoOrigin
 .TP
 .B \-\-lift[=\fImeters\fP]
 .br
-Lifts the tilesets above the ellipsoid along the local vertical, in the transform of its \fItileset.json\fP, as \fBmbmesh\fP and \fBmbglb2tiles\fP do with the same option: X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, which is where seafloor tiles are. Without \fB\-\-lift\fP there is no lift. With no value the lift puts the lowest plane 10 m above the ellipsoid, to a meter, if it is lower (and is zero if not), and with a value it is that many meters, zero or more.
-The value must be attached with an equals sign, for example \fB\-\-lift=900\fP: with a space, 900 would be a separate argument, which is an error. \fB\-\-lift\fP is an error without \fB\-\-tileset\fP or \fB\-\-surface\-tileset\fP: the poses and a GLB are never lifted, since a page lifts the models that are not tilesets by the lift of the tileset. All the tilesets of a survey must have the same lift; give the lift of the survey. If the lowest plane is still below the ellipsoid after the lift, as it is with no lift for seafloor images, a warning says so, since X3DOM then shows none of the tileset.
+Lifts the surface tileset above the ellipsoid along the local vertical, in the transform of its \fItileset.json\fP, as \fBmbmesh\fP and \fBmbglb2tiles\fP do with the same option: X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, which is where seafloor tiles are. Without \fB\-\-lift\fP there is no lift. With no value the lift puts the lowest plane 10 m above the ellipsoid, to a meter, if it is lower (and is zero if not), and with a value it is that many meters, zero or more.
+The value must be attached with an equals sign, for example \fB\-\-lift=900\fP: with a space, 900 would be a separate argument, which is an error. \fB\-\-lift\fP is an error without \fB\-\-surface\-tileset\fP: the poses and a GLB are never lifted, since a page lifts the models that are not tilesets by the lift of the tileset. All the tilesets of a survey must have the same lift; give the lift of the survey. If the lowest plane is still below the ellipsoid after the lift, as it is with no lift for seafloor images, a warning says so, since X3DOM then shows none of the tileset.
 .TP
 .B \-\-texture\-size=\fIpixels\fP
 .br
@@ -329,13 +303,9 @@ and the navigation file. If it does not, give them on the command line:
 .br
 	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-platform\-file=platform.plf \-\-camera\-sensor=4 \-\-attitude\-sensor=2 \-\-calibration\-file=StereoCalibration.yml \-\-navigation\-file=nav.fnv \-\-use\-both\-cameras
 .br
-Write the image planes as a tileset of levels of detail to go with the tilesets of a survey, with its GeoOrigin and lift:
+Write the seafloor surface of the grid as a tileset textured with a mosaic of the images, with the GeoOrigin and lift of the survey, and the image planes as a GLB:
 .br
-	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-topography\-grid=ZTopo.grd \-\-tileset=images_tileset \-\-geoorigin=\-122.304,36.3928,\-842.845 \-\-lift=856
-.br
-Write the seafloor surface of the grid as a tileset next to it, in the same frame and with the same lift, to see it under the image planes:
-.br
-	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-topography\-grid=ZTopo.grd \-\-tileset=images_tileset \-\-surface\-tileset=surface_tileset \-\-geoorigin=\-122.304,36.3928,\-842.845 \-\-lift=856
+	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-topography\-grid=ZTopo.grd \-\-surface\-tileset=surface_tileset \-\-geoorigin=\-122.304,36.3928,\-842.845 \-\-lift=856
 .br
 Make the surface from the soundings of photogrammetry, with the grid for the ranges of the image planes, and see how the two differ in the log:
 .br
@@ -351,7 +321,7 @@ Write the image planes as a GLB that any glTF viewer shows, with the GeoOrigin o
 .br
 Try the images of one section of a survey, from 15:55:30 to 15:58:00:
 .br
-	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-start=2018/09/25/15/55/30 \-\-end=2018/09/25/15/58/00 \-\-tileset=tileset
+	mbphoto2tiles \-\-input=imagelist.mb\-2 \-\-start=2018/09/25/15/55/30 \-\-end=2018/09/25/15/58/00 \-\-glb=section.glb
 .br
 List the longitude, latitude, depth, range and image of each pose:
 .br
@@ -362,4 +332,4 @@ List the longitude, latitude, depth, range and image of each pose:
 \fBmbphotogrammetry\fP(1), \fBmbgetphotocorrection\fP(1), \fBmbmakeplatform\fP(1), \fBmbmesh\fP(1), \fBmbglb2tiles\fP(1), \fBmbpy_3dtiles\fP(1)
 
 .SH BUGS
-There are no pages of X3DOM and CesiumJS of its own for the tileset yet; the survey page of \fBmbmesh\fP offers it, with the GLB, when it is beneath the survey directory. Each level reads and undistorts its images again, so a tileset of a whole survey takes a time that grows with the number of levels. A GLB of the images of a whole survey is large, since every image is embedded in it. The mosaic of the surface has no brightness correction or blending, so the seams between images show, and neighbors of different levels may show a crack. The surface is a height field and cannot show an overhang, whether it comes from a grid or from soundings, and the soundings are read on one thread.
+There are no pages of X3DOM and CesiumJS of its own for the surface tileset yet; the survey page of \fBmbmesh\fP offers it, with the GLB, when it is beneath the survey directory. A GLB of the images of a whole survey is large, since every image is embedded in it. The mosaic of the surface has no brightness correction or blending, so the seams between images show, and neighbors of different levels may show a crack. The surface is a height field and cannot show an overhang, whether it comes from a grid or from soundings, and the soundings are read on one thread.

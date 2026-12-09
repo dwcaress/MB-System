@@ -73,7 +73,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    "It is relative to each page, so that every page needs to find it there")
     g.add_argument("--no-cesium-html", action="store_true", help="do not make the pages for CesiumJS (--cesium-html of each program)")
     g.add_argument("--cesium-url", metavar="URL", help="the directory of the CesiumJS build of the pages for CesiumJS [each program's default, release 1.114 from Cesium's web site]")
-    g.add_argument("--images-subdir", default="images", metavar="NAME", help="the subdirectory with the imagelist of stereo images, which mbphoto2tiles makes into a GLB and a tileset with the same GeoOrigin and lift [images]")
+    g.add_argument("--images-subdir", default="images", metavar="NAME", help="the subdirectory with the imagelist of stereo images, which mbphoto2tiles makes into a GLB of posed image planes, with the same GeoOrigin [images]")
     g.add_argument("--imagelist", default="imagelist.mb-2", metavar="NAME", help="the imagelist of the images subdirectory [imagelist.mb-2]")
     g.add_argument("--max-overlap", type=float, default=0.1, metavar="FRACTION", help="mbphoto2tiles: leave out an image whose plane overlaps the planes already kept by more than this fraction of its width, "
                    "a number from 0 to 1; 1 leaves nothing out [0.1]. It sets which images make the image planes and the texture of the surface")

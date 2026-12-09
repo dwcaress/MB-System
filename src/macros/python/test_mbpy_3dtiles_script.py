@@ -113,12 +113,12 @@ def main():
         options = script.TilesOptions(survey_directory=str(imaged), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
         commands = script.plan(options)
         images = [c for c in commands if c.program == "mbphoto2tiles"]
-        ok &= check("a subdirectory images with an imagelist gets one mbphoto2tiles, with the GeoOrigin and lift of the others, after the tilesets",
+        ok &= check("a subdirectory images with an imagelist gets one mbphoto2tiles, with the GeoOrigin of the others and no lift (it is only for a surface), after the tilesets",
                     len(images) == 1 and commands[-1] is images[0] and images[0].line() ==
-                    f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb --tileset images/image_planes --max-overlap=0.1 {G} --lift=856",
+                    f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb --max-overlap=0.1 {G}",
                     "\n".join(c.line() for c in commands))
-        ok &= check("its outputs are the GLB, the tileset and the poses; its inputs the imagelist and the grid",
-                    images[0].outputs == ["images/image_planes.glb", "images/image_planes/tileset.json", "images/poses.txt"] and
+        ok &= check("its outputs are the GLB and the poses, and no tileset of the image planes; its inputs the imagelist and the grid",
+                    images[0].outputs == ["images/image_planes.glb", "images/poses.txt"] and
                     images[0].inputs == ["images/imagelist.mb-2", "multibeam/ZTopo.grd"], str(images[0]))
         (imaged / "multibeam" / "ZTopo.grd").unlink()
         touch(imaged / "multibeam" / "datalistp.mb-1")
@@ -131,7 +131,7 @@ def main():
         options.imagelist_name = "imagelist.mb-2"
         options.max_overlap = 0.25
         line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
-        ok &= check("--max-overlap of the macro is passed on", "--tileset images/image_planes --max-overlap=0.25 " in line, line)
+        ok &= check("--max-overlap of the macro is passed on", "--glb images/image_planes.glb --max-overlap=0.25 " in line, line)
         options.extra_mbphoto2tiles = ["--max-overlap=0.5"]
         line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
         ok &= check("a --max-overlap in --mbphoto2tiles-args decides, with none of the macro's", line.count("--max-overlap") == 1 and "--max-overlap=0.5" in line, line)
@@ -157,7 +157,7 @@ def main():
         command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
         ok &= check("--surface-grid drapes the mosaic over that grid, as the tileset mosaic_on_multibeam of the images subdirectory",
                     command.line() == f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb "
-                                      f"--tileset images/image_planes --surface-tileset images/mosaic_on_multibeam --max-overlap=0.1 {G} --lift=856" and
+                                      f"--surface-tileset images/mosaic_on_multibeam --max-overlap=0.1 {G} --lift=856" and
                     command.outputs[-1] == "images/mosaic_on_multibeam/tileset.json" and "multibeam/ZTopo.grd" in command.inputs, command.line())
         options.surface_grid = "lidar/ZTopo.grd"
         command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]

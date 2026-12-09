@@ -292,7 +292,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     return rows
 
   def testOptionValueThatIsAnOptionNamesTheMissingEquals(self):
-    for option in ('--surface-tileset', '--tileset', '--glb', '--input'):
+    for option in ('--surface-tileset', '--glb', '--input'):
       result = self.run_cmd(option, '--topography-grid=grid.grd')
       self.assertNotEqual(result.returncode, 0, option)
       self.assertIn('%s needs a value, but was followed by --topography-grid=grid.grd' % option, result.stderr)
@@ -320,8 +320,9 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertIn('--no-glb', result.stderr)
     self.assertIn('--local-frame', result.stderr)
     self.assertIn('--lift[=meters]', result.stderr)
-    self.assertIn('--tileset=directory', result.stderr)
-    self.assertIn('--tile-size=meters', result.stderr)
+    # the image planes are only a GLB: no tileset of them
+    self.assertNotIn('--tileset=directory', result.stderr)
+    self.assertNotIn('--tile-size=meters', result.stderr)
 
   def testBadOption(self):
     result = self.run_cmd('--no-such-option')
@@ -692,22 +693,15 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertNotEqual(result.returncode, 0)
     self.assertIn('Unable to write GLB file', result.stderr)
 
-  def testLiftNeedsATileset(self):
-    # the lift is for the tileset: a GLB is never lifted
-    for option in ('--lift', '--lift=900'):
-      result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb', option)
-      self.assertNotEqual(result.returncode, 0, option)
-      self.assertIn('--lift lifts the tilesets that --tileset and --surface-tileset write; use one of them too', result.stderr)
-
   def testBadLift(self):
     for value in ('-5', 'high', '12m', ''):
-      result = self.run_cmd('--input=imagelist.mb-2', '--tileset=tiles', '--lift=' + value)
+      result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=tiles', '--lift=' + value)
       self.assertNotEqual(result.returncode, 0, value)
       self.assertIn('is not a number of meters, zero or more', result.stderr)
 
   def testLiftValueAsASeparateWordIsRefused(self):
     # an optional value is taken only if it is attached with an equals sign; "--lift 900" would leave 900 to be ignored
-    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=tiles', '--lift', '900')
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=tiles', '--lift', '900')
     self.assertNotEqual(result.returncode, 0)
     self.assertIn('Unexpected argument: 900', result.stderr)
     self.assertIn('equals sign', result.stderr)
@@ -717,7 +711,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertNotEqual(result.returncode, 0)
     self.assertIn('Unexpected argument: imagelist2.mb-2', result.stderr)
 
-  # --- the tileset ---
+  # --- the GLB, and the images that it holds ---
 
   def spread(self, count, step_seconds=5.0, speed=0.6):
     """A survey of count images, one every step_seconds, with the vehicle moving east at speed m/s: the images are 3 m apart
@@ -737,13 +731,6 @@ class Mbphoto2tilesTest(unittest.TestCase):
       rows += 'left_s%d.pgm\t\tright_s%d.pgm\t\t%.6f\t%.6f\t0.0\t0.0\t0.0\t0.0\n' % (n, n, EPOCH + step_seconds * n, EPOCH + step_seconds * n)
     write(os.path.join(self.dir, 'imagelist.mb-2'), rows)
 
-  def tileset(self, *args, directory='tiles', both=True):
-    cameras = ['--use-both-cameras'] if both else []
-    result = self.run_cmd('--input=imagelist.mb-2', *cameras, '--tileset=' + directory, *args)
-    self.assertEqual(result.returncode, 0, result.stderr)
-    with open(os.path.join(self.dir, directory, 'tileset.json')) as f:
-      return json.load(f), result
-
   def nodes(self, node, depth=0):
     """Every node of the tree below a node, with its depth."""
     yield node, depth
@@ -753,219 +740,6 @@ class Mbphoto2tilesTest(unittest.TestCase):
   def level(self, node):
     """The level of a tile, from its uri L<level>/tile_I_J.glb."""
     return int(node['content']['uri'].split('/')[0][1:])
-
-  def testTilesetStructure(self):
-    # eight planes 3 m apart, each 6 m wide with a 3 m standoff; tiles 2 m across make a tree of several levels
-    self.spread(8)
-    tileset, result = self.tileset('--tile-size=2', '--standoff=3', both=False)
-    self.assertEqual(tileset['asset']['version'], '1.1')
-    root = tileset['root']
-    self.assertEqual(root['refine'], 'REPLACE')
-    self.assertEqual(len(root['transform']), 16)
-    nodes = [n for n, _ in self.nodes(root)]
-    self.assertGreater(len(nodes), 1)
-    self.assertIn('Tiles in the tileset:', result.stderr)
-    images = tileset['extras']['images']
-    self.assertEqual(images['planes'], 8)
-    self.assertGreaterEqual(images['levels'], 4)
-    with_content = [n for n in nodes if 'content' in n]
-    self.assertEqual(images['tiles'], len(with_content))
-    self.assertEqual(images['levels'], max(self.level(n) for n in with_content) + 1)
-    # the root has no content if the top level has more than one tile, and then it has them as its children
-    if 'content' not in root:
-      self.assertGreater(len(root['children']), 1)
-      self.assertTrue(all(self.level(c) == images['levels'] - 1 for c in root['children']))
-    # the geometric error of a parent is more than that of each of its children, and zero for the finest
-    for node in nodes:
-      for child in node.get('children', []):
-        self.assertGreater(node['geometricError'], child['geometricError'])
-      if not node.get('children'):
-        self.assertEqual(node['geometricError'], 0.0)
-        self.assertEqual(self.level(node), 0)
-    self.assertGreaterEqual(tileset['geometricError'], root['geometricError'])
-    # a child is one level finer than its parent
-    for node in with_content:
-      for child in node.get('children', []):
-        self.assertEqual(self.level(child), self.level(node) - 1)
-    # every tile has a GLB, in L<level>/tile_I_J.glb, that is a valid GLB with planes in it
-    for node in with_content:
-      uri = node['content']['uri']
-      self.assertRegex(uri, r'^L%d/tile_-?\d+_-?\d+\.glb$' % self.level(node))
-      document, binary = read_glb(os.path.join(self.dir, 'tiles', uri))
-      if self.level(node) == 0:
-        self.assertEqual(self.glbImages(document, binary), [(200, 100)] * len(document['images']))
-    # all the planes are in the finest tiles
-    finest = sum(len(read_glb(os.path.join(self.dir, 'tiles', n['content']['uri']))[0]['meshes'][0]['primitives'])
-                 for n in nodes if not n.get('children'))
-    self.assertEqual(finest, 8)
-    # a coarser tile shows no more planes than the finer tiles under it
-    def planes_in(node):
-      return len(read_glb(os.path.join(self.dir, 'tiles', node['content']['uri']))[0]['meshes'][0]['primitives'])
-    for node in with_content:
-      if node.get('children'):
-        below = sum(planes_in(n) for n, _ in self.nodes(node) if n is not node and 'content' in n and self.level(n) == 0)
-        self.assertLessEqual(planes_in(node), below)
-        self.assertGreaterEqual(planes_in(node), 1)
-
-  def testTilesetTexturesGetSmallerAtCoarserLevels(self):
-    self.spread(8)
-    tileset, _ = self.tileset('--tile-size=2', '--texture-size=128', both=False)
-    images = tileset['extras']['images']
-    self.assertEqual(images['textureSizes'][:4], [128, 64, 32, 16])
-    self.assertEqual(images['textureSizes'][-1], 16)
-    for node, _ in self.nodes(tileset['root']):
-      if 'content' not in node:
-        continue
-      document, binary = read_glb(os.path.join(self.dir, 'tiles', node['content']['uri']))
-      longer = max(self.glbImages(document, binary)[0])
-      self.assertEqual(longer, min(200, images['textureSizes'][self.level(node)]), node['content']['uri'])
-
-  def testTilesetCoarseTilesShowFewerPlanes(self):
-    # at a level whose spacing is more than the distance between images, only some planes are shown
-    self.spread(8)
-    tileset, _ = self.tileset('--tile-size=2', '--standoff=3', both=False)
-    shown = {}
-    for node, _ in self.nodes(tileset['root']):
-      if 'content' in node:
-        document, _ = read_glb(os.path.join(self.dir, 'tiles', node['content']['uri']))
-        shown[self.level(node)] = shown.get(self.level(node), 0) + len(document['meshes'][0]['primitives'])
-    self.assertEqual(shown[0], 8)
-    self.assertLess(shown[max(shown)], shown[0])
-    self.assertTrue(all(shown[k] >= shown[k + 1] for k in range(max(shown))), shown)
-
-  def testTilesetBoxesContainTheirPlanes(self):
-    # the box of a tile, in the east-north-up frame of the transform's origin (before the transform), holds the planes of every tile below it
-    origin = (LON, LAT, -842.845)
-    self.spread(6)
-    tileset, _ = self.tileset('--tile-size=2', '--geoorigin=%.6f,%.6f,%.3f' % origin, both=False)
-    for node, _ in self.nodes(tileset['root']):
-      box = node['boundingVolume']['box']
-      center, half = box[0:3], (box[3], box[7], box[11])
-      self.assertEqual((box[4], box[5], box[6], box[8], box[9], box[10]), (0, 0, 0, 0, 0, 0))
-      for below, _ in self.nodes(node):
-        if 'content' not in below:
-          continue
-        document, binary = read_glb(os.path.join(self.dir, 'tiles', below['content']['uri']))
-        for primitive in document['meshes'][0]['primitives']:
-          for x, y, z in accessor_values(document, binary, primitive['attributes']['POSITION']):
-            # content is east-up-south (Y up); the box is east-north-up (Z up)
-            east, north, up = x, -z, y
-            for value, c, h in zip((east, north, up), center, half):
-              self.assertLessEqual(abs(value - c), h + 1e-3, below['content']['uri'])
-
-  def testTilesetTransformIsTheFrameOfTheGeoOrigin(self):
-    origin = (LON, LAT, -842.845)
-    tileset, _ = self.tileset('--geoorigin=%.6f,%.6f,%.3f' % origin)
-    t = tileset['root']['transform']
-    lon, lat = math.radians(origin[0]), math.radians(origin[1])
-    east = (-math.sin(lon), math.cos(lon), 0.0)
-    north = (-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat))
-    up = (math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat))
-    for got, want in ((t[0:3], east), (t[4:7], north), (t[8:11], up)):
-      for a, b in zip(got, want):
-        self.assertAlmostEqual(a, b, places=9)
-    self.assertEqual((t[3], t[7], t[11], t[15]), (0, 0, 0, 1))
-    # the position is that of the GeoOrigin in WGS 84 ECEF
-    a, f = 6378137.0, 1.0 / 298.257223563
-    e2 = f * (2.0 - f)
-    n = a / math.sqrt(1.0 - e2 * math.sin(lat) ** 2)
-    height = origin[2]
-    ecef = ((n + height) * math.cos(lat) * math.cos(lon), (n + height) * math.cos(lat) * math.sin(lon),
-            (n * (1.0 - e2) + height) * math.sin(lat))
-    for got, want in zip(t[12:15], ecef):
-      self.assertAlmostEqual(got, want, delta=0.01)
-    georeference = tileset['extras']['georeference']
-    self.assertEqual(georeference['liftMeters'], 0)
-    self.assertEqual(georeference['geodeticCenter']['height'], origin[2])
-
-  def testTilesetLiftMovesOnlyTheTransform(self):
-    origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
-    plain, _ = self.tileset(origin, directory='plain')
-    lifted, result = self.tileset(origin, '--lift=900', directory='lifted')
-    self.assertEqual(lifted['extras']['georeference']['liftMeters'], 900)
-    self.assertIn('lift 900.000 m', result.stderr)
-    # the transform's position is 900 m higher along the vertical, its axes and the tile contents are the same
-    a, b = plain['root']['transform'], lifted['root']['transform']
-    self.assertEqual(a[0:12], b[0:12])
-    up = a[8:11]
-    for i in range(3):
-      self.assertAlmostEqual(b[12 + i] - a[12 + i], 900.0 * up[i], delta=0.001)
-    self.assertEqual(plain['root']['boundingVolume'], lifted['root']['boundingVolume'])
-    for name in ('L0',):
-      for tile in sorted(os.listdir(os.path.join(self.dir, 'plain', name))):
-        with open(os.path.join(self.dir, 'plain', name, tile), 'rb') as x, open(os.path.join(self.dir, 'lifted', name, tile), 'rb') as y:
-          self.assertEqual(x.read(), y.read(), tile)
-
-  def testTilesetBelowTheEllipsoidIsWarnedAboutUnlessLifted(self):
-    # the planes are at a depth of about 840 m: with no lift X3DOM shows none of the tileset, so the user is told
-    origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
-    _, result = self.tileset(origin, directory='plain')
-    self.assertIn('the lowest image plane is', result.stderr)
-    self.assertIn('WARN ', result.stderr)
-    self.assertIn('--lift=<the lift of the survey', result.stderr)
-    _, result = self.tileset(origin, '--lift=900', directory='lifted')
-    self.assertNotIn('the lowest image plane', result.stderr)
-    _, result = self.tileset(origin, '--lift', directory='decided')
-    self.assertNotIn('the lowest image plane', result.stderr)
-
-  def testTilesetLiftWithoutAValueIsDecidedFromTheLowestPlane(self):
-    # the planes are at a depth of about 840 m, so 10 m above the ellipsoid is a lift of 850 m or a little more, to a meter
-    origin = '--geoorigin=%.6f,%.6f,%.3f' % (LON, LAT, -842.845)
-    tileset, _ = self.tileset(origin, '--lift', '--standoff=3')
-    lift = tileset['extras']['georeference']['liftMeters']
-    self.assertEqual(lift, math.ceil(lift))
-    self.assertGreaterEqual(lift, 850.0)
-    self.assertLessEqual(lift, 853.0)
-
-  def testTilesetWithoutLiftHasNoLift(self):
-    tileset, _ = self.tileset('--lift=0')
-    self.assertEqual(tileset['extras']['georeference']['liftMeters'], 0)
-
-  def testTilesetDefaultTileSizeIsTwiceThePlaneWidth(self):
-    tileset, _ = self.tileset('--standoff=3')
-    images = tileset['extras']['images']
-    self.assertAlmostEqual(images['meanPlaneWidthMeters'], 6.0, delta=0.05)
-    self.assertAlmostEqual(images['tileSizeMeters'], 2.0 * images['meanPlaneWidthMeters'], delta=1e-6)
-
-  def testTilesetWithLargeTiles(self):
-    # tiles much larger than the planes: the planes are around the origin of the lattice, so they may be in up to four tiles, at the
-    # one level, and not in a tower of levels
-    tileset, result = self.tileset('--tile-size=1000')
-    images = tileset['extras']['images']
-    self.assertEqual(images['levels'], 1)
-    nodes = [n for n, _ in self.nodes(tileset['root'])]
-    self.assertTrue(all(self.level(n) == 0 for n in nodes if 'content' in n))
-    total = sum(len(read_glb(os.path.join(self.dir, 'tiles', n['content']['uri']))[0]['meshes'][0]['primitives'])
-                for n in nodes if 'content' in n)
-    self.assertEqual(total, 4)
-
-  def testTilesetAndGlbTogether(self):
-    result = self.run_cmd('--input=imagelist.mb-2', '--glb=images.glb', '--tileset=tiles', '--local-frame', '--geoorigin=-122.3,36.39,-840')
-    self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertTrue(os.path.exists(os.path.join(self.dir, 'images.glb')))
-    self.assertTrue(os.path.exists(os.path.join(self.dir, 'tiles', 'tileset.json')))
-    self.assertIn('Planes in the GLB:', result.stderr)
-    self.assertIn('Tiles in the tileset:', result.stderr)
-
-  def testNoTilesetWithoutPlanes(self):
-    for name in ('left_1.pgm', 'left_2.pgm'):
-      os.remove(os.path.join(self.dir, name))
-    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=tiles')
-    self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertFalse(os.path.exists(os.path.join(self.dir, 'tiles', 'tileset.json')))
-
-  def testBadTilesetOptions(self):
-    for option, message in (('--tile-size=0', 'size in meters greater than zero'), ('--tile-size=wide', 'size in meters greater than zero'),
-                            ('--tileset=', 'needs the name of a directory')):
-      result = self.run_cmd('--input=imagelist.mb-2', option)
-      self.assertNotEqual(result.returncode, 0, option)
-      self.assertIn(message, result.stderr)
-
-  def testTilesetInADirectoryThatCannotBeMade(self):
-    write(os.path.join(self.dir, 'blocked'), 'a file\n')
-    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=blocked/tiles')
-    self.assertNotEqual(result.returncode, 0)
-    self.assertIn('Unable to make the tileset directory', result.stderr)
 
   def testGlbIsWrittenByDefault(self):
     # images.glb in the current directory, where the survey page of mbmesh finds it as a GLB beneath the survey directory,
@@ -991,12 +765,6 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertNotIn('Planes in the GLB', result.stderr)
     self.assertEqual(len(self.poses(result.poses_text)), 2)
 
-  def testNoGlbWithATileset(self):
-    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--tileset=tileset')
-    self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
-    self.assertTrue(os.path.exists(os.path.join(self.dir, 'tileset', 'tileset.json')))
-
   def testGlbAndNoGlbTogether(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--glb=images2.glb', '--no-glb')
     self.assertNotEqual(result.returncode, 0)
@@ -1007,17 +775,6 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertTrue(os.path.exists(os.path.join(self.dir, 'mine.glb')))
     self.assertFalse(os.path.exists(os.path.join(self.dir, 'images.glb')))
-
-  def testTilesetDirectoryThatMbmeshWouldLeaveOut(self):
-    # the survey page of mbmesh leaves out directories called tiles and chunks
-    for name in ('tiles', 'chunks', 'tiles/', 'some/where/chunks'):
-      result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--tileset=' + name)
-      self.assertEqual(result.returncode, 0, name + result.stderr)
-      self.assertIn('does not offer a directory called', result.stderr, name)
-    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--tileset=tileset')
-    self.assertNotIn('does not offer', result.stderr)
-
-  # the two pairs of the fixture are at 15:55:30 and 15:55:35 on 2018/09/25
 
   def testStartLeavesOutEarlierImages(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--start=2018/09/25/15/55/33')
@@ -1041,15 +798,13 @@ class Mbphoto2tilesTest(unittest.TestCase):
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--start=2018/09/25/15/55/30.000001')
     self.assertEqual([r['image'] for r in self.poses(result.poses_text)], ['left_2.pgm'])
 
-  def testStartAndEndSelectWhatTheGlbAndTheTilesetHold(self):
+  def testStartAndEndSelectWhatTheGlbHolds(self):
     self.spread(8)   # images at 5 s intervals from 15:55:30
-    result = self.run_cmd('--input=imagelist.mb-2', '--start=2018/09/25/15/55/40', '--end=2018/09/25/15/55/50', '--tileset=tileset')
+    result = self.run_cmd('--input=imagelist.mb-2', '--start=2018/09/25/15/55/40', '--end=2018/09/25/15/55/50')
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertEqual(len(self.poses(result.poses_text)), 3)   # 40, 45 and 50 seconds
     document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
     self.assertEqual(len(document['meshes'][0]['primitives']), 3)
-    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
-      self.assertEqual(json.load(f)['extras']['images']['planes'], 3)
 
   def testNothingInTheTimeRange(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--start=2019/01/01/00/00/00')
@@ -1089,15 +844,13 @@ class Mbphoto2tilesTest(unittest.TestCase):
     images = sorted(r['image'] for r in self.poses(result.poses_text))
     self.assertEqual(images, ['left_s2.pgm', 'left_s5.pgm', 'left_s8.pgm', 'right_s2.pgm', 'right_s5.pgm', 'right_s8.pgm'])
 
-  def testStrideSelectsWhatTheGlbAndTheTilesetHold(self):
+  def testStrideSelectsWhatTheGlbHolds(self):
     self.spread(10)
-    result = self.run_cmd('--input=imagelist.mb-2', '--stride=2', '--tileset=tileset')
+    result = self.run_cmd('--input=imagelist.mb-2', '--stride=2')
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertEqual(len(self.poses(result.poses_text)), 5)
     document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
     self.assertEqual(len(document['meshes'][0]['primitives']), 5)
-    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
-      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
 
   def testBadStride(self):
     for value in ('0', '-2', 'many', '2.5', '', '10x'):
@@ -1135,14 +888,12 @@ class Mbphoto2tilesTest(unittest.TestCase):
     result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--stride=3', '--max-overlap=0')
     self.assertEqual(len(self.poses(result.poses_text)), 4)
 
-  def testMaxOverlapSelectsWhatTheGlbAndTheTilesetHold(self):
+  def testMaxOverlapSelectsWhatTheGlbHolds(self):
     self.spread(10)
-    result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=0.4', '--tileset=tileset')
+    result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=0.4')
     self.assertEqual(result.returncode, 0, result.stderr)
     document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
     self.assertEqual(len(document['meshes'][0]['primitives']), 5)
-    with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
-      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
 
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
   def testMaxOverlapThinsThePlanesButNotTheSurface(self):
@@ -1152,13 +903,11 @@ class Mbphoto2tilesTest(unittest.TestCase):
     all_planes, _ = self.surface(grid, '--surface-tile-size=2', directory='all')
     _, thinned_by_stride = self.surface(grid, '--surface-tile-size=2', '--stride=2', directory='stride')
     result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN, '--max-overlap=0.4',
-                          '--tileset=planes', '--surface-tileset=thin', '--surface-tile-size=2', '--surface-vertices=9', '--surface-texture-size=0')
+                          '--surface-tileset=thin', '--surface-tile-size=2', '--surface-vertices=9', '--surface-texture-size=0')
     self.assertEqual(result.returncode, 0, result.stderr)
-    # the GLB and the tileset hold the five planes that --max-overlap keeps, and so do the poses
+    # the GLB holds the five planes that --max-overlap keeps, and so do the poses
     document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
     self.assertEqual(len(document['meshes'][0]['primitives']), 5)
-    with open(os.path.join(self.dir, 'planes', 'tileset.json')) as f:
-      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
     self.assertEqual(len(self.poses(result.poses_text)), 5)
     self.assertIn('Images not shown, --max-overlap=0.4 (used for the surface): 5', result.stderr)
     # the surface covers all ten, as it does without --max-overlap, and more than that of the five that --stride=2 leaves
@@ -1347,27 +1096,15 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertIn('--surface-tileset needs a topography grid', result.stderr)
 
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
-  def testSurfaceAndPlanesTilesetsShareTheFrameAndTheLift(self):
+  def testSurfaceTilesetFrameAndLiftAreThoseGiven(self):
     grid = self.makeGrid('flat.grd', '-840')
     result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN, '--lift=856',
-                          '--tileset=planes', '--surface-tileset=surface', '--surface-tile-size=8', '--surface-vertices=9', '--no-glb')
+                          '--surface-tileset=surface', '--surface-tile-size=8', '--surface-vertices=9', '--no-glb')
     self.assertEqual(result.returncode, 0, result.stderr)
-    with open(os.path.join(self.dir, 'planes', 'tileset.json')) as f:
-      planes = json.load(f)
     with open(os.path.join(self.dir, 'surface', 'tileset.json')) as f:
       surface = json.load(f)
-    self.assertEqual(planes['root']['transform'], surface['root']['transform'])
     self.assertEqual(surface['extras']['georeference']['liftMeters'], 856.0)
-    self.assertEqual(planes['extras']['georeference']['liftMeters'], 856.0)
-    self.assertEqual(planes['extras']['georeference']['geodeticCenter'], surface['extras']['georeference']['geodeticCenter'])
-    # the planes are perpendicular to the optical axes, which meet the seafloor at their centers, so the seafloor is within their heights
-    plane_box = planes['root']['boundingVolume']['box']
-    surface_box = surface['root']['boundingVolume']['box']
-    plane_up = (plane_box[2] - plane_box[11], plane_box[2] + plane_box[11])
-    seafloor_up = -840.0 - self.ORIGIN[2]
-    self.assertAlmostEqual(surface_box[2], seafloor_up, delta=0.01)
-    self.assertLess(plane_up[0], seafloor_up)
-    self.assertGreater(plane_up[1], seafloor_up)
+    self.assertEqual(surface['extras']['georeference']['geodeticCenter']['height'], self.ORIGIN[2])
 
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
   def testSurfaceTilesetLiftWithoutAValueIsDecidedFromThePlanes(self):
@@ -1721,17 +1458,86 @@ class Mbphoto2tilesTest(unittest.TestCase):
       self.assertNotEqual(result.returncode, 0, option + value)
       self.assertIn(message, result.stderr, option + value)
 
-  def testSurfaceAndPlanesTilesetsNeedTwoDirectories(self):
-    result = self.run_cmd('--input=imagelist.mb-2', '--tileset=same', '--surface-tileset=same')
+  def testTilesetOfThePlanesIsGone(self):
+    # the image planes are a GLB and poses only; --tileset and --tile-size are not options
+    for option in ('--tileset=tiles', '--tile-size=2'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn('usage: mbphoto2tiles', result.stderr)
+    self.assertFalse(os.path.exists(os.path.join(self.dir, 'tiles')))
+
+  def testSurfaceDirectoryThatMbmeshWouldLeaveOut(self):
+    # the survey page of mbmesh leaves out directories called tiles and chunks: the program says so before it needs the grid
+    for name in ('tiles', 'chunks', 'tiles/', 'some/where/chunks'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--surface-tileset=' + name)
+      self.assertIn('does not offer a directory called', result.stderr, name)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--surface-tileset=tileset')
+    self.assertNotIn('does not offer', result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceInADirectoryThatCannotBeMade(self):
+    write(os.path.join(self.dir, 'blocked'), 'a file\n')
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-glb', '--topography-grid=' + self.makeGrid('flat.grd', '-840'), '--surface-tileset=blocked/tiles')
     self.assertNotEqual(result.returncode, 0)
-    self.assertIn('--surface-tileset and --tileset write to the same directory', result.stderr)
+    self.assertIn('Unable to make the tileset directory', result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTransformIsTheFrameOfTheGeoOrigin(self):
+    tileset, _ = self.surface(self.makeGrid('flat.grd', '-840'))
+    t = tileset['root']['transform']
+    origin = self.ORIGIN
+    lon, lat = math.radians(origin[0]), math.radians(origin[1])
+    east = (-math.sin(lon), math.cos(lon), 0.0)
+    north = (-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat))
+    up = (math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat))
+    for got, want in ((t[0:3], east), (t[4:7], north), (t[8:11], up)):
+      for a, b in zip(got, want):
+        self.assertAlmostEqual(a, b, places=9)
+    self.assertEqual((t[3], t[7], t[11], t[15]), (0, 0, 0, 1))
+    # the position is that of the GeoOrigin in WGS 84 ECEF
+    a, f = 6378137.0, 1.0 / 298.257223563
+    e2 = f * (2.0 - f)
+    n = a / math.sqrt(1.0 - e2 * math.sin(lat) ** 2)
+    height = origin[2]
+    ecef = ((n + height) * math.cos(lat) * math.cos(lon), (n + height) * math.cos(lat) * math.sin(lon),
+            (n * (1.0 - e2) + height) * math.sin(lat))
+    for got, want in zip(t[12:15], ecef):
+      self.assertAlmostEqual(got, want, delta=0.01)
+    georeference = tileset['extras']['georeference']
+    self.assertEqual(georeference['liftMeters'], 0)
+    self.assertEqual(georeference['geodeticCenter']['height'], origin[2])
+    # the seafloor is 840 m deep, which is 2.845 m above the GeoOrigin at -842.845 m
+    self.assertAlmostEqual(tileset['root']['boundingVolume']['box'][2], -840.0 - origin[2], delta=0.01)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceLiftMovesOnlyTheTransform(self):
+    grid = self.makeGrid('flat.grd', '-840')
+    plain, _ = self.surface(grid, directory='plain')
+    lifted, result = self.surface(grid, '--lift=900', directory='lifted')
+    self.assertEqual(lifted['extras']['georeference']['liftMeters'], 900)
+    self.assertIn('lift 900.000 m', result.stderr)
+    # the transform's position is 900 m higher along the vertical, its axes and the tile contents are the same
+    a, b = plain['root']['transform'], lifted['root']['transform']
+    self.assertEqual(a[0:12], b[0:12])
+    up = a[8:11]
+    for i in range(3):
+      self.assertAlmostEqual(b[12 + i] - a[12 + i], 900.0 * up[i], delta=0.001)
+    self.assertEqual(plain['root']['boundingVolume'], lifted['root']['boundingVolume'])
+    for tile in sorted(os.listdir(os.path.join(self.dir, 'plain', 'L0'))):
+      with open(os.path.join(self.dir, 'plain', 'L0', tile), 'rb') as x, open(os.path.join(self.dir, 'lifted', 'L0', tile), 'rb') as y:
+        self.assertEqual(x.read(), y.read(), tile)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceWithLiftZeroHasNoLift(self):
+    tileset, _ = self.surface(self.makeGrid('flat.grd', '-840'), '--lift=0')
+    self.assertEqual(tileset['extras']['georeference']['liftMeters'], 0)
 
   def testLiftNeedsATileset(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--lift')
     self.assertNotEqual(result.returncode, 0)
-    self.assertIn('--lift lifts the tilesets', result.stderr)
+    self.assertIn('--lift lifts the tileset that --surface-tileset writes; use it too', result.stderr)
     result = self.run_cmd('--input=imagelist.mb-2', '--lift', '--surface-tileset=surface')
-    self.assertNotIn('--lift lifts the tilesets', result.stderr)
+    self.assertNotIn('--lift lifts the tileset that --surface-tileset writes; use it too', result.stderr)
 
   def testMissingNavigationFile(self):
     os.remove(os.path.join(self.dir, 'navigation.fnv'))

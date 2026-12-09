@@ -52,9 +52,10 @@ subdirectories, with \fBmbgrd2gltf\fP (1) and \fBmbglb2tiles\fP (3), but no mesh
 shellscript, since its grid is an input of 1, 3 and 5. A grid that is already there, without a datalist, is used and not made again.
 .br
 5. \fBmbphoto2tiles\fP \-\-input images/imagelist.mb\-2 \-\-topography\-grid \-\-poses\-file images/poses.txt \-\-glb images/image_planes.glb
-\-\-tileset images/image_planes [\-\-surface\-tileset images/mosaic_on_\fIdir\fP] \-\-max\-overlap=0.1 \-\-geoorigin \-\-lift, if the subdirectory \fBimages\fP has the imagelist \fBimagelist.mb\-2\fP. The image planes are at the range to
+[\-\-surface\-tileset images/mosaic_on_\fIdir\fP] \-\-max\-overlap=0.1 \-\-geoorigin [\-\-lift], if the subdirectory \fBimages\fP has the imagelist \fBimagelist.mb\-2\fP. The image planes are at the range to
 the grid of the reference subdirectory, if it has one (\fB\-\-topography\-grid\fP), and at the fixed standoff of the program if not. With \fB\-\-surface\-grid\fP the program also makes the surface of that grid
-as a tileset, textured with a mosaic of the images, and the grid gives the distance of each image instead, since the program has one grid.
+as a tileset, textured with a mosaic of the images, and the grid gives the distance of each image instead, since the program has one grid. The image planes are a GLB only, with no tileset, so that the lift, which is for tilesets, is given
+only with a surface.
 .br
 6. \fBmbmesh\fP \-\-input . \-\-html \-\-cesium\-html \-\-geoorigin \-\-x3dom\-url, the survey pages, mbmesh_survey.html and mbmesh_survey_cesium.html.
 .PP
@@ -139,7 +140,7 @@ The directory of the CesiumJS build that the pages for CesiumJS load, given to e
 [the default of each program, release 1.114 from Cesium's web site].
 .TP
 .B \-\-images\-subdir \fIname\fP
-The subdirectory with the imagelist of stereo images, which \fBmbphoto2tiles\fP makes into a GLB and a tileset with the GeoOrigin and the lift of the survey [images].
+The subdirectory with the imagelist of stereo images, which \fBmbphoto2tiles\fP makes into a GLB of posed image planes with the GeoOrigin of the survey [images].
 .TP
 .B \-\-imagelist \fIname\fP
 The imagelist of the images subdirectory [imagelist.mb\-2]. Without it the images are left out.

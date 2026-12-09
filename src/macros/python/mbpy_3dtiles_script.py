@@ -23,8 +23,7 @@
 #     3. mbglb2tiles: the GLBs of 1 and 2 as OGC 3D Tiles tilesets of levels
 #        of detail, for the GeoTileset of X3DOM.
 #     4. mbphoto2tiles: the stereo images of the images subdirectory, which has an
-#        imagelist, imagelist.mb-2, as posed image planes in a GLB, image_planes.glb, and a
-#        tileset, image_planes/, with the same GeoOrigin and lift as the tilesets of 3.
+#        imagelist, imagelist.mb-2, as posed image planes in a GLB, image_planes.glb, with the same GeoOrigin as the other products. The image planes are not a tileset.
 #        The grid of the reference subdirectory, if there is one, gives the distance of each image. With --surface-grid the program also makes the surface of that grid as a
 #        tileset, mosaic_on_<dir>/ of the images subdirectory, where <dir> is the first directory of the path of the grid (or --surface-name), draped with a mosaic of the images,
 #        and the grid gives the distance of each image instead.
@@ -349,15 +348,16 @@ def plan(options: TilesOptions) -> List[Command]:
             grid, has_grid = options.surface_grid, True
             surface_name = surface_name_of(options)
         args = ["--input", f"{images}/{options.imagelist_name}"] + (["--topography-grid", grid] if has_grid else [])
-        args += ["--poses-file", f"{images}/poses.txt", "--glb", f"{images}/image_planes.glb", "--tileset", f"{images}/image_planes"]
+        args += ["--poses-file", f"{images}/poses.txt", "--glb", f"{images}/image_planes.glb"]
         if surface:
             args += ["--surface-tileset", f"{images}/{surface_name}"]
         # --max-overlap=fraction, unless --mbphoto2tiles-args has its own, which then decides
         if options.max_overlap is not None and not any(a.startswith("--max-overlap") for a in options.extra_mbphoto2tiles):
             args.append(f"--max-overlap={format_number(options.max_overlap, 6)}")
-        args += [geoorigin] + lift + options.extra_mbphoto2tiles
-        commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB and a tileset" + (f", and as the texture of the surface {options.surface_grid}" if surface else ""),
-                                outputs=[f"{images}/image_planes.glb", f"{images}/image_planes/tileset.json", f"{images}/poses.txt"] + ([f"{images}/{surface_name}/tileset.json"] if surface else []),
+        # the lift is only for the surface tileset: the GLB of the image planes is never lifted, and the program refuses --lift without a surface
+        args += [geoorigin] + (lift if surface else []) + options.extra_mbphoto2tiles
+        commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB" + (f", and as the texture of the surface {options.surface_grid}" if surface else ""),
+                                outputs=[f"{images}/image_planes.glb", f"{images}/poses.txt"] + ([f"{images}/{surface_name}/tileset.json"] if surface else []),
                                 inputs=[f"{images}/{options.imagelist_name}"] + ([grid] if has_grid else [])))
 
     if options.survey_page and commands:
