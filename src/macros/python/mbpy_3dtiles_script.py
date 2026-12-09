@@ -25,11 +25,12 @@
 #     4. mbphoto2tiles: the stereo images of the images subdirectory, which has an
 #        imagelist, imagelist.mb-2, as posed image planes in a GLB, image_planes.glb, and a
 #        tileset, image_planes/, with the same GeoOrigin and lift as the tilesets of 3.
-#        The grid of the photogrammetry subdirectory (see 4a), else that of the reference subdirectory, gives the distance of each image.
-#     4a. mbgrid: the soundings of the photogrammetry subdirectory, which has a datalist, datalist.mb-1, as a grid, ZTopo.grd, at a spacing of 6.25 cm. It is
-#        the surface that mbphoto2tiles drapes the mosaic of the images over, as a tileset, images/surface/. A mean over the soundings of each cell is
-#        quick and has one height for each cell, so that the texture mapping is deterministic; mbmesh would give a surface that can have overhangs and islands,
-#        but takes hours for a survey. This grid gets mbgrd2gltf (1) and mbglb2tiles (3) like the others, but no mbmesh.
+#        The grid of the reference subdirectory, if there is one, gives the distance of each image. With --surface-grid the program also makes the surface of that grid as a
+#        tileset, mosaic_on_<dir>/ of the images subdirectory, where <dir> is the first directory of the path of the grid (or --surface-name), draped with a mosaic of the images,
+#        and the grid gives the distance of each image instead.
+#     4a. mbgrid, only with --photogrammetry-grid: the soundings of the photogrammetry subdirectory, which has a datalist, datalist.mb-1, as a grid, ZTopo.grd, at a spacing of
+#        6.25 cm, which gets mbgrd2gltf (1) and mbglb2tiles (3) like the others, but no mbmesh. It is an experimental path: the soundings have outliers that a mean takes along,
+#        so it is not made unless asked for. --surface-grid photogrammetry/ZTopo.grd then drapes the mosaic over it.
 #     5. mbmesh on the survey directory: the survey page that offers all of it.
 #     6. publish_list.txt, from the survey page: the files that a web server needs for the pages to work, so that the survey directory, with its
 #        raw data, need not be copied (see publish_list_text()). It is a step of the shellscript, not a program.
@@ -111,9 +112,11 @@ class TilesOptions:
     reference_subdirectory: str = DEFAULT_REFERENCE_SUBDIR    # whose grid gives mbphoto2tiles the distance of the seafloor from each image
     max_overlap: Optional[float] = 0.1                        # mbphoto2tiles --max-overlap: an image is left out if its plane overlaps those kept by more than this fraction of its width
     extra_mbphoto2tiles: List[str] = field(default_factory=list)
-    photogrammetry_subdirectory: Optional[str] = "photogrammetry"   # the soundings of photogrammetry, as a datalist; None makes no grid and no surface of them
+    photogrammetry_subdirectory: Optional[str] = None         # the soundings of photogrammetry, as a datalist, to grid with mbgrid; None leaves them out
+    surface_grid: Optional[str] = None                        # a grid, relative to the survey directory, that the mosaic of the images is draped over as a tileset; None makes no surface
+    surface_name: Optional[str] = None                        # the name of that tileset, a directory of the images subdirectory [mosaic_on_<the first directory of surface_grid>]
     photogrammetry_datalist_name: str = "datalist.mb-1"
-    photogrammetry_spacing: float = 0.0625                    # mbgrid -E, meters, of the grid that the photographs are draped over
+    photogrammetry_spacing: float = 0.0625                    # mbgrid -E, meters
     extra_mbgrid: List[str] = field(default_factory=list)
     extra_survey_page: List[str] = field(default_factory=list)   # more options for the survey page only, for example --geoviewpoint
     survey_page: bool = True
@@ -245,12 +248,23 @@ def missing_inputs(options: TilesOptions) -> List[str]:
                     if os.sep in options.imagelist_name else "")
             warnings.append(f"{imagelist} not found: no image planes, tileset or poses from mbphoto2tiles{hint}")
     photo = options.photogrammetry_subdirectory
-    if photo and images and os.path.isdir(os.path.join(options.survey_directory, photo)) and not (
-            os.path.isfile(os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name)) or
-            os.path.isfile(os.path.join(options.survey_directory, photo, options.grid_name))):
-        warnings.append(f"{os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name)} not found: no grid of the photogrammetry soundings, "
-                        "so no surface under the images")
+    if photo and not (os.path.isfile(os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name)) or
+                      os.path.isfile(os.path.join(options.survey_directory, photo, options.grid_name))):
+        warnings.append(f"{os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name)} not found: no grid of the photogrammetry soundings")
+    if options.surface_grid and images and os.path.isfile(os.path.join(options.survey_directory, images, options.imagelist_name)):
+        made = photo and options.surface_grid == f"{photo}/{options.grid_name}" and os.path.isfile(os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name))
+        if not made and not os.path.isfile(os.path.join(options.survey_directory, options.surface_grid)):
+            warnings.append(f"{os.path.join(options.survey_directory, options.surface_grid)} not found: no surface under the images")
     return warnings
+
+
+def surface_name_of(options: TilesOptions) -> str:
+    """The name of the tileset of the surface: --surface-name, else mosaic_on_ and the first directory of the path of the grid (multibeam, lidar, photogrammetry), or the name of
+    the grid file without its extension if its path has no directory."""
+    if options.surface_name:
+        return options.surface_name
+    parts = [part for part in options.surface_grid.replace("\\", "/").split("/") if part not in ("", ".")]
+    return "mosaic_on_" + (parts[0] if len(parts) > 1 else os.path.splitext(parts[0])[0])
 
 
 def plan(options: TilesOptions) -> List[Command]:
@@ -273,9 +287,8 @@ def plan(options: TilesOptions) -> List[Command]:
         """The pages that a program writes beside what it makes at root: the one of X3DOM, and the one of CesiumJS."""
         return [root + ".html"] + ([root + "_cesium.html"] if options.cesium_html else [])
 
-    # The grid of the photogrammetry soundings, if they are there to be gridded or it is already, is a grid like those of the other subdirectories, with a GLB and a tileset (but
-    # no mesh: the soundings are many, and mbmesh is left for later), and it is the surface that the mosaic of the images is draped over, which also gives the distance of
-    # each image, in place of the grid of the reference subdirectory. mbgrid makes it before the programs that read it run.
+    # With --photogrammetry-grid, the grid of the photogrammetry soundings, if they are there to be gridded or it is already, is a grid like those of the other subdirectories,
+    # with a GLB and a tileset (but no mesh: the soundings are many). mbgrid makes it before the programs that read it run.
     photo = options.photogrammetry_subdirectory
     photo_grid = f"{photo}/{options.grid_name}" if photo else ""
     photo_datalist = f"{photo}/{options.photogrammetry_datalist_name}" if photo else ""
@@ -290,6 +303,7 @@ def plan(options: TilesOptions) -> List[Command]:
                                 f"The photogrammetry soundings of {photo} as a grid, the surface for the images",
                                 outputs=[photo_grid], inputs=[os.path.relpath(f, options.survey_directory) for f in datalist_files(datalist_path)] or [photo_datalist]))
     grid_dirs = with_grid + ([photo] if use_photo_grid and photo not in with_grid else [])
+    made_grids = {c.outputs[0] for c in commands if c.program == "mbgrid"}
 
     for d in grid_dirs:
         commands.append(Command("mbgrd2gltf", ["--input", f"{d}/{options.grid_name}", "--html"] + cesium + [geoorigin, "--output", f"{d}/{grid_stem}"] + options.extra_mbgrd2gltf,
@@ -329,18 +343,21 @@ def plan(options: TilesOptions) -> List[Command]:
         # subdirectory if it has one, and at a fixed standoff if not. The GLB and the tileset are in the GeoOrigin and with the lift of the other products.
         grid = f"{options.reference_subdirectory}/{options.grid_name}"
         has_grid = os.path.isfile(os.path.join(options.survey_directory, grid))
-        if use_photo_grid:
-            grid, has_grid = photo_grid, True
+        # The surface of --surface-grid, which is there or is made by mbgrid above, is what the mosaic is draped over; the program has one grid, so it also gives the distance of each image
+        surface = bool(options.surface_grid) and (options.surface_grid in made_grids or os.path.isfile(os.path.join(options.survey_directory, options.surface_grid)))
+        if surface:
+            grid, has_grid = options.surface_grid, True
+            surface_name = surface_name_of(options)
         args = ["--input", f"{images}/{options.imagelist_name}"] + (["--topography-grid", grid] if has_grid else [])
         args += ["--poses-file", f"{images}/poses.txt", "--glb", f"{images}/image_planes.glb", "--tileset", f"{images}/image_planes"]
-        if use_photo_grid:
-            args += ["--surface-tileset", f"{images}/surface"]
+        if surface:
+            args += ["--surface-tileset", f"{images}/{surface_name}"]
         # --max-overlap=fraction, unless --mbphoto2tiles-args has its own, which then decides
         if options.max_overlap is not None and not any(a.startswith("--max-overlap") for a in options.extra_mbphoto2tiles):
             args.append(f"--max-overlap={format_number(options.max_overlap, 6)}")
         args += [geoorigin] + lift + options.extra_mbphoto2tiles
-        commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB and a tileset" + (", and as the texture of the surface" if use_photo_grid else ""),
-                                outputs=[f"{images}/image_planes.glb", f"{images}/image_planes/tileset.json", f"{images}/poses.txt"] + ([f"{images}/surface/tileset.json"] if use_photo_grid else []),
+        commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB and a tileset" + (f", and as the texture of the surface {options.surface_grid}" if surface else ""),
+                                outputs=[f"{images}/image_planes.glb", f"{images}/image_planes/tileset.json", f"{images}/poses.txt"] + ([f"{images}/{surface_name}/tileset.json"] if surface else []),
                                 inputs=[f"{images}/{options.imagelist_name}"] + ([grid] if has_grid else [])))
 
     if options.survey_page and commands:

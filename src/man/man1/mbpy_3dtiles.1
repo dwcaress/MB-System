@@ -16,8 +16,10 @@ Version 5.0
 .br
 [\fB\-\-images\-subdir\fP\fIname\fP] [\fB\-\-imagelist\fP\fIname\fP] [\fB\-\-max\-overlap\fP\fIfraction\fP] [\fB\-\-no\-images\fP]
 .br
-[\fB\-\-photogrammetry\-subdir\fP\fIname\fP] [\fB\-\-photogrammetry\-datalist\fP\fIname\fP] [\fB\-\-photogrammetry\-spacing\fP\fImeters\fP]
-[\fB\-\-no\-photogrammetry\-grid\fP] [\fB\-\-mbgrid\-args=\fP\fIargs\fP]
+[\fB\-\-surface\-grid\fP\fIpath\fP] [\fB\-\-surface\-name\fP\fIname\fP]
+.br
+[\fB\-\-photogrammetry\-grid\fP] [\fB\-\-photogrammetry\-subdir\fP\fIname\fP] [\fB\-\-photogrammetry\-datalist\fP\fIname\fP]
+[\fB\-\-photogrammetry\-spacing\fP\fImeters\fP] [\fB\-\-mbgrid\-args=\fP\fIargs\fP]
 .br
 [\fB\-\-x3dom\-url\fP\fIurl\fP] [\fB\-\-no\-cesium\-html\fP] [\fB\-\-cesium\-url\fP\fIurl\fP] [\fB\-\-no\-survey\-page\fP]
 [\fB\-\-mbgrd2gltf\-args=\fP\fIargs\fP] [\fB\-\-mbmesh\-args=\fP\fIargs\fP]
@@ -42,20 +44,17 @@ in the order that they run, with paths relative to the survey directory:
 3. \fBmbglb2tiles\fP of \fIdir\fP/ZTopo.glb (to \fIdir\fP/ZTopo_tileset) and of
 \fIdir\fP/mbmesh_output/mesh.glb, each with \-\-html \-\-cesium\-html \-\-x3dom\-url \-\-lift
 .br
-4. \fBmbgrid\fP \-I photogrammetry/datalist.mb\-1 \-O photogrammetry/ZTopo \-A2 \-F1 \-C0 \-G3 \-N \-E0.0625/0.0625/meters!, if the subdirectory
-\fBphotogrammetry\fP has a datalist of the photogrammetry soundings, \fBdatalist.mb\-1\fP. The grid is the surface for the images: a mean of the
-soundings of each cell, topography as in the other \fBZTopo.grd\fP, a gap of no soundings NaN, with a spacing of 6.25 cm. It is quick, and one height for each cell keeps the mapping of the
-texture deterministic; a mesh of the soundings with \fBmbmesh\fP would take hours for a survey and can have islands, so it is left for later. \fBmbgrid\fP takes the bounds
-of the grid from the \fB.inf\fP file of each swath file (\fBmbdatalist \-N\fP makes them). A mean takes the soundings that are far off along with the others: edit or flag them, with \fBmbclean\fP or \fBmbedit\fP, first. The grid gets a GLB and a tileset like those of the other subdirectories, with \fBmbgrd2gltf\fP (1) and \fBmbglb2tiles\fP (3), but no mesh. They are
-\fBphotogrammetry/ZTopo.glb\fP and \fBphotogrammetry/ZTopo_tileset\fP, and the survey page (6) offers them with the others, in the group of the \fBphotogrammetry\fP directory, as it does the surface of
-the images, \fBimages/surface\fP. The grid is made also without images. This command runs first in the shellscript, since its grid is an input of 1, 3 and 5. A grid that is
-already there, without a datalist, is used and not made again.
+4. \fBmbgrid\fP \-I photogrammetry/datalist.mb\-1 \-O photogrammetry/ZTopo \-A2 \-F1 \-C0 \-G3 \-N \-E0.0625/0.0625/meters!, only with \fB\-\-photogrammetry\-grid\fP,
+if the subdirectory \fBphotogrammetry\fP has a datalist of the photogrammetry soundings, \fBdatalist.mb\-1\fP. It is experimental: the soundings have outliers that a mean takes along with the others,
+so it is not made unless asked for. The grid is a mean of the soundings of each cell, topography as in the other \fBZTopo.grd\fP, a gap of no soundings NaN, with a spacing of 6.25 cm.
+\fBmbgrid\fP takes the bounds of the grid from the \fB.inf\fP file of each swath file (\fBmbdatalist \-N\fP makes them). The grid gets a GLB and a tileset like those of the other
+subdirectories, with \fBmbgrd2gltf\fP (1) and \fBmbglb2tiles\fP (3), but no mesh: \fBphotogrammetry/ZTopo.glb\fP and \fBphotogrammetry/ZTopo_tileset\fP. This command runs first in the
+shellscript, since its grid is an input of 1, 3 and 5. A grid that is already there, without a datalist, is used and not made again.
 .br
 5. \fBmbphoto2tiles\fP \-\-input images/imagelist.mb\-2 \-\-topography\-grid \-\-poses\-file images/poses.txt \-\-glb images/image_planes.glb
-\-\-tileset images/image_planes [\-\-surface\-tileset images/surface] \-\-max\-overlap=0.1 \-\-geoorigin \-\-lift, if the subdirectory \fBimages\fP has the imagelist \fBimagelist.mb\-2\fP. The image planes are at the range to
-the grid of 4, or without it the grid of the reference subdirectory if it has one (\fB\-\-topography\-grid\fP), and at the fixed standoff of the program if not. With the grid of 4 the program also makes the surface
-as a tileset, \fBimages/surface\fP, textured with a mosaic of the images. The imagelist has the platform,
-calibration and navigation files of the images in its \fB#PARAMETER\fP entries.
+\-\-tileset images/image_planes [\-\-surface\-tileset images/mosaic_on_\fIdir\fP] \-\-max\-overlap=0.1 \-\-geoorigin \-\-lift, if the subdirectory \fBimages\fP has the imagelist \fBimagelist.mb\-2\fP. The image planes are at the range to
+the grid of the reference subdirectory, if it has one (\fB\-\-topography\-grid\fP), and at the fixed standoff of the program if not. With \fB\-\-surface\-grid\fP the program also makes the surface of that grid
+as a tileset, textured with a mosaic of the images, and the grid gives the distance of each image instead, since the program has one grid.
 .br
 6. \fBmbmesh\fP \-\-input . \-\-html \-\-cesium\-html \-\-geoorigin \-\-x3dom\-url, the survey pages, mbmesh_survey.html and mbmesh_survey_cesium.html.
 .PP
@@ -148,18 +147,27 @@ The imagelist of the images subdirectory [imagelist.mb\-2]. Without it the image
 .B \-\-max\-overlap \fIfraction\fP
 For \fBmbphoto2tiles\fP, leave out an image whose plane overlaps the planes of the images already kept by more than this fraction of its width, a number from 0 to 1; 1 leaves nothing out [0.1]. It sets which images make the image planes and the texture of the surface, so that with a small fraction the mosaic has gaps between the images. A \fB\-\-max\-overlap\fP in \fB\-\-mbphoto2tiles\-args\fP is used instead.
 .TP
+.B \-\-surface\-grid \fIpath\fP
+Drape the mosaic of the images over this grid, a path relative to the survey directory, for example \fBmultibeam/ZTopo.grd\fP, as a surface tileset in the images subdirectory, named by \fB\-\-surface\-name\fP.
+The grid also gives the distance of each image, in place of the grid of the reference subdirectory, since \fBmbphoto2tiles\fP has one grid. A grid that is not there is a warning on standard error, and there is no
+surface [no surface].
+.TP
+.B \-\-surface\-name \fIname\fP
+The name of the tileset of \fB\-\-surface\-grid\fP, a directory of the images subdirectory. By default it is \fBmosaic_on_\fP\fIdir\fP, where \fIdir\fP is the first directory of the path of the grid
+(\fBmosaic_on_multibeam\fP, \fBmosaic_on_lidar\fP, \fBmosaic_on_photogrammetry\fP), or the name of the grid without its extension if the path has no directory. The survey page offers it as \fIname\fP (OGC 3D Tiles).
+.TP
+.B \-\-photogrammetry\-grid
+Experimental. Grid the soundings of photogrammetry, the datalist of the photogrammetry subdirectory, with \fBmbgrid\fP, and make a GLB and a tileset of the grid. \fB\-\-surface\-grid photogrammetry/ZTopo.grd\fP
+then drapes the mosaic over it. The soundings have outliers that the mean takes along with the others.
+.TP
 .B \-\-photogrammetry\-subdir \fIname\fP
-The subdirectory with the photogrammetry soundings as a datalist, which \fBmbgrid\fP makes into the grid \fBZTopo.grd\fP, the surface that \fBmbphoto2tiles\fP drapes the images over [photogrammetry].
-A grid that is there is used also without a datalist.
+With \fB\-\-photogrammetry\-grid\fP, the subdirectory with the soundings as a datalist [photogrammetry].
 .TP
 .B \-\-photogrammetry\-datalist \fIname\fP
-The datalist of the photogrammetry subdirectory [datalist.mb\-1].
+With \fB\-\-photogrammetry\-grid\fP, the datalist of the photogrammetry subdirectory [datalist.mb\-1].
 .TP
 .B \-\-photogrammetry\-spacing \fImeters\fP
-The spacing of the grid of the photogrammetry soundings, for \fBmbgrid\fP \-E [0.0625].
-.TP
-.B \-\-no\-photogrammetry\-grid
-Do not grid the photogrammetry soundings or make the surface, a GLB or a tileset of the grid: the image planes are at the range to the grid of the reference subdirectory.
+With \fB\-\-photogrammetry\-grid\fP, the spacing of the grid, for \fBmbgrid\fP \-E [0.0625].
 .TP
 .B \-\-no\-images
 Leave out the images, \fBmbphoto2tiles\fP.

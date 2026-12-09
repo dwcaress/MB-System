@@ -145,59 +145,87 @@ def main():
         (imaged / "images" / "imagelist.mb-2").unlink()
         ok &= check("without the imagelist there is no mbphoto2tiles", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
 
-        print("\n=== the grid of the photogrammetry soundings, the surface for the images ===")
+        print("\n=== the surface of the images: --surface-grid ===")
         touch(imaged / "images" / "imagelist.mb-2")
         touch(imaged / "multibeam" / "ZTopo.grd")
+        touch(imaged / "lidar" / "ZTopo.grd")
         (imaged / "multibeam" / "datalistp.mb-1").unlink()
         options = script.TilesOptions(survey_directory=str(imaged), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
-        ok &= check("no photogrammetry subdirectory: no mbgrid and no surface",
-                    not any(c.program == "mbgrid" for c in script.plan(options)) and not any("--surface-tileset" in c.line() for c in script.plan(options)))
+        plain = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("without --surface-grid there is no surface: the planes are at the range to the reference grid", "--surface-tileset" not in plain and "--topography-grid multibeam/ZTopo.grd" in plain, plain)
+        options.surface_grid = "multibeam/ZTopo.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--surface-grid drapes the mosaic over that grid, as the tileset mosaic_on_multibeam of the images subdirectory",
+                    command.line() == f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb "
+                                      f"--tileset images/image_planes --surface-tileset images/mosaic_on_multibeam --max-overlap=0.1 {G} --lift=856" and
+                    command.outputs[-1] == "images/mosaic_on_multibeam/tileset.json" and "multibeam/ZTopo.grd" in command.inputs, command.line())
+        options.surface_grid = "lidar/ZTopo.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("the grid of another subdirectory is the surface and sets the distance of each image: mosaic_on_lidar",
+                    "--topography-grid lidar/ZTopo.grd" in command.line() and "--surface-tileset images/mosaic_on_lidar " in command.line() and "lidar/ZTopo.grd" in command.inputs, command.line())
+        options.surface_name = "seafloor"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--surface-name names the tileset", "--surface-tileset images/seafloor " in command.line() and command.outputs[-1] == "images/seafloor/tileset.json", command.line())
+        options.surface_name = None
+        ok &= check("the name is mosaic_on_ and the first directory of the path, or the name of the grid if there is none",
+                    [script.surface_name_of(script.TilesOptions(surface_grid=g)) for g in ("multibeam/ZTopo.grd", "./lidar/deep/ZTopo.grd", "photogrammetry/ZTopo.grd", "ZTopo.grd")] ==
+                    ["mosaic_on_multibeam", "mosaic_on_lidar", "mosaic_on_photogrammetry", "mosaic_on_ZTopo"])
+        options.surface_grid = "multibeam/nothing.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("a surface grid that is not there is a warning and makes no surface; the planes keep the reference grid",
+                    "--surface-tileset" not in command.line() and "--topography-grid multibeam/ZTopo.grd" in command.line() and
+                    any("multibeam/nothing.grd not found" in w and "no surface" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
+        options.surface_grid = None
         (imaged / "photogrammetry").mkdir()
-        ok &= check("a photogrammetry subdirectory with neither a datalist nor a grid is warned about",
-                    any("photogrammetry/datalist.mb-1 not found" in w and "no surface" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
         (imaged / "photogrammetry" / "datalist.mb-1").write_text("a.mb251 251 1.0\nb.mb251 251 1.0\n")
         touch(imaged / "photogrammetry" / "a.mb251")
         touch(imaged / "photogrammetry" / "b.mb251")
+        ok &= check("a photogrammetry datalist is not gridded unless asked for", not any(c.program == "mbgrid" for c in script.plan(options)))
+
+        print("\n=== --photogrammetry-grid: the grid of the photogrammetry soundings (experimental) ===")
+        options.photogrammetry_subdirectory = "photogrammetry"
         commands = script.plan(options)
         programs = [c.program for c in commands]
         grid_command = [c for c in commands if c.program == "mbgrid"]
-        ok &= check("a photogrammetry datalist gets one mbgrid, of topography, a mean, with no gap fill and NaN for no data, before mbphoto2tiles",
-                    len(grid_command) == 1 and programs.index("mbgrid") < programs.index("mbphoto2tiles") and grid_command[0].line() ==
+        ok &= check("a photogrammetry datalist gets one mbgrid, of topography, a mean, with no gap fill and NaN for no data, first",
+                    len(grid_command) == 1 and programs[0] == "mbgrid" and grid_command[0].line() ==
                     "mbgrid -I photogrammetry/datalist.mb-1 -O photogrammetry/ZTopo -A2 -F1 -C0 -G3 -N '-E0.0625/0.0625/meters!'", "\n".join(c.line() for c in commands))
         ok &= check("its output is the grid; its inputs are the datalist and the swath files",
                     grid_command[0].outputs == ["photogrammetry/ZTopo.grd"] and grid_command[0].inputs == ["photogrammetry/datalist.mb-1", "photogrammetry/a.mb251", "photogrammetry/b.mb251"],
                     str(grid_command[0]))
-        ok &= check("the grid gets mbgrd2gltf and mbglb2tiles like the others, after mbgrid, and no mbmesh",
-                    programs == ["mbgrid", "mbgrd2gltf", "mbgrd2gltf", "mbglb2tiles", "mbglb2tiles", "mbphoto2tiles"] and
-                    commands[2].line() == f"mbgrd2gltf --input photogrammetry/ZTopo.grd --html {G} --output photogrammetry/ZTopo" and
-                    commands[2].inputs == ["photogrammetry/ZTopo.grd"] and commands[4].outputs[0] == "photogrammetry/ZTopo_tileset/tileset.json" and
-                    "--lift=856" in commands[4].line(), "\n".join(c.line() for c in commands))
-        line = [c for c in commands if c.program == "mbphoto2tiles"][0]
-        ok &= check("mbphoto2tiles gets that grid, in place of the reference grid, and makes the surface tileset",
-                    line.line() == f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid photogrammetry/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb "
-                                   f"--tileset images/image_planes --surface-tileset images/surface --max-overlap=0.1 {G} --lift=856" and
-                    line.outputs[-1] == "images/surface/tileset.json" and "photogrammetry/ZTopo.grd" in line.inputs, line.line())
+        ok &= check("the grid gets mbgrd2gltf and mbglb2tiles like the others, after mbgrid, and no mbmesh; mbphoto2tiles does not use it unless --surface-grid says so",
+                    programs == ["mbgrid", "mbgrd2gltf", "mbgrd2gltf", "mbgrd2gltf", "mbglb2tiles", "mbglb2tiles", "mbglb2tiles", "mbphoto2tiles"] and
+                    "mbgrd2gltf --input photogrammetry/ZTopo.grd" in commands[3].line() and commands[3].inputs == ["photogrammetry/ZTopo.grd"] and
+                    commands[6].outputs[0] == "photogrammetry/ZTopo_tileset/tileset.json" and "--lift=856" in commands[6].line() and
+                    "--surface-tileset" not in commands[7].line() and "--topography-grid multibeam/ZTopo.grd" in commands[7].line(), "\n".join(c.line() for c in commands))
+        options.surface_grid = "photogrammetry/ZTopo.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--surface-grid photogrammetry/ZTopo.grd drapes the mosaic over the grid that mbgrid makes: mosaic_on_photogrammetry",
+                    "--topography-grid photogrammetry/ZTopo.grd" in command.line() and "--surface-tileset images/mosaic_on_photogrammetry " in command.line() and
+                    command.inputs[-1] == "photogrammetry/ZTopo.grd", command.line())
+        options.photogrammetry_subdirectory = None
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("a photogrammetry grid that is not made and not there is no surface", "--surface-tileset" not in command.line(), command.line())
+        options.photogrammetry_subdirectory = "photogrammetry"
         options.photogrammetry_spacing, options.extra_mbgrid = 0.05, ["-F2"]
         line = [c.line() for c in script.plan(options) if c.program == "mbgrid"][0]
         ok &= check("the spacing is attached to the units, and --mbgrid-args come last", "'-E0.05/0.05/meters!' -F2" in line and line.endswith("-F2"), line)
         options.photogrammetry_spacing, options.extra_mbgrid = 0.0625, []
         (imaged / "photogrammetry" / "datalist.mb-1").unlink()
+        ok &= check("a photogrammetry subdirectory with neither a datalist nor a grid is warned about",
+                    any("photogrammetry/datalist.mb-1 not found" in w and "no grid of the photogrammetry" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
         touch(imaged / "photogrammetry" / "ZTopo.grd")
         commands = script.plan(options)
-        ok &= check("a grid that is there without a datalist is used, and not made again",
-                    not any(c.program == "mbgrid" for c in commands) and "--topography-grid photogrammetry/ZTopo.grd" in [c for c in commands if c.program == "mbphoto2tiles"][0].line() and
+        ok &= check("a grid that is there without a datalist is not made again, and is used as the surface",
+                    not any(c.program == "mbgrid" for c in commands) and "--surface-tileset images/mosaic_on_photogrammetry " in [c for c in commands if c.program == "mbphoto2tiles"][0].line() and
                     not any("photogrammetry" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
-        options.photogrammetry_subdirectory = None
-        line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
-        ok &= check("photogrammetry_subdirectory None leaves them out, and the planes sit at the range to the reference grid",
-                    "--topography-grid multibeam/ZTopo.grd" in line and "--surface-tileset" not in line, line)
         (imaged / "images" / "imagelist.mb-2").unlink()
         (imaged / "photogrammetry" / "datalist.mb-1").write_text("a.mb251 251 1.0\n")
-        options.photogrammetry_subdirectory = "photogrammetry"
         commands = script.plan(options)
         ok &= check("without the imagelist the grid is still made, with its GLB and tileset, and there is no mbphoto2tiles",
                     [c.line().split()[0] + " " + c.line().split()[2] for c in commands] ==
-                    ["mbgrid photogrammetry/datalist.mb-1", "mbgrd2gltf multibeam/ZTopo.grd", "mbgrd2gltf photogrammetry/ZTopo.grd", "mbglb2tiles multibeam/ZTopo.glb", "mbglb2tiles photogrammetry/ZTopo.glb"],
+                    ["mbgrid photogrammetry/datalist.mb-1", "mbgrd2gltf multibeam/ZTopo.grd", "mbgrd2gltf lidar/ZTopo.grd", "mbgrd2gltf photogrammetry/ZTopo.grd",
+                     "mbglb2tiles multibeam/ZTopo.glb", "mbglb2tiles lidar/ZTopo.glb", "mbglb2tiles photogrammetry/ZTopo.glb"],
                     "\n".join(c.line() for c in commands))
 
         if shutil.which("mbgrid") and shutil.which("mbdatalist") and shutil.which("gmt"):
@@ -208,7 +236,7 @@ def main():
             (real / "images" / "imagelist.mb-2").write_text("")
             write_mb251(str(real / "photogrammetry" / "flat.mb251"), -122.3, 36.39, 5.0)
             (real / "photogrammetry" / "datalist.mb-1").write_text("flat.mb251 251 1.0\n")
-            real_options = script.TilesOptions(survey_directory=str(real), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
+            real_options = script.TilesOptions(survey_directory=str(real), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False, photogrammetry_subdirectory="photogrammetry")
             # mbgrid takes the bounds from the .inf file of each swath file
             subprocess.run(["mbdatalist", "-I", "photogrammetry/datalist.mb-1", "-N"], cwd=real, capture_output=True, check=True)
             command = [c for c in script.plan(real_options) if c.program == "mbgrid"][0]
