@@ -39,7 +39,13 @@
  * detail, in the layout that mbglb2tiles writes: tileset.json and
  * L<level>/tile_I_J.glb, textured with a mosaic of the images.
  * The imagelist handling, the navigation, tide and calibration reading and the
- * pose calculation follow mbphotomosaic and mbphotogrammetry.
+ * pose calculation follow mbphotomosaic and mbphotogrammetry, by David W. Caress.
+ *
+ * Authorship: mbphoto2tiles itself (the image planes and their GLB, the surface
+ * tileset and its texture mosaic; issues #1629 and #1758) was written by Mike McCann
+ * (Monterey Bay Aquarium Research Institute) with Claude, an AI coding agent from
+ * Anthropic, under his supervision and review. The copyright notice above is that of
+ * the MB-System project, not a list of the authors of this program.
  *
  * Author:    MB-System contributors
  * Date:    December 2026

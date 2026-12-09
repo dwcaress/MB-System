@@ -1,3 +1,14 @@
+/*
+ * mbmesh: a triangle mesh (GLB, OGC 3D Tiles) reconstructed from swath sonar soundings.
+ *
+ * Authorship: mbmesh, together with mbgrd2gltf and mbglb2tiles, is a suite of programs led by Mike McCann (MBARI) within the
+ * MB-System architecture of David W. Caress and Dale N. Chayes. The initial implementation (issue #1584) was written by the CSUMB
+ * Capstone team of Spring 2026 (Jorge Barrera-Simental, Kevin Crapo, Joceline Cortez-Arellano, Noah Mckegney, Lyn Larson, Metztli
+ * Herrera, Andre Gutierrez, David Martinez) and the reconstruction pipeline by the Summer 2026 team (Daniel Karnofel, Benjamin
+ * Shimek). Continued refinement (issues #1559, #1629) by Mike McCann, supervising Claude, an AI coding agent from Anthropic. The
+ * copyright is that of the MB-System project (GPL3), not a list of this program's authors.
+ */
+
 #include <algorithm>
 #include <cstdio>
 #include <ctime>

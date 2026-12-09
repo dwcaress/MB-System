@@ -85,6 +85,7 @@ primitives were decoded on several threads. The tilesets of the lidar and multib
 
 ## Credits
 
-- Levels of detail, OGC 3D Tiles tilesets and the viewer pages (issue #1629, a sub-issue of #1559), built on the reconstruction of `mbmesh` and the grids of `mbgrd2gltf`: Mike McCann (supervising Claude Sonnet 5.5, an AI coding agent from Anthropic), MBARI.
+- Written by Mike McCann (supervising Claude, an AI coding agent from Anthropic), MBARI: levels of detail, OGC 3D Tiles tilesets and the viewer pages (issue #1629, a sub-issue of #1559), built on the reconstruction of `mbmesh` and the grids of `mbgrd2gltf`.
+- Part of the suite with `mbgrd2gltf` and `mbmesh`, which Mike McCann leads, within the MB-System architecture of David W. Caress and Dale N. Chayes.
 
 These files are copyright by David W. Caress, Dale N. Chayes, and the California State University Monterey Bay Capstone team, and are licensed using GPL3 as part of MB-System.

@@ -5,6 +5,10 @@
  * frame at the middle of its bounds, and made coarser level by level by clustering vertices on a lattice that doubles in size at each level. Each
  * level is cut into the tiles of a lattice of squares that also doubles, so that four tiles of a level are replaced by one of the next. The tiles
  * are GLBs (Y-up, Draco-compressed unless asked not to) and tileset.json is the tree of them, with the transform that puts the frame on the Earth.
+ *
+ * Authorship: mbglb2tiles was written by Mike McCann (MBARI), with Claude, an AI coding agent from Anthropic, under his supervision and
+ * review (issue #1629, a sub-issue of #1559). It is part of the suite with mbgrd2gltf and mbmesh, which Mike McCann leads, within the
+ * MB-System architecture of David W. Caress and Dale N. Chayes. The copyright is that of the MB-System project (GPL3).
  */
 
 #include "glb_reader.h"
