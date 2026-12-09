@@ -2,7 +2,9 @@
 """Check the commands of mbpy_3dtiles_script.py against the example commands of a LASS survey, and the helpers that set
 the GeoOrigin and the lift. Needs no program of MB-System; the one check that reads a grid needs gmt and is left out without it."""
 import os
+import shlex
 import shutil
+import struct
 import time
 import subprocess
 import sys
@@ -25,6 +27,25 @@ def check(name, ok, detail=""):
 def touch(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch()
+
+
+def write_mb251(path: str, lon: float, lat: float, depth: float, pings: int = 3, half_width: float = 0.4, step: float = 0.02):
+    """A swath file of format 251 (soundings of photogrammetry, mbr_photgram.c) of a flat seafloor depth meters below the sensor, which is at the sea surface, in a number of
+    pings 1e-5 degrees apart to the northeast, so that the bounds of the file, which are those of the pings, are an area. Little-endian: the 16-byte header, then for each ping the
+    size of the record, DDPG, the time, longitude, latitude and sensor depth as doubles, the heading, roll, pitch, speed and altitude as floats, the number of soundings, each as
+    across, along and depth (doubles) and the beam flag (0, a good sounding) and red, green and blue (bytes), then END! and a 16-bit checksum of the record."""
+    n = int(round(2 * half_width / step)) + 1
+    soundings = [(-half_width + i * step, -half_width + j * step, depth) for i in range(n) for j in range(n)]
+    out = b'##PHOTGRAM##V001'
+    for k in range(pings):
+        body = struct.pack('<4sddddfffffI', b'DDPG', 1.5e9 + k, lon + k * 1e-5, lat + k * 1e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, len(soundings))
+        for across, along, z in soundings:
+            body += struct.pack('<dddBBBB', across, along, z, 0, 0, 0, 0)
+        body += b'END!'
+        record = struct.pack('<I', len(body) + 6) + body
+        out += record + struct.pack('<H', sum(record) & 0xFFFF)
+    with open(path, 'wb') as f:
+        f.write(out)
 
 
 def main():
@@ -123,6 +144,85 @@ def main():
         ok &= check("the survey page is stale when the images are made again", commands[-1].program == "mbmesh" and "images/image_planes.glb" in commands[-1].inputs, str(commands[-1]))
         (imaged / "images" / "imagelist.mb-2").unlink()
         ok &= check("without the imagelist there is no mbphoto2tiles", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
+
+        print("\n=== the grid of the photogrammetry soundings, the surface for the images ===")
+        touch(imaged / "images" / "imagelist.mb-2")
+        touch(imaged / "multibeam" / "ZTopo.grd")
+        (imaged / "multibeam" / "datalistp.mb-1").unlink()
+        options = script.TilesOptions(survey_directory=str(imaged), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
+        ok &= check("no photogrammetry subdirectory: no mbgrid and no surface",
+                    not any(c.program == "mbgrid" for c in script.plan(options)) and not any("--surface-tileset" in c.line() for c in script.plan(options)))
+        (imaged / "photogrammetry").mkdir()
+        ok &= check("a photogrammetry subdirectory with neither a datalist nor a grid is warned about",
+                    any("photogrammetry/datalist.mb-1 not found" in w and "no surface" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
+        (imaged / "photogrammetry" / "datalist.mb-1").write_text("a.mb251 251 1.0\nb.mb251 251 1.0\n")
+        touch(imaged / "photogrammetry" / "a.mb251")
+        touch(imaged / "photogrammetry" / "b.mb251")
+        commands = script.plan(options)
+        programs = [c.program for c in commands]
+        grid_command = [c for c in commands if c.program == "mbgrid"]
+        ok &= check("a photogrammetry datalist gets one mbgrid, of topography, a mean, with no gap fill and NaN for no data, before mbphoto2tiles",
+                    len(grid_command) == 1 and programs.index("mbgrid") < programs.index("mbphoto2tiles") and grid_command[0].line() ==
+                    "mbgrid -I photogrammetry/datalist.mb-1 -O photogrammetry/ZTopo -A2 -F1 -C0 -G3 -N '-E0.0625/0.0625/meters!'", "\n".join(c.line() for c in commands))
+        ok &= check("its output is the grid; its inputs are the datalist and the swath files",
+                    grid_command[0].outputs == ["photogrammetry/ZTopo.grd"] and grid_command[0].inputs == ["photogrammetry/datalist.mb-1", "photogrammetry/a.mb251", "photogrammetry/b.mb251"],
+                    str(grid_command[0]))
+        ok &= check("the grid gets mbgrd2gltf and mbglb2tiles like the others, after mbgrid, and no mbmesh",
+                    programs == ["mbgrid", "mbgrd2gltf", "mbgrd2gltf", "mbglb2tiles", "mbglb2tiles", "mbphoto2tiles"] and
+                    commands[2].line() == f"mbgrd2gltf --input photogrammetry/ZTopo.grd --html {G} --output photogrammetry/ZTopo" and
+                    commands[2].inputs == ["photogrammetry/ZTopo.grd"] and commands[4].outputs[0] == "photogrammetry/ZTopo_tileset/tileset.json" and
+                    "--lift=856" in commands[4].line(), "\n".join(c.line() for c in commands))
+        line = [c for c in commands if c.program == "mbphoto2tiles"][0]
+        ok &= check("mbphoto2tiles gets that grid, in place of the reference grid, and makes the surface tileset",
+                    line.line() == f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid photogrammetry/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb "
+                                   f"--tileset images/image_planes --surface-tileset images/surface --max-overlap=0.1 {G} --lift=856" and
+                    line.outputs[-1] == "images/surface/tileset.json" and "photogrammetry/ZTopo.grd" in line.inputs, line.line())
+        options.photogrammetry_spacing, options.extra_mbgrid = 0.05, ["-F2"]
+        line = [c.line() for c in script.plan(options) if c.program == "mbgrid"][0]
+        ok &= check("the spacing is attached to the units, and --mbgrid-args come last", "'-E0.05/0.05/meters!' -F2" in line and line.endswith("-F2"), line)
+        options.photogrammetry_spacing, options.extra_mbgrid = 0.0625, []
+        (imaged / "photogrammetry" / "datalist.mb-1").unlink()
+        touch(imaged / "photogrammetry" / "ZTopo.grd")
+        commands = script.plan(options)
+        ok &= check("a grid that is there without a datalist is used, and not made again",
+                    not any(c.program == "mbgrid" for c in commands) and "--topography-grid photogrammetry/ZTopo.grd" in [c for c in commands if c.program == "mbphoto2tiles"][0].line() and
+                    not any("photogrammetry" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
+        options.photogrammetry_subdirectory = None
+        line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("photogrammetry_subdirectory None leaves them out, and the planes sit at the range to the reference grid",
+                    "--topography-grid multibeam/ZTopo.grd" in line and "--surface-tileset" not in line, line)
+        (imaged / "images" / "imagelist.mb-2").unlink()
+        (imaged / "photogrammetry" / "datalist.mb-1").write_text("a.mb251 251 1.0\n")
+        options.photogrammetry_subdirectory = "photogrammetry"
+        commands = script.plan(options)
+        ok &= check("without the imagelist the grid is still made, with its GLB and tileset, and there is no mbphoto2tiles",
+                    [c.line().split()[0] + " " + c.line().split()[2] for c in commands] ==
+                    ["mbgrid photogrammetry/datalist.mb-1", "mbgrd2gltf multibeam/ZTopo.grd", "mbgrd2gltf photogrammetry/ZTopo.grd", "mbglb2tiles multibeam/ZTopo.glb", "mbglb2tiles photogrammetry/ZTopo.glb"],
+                    "\n".join(c.line() for c in commands))
+
+        if shutil.which("mbgrid") and shutil.which("mbdatalist") and shutil.which("gmt"):
+            print("\n=== mbgrid of a swath file of format 251, run ===")
+            real = Path(tmp) / "real"
+            (real / "photogrammetry").mkdir(parents=True)
+            (real / "images").mkdir()
+            (real / "images" / "imagelist.mb-2").write_text("")
+            write_mb251(str(real / "photogrammetry" / "flat.mb251"), -122.3, 36.39, 5.0)
+            (real / "photogrammetry" / "datalist.mb-1").write_text("flat.mb251 251 1.0\n")
+            real_options = script.TilesOptions(survey_directory=str(real), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
+            # mbgrid takes the bounds from the .inf file of each swath file
+            subprocess.run(["mbdatalist", "-I", "photogrammetry/datalist.mb-1", "-N"], cwd=real, capture_output=True, check=True)
+            command = [c for c in script.plan(real_options) if c.program == "mbgrid"][0]
+            done = subprocess.run(shlex.split(command.line()), cwd=real, capture_output=True, text=True)
+            made = real / "photogrammetry" / "ZTopo.grd"
+            ok &= check("mbgrid makes the grid of the command", done.returncode == 0 and made.is_file(), done.stdout[-500:] + done.stderr[-500:])
+            if made.is_file():
+                extent = script.read_grid_extent(str(made))
+                ok &= check("it is topography (positive up: a seafloor 5 m below the sensor is at -5), over the area of the soundings",
+                            abs(extent.z_mean + 5.0) < 0.01 and abs(extent.z_min + 5.0) < 0.01 and extent.west <= -122.3 <= extent.east and extent.south <= 36.39 <= extent.north,
+                            str(extent))
+                size = subprocess.run(["gmt", "grdinfo", "-C", str(made)], capture_output=True, text=True).stdout.split()
+                ok &= check("the spacing is 6.25 cm: 5.63e-7 degrees of latitude",
+                            abs(float(size[8]) * 111000.0 - 0.0625) < 0.001, " ".join(size))
 
         print("\n=== options ===")
         touch(survey / "multibeam" / "ZTopo.grd")
