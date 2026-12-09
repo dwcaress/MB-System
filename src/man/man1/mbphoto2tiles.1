@@ -111,8 +111,8 @@ coarser level is made from the level below it, and is the mean over its own larg
 a topography grid. If \fB\-\-topography\-grid\fP is given too, as it is for the ranges of the image planes, the log says how much higher or lower the soundings are than the grid, the mean, median, standard deviation and percentiles of the difference at the vertices of
 the finest level. The images are draped on it as on the surface of a grid: the texture of a tile is taken from its vertices, which with the soundings follow the seafloor more closely at a larger \fB\-\-surface\-vertices\fP.
 .P
-A tile is a mesh of \fB\-\-surface\-vertices\fP vertices on a side (65 by default) over a square of the lattice in the east and north of the frame at the GeoOrigin, anchored at the GeoOrigin and \fB\-\-surface\-tile\-size\fP
-meters across at L0 (16 by default), so that the vertices are 0.25 m apart at L0 with the defaults. The tiles of L0 are the squares that an image plane overlaps, so that \fB\-\-start\fP, \fB\-\-end\fP and \fB\-\-stride\fP, which choose the planes, also choose the area (\fB\-\-max\-overlap\fP does not: see there). Each coarser level has the squares that hold a tile of the level below, twice as wide, with the same number of vertices, so that the vertices are twice as far apart, until one tile holds everything or a tile is twice as wide
+A tile is a mesh of \fB\-\-surface\-vertices\fP vertices on a side (255 by default) over a square of the lattice in the east and north of the frame at the GeoOrigin, anchored at the GeoOrigin and \fB\-\-surface\-tile\-size\fP
+meters across at L0 (8 by default), so that the vertices are 3.1 cm apart at L0 with the defaults. The tiles of L0 are the squares that an image plane overlaps, so that \fB\-\-start\fP, \fB\-\-end\fP and \fB\-\-stride\fP, which choose the planes, also choose the area (\fB\-\-max\-overlap\fP does not: see there). Each coarser level has the squares that hold a tile of the level below, twice as wide, with the same number of vertices, so that the vertices are twice as far apart, until one tile holds everything or a tile is twice as wide
 as the area, which can leave up to four tiles at the top level, since the lattice is anchored at the GeoOrigin. A coarse tile is replaced by the tiles under it (refinement REPLACE) as the camera comes near. The geometric error of a level is the spacing of its vertices, and zero at L0.
 .P
 With the grid, the height of a vertex is the height of the grid at its east and north, found as \fBmbphotomosaic\fP finds the topography at a point, from the grid points around it. A vertex where the grid (or, with soundings, the soundings) has no data is left out with the triangles that use it,
@@ -123,7 +123,7 @@ A tile has positions, normals and texture coordinates, and triangles that are co
 A tile with a texture has a material that is unlit, like that of the image planes, so that the colors of the photographs are not changed. A tile with no texture has a material that is a grey (0.75, as MeshLab shows a mesh with no color) and is lit, so that the relief shows.
 The extras of \fItileset.json\fP give the number of levels and tiles, the tile size, the number of vertices, the spacing of each level, the size of the textures and the number of tiles that have one.
 .P
-The texture of a tile of L0 is a mosaic of the photographs, \fB\-\-surface\-texture\-size\fP pixels on a side (1024 by default), made as \fBmbphotomosaic\fP does, but for the tile: each texel is where the surface of the tile is at its east and north, with the height of its mesh, and each
+The texture of a tile of L0 is a mosaic of the photographs, \fB\-\-surface\-texture\-size\fP pixels on a side (2048 by default), made as \fBmbphotomosaic\fP does, but for the tile: each texel is where the surface of the tile is at its east and north, with the height of its mesh, and each
 plane whose image can show it projects it into its image with the camera matrix, the calibration and the attitude of its pose, undistorting the image as the planes of the GLB do. The image that shows the texel nearest its center gives it (bilinear interpolation; with the same distance, the
 plane first in the imagelist), and the images are not blended or corrected for brightness. A texel that no image shows has a grey of 192. The texture of a coarser tile is made of the textures of the four tiles under it, each reduced to half the size, so
 the images are read only for L0. An image that cannot be read is reported, and the texels that it would have given keep the grey. The most recently used undistorted images are kept in memory, up to 512 MB, as the tiles are made in order of the lattice. A tile that no image shows has no texture and the lit grey.
@@ -251,11 +251,11 @@ Writes the seafloor surface of the topography grid, or of the soundings of \fB\-
 .TP
 .B \-\-surface\-tile\-size=\fImeters\fP
 .br
-Sets the width of a tile of the surface at the finest level. It must be greater than zero. The default is 16.
+Sets the width of a tile of the surface at the finest level. It must be greater than zero. The default is 8.
 .TP
 .B \-\-surface\-vertices=\fIn\fP
 .br
-Sets the number of vertices on a side of a tile of the surface, from 2 to 255. The default is 65. A larger number follows the grid or the soundings more closely and makes larger tiles.
+Sets the number of vertices on a side of a tile of the surface, from 2 to 255. The default is 255, which is 3.1 cm for a tile of 8 m. A larger number follows the grid or the soundings more closely and makes larger tiles; with a smaller one a grid of a few centimeters is sampled at every few vertices, and its relief is lost.
 .TP
 .B \-\-surface\-soundings=\fIdatalist|file\fP
 .br
@@ -267,7 +267,7 @@ Sets the fewest soundings that make a vertex of the surface of \fB\-\-surface\-s
 .TP
 .B \-\-surface\-texture\-size=\fIpixels\fP
 .br
-Sets the size in pixels of the side of the square texture of a tile of the surface: an even number from 16 to 8192. The default is 1024, which is 1.6 cm for a tile of 16 m. 0 writes tiles of the geometry alone, lit grey, with no images read.
+Sets the size in pixels of the side of the square texture of a tile of the surface: an even number from 16 to 8192. The default is 2048, which is 3.9 mm for a tile of 8 m. 0 writes tiles of the geometry alone, lit grey, with no images read.
 .TP
 .B \-\-surface\-texture\-format=\fIjpeg|png\fP
 .br

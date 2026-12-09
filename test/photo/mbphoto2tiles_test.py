@@ -1393,8 +1393,8 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertEqual(result.returncode, 0, result.stderr)
     with open(os.path.join(self.dir, 'surface', 'tileset.json')) as f:
       surface = json.load(f)['extras']['surface']
-    self.assertEqual(surface['tileSizeMeters'], 16)
-    self.assertEqual(surface['verticesPerEdge'], 65)
+    self.assertEqual(surface['tileSizeMeters'], 8)
+    self.assertEqual(surface['verticesPerEdge'], 255)
 
   def patternImages(self):
     """The images of the survey replaced by a gradient: red is the column and green twice the row, so that a texel of a texture says which
@@ -1508,7 +1508,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     with open(os.path.join(self.dir, 'surface', 'tileset.json')) as f:
       tileset = json.load(f)
     surface = tileset['extras']['surface']
-    self.assertEqual(surface['textureSizePixels'], 1024)
+    self.assertEqual(surface['textureSizePixels'], 2048)
     self.assertGreater(surface['texturedTiles'], 0)
     textured = 0
     for node, _ in self.nodes(tileset['root']):

@@ -2279,9 +2279,9 @@ int main(int argc, char** argv)
     bool    surface_soundings_specified = false;
     int     surface_min_soundings = 10;        // the fewest soundings that make a vertex of the surface
     bool    surface_specified = false;   // --surface-tileset: the seafloor surface of the topography grid as a tileset
-    double  surface_tile_size = 16.0;    // meters across at the finest level
-    int     surface_vertices = 65;       // vertices on a side of a tile
-    int     surface_texture_size = 1024; // pixels on a side of the texture of a tile, 0 for tiles of the geometry alone
+    double  surface_tile_size = 8.0;     // meters across at the finest level
+    int     surface_vertices = 255;      // vertices on a side of a tile: 3.1 cm apart at the finest level with the defaults
+    int     surface_texture_size = 2048; // pixels on a side of the texture of a tile, 0 for tiles of the geometry alone
     bool    surface_texture_png = false; // PNG, not JPEG, for the textures of the surface
     double  tile_size = 0.0;   // meters across at the finest level, 0 for twice the mean width of a plane
     bool    lift_requested = false;   // --lift, as --geoorigin works: not given, no lift; given without a value, the lift is decided from the lowest
