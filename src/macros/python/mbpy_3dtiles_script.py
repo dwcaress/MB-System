@@ -23,8 +23,8 @@
 #     3. mbglb2tiles: the GLBs of 1 and 2 as OGC 3D Tiles tilesets of levels
 #        of detail, for the GeoTileset of X3DOM.
 #     4. mbphoto2tiles: the stereo images of the images subdirectory, which has an
-#        imagelist, imagelist.mb-2, as posed image planes in a GLB, images.glb, and a
-#        tileset, tileset/, with the same GeoOrigin and lift as the tilesets of 3.
+#        imagelist, imagelist.mb-2, as posed image planes in a GLB, image_planes.glb, and a
+#        tileset, image_planes/, with the same GeoOrigin and lift as the tilesets of 3.
 #        The grid of the reference subdirectory, if there is one, gives the distance of each image.
 #     5. mbmesh on the survey directory: the survey page that offers all of it.
 #     6. publish_list.txt, from the survey page: the files that a web server needs for the pages to work, so that the survey directory, with its
@@ -105,6 +105,7 @@ class TilesOptions:
     images_subdirectory: Optional[str] = "images"             # the subdirectory with the imagelist of the stereo images; None leaves the images out
     imagelist_name: str = "imagelist.mb-2"
     reference_subdirectory: str = DEFAULT_REFERENCE_SUBDIR    # whose grid gives mbphoto2tiles the distance of the seafloor from each image
+    max_overlap: Optional[float] = 0.1                        # mbphoto2tiles --max-overlap: an image is left out if its plane overlaps those kept by more than this fraction of its width
     extra_mbphoto2tiles: List[str] = field(default_factory=list)
     extra_survey_page: List[str] = field(default_factory=list)   # more options for the survey page only, for example --geoviewpoint
     survey_page: bool = True
@@ -228,6 +229,13 @@ def missing_inputs(options: TilesOptions) -> List[str]:
             warnings.append(f"{os.path.join(directory, options.grid_name)} not found: no {os.path.splitext(options.grid_name)[0]}.glb or tileset of the grid for {name}")
         if not os.path.isfile(os.path.join(directory, options.datalist_name)):
             warnings.append(f"{os.path.join(directory, options.datalist_name)} not found: no mesh, point cloud or track for {name}")
+    images = options.images_subdirectory
+    if images and os.path.isdir(os.path.join(options.survey_directory, images)):
+        imagelist = os.path.join(options.survey_directory, images, options.imagelist_name)
+        if not os.path.isfile(imagelist):
+            hint = (f"; --imagelist is a name in {images}, not a path: use --imagelist {os.path.basename(options.imagelist_name)}"
+                    if os.sep in options.imagelist_name else "")
+            warnings.append(f"{imagelist} not found: no image planes, tileset or poses from mbphoto2tiles{hint}")
     return warnings
 
 
@@ -290,9 +298,13 @@ def plan(options: TilesOptions) -> List[Command]:
         grid = f"{options.reference_subdirectory}/{options.grid_name}"
         has_grid = os.path.isfile(os.path.join(options.survey_directory, grid))
         args = ["--input", f"{images}/{options.imagelist_name}"] + (["--topography-grid", grid] if has_grid else [])
-        args += ["--poses-file", f"{images}/poses.txt", "--glb", f"{images}/images.glb", "--tileset", f"{images}/tileset", geoorigin] + lift + options.extra_mbphoto2tiles
+        args += ["--poses-file", f"{images}/poses.txt", "--glb", f"{images}/image_planes.glb", "--tileset", f"{images}/image_planes"]
+        # --max-overlap=fraction, unless --mbphoto2tiles-args has its own, which then decides
+        if options.max_overlap is not None and not any(a.startswith("--max-overlap") for a in options.extra_mbphoto2tiles):
+            args.append(f"--max-overlap={format_number(options.max_overlap, 6)}")
+        args += [geoorigin] + lift + options.extra_mbphoto2tiles
         commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB and a tileset",
-                                outputs=[f"{images}/images.glb", f"{images}/tileset/tileset.json", f"{images}/poses.txt"],
+                                outputs=[f"{images}/image_planes.glb", f"{images}/image_planes/tileset.json", f"{images}/poses.txt"],
                                 inputs=[f"{images}/{options.imagelist_name}"] + ([grid] if has_grid else [])))
 
     if options.survey_page and commands:

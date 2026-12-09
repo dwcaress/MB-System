@@ -489,6 +489,7 @@ struct mbp2t_plane_struct {
     double camera_heading = 0.0;
     double camera_roll = 0.0;
     double camera_pitch = 0.0;
+    bool shown = true;             // false for a plane that --max-overlap leaves out of the GLB and the tileset, and keeps only for the texture of the surface
 };
 
 // WGS 84 geodetic position (degrees, height in meters above the ellipsoid) to Earth-centered Earth-fixed meters
@@ -3005,10 +3006,11 @@ int main(int argc, char** argv)
         }
 
         /* the pose of each wanted image */
-        bool entry_dropped = false;   /* --max-overlap decides for the entry, a stereo pair, by its first image */
+        bool entry_dropped = false;   /* --max-overlap decides for the entry, a stereo pair, by its first image. With --surface-tileset a plane that it
+                                         leaves out is kept, not shown, since the images of the texture of the surface are not thinned by it */
         for (int iimage = 0; iimage < ncameras; iimage++) {
             const double time_d = times[iimage];
-            if (entry_dropped) {
+            if (entry_dropped && !surface_specified) {
                 nskipped_overlap++;
                 LOG_DEBUG("[skip]", "left out by --max-overlap:", files[iimage]);
                 continue;
@@ -3136,18 +3138,27 @@ int main(int argc, char** argv)
                 }
                 if (too_close) {
                     entry_dropped = true;
-                    nskipped_overlap++;
-                    LOG_DEBUG("[skip]", "left out by --max-overlap:", files[iimage]);
-                    continue;
+                    if (!surface_specified) {
+                        nskipped_overlap++;
+                        LOG_DEBUG("[skip]", "left out by --max-overlap:", files[iimage]);
+                        continue;
+                    }
                 }
-                kept_lon.push_back(center_lon);
-                kept_lat.push_back(center_lat);
-                kept_width.push_back(width);
+                else {
+                    kept_lon.push_back(center_lon);
+                    kept_lat.push_back(center_lat);
+                    kept_width.push_back(width);
+                }
+            }
+            const bool hidden = entry_dropped;   // only with --surface-tileset: the plane is for the texture of the surface, not for the GLB or the tileset
+            if (hidden) {
+                nskipped_overlap++;
+                LOG_DEBUG("[skip]", "not shown (--max-overlap), used for the surface texture only:", files[iimage]);
             }
 
             int time_i[7];
             mb_get_date(verbose, time_d, time_i);
-            if (pfp != NULL || mbmesh::Logger::should_log(mbmesh::LogLevel::DEBUG)) {
+            if (!hidden && (pfp != NULL || mbmesh::Logger::should_log(mbmesh::LogLevel::DEBUG))) {
                 char row[2048];
                 int length = snprintf(row, sizeof(row), "%4.4d %2.2d %2.2d %2.2d %2.2d %2.2d.%6.6d %.6f %.10f %.10f %.3f %.3f %.4f %.3f %.3f %.4f %d %.3f %.3f %.3f %c",
                         time_i[0], time_i[1], time_i[2], time_i[3], time_i[4], time_i[5], time_i[6],
@@ -3161,7 +3172,8 @@ int main(int argc, char** argv)
                     fprintf(pfp, "%s\n", text.c_str());
                 LOG_DEBUG("[pose]", text);
             }
-            nposes++;
+            if (!hidden)
+                nposes++;
             if ((glb_specified || tileset_specified || surface_specified) && range_source != 'n') {
                 mbp2t_plane_struct plane;
                 snprintf(plane.imageFile, sizeof(mb_path), "%s", files[iimage]);
@@ -3173,6 +3185,7 @@ int main(int argc, char** argv)
                 plane.camera_heading = camera_heading;
                 plane.camera_roll = camera_roll;
                 plane.camera_pitch = camera_pitch;
+                plane.shown = !hidden;
                 for (int icorner = 0; icorner < 4; icorner++) {
                     plane.lon[icorner] = corner_lon[icorner];
                     plane.lat[icorner] = corner_lat[icorner];
@@ -3187,27 +3200,33 @@ int main(int argc, char** argv)
     if (pfp != NULL)
         fclose(pfp);
 
+    /* the planes of the GLB and the tileset: those that --max-overlap has not left out. The surface tileset takes all of the planes, for its texture */
+    std::vector<mbp2t_plane_struct> shown_planes;
+    for (const mbp2t_plane_struct &plane : planes)
+        if (plane.shown)
+            shown_planes.push_back(plane);
+
     /* the GeoOrigin of the GLB and the tileset: given, or the center of the planes, as mbmesh takes the center of its data */
     double origin[3] = {geoorigin[0], geoorigin[1], geoorigin[2]};
-    if (!geoorigin_specified && !planes.empty()) {
+    if (!geoorigin_specified && !shown_planes.empty()) {
         double sum_lon = 0.0, sum_lat = 0.0, sum_height = 0.0;
-        for (size_t i = 0; i < planes.size(); i++)
+        for (size_t i = 0; i < shown_planes.size(); i++)
             for (int c = 0; c < 4; c++) {
-                sum_lon += planes[i].lon[c];
-                sum_lat += planes[i].lat[c];
-                sum_height -= planes[i].depth[c];
+                sum_lon += shown_planes[i].lon[c];
+                sum_lat += shown_planes[i].lat[c];
+                sum_height -= shown_planes[i].depth[c];
             }
-        origin[0] = sum_lon / (4.0 * planes.size());
-        origin[1] = sum_lat / (4.0 * planes.size());
-        origin[2] = sum_height / (4.0 * planes.size());
+        origin[0] = sum_lon / (4.0 * shown_planes.size());
+        origin[1] = sum_lat / (4.0 * shown_planes.size());
+        origin[2] = sum_height / (4.0 * shown_planes.size());
     }
 
     /* the GLB of the image planes */
     int nplanes_glb = 0;
     int nplanes_failed = 0;
     int glb_result = 0;
-    if (glb_specified && !planes.empty()) {
-        glb_result = write_glb(verbose, GlbFile, planes, &calibration, origin, local_frame, texture_size, jpeg_quality, &nplanes_failed);
+    if (glb_specified && !shown_planes.empty()) {
+        glb_result = write_glb(verbose, GlbFile, shown_planes, &calibration, origin, local_frame, texture_size, jpeg_quality, &nplanes_failed);
         if (glb_result >= 0) {
             nplanes_glb = glb_result;
             char text[1024];
@@ -3222,7 +3241,7 @@ int main(int argc, char** argv)
     int nlevels = 0;
     double tileset_lift = 0.0;
     int tileset_result = 0;
-    if (tileset_specified && !planes.empty()) {
+    if (tileset_specified && !shown_planes.empty()) {
         std::string command_line;
         for (int i = 0; i < argc; i++)
             command_line += (i ? " " : "") + std::string(argv[i]);
@@ -3231,7 +3250,7 @@ int main(int argc, char** argv)
             tileset_result = -1;
         }
         else
-            tileset_result = write_tileset(verbose, TilesetDirectory, planes, &calibration, origin, lift_requested, lift_given, lift,
+            tileset_result = write_tileset(verbose, TilesetDirectory, shown_planes, &calibration, origin, lift_requested, lift_given, lift,
                                            tile_size, texture_size, jpeg_quality, command_line.c_str(), &nlevels, &tileset_lift,
                                            &nplanes_failed);
         if (tileset_result >= 0) {
@@ -3260,9 +3279,9 @@ int main(int argc, char** argv)
             for (int i = 0; i < argc; i++)
                 command_line += (i ? " " : "") + std::string(argv[i]);
             double lowest_height = 1e30;
-            for (size_t i = 0; i < planes.size(); i++)
+            for (size_t i = 0; i < shown_planes.size(); i++)   // the lowest of the planes of the tileset, so that both are lifted the same
                 for (int c = 0; c < 4; c++)
-                    lowest_height = std::min(lowest_height, -planes[i].depth[c]);
+                    lowest_height = std::min(lowest_height, -shown_planes[i].depth[c]);
             const double surface_lift = decide_lift(lift_requested, lift_given, lift, lowest_height);
             if (!tileset_specified && lowest_height + surface_lift < 0.0)
                 MBP2T_LOG(mbmesh::LogLevel::WARN, "the lowest point of the surface is %.1f m below the ellipsoid and the tileset is lifted %.1f m, so X3DOM "
@@ -3310,7 +3329,9 @@ int main(int argc, char** argv)
         fprintf(stderr, "Images outside --start and --end: %d\n", nskipped_time);
     if (stride > 1)
         fprintf(stderr, "Images left out by --stride=%d:     %d\n", stride, nskipped_stride);
-    if (use_max_overlap)
+    if (use_max_overlap && surface_specified)
+        fprintf(stderr, "Images not shown, --max-overlap=%g (used for the surface): %d\n", max_overlap, nskipped_overlap);
+    else if (use_max_overlap)
         fprintf(stderr, "Images left out by --max-overlap=%g: %d\n", max_overlap, nskipped_overlap);
     if (glb_specified)
         fprintf(stderr, "Planes in the GLB:                %d\n", nplanes_glb);

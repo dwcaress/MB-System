@@ -75,6 +75,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     g.add_argument("--cesium-url", metavar="URL", help="the directory of the CesiumJS build of the pages for CesiumJS [each program's default, release 1.114 from Cesium's web site]")
     g.add_argument("--images-subdir", default="images", metavar="NAME", help="the subdirectory with the imagelist of stereo images, which mbphoto2tiles makes into a GLB and a tileset with the same GeoOrigin and lift [images]")
     g.add_argument("--imagelist", default="imagelist.mb-2", metavar="NAME", help="the imagelist of the images subdirectory [imagelist.mb-2]")
+    g.add_argument("--max-overlap", type=float, default=0.1, metavar="FRACTION", help="mbphoto2tiles: leave out an image whose plane overlaps the planes already kept by more than this fraction of its width, "
+                   "a number from 0 to 1; 1 leaves nothing out [0.1]. It sets which images make the image planes and the texture of the surface")
     g.add_argument("--no-images", action="store_true", help="do not make the tileset and the GLB of the images")
     g.add_argument("--no-survey-page", action="store_true", help="do not make the survey page, mbmesh_survey.html")
     g.add_argument("--mbgrd2gltf-args", default="", metavar="ARGS", help="more options for each mbgrd2gltf, as one quoted string, with '=' after the option: --mbgrd2gltf-args='-E 2'")
@@ -99,7 +101,7 @@ def main(argv=None) -> int:
         label_chunks=not args.no_label_chunks, x3dom_url=args.x3dom_url, survey_page=not args.no_survey_page,
         cesium_html=not args.no_cesium_html, cesium_url=args.cesium_url, force=args.force,
         extra_mbgrd2gltf=shlex.split(args.mbgrd2gltf_args), extra_mbmesh=shlex.split(args.mbmesh_args),
-        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args), extra_mbphoto2tiles=shlex.split(args.mbphoto2tiles_args), extra_survey_page=shlex.split(args.survey_page_args),
+        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args), extra_mbphoto2tiles=shlex.split(args.mbphoto2tiles_args), max_overlap=args.max_overlap, extra_survey_page=shlex.split(args.survey_page_args),
         images_subdirectory=None if args.no_images else args.images_subdir, imagelist_name=args.imagelist,
         reference_subdirectory=args.reference_subdir)
 

@@ -1144,6 +1144,31 @@ class Mbphoto2tilesTest(unittest.TestCase):
     with open(os.path.join(self.dir, 'tileset', 'tileset.json')) as f:
       self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
 
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testMaxOverlapThinsThePlanesButNotTheSurface(self):
+    self.spread(10)
+    grid = self.makeGrid('flat.grd', '-840')
+    # without --max-overlap, and with --stride=2, which thins every product, for the control
+    all_planes, _ = self.surface(grid, '--surface-tile-size=2', directory='all')
+    _, thinned_by_stride = self.surface(grid, '--surface-tile-size=2', '--stride=2', directory='stride')
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN, '--max-overlap=0.4',
+                          '--tileset=planes', '--surface-tileset=thin', '--surface-tile-size=2', '--surface-vertices=9', '--surface-texture-size=0')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    # the GLB and the tileset hold the five planes that --max-overlap keeps, and so do the poses
+    document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
+    self.assertEqual(len(document['meshes'][0]['primitives']), 5)
+    with open(os.path.join(self.dir, 'planes', 'tileset.json')) as f:
+      self.assertEqual(json.load(f)['extras']['images']['planes'], 5)
+    self.assertEqual(len(self.poses(result.poses_text)), 5)
+    self.assertIn('Images not shown, --max-overlap=0.4 (used for the surface): 5', result.stderr)
+    # the surface covers all ten, as it does without --max-overlap, and more than that of the five that --stride=2 leaves
+    _, thin_tiles = self.surfaceTiles('thin')
+    _, all_tiles = self.surfaceTiles('all')
+    self.assertEqual(len(thin_tiles), len(all_tiles))
+    with open(os.path.join(self.dir, 'stride', 'tileset.json')) as f:
+      stride_tiles = [n for n, _ in self.nodes(json.load(f)['root']) if 'content' in n and self.level(n) == 0]
+    self.assertGreater(len(thin_tiles), len(stride_tiles))
+
   def testBadMaxOverlap(self):
     for value in ('-0.1', '1.5', 'half', '', '0.5x', 'nan'):
       result = self.run_cmd('--input=imagelist.mb-2', '--max-overlap=' + value)
