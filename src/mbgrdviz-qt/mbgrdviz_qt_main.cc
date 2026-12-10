@@ -24,8 +24,10 @@
 /*
  * mbgrdviz-qt: the Qt6 version of mbgrdviz. The options and the opening of
  * the files on the command line are those of the Motif mbgrdviz
- * (src/mbgrdviz/mbgrdviz_main.c); the program logic is the shared
- * src/mbgrdviz/mbgrdviz_core.c.
+ * (src/mbgrdviz/mbgrdviz_main.c), with --renderer in addition (mbvq.h); the
+ * program logic is the shared src/mbgrdviz/mbgrdviz_core.c. Before its first
+ * window the program checks that its QRhi API can draw here, and where
+ * nothing can, starts again with the legacy OpenGL drawing or ends.
  */
 
 #include <getopt.h>
@@ -63,12 +65,17 @@ const char usage_message[] =
     "\t--grid-file=grdfile {-Igrdfile}\n"
     "\t--help {-H}\n"
     "\t--overlay-file=grdfile {-Jgrdfile}\n"
+    "\t--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null\n"
     "\t--test {-T}\n"
     "\t--verbose {-V}\n\n";
 
 }  // namespace
 
 int main(int argc, char **argv) {
+  /* --renderer first, before getopt_long permutes argv: a valid one leaves
+     argv, a bad one stays for getopt_long to reject (mbvq.h) */
+  const mbvq::RendererOption renderer = mbvq::take_renderer_option(&argc, argv);
+
   int error = MB_ERROR_NO_ERROR;
   int verbose = 0;
   int help = 0;
@@ -187,9 +194,8 @@ int main(int argc, char **argv) {
       controller.openOverlay(instance, QFile::decodeName(jfile));
     }
   }
-  else if (testflag > 0) {
-    controller.openPrimary(QString());
-  }
 
-  return app.exec();
+  /* no widget was made, and the QApplication is gone: a pending restart,
+     else the status */
+  return mbvq::finish_renderer_check(status);
 }

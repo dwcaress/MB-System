@@ -37,8 +37,9 @@ namespace wcd {
 
 class SwathRhi;
 
-/* the swath drawn with QRhi (Metal on macOS, Direct3D 11 on Windows, OpenGL
-   elsewhere), and the axes with QPainter in a transparent widget on top */
+/* the swath drawn with QRhi, with the API of the renderer's choice and
+   start-up check (rhi_api(), wcd_plot.h), and the axes with QPainter in a
+   transparent widget on top */
 class RhiSwathView : public QRhiWidget, public SwathDrawing {
   Q_OBJECT
 

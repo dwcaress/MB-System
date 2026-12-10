@@ -34,8 +34,9 @@
  *                                 (77, skipped, elsewhere), its profile view a
  *                                 QRhi view too
  *   mbview_qt_test --show [--3d] [--edit] [grid]   opens a window to use by hand,
- *                                 drawn as the programs draw: with the backend
- *                                 MB_RENDERER names, else the build's default
+ *                                 drawn with the backend the programs choose:
+ *                                 the one MB_RENDERER names, else the build's
+ *                                 default, without their start-up check
  *                                 (--edit: sites, routes and polylines enabled); with
  *                                 MBVIEW_QT_TEST_SNAPSHOT=file it saves the first
  *                                 full resolution drawing and quits; with
@@ -981,8 +982,8 @@ int main(int argc, char **argv) {
   if (gl || rhi)
     start_watchdog(120, gl ? "--gl" : "--rhi");
 
-  /* --show draws as the programs do: the backend MB_RENDERER names, else the
-     build's default */
+  /* --show draws with the backend the programs choose: the one MB_RENDERER
+     names, else the build's default, without their start-up check */
   if (show)
     mbvq::set_backend_from_environment();
   else

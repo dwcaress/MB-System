@@ -26,11 +26,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
+#include <string>
 
 #include <QPainterPath>
 #include <QStringList>
 
+#include "mbvq_choice.h"
 #include "wcd_lasso.h"
 
 #ifdef MBWCD_HAVE_GL
@@ -93,15 +96,87 @@ QString tick_label(double v, double step) {
   return QString::number(std::fabs(v) < 0.5 * step * 1.0e-6 ? 0.0 : v, 'f', decimals);
 }
 
+/*--------------------------------------------------------------------*/
+/* the renderer of the swath (wcd_plot.h) */
+namespace {
+
+/* mbwcdview's words in the lines of the choice and the check: its swath, no null drawing, and a failure list
+   without the probes that work */
+const mbvq::ProgramTexts renderer_texts = {"mbwcdview", "the swath is drawn", "the swath cannot be drawn", "draws it",
+                                           false, false};
+
+/* the choice of this process (choose_renderer()), with the API the check confirmed (check_renderer()) */
+struct RendererChoice {
+  bool made = false;
+  mbvq::Backend backend = mbvq::Backend::Rhi;
+  mbvq::RhiApi api = mbvq::RhiApi::Default;
+} renderer_choice;
+
+/* the drawings of this build */
+mbvq::BuildFacts build_facts() {
+  mbvq::BuildFacts build;
+#ifdef MBWCD_HAVE_RHI
+  build.rhi = true;
+#endif
+#ifdef MBWCD_HAVE_GL
+  build.legacy = true;
+#endif
+  return build;
+}
+
+}  // namespace
+
+mbvq::RendererOption take_renderer_option(int *argc, char **argv) {
+  return mbvq::take_renderer_option(argc, argv, renderer_texts);
+}
+
+void choose_renderer(const mbvq::RendererOption &option, bool check_follows) {
+  /* the option's value where it was given, and then MB_RENDERER is not read; the library sets the backend and the
+     API in every case */
+  std::string message;
+  if (option.given)
+    mbvq::choose_renderer(build_facts(), renderer_texts, option.value.c_str(), &renderer_choice.backend,
+                          &renderer_choice.api, &message, "--renderer", check_follows);
+  else
+    mbvq::choose_renderer(build_facts(), renderer_texts, qgetenv("MB_RENDERER").constData(), &renderer_choice.backend,
+                          &renderer_choice.api, &message, "MB_RENDERER", check_follows);
+  if (!message.empty())
+    std::fprintf(stderr, "%s\n", message.c_str());
+  renderer_choice.made = true;
+}
+
+mbvq::StartDecision check_renderer(const mbvq::RendererOption &option, int verbose, int *status) {
+  /* without the argument copy: mbwcdview never starts again, so where mbview-qt's check would start again with
+     --renderer=legacy-gl, this one ends the start with its line and 14 */
+  mbvq::RendererOption without_copy = option;
+  without_copy.arguments.clear();
+  mbvq::StartRequest request;
+  request.backend = use_rhi() ? mbvq::Backend::Rhi : mbvq::Backend::LegacyGL;
+  request.api = rhi_api();
+  request.legacy_built = build_facts().legacy;
+  const mbvq::StartDecision decision = mbvq::check_start(request, without_copy, verbose, status, renderer_texts,
+                                                         mbvq::ProbeFeature::ElementIndexUint);
+  /* before any view exists: the QRhi view is made with this API */
+  if (decision.action == mbvq::StartAction::Draw)
+    renderer_choice.api = decision.api;
+  return decision;
+}
+
 bool use_rhi() {
+  if (renderer_choice.made)
+    return renderer_choice.backend == mbvq::Backend::Rhi;
+  /* a host that never chose: MB_RENDERER, read once */
 #if defined(MBWCD_HAVE_RHI) && defined(MBWCD_HAVE_GL)
-  return qgetenv("MB_RENDERER") != "legacy-gl";
+  static const bool rhi = qgetenv("MB_RENDERER") != "legacy-gl";
+  return rhi;
 #elif defined(MBWCD_HAVE_RHI)
   return true;
 #else
   return false;
 #endif
 }
+
+mbvq::RhiApi rhi_api() { return renderer_choice.api; }
 
 /*--------------------------------------------------------------------*/
 #ifdef MBWCD_HAVE_GL
@@ -566,13 +641,31 @@ QImage WcdPlot::render(const QSize &size, double scale, const QString &caption) 
   QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
   image.fill(Qt::white);
 
-#ifdef MBWCD_HAVE_RHI
-  if (use_rhi() && !render_swath_rhi(*this, size, scale, image))
+#if defined(MBWCD_HAVE_RHI) && defined(MBWCD_HAVE_GL)
+  bool gl = !use_rhi();
+  if (!gl && !render_swath_rhi(*this, size, scale, image)) {
+    /* the OpenGL export where it is built, but never by itself on Apple Silicon */
+    gl = mbvq::this_platform() != mbvq::Platform::AppleSilicon;
+    if (gl)
+      qWarning("mbwcdview: no QRhi for the image, so the water column is drawn with OpenGL instead if an OpenGL "
+               "context can be made");
+    else
+      qWarning("mbwcdview: no QRhi for the image, so the water column is not drawn; --renderer=legacy-gl draws "
+               "it with OpenGL");
+  }
+  if (gl) {
+    /* a framebuffer that cannot be made (an image larger than the largest texture) gives a null image: after a
+       failed QRhi image the white one stays */
+    QImage drawn = image;
+    render_swath_gl(*this, size, scale, drawn);
+    if (!drawn.isNull() || !use_rhi())
+      image = drawn;
+  }
+#elif defined(MBWCD_HAVE_RHI)
+  if (!render_swath_rhi(*this, size, scale, image))
     qWarning("mbwcdview: no QRhi for the image, so the water column is not drawn");
-#endif
-#ifdef MBWCD_HAVE_GL
-  if (!use_rhi())
-    render_swath_gl(*this, size, scale, image);
+#else
+  render_swath_gl(*this, size, scale, image);
 #endif
   image.setDevicePixelRatio(scale);
   QPainter painter(&image);

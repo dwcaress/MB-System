@@ -39,8 +39,10 @@ class SwathDrawing {
   virtual void redraw() = 0;
 };
 
-/* the water column swath plot in the window: the plot and the widget that draws it,
-   with QRhi where it is built (unless MB_RENDERER=legacy-gl) and with OpenGL otherwise */
+/* the water column swath plot in the window: the plot and the widget that draws it, as the
+   renderer's choice says (use_rhi(), wcd_plot.h: --renderer, else MB_RENDERER): with QRhi
+   where it is built, unless legacy-gl asks for OpenGL where that is built too, and with
+   OpenGL otherwise */
 class WcdView : public QWidget {
   Q_OBJECT
 
