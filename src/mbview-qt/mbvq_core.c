@@ -400,6 +400,21 @@ void mbvq_c_state(size_t instance, struct mbvq_state *state) {
 	state->mouse_label[MBV_MOUSE_ROUTE] = sd->route_mode == MBV_ROUTE_NAVADJUST ? "Pick Ties" : "Edit Routes";
 	state->mouse_label[MBV_MOUSE_NAV] = "Pick Nav";
 	state->mouse_label[MBV_MOUSE_NAVFILE] = sd->nav_mode == MBV_NAV_MBNAVADJUST ? "Pick Nav Section" : "Pick Nav File";
+
+	/* the texts of the label below the mouse modes, as set_mbview_mouse_mode()
+	   of the Motif user interface sets them */
+	static const char *const mouse_help[MBVQ_MOUSE_MODES] = {
+	    [MBV_MOUSE_MOVE] = "Mouse Mode:\nL: Pick\nM: Pan\nR: Zoom",
+	    [MBV_MOUSE_ROTATE] = "Mouse Mode:\nL: Pick\nM: Rotate\nR: Exaggeration",
+	    [MBV_MOUSE_SHADE] = "Mouse Mode:\nL: Pick\nM: Light Source\nR: Shade Magnitude",
+	    [MBV_MOUSE_VIEWPOINT] = "Mouse Mode:\nL: Pick\nM: View Rotate\nR: Zoom",
+	    [MBV_MOUSE_AREA] = "Mouse Mode:\nL: Drag Region\nM: Drag Area\nR: Area Width",
+	    [MBV_MOUSE_SITE] = "Mouse Mode:\nL: Select Site\nM: Add Site\nR: Delete Site",
+	    [MBV_MOUSE_ROUTE] = "Mouse Mode:\nL: Select Route\nM: Add Route\nR: Delete Route",
+	    [MBV_MOUSE_NAV] = "Mouse Mode:\nL: Pick\nM: Select Nav\nR: Deselect Nav",
+	    [MBV_MOUSE_NAVFILE] = "Mouse Mode:\nL: Pick\nM: Select Nav File\nR: Deselect Nav File",
+	};
+	state->mouse_help = data->mouse_mode >= 0 && data->mouse_mode < MBVQ_MOUSE_MODES ? mouse_help[data->mouse_mode] : "";
 }
 
 /*------------------------------------------------------------------------------*/

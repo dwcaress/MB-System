@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=@MB_ICON_TOOL@
+Comment=@MB_ICON_COMMENT@
+Exec="@MB_ICON_EXEC@"
+Icon=@MB_ICON_TOOL@
+Terminal=false
+Categories=Science;Geoscience;

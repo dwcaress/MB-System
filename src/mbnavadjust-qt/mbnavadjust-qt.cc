@@ -24,7 +24,11 @@
 /*
  * mbnavadjust-qt is the Qt6 port of mbnavadjust. --dump prints what each list
  * shows and --replay runs a script of user actions; both are used to compare
- * the port with the Motif code.
+ * the port with the Motif code. --renderer, which chooses how the map is
+ * drawn, leaves the command line before the other options are read (mbvq.h).
+ * Before its window the program checks that the QRhi API of the map can draw
+ * here, and where nothing can, starts again with the legacy OpenGL drawing or
+ * ends; the modes without a window draw no map and make no check.
  */
 
 #include <getopt.h>
@@ -43,6 +47,7 @@
 #include <QString>
 
 #include "NavAdjustWindow.h"
+#include "mb_icons_qt.h"
 #include "mbnaq_controller.h"
 #include "mbnaq_core.h"
 #include "mbnaq_plots.h"
@@ -54,7 +59,8 @@ using namespace mbnaq;
 static const char program_name[] = "mbnavadjust-qt";
 static const char usage_message[] =
     "mbnavadjust-qt [--input=project --reset-crossings --dark-background --verbose --help\n"
-    "                --dump --replay=script --export=prefix --crossing=number]";
+    "                --dump --replay=script --export=prefix --crossing=number\n"
+    "                --renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null]";
 
 static const std::map<std::string, ListKind> list_names = {{"referencegrids", ListReferenceGrids},
                                                            {"surveys", ListSurveys},
@@ -273,6 +279,10 @@ static bool run_command(Session &session, PlotSet &plots, const std::string &lin
   return true;
 }
 int main(int argc, char **argv) {
+  /* --renderer first, before getopt_long permutes argv: a valid one leaves
+     argv, a bad one stays for getopt_long to reject (mbvq.h) */
+  const mbvq::RendererOption renderer = mbvq::take_renderer_option(&argc, argv);
+
   static struct option options[] = {{"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},
                                     {"dark-background", no_argument, nullptr, 'D'},
@@ -344,22 +354,46 @@ int main(int argc, char **argv) {
     mbvq::set_backend_from_environment();
     int qt_argc = 1;
     QApplication app(qt_argc, argv);
+    mbicons::set_application_icon("mbnavadjust-qt");
     mbvq::start(verbose);
     ProjectController *controller = ProjectController::create();
     controller->session().setVerbose(verbose);
     controller->session().setResetCrossings(reset);
     int exit_code = EXIT_SUCCESS;
     {
-      OutputCapture::instance().start();
-      NavAdjustWindow window(*controller, dark);
-      window.show();
-      if (!input.empty())
-        controller->openProject(QString::fromStdString(input));
-      exit_code = app.exec();
+      int qt_argc = 1;
+      QApplication app(qt_argc, argv);
+
+      /* before any widget, and before the output capture, which would send
+         its line to the standard output and the Terminal dock: the QRhi API
+         that can draw here, or the end of this start (a restart with the
+         legacy OpenGL drawing, or status 14) */
+      if (mbvq::check_renderer(renderer, verbose, &status) == mbvq::StartNext::Go) {
+        mbvq::start(verbose);
+        ProjectController *controller = ProjectController::create();
+        controller->session().setVerbose(verbose);
+        controller->session().setResetCrossings(reset);
+        int exit_code = EXIT_SUCCESS;
+        {
+          OutputCapture::instance().start();
+          NavAdjustWindow window(*controller, dark);
+          /* a QRhi view whose window has no QRhi brings one message over this
+             window, once per run (mbvq.h) */
+          mbvq::set_failure_parent(&window);
+          window.show();
+          if (!input.empty())
+            controller->openProject(QString::fromStdString(input));
+          exit_code = app.exec();
+        }
+        delete controller;
+        OutputCapture::instance().stop();
+        return exit_code;
+      }
     }
-    delete controller;
-    OutputCapture::instance().stop();
-    return exit_code;
+
+    /* no widget was made, and the QApplication is gone: a pending restart,
+       else the status */
+    return mbvq::finish_renderer_check(status);
   }
 
   /* the plots draw on images, which needs no display */

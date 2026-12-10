@@ -48,7 +48,10 @@
 #include <QString>
 
 #include "mb_define.h"
+#include "mb_icons_qt.h"
 #include "mb_status.h"
+#include "mbvq.h"
+#include "mbvq_choice.h"
 #include "wcd_curtain.h"
 #include "wcd_curtain_view.h"
 #include "wcd_data.h"
@@ -85,6 +88,11 @@ constexpr char help_message[] =
     "--beams (counted within each swath), which the swath view dims outside of.\n"
     "--slant-range limits the water column of swath files along every beam, as the range\n"
     "from the transducer, in the swath view, the curtain and the 3D export.\n"
+    "--renderer, else MB_RENDERER, chooses how the swath is drawn: auto, with QRhi and the\n"
+    "first graphics API that works here; metal, d3d11, d3d12, vulkan or opengl, with QRhi and\n"
+    "that API; legacy-gl, with OpenGL where it is built. Where nothing can draw the swath,\n"
+    "mbwcdview ends with status 14 before its window opens.\n"
+    "auto and a named API are for the window only: --export keeps its own order of APIs.\n"
     "--dump prints a summary of the line, --export writes an image of one swath and\n"
     "--export-curtain one of the curtain, all without opening a window.\n"
     "--export-3d writes the fans of the --pings and/or the curtain as 3D points, the samples\n"
@@ -106,9 +114,14 @@ constexpr char usage_message[] =
     "           --heave --no-heave --sound-speed=m/s\n"
     "           --segy-coordinates=auto|arcsec|degrees|dms|projection --segy-scalar=scalar\n"
     "           --segy-source-depth=m --segy-water-depth=surface|transducer --nav=file\n"
+    "           --renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null\n"
     "           --dump --verbose -V --help -H]";
 
 int main(int argc, char **argv) {
+  /* --renderer first, before getopt_long permutes argv: a valid one leaves
+     argv, a bad one stays for getopt_long to reject (wcd_plot.h) */
+  const mbvq::RendererOption renderer = wcd::take_renderer_option(&argc, argv);
+
   static struct option options[] = {{"input", required_argument, nullptr, 'I'},
                                     {"format", required_argument, nullptr, 'F'},
                                     {"ping", required_argument, nullptr, 'P'},
@@ -570,7 +583,13 @@ int main(int argc, char **argv) {
       return MB_ERROR_NO_ERROR;
   }
 
+  /* where a swath is drawn (the window, --export): --renderer, else MB_RENDERER, else
+     this build's default, with the start-up check only before the window */
+  if (!export_file.empty() || export_curtain.empty())
+    wcd::choose_renderer(renderer, export_file.empty());
+
   QApplication app(argc, argv);
+  mbicons::set_application_icon("mbwcdview");
 
   /* write the curtain to an image without a window */
   if (!export_curtain.empty()) {
@@ -663,6 +682,12 @@ int main(int argc, char **argv) {
               info.status.toStdString()).c_str(), export_file.c_str());
     return MB_ERROR_NO_ERROR;
   }
+
+  /* before any widget: the QRhi API that can draw here, or the end of this start with
+     one line and status 14 (MB_ERROR_BAD_SYSTEM) */
+  int status = MB_ERROR_NO_ERROR;
+  if (wcd::check_renderer(renderer, verbose, &status).action != mbvq::StartAction::Draw)
+    return status;
 
   wcd::WaterColumnWindow window;
   wcd::WaterColumnWidget *editor = window.editor();

@@ -55,4 +55,6 @@ add_executable(mbgrdviz-qt mbgrdviz_qt_main.cc)
 set_target_properties(mbgrdviz-qt PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbgrdviz-qt PRIVATE mbgrdviz-qt-ui)
 
+mb_qt_app_icon(mbgrdviz-qt mbgrdviz-qt "Simple interactive 2D/3D visualization of GMT grids")
+
 install(TARGETS mbgrdviz-qt DESTINATION ${CMAKE_INSTALL_BINDIR})

@@ -46,11 +46,12 @@
  *                                         backend, where it is built; 77,
  *                                         skipped, elsewhere)
  *   mbview_qt_soundings_test --show [N] [--point-size p] [--splat on|off]
- *                                         a window to use by hand, drawn as the
- *                                         programs draw: with the backend
- *                                         MB_RENDERER names, else the build's
- *                                         default; Dismiss or closing the
- *                                         window ends the program
+ *                                         a window to use by hand, drawn with
+ *                                         the backend the programs choose: the
+ *                                         one MB_RENDERER names, else the
+ *                                         build's default, without their
+ *                                         start-up check; Dismiss or closing
+ *                                         the window ends the program
  *                                         (MBVIEW_QT_TEST_DISMISS: Dismiss after
  *                                         half a second); N soundings (20,000),
  *                                         p the Point size box's value under
@@ -974,8 +975,8 @@ int main(int argc, char **argv) {
     }).detach();
   }
   else if (std::strcmp(mode, "--show") == 0) {
-    /* drawn as the programs draw: the backend MB_RENDERER names, else the
-       build's default */
+    /* drawn with the backend the programs choose: the one MB_RENDERER names,
+       else the build's default, without their start-up check */
     mbvq::set_backend_from_environment();
   }
   else

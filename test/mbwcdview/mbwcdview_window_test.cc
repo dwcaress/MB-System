@@ -53,12 +53,20 @@
 
 #include <cmath>
 #include <cstdio>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "WcdView.h"
 #include "wcd_curtain_view.h"
 #include "wcd_export3d_dialog.h"
 #include "wcd_window.h"
+
+#ifdef MBWCD_HAVE_RHI
+#include <QRhiWidget>
+
+#include "mbvq_choice.h"
+#endif
 
 namespace {
 
@@ -135,6 +143,154 @@ std::vector<QPointF> box_corners(const QRectF &r, double fx0, double fx1, double
   return {at(fx0, fz0), at(fx1, fz0), at(fx1, fz1), at(fx0, fz1)};
 }
 
+#ifdef MBWCD_HAVE_RHI
+/* the reason of an OpenGL probe refused for 32 bit indices, on a test device */
+const std::string refused =
+    "Test GPU OpenGL ES 2.0 has no 32 bit indices, which need OpenGL, OpenGL ES 3.0 or OES_element_index_uint";
+
+/* the hooks of the start-up check: the platform composes with QRhi and is the one given; the probes are scripted:
+   Metal fails, OpenGL is refused or works, any other API works */
+mbvq::CheckHooks hooks_for(mbvq::Platform platform, bool opengl_works) {
+  mbvq::CheckHooks hooks;
+  hooks.replace_rhi_platform = true;
+  hooks.rhi_platform = true;
+  hooks.replace_platform = true;
+  hooks.platform = platform;
+  hooks.probe = [opengl_works](mbvq::RhiApi api, bool) {
+    mbvq::ProbeResult result;
+    if (api == mbvq::RhiApi::Metal) {
+      result.reason = "no Metal device";
+    }
+    else {
+      result.made = true;
+      result.works = api != mbvq::RhiApi::OpenGL || opengl_works;
+      if (result.works)
+        result.device = "Test GPU";
+      else
+        result.reason = refused;
+    }
+    return result;
+  };
+  return hooks;
+}
+
+/* a line that the check writes on stderr, printed on stdout too: mbwcdview_test.py counts it on stderr, where it
+   must come once */
+void expect_stderr(const std::string &line) { printf("stderr line: %s\n", line.c_str()); }
+
+/* mbwcdview's start-up check (wcd_plot.h) with the test hooks, before the first widget: once a top-level widget
+   exists, the check checks nothing */
+void check_start_up(int argc, char **argv) {
+  /* the choice --renderer=auto, QRhi with the platform's API, and an argument copy, which the check drops:
+     mbwcdview never starts again */
+  mbvq::RendererOption option;
+  option.given = true;
+  option.value = "auto";
+  option.arguments.assign(argv, argv + argc);
+  wcd::choose_renderer(option, true);
+  CHECK(wcd::use_rhi() && wcd::rhi_api() == mbvq::RhiApi::Default);
+
+  /* no API works: the action Exit, status 14 and one line, never a restart */
+  struct ExitCase {
+    mbvq::Platform platform;
+    bool opengl_works;
+    std::string line;
+  };
+  const std::string cannot = "mbwcdview: the swath cannot be drawn here: QRhi cannot draw (";
+  const std::string end = " (--renderer=<api> draws with that API without this check)";
+#ifdef MBWCD_HAVE_GL
+  const std::string tail = "), and this program cannot start again by itself; --renderer=legacy-gl draws with OpenGL";
+  const std::string m9 = "mbwcdview: the swath cannot be drawn: Metal cannot start on this Mac (no Metal device); "
+                         "--renderer=legacy-gl draws it with OpenGL";
+#else
+  const std::string tail = "), and this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)";
+  const std::string m9 = "mbwcdview: the swath cannot be drawn: Metal cannot start on this Mac (no Metal device); "
+                         "this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)";
+#endif
+  std::vector<ExitCase> exits;
+  /* an Intel Mac whose Metal fails; with the OpenGL drawing one OpenGL probe follows, whose failure list leaves
+     it out where it works; Metal is possible on Apple only */
+#if defined(__APPLE__) && defined(MBWCD_HAVE_GL)
+  exits.push_back({mbvq::Platform::IntelMac, false, cannot + "Metal: no Metal device; OpenGL: " + refused + tail + end});
+  exits.push_back({mbvq::Platform::IntelMac, true, cannot + "Metal: no Metal device" + tail + end});
+#elif defined(__APPLE__)
+  exits.push_back({mbvq::Platform::IntelMac, false, cannot + "Metal: no Metal device" + tail + end});
+#elif defined(MBWCD_HAVE_GL)
+  exits.push_back({mbvq::Platform::IntelMac, false, cannot + "OpenGL: " + refused + tail + end});
+#else
+  exits.push_back({mbvq::Platform::IntelMac, false, cannot + "no API of this platform is possible here" + tail + end});
+#endif
+  /* Apple Silicon whose Metal fails: never an OpenGL probe */
+  exits.push_back({mbvq::Platform::AppleSilicon, true, m9});
+  for (const ExitCase &c : exits) {
+    mbvq::set_check_hooks(hooks_for(c.platform, c.opengl_works));
+    int status = 0;
+    const mbvq::StartDecision decision = wcd::check_renderer(option, 0, &status);
+    CHECK(decision.action == mbvq::StartAction::Exit && status == 14);
+    CHECK(decision.line == c.line);
+    if (decision.line != c.line)
+      printf("  the line: %s\n  expected: %s\n", decision.line.c_str(), c.line.c_str());
+    bool opengl_probed = false;
+    for (const mbvq::ProbeResult &probe : decision.probes)
+      opengl_probed = opengl_probed || probe.api == mbvq::RhiApi::OpenGL;
+    CHECK(c.platform != mbvq::Platform::AppleSilicon || !opengl_probed);
+    CHECK(wcd::use_rhi() && wcd::rhi_api() == mbvq::RhiApi::Default);
+    expect_stderr(c.line);
+  }
+
+  /* an API other than QRhiWidget's default works: the check's API, and a view made then has it (setApi()) */
+#if !defined(__APPLE__) && !defined(_WIN32) && QT_CONFIG(vulkan) && __has_include(<vulkan/vulkan.h>)
+  /* OpenGL, the default here, refused, then Vulkan works */
+  const bool opengl_works = false;
+  const mbvq::RhiApi api = mbvq::RhiApi::Vulkan;
+  const QRhiWidget::Api widget_api = QRhiWidget::Api::Vulkan;
+  const std::string line = "mbwcdview: QRhi cannot draw with OpenGL here (" + refused +
+                           "); the swath is drawn with QRhi and Vulkan";
+#else
+  /* OpenGL, the first API of the Linux chain, works: on macOS and Windows not the default */
+  const bool opengl_works = true;
+  const mbvq::RhiApi api = mbvq::RhiApi::OpenGL;
+  const QRhiWidget::Api widget_api = QRhiWidget::Api::OpenGL;
+  const std::string line;
+#endif
+  mbvq::set_check_hooks(hooks_for(mbvq::Platform::Linux, opengl_works));
+  int status = 0;
+  const mbvq::StartDecision decision = wcd::check_renderer(option, 0, &status);
+  CHECK(decision.action == mbvq::StartAction::Draw && decision.api == api && status == 0);
+  CHECK(decision.line == line);
+  CHECK(wcd::rhi_api() == api);
+  if (!line.empty())
+    expect_stderr(line);
+  {
+    const std::unique_ptr<wcd::WcdView> made(new wcd::WcdView);
+    auto *drawing = qobject_cast<QRhiWidget *>(made->drawingWidget());
+    CHECK(made->usesRhi() && drawing != nullptr && drawing->api() == widget_api);
+  }
+
+  /* the hooks reset and the choice made again as mbwcdview makes it (MB_RENDERER), then the real check: on the
+     offscreen platform, which composes without QRhi, it draws as asked, without a probe and without a line */
+  mbvq::set_check_hooks(mbvq::CheckHooks());
+  wcd::choose_renderer(mbvq::RendererOption(), true);
+  const int calls = mbvq::check_probe_calls();
+  status = 0;
+  const mbvq::StartDecision real = wcd::check_renderer(mbvq::RendererOption(), 0, &status);
+  CHECK(real.action == mbvq::StartAction::Draw && real.line.empty() && status == 0);
+  CHECK(mbvq::check_probe_calls() == calls);
+#ifdef MBWCD_HAVE_GL
+  /* the choice holds: MB_RENDERER set after it changes nothing */
+  const bool rhi = wcd::use_rhi();
+  const bool set = qEnvironmentVariableIsSet("MB_RENDERER");
+  const QByteArray value = qgetenv("MB_RENDERER");
+  qputenv("MB_RENDERER", "legacy-gl");
+  CHECK(wcd::use_rhi() == rhi);
+  if (set)
+    qputenv("MB_RENDERER", value);
+  else
+    qunsetenv("MB_RENDERER");
+#endif
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -145,6 +301,10 @@ int main(int argc, char **argv) {
   QApplication app(argc, argv);
   const QString kmall = argv[1], dir = argv[2], raw = argc >= 4 ? argv[3] : QString();
   const QString segy = argc >= 5 ? argv[4] : QString();  // sub-bottom profiler data
+
+#ifdef MBWCD_HAVE_RHI
+  check_start_up(argc, argv);
+#endif
 
   wcd::WaterColumnWindow window;
   wcd::WaterColumnWidget &w = *window.editor();
@@ -157,7 +317,9 @@ int main(int argc, char **argv) {
   const auto spins = window.findChildren<QDoubleSpinBox *>();
   CHECK(view != nullptr && slider != nullptr && spins.size() == 9);
 
-  /* the swath is drawn with QRhi where it is built, unless MB_RENDERER=legacy-gl asks for OpenGL */
+  /* the swath is drawn as the choice says: with QRhi where it is built, unless MB_RENDERER=legacy-gl asks for
+     OpenGL */
+  CHECK(view->usesRhi() == wcd::use_rhi());
 #if defined(MBWCD_HAVE_RHI) && defined(MBWCD_HAVE_GL)
   CHECK(view->usesRhi() == (qgetenv("MB_RENDERER") != "legacy-gl"));
 #elif defined(MBWCD_HAVE_RHI)

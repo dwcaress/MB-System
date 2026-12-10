@@ -1,0 +1,38 @@
+<!-- MB-System application icon for mbnavedit-qt, vintage style (after the MB-System logo; Haxby colours). -->
+<!-- Source of icons/vintage/<size>x<size>/mbnavedit-qt.png, made by render_icons.sh. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>mbnavedit-qt</title>
+  <defs>
+    <clipPath id="clip"><rect x="24" y="24" width="208" height="208"/></clipPath>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" fill="#000000"/>
+  <rect x="19" y="19" width="218" height="218" fill="#7ce2fb"/>
+  <path d="M19,237 L19,19 L237,19 L232,24 L24,24 L24,232 Z" fill="#d8f7ff"/>
+  <path d="M237,19 L237,237 L19,237 L24,232 L232,232 L232,24 Z" fill="#2a8fb0"/>
+  <g clip-path="url(#clip)">
+    <path d="M40,84 L40,220 L222,220" fill="none" stroke="#000000" stroke-width="3"/>
+    <line x1="40" y1="220" x2="40" y2="226" stroke="#000000" stroke-width="2"/>
+    <line x1="84" y1="220" x2="84" y2="226" stroke="#000000" stroke-width="2"/>
+    <line x1="128" y1="220" x2="128" y2="226" stroke="#000000" stroke-width="2"/>
+    <line x1="172" y1="220" x2="172" y2="226" stroke="#000000" stroke-width="2"/>
+    <line x1="216" y1="220" x2="216" y2="226" stroke="#000000" stroke-width="2"/>
+    <polyline points="50.0,200.0 62.0,201.4 74.0,194.1 86.0,178.9 98.0,165.1 110.0,160.8 122.0,163.4 134.0,162.9 146.0,102.7 158.0,136.7 170.0,125.3 182.0,123.7 194.0,126.5 206.0,123.5 218.0,110.7" fill="none" stroke="#000000" stroke-width="3"/>
+    <circle cx="50.0" cy="200.0" r="4.2" fill="#2539af" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="62.0" cy="201.4" r="4.2" fill="#265abc" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="74.0" cy="194.1" r="4.2" fill="#277bc8" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="86.0" cy="178.9" r="4.2" fill="#2b9ad1" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="98.0" cy="165.1" r="4.2" fill="#39b0ce" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="110.0" cy="160.8" r="4.2" fill="#47c5ca" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="122.0" cy="163.4" r="4.2" fill="#5bd6b9" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="134.0" cy="162.9" r="4.2" fill="#78df93" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="158.0" cy="136.7" r="4.2" fill="#caea79" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="170.0" cy="125.3" r="4.2" fill="#f1e876" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="182.0" cy="123.7" r="4.2" fill="#f9d166" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="194.0" cy="126.5" r="4.2" fill="#ffba56" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="206.0" cy="123.5" r="4.2" fill="#ff9a50" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="218.0" cy="110.7" r="4.2" fill="#ff7a4a" stroke="#000000" stroke-width="1.3"/>
+    <circle cx="146.0" cy="102.7" r="8" fill="#ff2020" stroke="#000000" stroke-width="2.5"/>
+  </g>
+  <text x="30" y="66" font-family="Times New Roman, Times, serif" font-weight="bold"
+        font-style="italic" font-size="50" fill="#000000" letter-spacing="-2">MB</text>
+</svg>
