@@ -30,7 +30,10 @@
 # of Qt6::GuiPrivate and Qt6::CorePrivate exist (each a plain path or one path
 # in Qt's condition on private headers; entries in other generator expressions
 # are not checked), else to OFF; sets <needs_var> to the sentence that says
-# what QRhi needs, for the tool's configure line where QRhi is not built. Call
+# what QRhi needs, for the tool's configure line where QRhi is not built; it
+# names the package of Qt's private headers where only those directories are
+# missing, or where, with -DbuildQt6Rhi=ON and Qt 6.8 or later, the CMake
+# files of the private Gui module were found but did not load. Call
 # it after find_package(Qt6 QUIET COMPONENTS GuiPrivate ShaderTools) in the
 # tool's own directory. Include this file by its full path: on macOS the Qt6
 # tools take build-utils off CMAKE_MODULE_PATH.
@@ -63,6 +66,13 @@ function(mb_qt6_rhi_check rhi_var needs_var)
     if(mbqr_headers)
       set(mbqr_rhi ON)
     endif()
+  elseif(buildQt6Rhi AND Qt6_VERSION VERSION_GREATER_EQUAL 6.8
+         AND Qt6GuiPrivate_DIR AND NOT TARGET Qt6::GuiPrivate)
+    # the CMake files of the private Gui module were found but did not load:
+    # on Debian and Ubuntu qt6-base-dev installs them, and they need
+    # libxkbcommon-dev, which qt6-base-private-dev, the package of the
+    # headers, depends on; so the sentence names that package here too
+    set(mbqr_headers OFF)
   endif()
   # what QRhi needs, for the tool's line where it is not built
   set(mbqr_needs "QRhi needs -DbuildQt6Rhi=ON, Qt 6.8 or later, Qt Shader Tools and Qt's private Gui headers")
