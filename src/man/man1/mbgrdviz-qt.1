@@ -135,12 +135,19 @@ not built. QRhi needs \fB\-DbuildQt6Rhi=ON\fP (the default), Qt 6.8 or later,
 Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
 qt6-base-private-dev). Where QRhi cannot draw (for example in a virtual machine
 without Metal), the program starts again with the legacy OpenGL drawing or
-ends, as described above. A view that still cannot draw (with a named
-graphics API such as \fBopengl\fP on macOS, with \fBQT_WIDGETS_RHI\fP set,
-or after a failure that the check cannot see, in the window's own surface or
-in the shaders) shows a message instead of the drawing; a window that cannot
-make the QRhi of a named API at all (for example \fB\-\-renderer=metal\fP
-without Metal) stays empty. In each case one line goes to the stderr stream.
+ends, as described above. A view that still cannot draw in a window that
+has a QRhi (with a named graphics API such as \fBopengl\fP on macOS, with
+\fBQT_WIDGETS_RHI\fP set, or after a failure in the shaders that the check
+cannot see) shows a message instead of the drawing; a window that cannot make
+its QRhi at all (for example with \fB\-\-renderer=metal\fP without Metal, or
+after a failure of the window's own surface that the check cannot see) stays
+empty. In each case one line goes to the stderr stream. Where a window has no
+QRhi for its views (a window that stays empty, or a view whose graphics API
+differs with \fBQT_WIDGETS_RHI\fP set), the program also shows one message
+window over its startup window (the window titled MBgrdviz, see
+\fBmbgrdviz\fP(1)), once per run: it suggests quitting and starting the
+program again with \fB\-\-renderer=legacy\-gl\fP where the legacy OpenGL
+drawing is built, and otherwise says that this build has none.
 
 .SH MOUSE BUTTONS ON LAPTOPS
 Where a trackpad has no middle or right button, the left button (a click or a

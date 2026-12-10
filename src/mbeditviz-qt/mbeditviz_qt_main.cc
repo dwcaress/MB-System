@@ -63,6 +63,9 @@ int main(int argc, char **argv) {
        verbose level of mbeditviz is read only in init() */
     if (help || mbvq::check_renderer(renderer, 0, &status) == mbvq::StartNext::Go) {
       MbeditvizWindow window;
+      /* a QRhi view whose window has no QRhi brings one message over this
+         window, once per run (mbvq.h) */
+      mbvq::set_failure_parent(&window);
       QObject::connect(&window, &MbeditvizWindow::closed, &app, &QApplication::quit);
       window.show();
 
