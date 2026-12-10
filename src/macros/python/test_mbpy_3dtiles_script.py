@@ -145,6 +145,28 @@ def main():
         (imaged / "images" / "imagelist.mb-2").unlink()
         ok &= check("without the imagelist there is no mbphoto2tiles", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
 
+        print("\n=== the imagelist with the corrections: imagelistc.mb-2 ===")
+        corrected = Path(tmp) / "corrected"
+        touch(corrected / "multibeam" / "ZTopo.grd")
+        touch(corrected / "images" / "imagelist.mb-2")
+        options = script.TilesOptions(survey_directory=str(corrected), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("without an imagelistc.mb-2 the imagelist is imagelist.mb-2", "--input images/imagelist.mb-2 " in line.line(), line.line())
+        (corrected / "images" / "imagelistc.mb-2").write_text("#STEREOCAMERA\n##\n#PARAMETER --correction-file=ImageCorrectionStereo.yml\n#PARAMETER --dark-image-ignore=25.0\nimagelist.mb-2\n")
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("with an imagelistc.mb-2 it is the imagelist", "--input images/imagelistc.mb-2 " in line.line(), line.line())
+        ok &= check("a correction file that is not there is not an input; the imagelists are", line.inputs == ["images/imagelistc.mb-2", "images/imagelist.mb-2", "multibeam/ZTopo.grd"], str(line.inputs))
+        touch(corrected / "images" / "ImageCorrectionStereo.yml")
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("the correction file of the imagelist is an input, so that a new table makes the images again",
+                    line.inputs == ["images/imagelistc.mb-2", "images/ImageCorrectionStereo.yml", "images/imagelist.mb-2", "multibeam/ZTopo.grd"], str(line.inputs))
+        options.imagelist_name = "imagelist.mb-2"
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--imagelist decides over imagelistc.mb-2", "--input images/imagelist.mb-2 " in line.line() and line.inputs == ["images/imagelist.mb-2", "multibeam/ZTopo.grd"], line.line())
+        options.imagelist_name = None
+        options.images_subdirectory = None
+        ok &= check("images_subdirectory None leaves the images out whatever imagelist there is", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
+
         print("\n=== the surface of the images: --surface-grid ===")
         touch(imaged / "images" / "imagelist.mb-2")
         touch(imaged / "multibeam" / "ZTopo.grd")

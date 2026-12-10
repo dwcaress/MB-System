@@ -66,6 +66,8 @@ DEFAULT_SUBDIRS = ("multibeam", "lidar")
 
 # The subdirectory whose grid sets the GeoOrigin and the lift of every product of the survey: there is one GeoOrigin for a survey, so that all of its models line up.
 DEFAULT_REFERENCE_SUBDIR = "multibeam"
+DEFAULT_IMAGELIST_NAME = "imagelist.mb-2"
+CORRECTED_IMAGELIST_NAME = "imagelistc.mb-2"   # the imagelist with the corrections of the images, which is used if there is one
 
 
 @dataclass
@@ -107,7 +109,7 @@ class TilesOptions:
     extra_mbmesh: List[str] = field(default_factory=list)
     extra_mbglb2tiles: List[str] = field(default_factory=list)
     images_subdirectory: Optional[str] = "images"             # the subdirectory with the imagelist of the stereo images; None leaves the images out
-    imagelist_name: str = "imagelist.mb-2"
+    imagelist_name: Optional[str] = None                      # None: imagelistc.mb-2, the imagelist with the corrections of the images, if the images subdirectory has it, else imagelist.mb-2
     reference_subdirectory: str = DEFAULT_REFERENCE_SUBDIR    # whose grid gives mbphoto2tiles the distance of the seafloor from each image
     max_overlap: Optional[float] = 0.1                        # mbphoto2tiles --max-overlap: an image is left out if its plane overlaps those kept by more than this fraction of its width
     extra_mbphoto2tiles: List[str] = field(default_factory=list)
@@ -241,20 +243,60 @@ def missing_inputs(options: TilesOptions) -> List[str]:
             warnings.append(f"{os.path.join(directory, options.datalist_name)} not found: no mesh, point cloud or track for {name}")
     images = options.images_subdirectory
     if images and os.path.isdir(os.path.join(options.survey_directory, images)):
-        imagelist = os.path.join(options.survey_directory, images, options.imagelist_name)
+        imagelist = os.path.join(options.survey_directory, images, imagelist_name_of(options))
         if not os.path.isfile(imagelist):
-            hint = (f"; --imagelist is a name in {images}, not a path: use --imagelist {os.path.basename(options.imagelist_name)}"
-                    if os.sep in options.imagelist_name else "")
+            hint = (f"; --imagelist is a name in {images}, not a path: use --imagelist {os.path.basename(imagelist_name_of(options))}"
+                    if os.sep in imagelist_name_of(options) else "")
             warnings.append(f"{imagelist} not found: no image planes, tileset or poses from mbphoto2tiles{hint}")
     photo = options.photogrammetry_subdirectory
     if photo and not (os.path.isfile(os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name)) or
                       os.path.isfile(os.path.join(options.survey_directory, photo, options.grid_name))):
         warnings.append(f"{os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name)} not found: no grid of the photogrammetry soundings")
-    if options.surface_grid and images and os.path.isfile(os.path.join(options.survey_directory, images, options.imagelist_name)):
+    if options.surface_grid and images and os.path.isfile(os.path.join(options.survey_directory, images, imagelist_name_of(options))):
         made = photo and options.surface_grid == f"{photo}/{options.grid_name}" and os.path.isfile(os.path.join(options.survey_directory, photo, options.photogrammetry_datalist_name))
         if not made and not os.path.isfile(os.path.join(options.survey_directory, options.surface_grid)):
             warnings.append(f"{os.path.join(options.survey_directory, options.surface_grid)} not found: no surface under the images")
     return warnings
+
+
+def imagelist_name_of(options: TilesOptions) -> str:
+    """The imagelist of the images subdirectory: --imagelist, else imagelistc.mb-2 if there is one, which has the correction file and the dark image thresholds of the images in
+    #PARAMETER entries and the imagelist.mb-2 of the images, else imagelist.mb-2."""
+    if options.imagelist_name:
+        return options.imagelist_name
+    if options.images_subdirectory and os.path.isfile(os.path.join(options.survey_directory, options.images_subdirectory, CORRECTED_IMAGELIST_NAME)):
+        return CORRECTED_IMAGELIST_NAME
+    return DEFAULT_IMAGELIST_NAME
+
+
+def imagelist_inputs(options: TilesOptions, images: str, name: str) -> List[str]:
+    """The imagelist, and what it names that mbphoto2tiles reads from it: the correction file of its #PARAMETER entries and the imagelists that it lists, relative to the
+    survey directory, so that a change of one of them makes the images again. Only what is there is listed."""
+    result = [f"{images}/{name}"]
+    pending = [(f"{images}/{name}", 0)]
+    while pending:
+        entry, depth = pending.pop(0)
+        try:
+            with open(os.path.join(options.survey_directory, entry)) as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        directory = os.path.dirname(entry)
+        for line in lines:
+            line = line.strip()
+            if line.startswith(("#PARAMETER", "$PARAMETER")):
+                parts = line.split(None, 1)
+                value = parts[1] if len(parts) > 1 else ""
+                if value.startswith("--correction-file="):
+                    path = os.path.normpath(os.path.join(directory, value.split("=", 1)[1].strip()))
+                    if os.path.isfile(os.path.join(options.survey_directory, path)) and path not in result:
+                        result.append(path)
+            elif line and not line.startswith(("#", "$")) and depth < 4:
+                nested = os.path.normpath(os.path.join(directory, line.split()[0]))
+                if nested.endswith(".mb-2") and nested not in result and os.path.isfile(os.path.join(options.survey_directory, nested)):
+                    result.append(nested)
+                    pending.append((nested, depth + 1))
+    return result
 
 
 def surface_name_of(options: TilesOptions) -> str:
@@ -336,7 +378,8 @@ def plan(options: TilesOptions) -> List[Command]:
                                 outputs=[f"{d}/mbmesh_output/tileset/tileset.json"] + pages(f"{d}/mbmesh_output/tileset"), inputs=[f"{d}/mbmesh_output/mesh.glb"]))
 
     images = options.images_subdirectory
-    imagelist = os.path.join(options.survey_directory, images, options.imagelist_name) if images else ""
+    imagelist_name = imagelist_name_of(options)
+    imagelist = os.path.join(options.survey_directory, images, imagelist_name) if images else ""
     if images and os.path.isfile(imagelist):
         # The imagelist has the platform, calibration and navigation files in its #PARAMETER entries. The planes sit at the range to the grid of the reference
         # subdirectory if it has one, and at a fixed standoff if not. The GLB and the tileset are in the GeoOrigin and with the lift of the other products.
@@ -347,7 +390,7 @@ def plan(options: TilesOptions) -> List[Command]:
         if surface:
             grid, has_grid = options.surface_grid, True
             surface_name = surface_name_of(options)
-        args = ["--input", f"{images}/{options.imagelist_name}"] + (["--topography-grid", grid] if has_grid else [])
+        args = ["--input", f"{images}/{imagelist_name}"] + (["--topography-grid", grid] if has_grid else [])
         args += ["--poses-file", f"{images}/poses.txt", "--glb", f"{images}/image_planes.glb"]
         if surface:
             args += ["--surface-tileset", f"{images}/{surface_name}"]
@@ -358,7 +401,7 @@ def plan(options: TilesOptions) -> List[Command]:
         args += [geoorigin] + (lift if surface else []) + options.extra_mbphoto2tiles
         commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB" + (f", and as the texture of the surface {options.surface_grid}" if surface else ""),
                                 outputs=[f"{images}/image_planes.glb", f"{images}/poses.txt"] + ([f"{images}/{surface_name}/tileset.json"] if surface else []),
-                                inputs=[f"{images}/{options.imagelist_name}"] + ([grid] if has_grid else [])))
+                                inputs=imagelist_inputs(options, images, imagelist_name) + ([grid] if has_grid else [])))
 
     if options.survey_page and commands:
         # The survey page offers what the other commands make, so it is stale when any of that is newer than it.

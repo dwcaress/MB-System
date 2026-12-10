@@ -18,6 +18,9 @@ mbphoto2tiles [\fB\-V\fP|\fB\-\-verbose\fP \fB\-H\fP|\fB\-\-help\fP \fB\-\-input
 \fB\-\-surface\-vertices=\fP\fIn\fP
 \fB\-\-surface\-soundings=\fP\fIdatalist|file\fP \fB\-\-surface\-min\-soundings=\fP\fIn\fP
 \fB\-\-surface\-texture\-size=\fP\fIpixels\fP \fB\-\-surface\-texture\-format=\fP\fIjpeg|png\fP
+\fB\-\-correction\-camera\-settings\fP \fB\-\-reference\-gain=\fP\fIdB\fP \fB\-\-reference\-exposure=\fP\fImicroseconds\fP
+\fB\-\-correction\-file=\fP\fIimagecorrection.yaml\fP \fB\-\-dark\-image\-ignore=\fP\fIthreshold\fP
+\fB\-\-dark\-image\-multiply=\fP\fIthreshold/factor\fP
 \fB\-\-glb=\fP\fIfile\fP | \fB\-\-no\-glb\fP \fB\-\-geoorigin=\fP\fIlon,lat,height\fP \fB\-\-local\-frame\fP
 \fB\-\-lift\fP[=\fImeters\fP]
 \fB\-\-texture\-size=\fP\fIpixels\fP \fB\-\-jpeg\-quality=\fP\fIpercent\fP
@@ -107,7 +110,7 @@ The extras of \fItileset.json\fP give the number of levels and tiles, the tile s
 .P
 The texture of a tile of L0 is a mosaic of the photographs, \fB\-\-surface\-texture\-size\fP pixels on a side (2048 by default), made as \fBmbphotomosaic\fP does, but for the tile: each texel is where the surface of the tile is at its east and north, with the height of its mesh, and each
 plane whose image can show it projects it into its image with the camera matrix, the calibration and the attitude of its pose, undistorting the image as the planes of the GLB do. The image that shows the texel nearest its center gives it (bilinear interpolation; with the same distance, the
-plane first in the imagelist), and the images are not blended or corrected for brightness. A texel that no image shows has a grey of 192. The texture of a coarser tile is made of the textures of the four tiles under it, each reduced to half the size, so
+plane first in the imagelist), and the images are not blended. They are not corrected for brightness either, unless \fB\-\-correction\-camera\-settings\fP, or \fB\-\-correction\-file\fP and the options for dark images, say so. A texel that no image shows has a grey of 192. The texture of a coarser tile is made of the textures of the four tiles under it, each reduced to half the size, so
 the images are read only for L0. An image that cannot be read is reported, and the texels that it would have given keep the grey. The most recently used undistorted images are kept in memory, up to 512 MB, as the tiles are made in order of the lattice. A tile that no image shows has no texture and the lit grey.
 
 .SH GLB
@@ -178,7 +181,7 @@ Prints a description of the program and its options, and exits. \fB\-h\fP is the
 .TP
 .B \-\-input=\fIimagelist\fP
 .br
-Sets the name of the input imagelist. Imagelists are recursive, as in \fBmbimagelist\fP. The default is \fIimagelist.mb\-2\fP.
+Sets the name of the input imagelist. Imagelists are recursive, as in \fBmbimagelist\fP. The default is \fIimagelistc.mb\-2\fP, the imagelist with the corrections of the images (see \fB\-\-correction\-file\fP), if the current directory has one, and else \fIimagelist.mb\-2\fP.
 .TP
 .B \-\-start=\fIyyyy/mm/dd/hh/mm/ss.ssssss\fP
 .TP
@@ -254,6 +257,30 @@ Sets the size in pixels of the side of the square texture of a tile of the surfa
 .B \-\-surface\-texture\-format=\fIjpeg|png\fP
 .br
 Sets the format of the texture of a tile of the surface: jpeg (the default), with the quality of \fB\-\-jpeg\-quality\fP, or png, which is lossless and larger.
+.TP
+.B \-\-correction\-camera\-settings
+.br
+Makes the pixels of the images that texture the surface of \fB\-\-surface\-tileset\fP as bright as they would be with the reference camera gain and exposure, as \fBmbphotomosaic\fP does with \fB\-\-correction\-camera\-settings\fP, so that the steps between photographs taken with different settings are less visible. The gain and exposure of an image are those of its line of the imagelist. Its pixels are multiplied by 10^((reference gain \- gain) / 20) for the gain in dB, and for the exposure time, which the camera sets in steps, by the ratio of the steps of the brightness: 1 for 8000 microseconds or more, 1.14 from 4000, 1.4 from 2000, 2 from 1000 and 1 below that. The result is limited to 255. A gain or an exposure that is zero or less is not known and is not corrected for (\fBmbphotomosaic\fP takes a gain of zero as a gain of 0 dB). The correction is for the texture of the surface only: the images of the GLB are not changed. It needs \fB\-\-surface\-tileset\fP, and the number of images corrected and the range of the factors are in the log.
+.TP
+.B \-\-reference\-gain=\fIdB\fP
+.br
+Sets the gain that \fB\-\-correction\-camera\-settings\fP or \fB\-\-correction\-file\fP corrects to, a number greater than zero. With \fB\-\-correction\-file\fP it replaces the reference of the file. The default is 14, the value \fBmbphotomosaic\fP takes for a correction file that has none (its own default for the option is 0, which corrects nothing).
+.TP
+.B \-\-reference\-exposure=\fImicroseconds\fP
+.br
+Sets the exposure time that \fB\-\-correction\-camera\-settings\fP or \fB\-\-correction\-file\fP corrects to, a number greater than zero. With \fB\-\-correction\-file\fP it replaces the reference of the file. The default is 8000.
+.TP
+.B \-\-correction\-file=\fIimagecorrection.yaml\fP
+.br
+Corrects the brightness and color of the images that texture the surface of \fB\-\-surface\-tileset\fP by the 3D table of an image correction file, made by \fBmbgetphotocorrection\fP, as \fBmbphotomosaic\fP does with \fB\-\-correction\-file\fP. It takes out the darkening and color shift of the images with the position of the pixel in the image, and with the standoff, which the images of a camera have (the vignetting and the falloff of the lights). The file has for each camera a table of the average intensity (Y, and for a file of version 3 also the Cr and Cb of YCrCb) of the pixels by their column and row and the standoff. A pixel of a texel is corrected by the ratio of the reference intensity, the average of the centers of the tables of the two cameras, to the intensity of the table at its column, row and standoff, which is the distance of the surface along the optical axis. The table is interpolated linearly between its nodes in the three directions, and a node without data takes the mean of those around the point that have. This is the standard trilinear interpolation: \fBmbphotomosaic\fP, whose bins and factors are not consistent, gives a correction that is nearly constant between the nodes, so that the results are not identical. The camera settings are corrected for too, to the reference gain and exposure of the file (zero, which corrects nothing, in a file of version 2 or later that has none: see \fB\-\-reference\-gain\fP and \fB\-\-reference\-exposure\fP). The file can also be given by an imagelist, in a #PARAMETER entry of the imagelist, which is how \fIimagelistc.mb\-2\fP has it, with a path relative to the imagelist; the command line decides if both have one. The option needs \fB\-\-surface\-tileset\fP, and not \fB\-\-correction\-camera\-settings\fP. The log has the table, its reference and the factors of the camera settings.
+.TP
+.B \-\-dark\-image\-ignore=\fIthreshold\fP
+.br
+Leaves out of the texture of the surface an image whose mean of Y of the undistorted image is below the threshold, a number from 0 to 255 greater than zero (an image that is nearly black, taken as the vehicle was turning or the lights were off, as \fBmbphotomosaic\fP does). The planes of the GLB are not changed. The imagelist can have it in a #PARAMETER entry, as \fIimagelistc.mb\-2\fP does, and the command line decides if both have one. The mean of every image that overlaps a tile is found, which reads each such image once more.
+.TP
+.B \-\-dark\-image\-multiply=\fIthreshold/factor\fP
+.br
+Multiplies the pixels of an image whose mean of Y is below the threshold by the factor, as \fBmbphotomosaic\fP does (for example 55/2.25 for an image that is dark but usable), for the texture of the surface. An image that \fB\-\-dark\-image\-ignore\fP leaves out is not multiplied. The imagelist can have it in a #PARAMETER entry too.
 .TP
 .B \-\-glb=\fIfile\fP
 .br

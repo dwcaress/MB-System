@@ -1207,6 +1207,174 @@ class Mbphoto2tilesTest(unittest.TestCase):
     self.assertGreater(fills, 50)
     self.assertIn('Tiles with a texture:', result.stderr)
 
+  def blueOfTheTexture(self, gain, exposure, *args):
+    """The blue of the texels of the finest tiles that the image of the first pose, whose blue is 128 everywhere, paints, with that image
+    listed with a gain and an exposure; the colors of all of them, which must be one."""
+    self.patternImages()
+    path = os.path.join(self.dir, 'imagelist.mb-2')
+    text = (IMAGELIST % {'n': 1, 't': EPOCH}) + (IMAGELIST.split('##\n')[-1] % {'n': 2, 't': EPOCH + 5.0})
+    text = text.replace('\t0.0\t0.0\t0.0\t0.0', '\t%.1f\t%.1f\t%.1f\t%.1f' % (gain, gain, exposure, exposure), 1)
+    write(path, text)
+    tileset, result = self.surface(self.makeGrid('flat.grd', '-840'), '--surface-texture-size=64', '--surface-texture-format=png', *args)
+    pose = self.poses(result.poses_text)[0]
+    blues = set()
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' not in node or self.level(node) != 0:
+        continue
+      (width, height, rows), document = self.texture(node)
+      i, j = (int(v) for v in os.path.basename(node['content']['uri'])[5:-4].split('_'))
+      for y in range(0, 64, 3):
+        for x in range(0, 64, 3):
+          u, v = self.seen(pose, (i + (x + 0.5) / 64) * 8.0, (j + 1 - (y + 0.5) / 64) * 8.0, -840.0)
+          if 3 < u < 196 and 3 < v < 96:
+            blues.add(rows[y][3 * x + 2])
+    return blues, result
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testCameraSettingsCorrectionIsOffByDefault(self):
+    blues, result = self.blueOfTheTexture(12.0, 4000.0)
+    self.assertEqual(blues, {128})
+    self.assertNotIn('[correction]', result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testCameraSettingsCorrectionOfTheGain(self):
+    # 12 dB against the reference of 14 dB: 10^(2/20) = 1.2589, and 128 becomes 161
+    blues, result = self.blueOfTheTexture(12.0, 0.0, '--correction-camera-settings')
+    self.assertEqual(blues, {161})
+    self.assertIn('[correction]', result.stderr)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testCameraSettingsCorrectionOfTheExposure(self):
+    # 4000 microseconds has the step 1.14 where the reference of 8000 has 1; a gain of zero is not known and not corrected for
+    blues, result = self.blueOfTheTexture(0.0, 4000.0, '--correction-camera-settings')
+    self.assertEqual(blues, {146})
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testCameraSettingsCorrectionToAGivenReference(self):
+    blues, result = self.blueOfTheTexture(12.0, 4000.0, '--correction-camera-settings', '--reference-gain=12', '--reference-exposure=4000')
+    self.assertEqual(blues, {128})
+    blues, result = self.blueOfTheTexture(14.0, 8000.0, '--correction-camera-settings')
+    self.assertEqual(blues, {128})
+
+  def grayOfTheTexture(self, value, *args, imagelist=None, correction=None):
+    """The pixel (column, row) and the gray of the texels of the finest tiles that the image of the first pose, a gray of the given value everywhere,
+    paints, and the result; the other image of the survey is black. The imagelist and a correction file can be replaced."""
+    with open(os.path.join(self.dir, 'left_1.pgm'), 'wb') as f:
+      f.write(b'P6\n200 100\n255\n' + bytes((value,) * 3 * 200 * 100))
+    if imagelist is not None:
+      write(os.path.join(self.dir, 'imagelistc.mb-2'), imagelist)
+    if correction is not None:
+      write(os.path.join(self.dir, 'ImageCorrectionStereo.yml'), correction)
+    tileset, result = self.surface(self.makeGrid('flat.grd', '-840'), '--surface-texture-size=64', '--surface-texture-format=png', *args)
+    pose = self.poses(result.poses_text)[0]
+    texels = []
+    for node, _ in self.nodes(tileset['root']):
+      if 'content' not in node or self.level(node) != 0:
+        continue
+      try:
+        (width, height, rows), document = self.texture(node)
+      except (KeyError, IndexError):
+        continue
+      i, j = (int(v) for v in os.path.basename(node['content']['uri'])[5:-4].split('_'))
+      for y in range(0, 64, 3):
+        for x in range(0, 64, 3):
+          u, v = self.seen(pose, (i + (x + 0.5) / 64) * 8.0, (j + 1 - (y + 0.5) / 64) * 8.0, -840.0)
+          if 3 < u < 196 and 3 < v < 96:
+            texels.append((u, tuple(rows[y][3 * x:3 * x + 3])))
+    return texels, result
+
+  CORRECTION_TABLE = (200.0, 100.0, 50.0)   # the Y of the table at the nodes of x, 0, 100 and 200 pixels, whatever y and the standoff
+
+  def correctionFile(self, version=2):
+    """A correction file of version 2 with tables for 3 by 3 by 3 nodes, of the pixels 0, 100 and 200 in x, 0, 50 and 100 in y and the standoffs 0, 5 and
+    10 m, whose Y depends only on x, the same for both cameras."""
+    values = ', '.join('%.1f' % self.CORRECTION_TABLE[i] for i in range(3) for j in range(3) for k in range(3))
+    table = '!!opencv-nd-matrix\n   sizes: [ 3, 3, 3 ]\n   dt: f\n   data: [ ' + values + ' ]\n'
+    return ('%YAML:1.0\n---\nImageCorrectionVersion: ' + str(version) + '\nImageCorrectionBounds: !!opencv-matrix\n   rows: 3\n   cols: 3\n   dt: f\n'
+            '   data: [ 0., 200., 100., 0., 100., 50., 0., 10., 5. ]\nImageCorrectionReferenceGain: 0.\nImageCorrectionReferenceExposure: 0.\n'
+            'ImageCorrectionTable1: ' + table + 'ImageCorrectionTable2: ' + table)
+
+  def correctedImagelist(self, *parameters):
+    return ('#STEREOCAMERA\n##\n' + ''.join('#PARAMETER %s\n' % p for p in parameters) + '##\nimagelist.mb-2\n')
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testCorrectionFileCorrectsByTheTableAtThePixel(self):
+    # the reference is the Y of the table at the middle of the image, 100; a pixel of Y 100 becomes 100 * 100 / (the table at its column)
+    texels, result = self.grayOfTheTexture(100, '--correction-file=ImageCorrectionStereo.yml', correction=self.correctionFile())
+    self.assertIn('image correction table', result.stderr)
+    self.assertGreater(len(texels), 50)
+    columns = set()
+    for u, color in texels:
+      table = 200.0 - u if u < 100.0 else 100.0 - 0.5 * (u - 100.0)
+      expected = 100.0 * 100.0 / table
+      self.assertLessEqual(abs(color[1] - expected), 4.0, (u, color, expected))
+      columns.add(int(u // 20))
+    self.assertGreater(len(columns), 5)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testCorrectionFileOfAnImagelistIsUsedAndTheCommandLineDecides(self):
+    parameters = ('--correction-file=ImageCorrectionStereo.yml',)
+    texels, result = self.grayOfTheTexture(100, imagelist=self.correctedImagelist(*parameters), correction=self.correctionFile())
+    self.assertEqual(result.returncode, 0, result.stderr)
+    # the default imagelist when there is none is imagelistc.mb-2 in the directory; the correction is in the texture
+    result = self.run_cmd('--topography-grid=flat.grd', '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN, '--surface-tileset=surface2', '--surface-tile-size=8',
+                          '--surface-vertices=9', '--no-glb', '--surface-texture-size=64')
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn('image correction table', result.stderr)
+    self.assertIn('ImageCorrectionStereo.yml', result.stderr)
+    # an unreadable file
+    write(os.path.join(self.dir, 'imagelistc.mb-2'), self.correctedImagelist('--correction-file=missing.yml'))
+    result = self.run_cmd('--topography-grid=flat.grd', '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN, '--surface-tileset=surface3', '--surface-vertices=9')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('Unable to read the image correction file', result.stderr)
+
+  def testNoInputIsImagelistcIfThereIsOne(self):
+    plain = self.run_raw('--verbose', '--verbose')
+    self.assertRegex(plain.stderr, r'ImageListFile:\s+imagelist\.mb-2\n')
+    write(os.path.join(self.dir, 'imagelistc.mb-2'), '#STEREOCAMERA\nimagelist.mb-2\n')
+    corrected = self.run_raw('--verbose', '--verbose')
+    self.assertRegex(corrected.stderr, r'ImageListFile:\s+imagelistc\.mb-2\n')
+    given = self.run_raw('--verbose', '--verbose', '--input=imagelist.mb-2')
+    self.assertRegex(given.stderr, r'ImageListFile:\s+imagelist\.mb-2\n')
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testDarkImagesAreIgnoredOrMultiplied(self):
+    texels, result = self.grayOfTheTexture(100, '--dark-image-multiply=150/2')
+    self.assertGreater(len(texels), 50)
+    self.assertEqual({color[1] for _, color in texels}, {200})
+    texels, result = self.grayOfTheTexture(100, '--dark-image-ignore=150')
+    self.assertEqual(texels, [])
+    self.assertIn('are not used for the texture', result.stderr)
+    # an image that is not dark is as it is: its mean of Y is 100, above 50
+    texels, result = self.grayOfTheTexture(100, '--dark-image-ignore=50', '--dark-image-multiply=50/2')
+    self.assertEqual({color[1] for _, color in texels}, {100})
+
+  def testCorrectionFileAndDarkImageOptions(self):
+    for option in ('--correction-file=x.yml', '--dark-image-ignore=25', '--dark-image-multiply=55/2.25'):
+      result = self.run_cmd('--input=imagelist.mb-2', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn('correct the images of the texture that --surface-tileset writes; use it too', result.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=surface', '--correction-file=x.yml', '--correction-camera-settings')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('two ways to correct the images; use one of them', result.stderr)
+    for option in ('--dark-image-ignore=0', '--dark-image-ignore=x', '--dark-image-multiply=55', '--dark-image-multiply=55/0', '--dark-image-multiply=/2',
+                   '--dark-image-multiply=55/2x'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=surface', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn(option.split('=')[0] + '=', result.stderr)
+
+  def testCameraSettingsCorrectionOptions(self):
+    result = self.run_cmd('--input=imagelist.mb-2', '--correction-camera-settings')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--correction-camera-settings corrects the images of the texture that --surface-tileset writes; use it too', result.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--reference-gain=12', '--surface-tileset=surface')
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn('--reference-gain and --reference-exposure are the settings that --correction-camera-settings or --correction-file corrects to; use one of them too', result.stderr)
+    for option in ('--reference-gain=0', '--reference-gain=x', '--reference-exposure=-1', '--reference-exposure=8000us'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--surface-tileset=surface', '--correction-camera-settings', option)
+      self.assertNotEqual(result.returncode, 0, option)
+      self.assertIn(option.split('=')[0] + '=', result.stderr)
+
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
   def testSurfaceTextureOfACoarseTileIsTheReducedTexturesBelowIt(self):
     self.patternImages()

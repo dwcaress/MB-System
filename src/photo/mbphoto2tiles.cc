@@ -121,6 +121,12 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--surface-min-soundings=n\n"
                         "\t--surface-texture-size=pixels\n"
                         "\t--surface-texture-format=jpeg|png\n"
+                        "\t--correction-camera-settings\n"
+                        "\t--reference-gain=dB\n"
+                        "\t--reference-exposure=microseconds\n"
+                        "\t--correction-file=imagecorrection.yaml\n"
+                        "\t--dark-image-ignore=threshold\n"
+                        "\t--dark-image-multiply=threshold/factor\n"
                         "\t--lift[=meters]\n"
                         "\t--local-frame\n"
                         "\t--texture-size=pixels\n"
@@ -494,6 +500,9 @@ struct mbp2t_plane_struct {
     double camera_heading = 0.0;
     double camera_roll = 0.0;
     double camera_pitch = 0.0;
+    double gain = 0.0;             // dB, and microseconds, as the imagelist has them for the image: zero is not known
+    double exposure = 0.0;
+    double intensity_factor = 1.0; // what the pixels of its image are multiplied by for the texture of a surface (--correction-camera-settings)
     bool shown = true;             // false for a plane that --max-overlap leaves out of the GLB and the poses, and keeps only for the texture of the surface
 };
 
@@ -1472,7 +1481,8 @@ static void make_projection(int verbose, const struct mbp2t_calibration_struct *
 }
 
 /* The pixel (u, v) of the image where the camera sees a point of the frame (east, north and up in meters), false if the point is behind the camera */
-static bool project_point(const struct mbp2t_projection_struct &projection, double east, double north, double up, double *u, double *v)
+static bool project_point(const struct mbp2t_projection_struct &projection, double east, double north, double up, double *u, double *v,
+                          double *depth = NULL)
 {
     const double d[3] = {east - projection.camera[0], north - projection.camera[1], -(up - projection.camera[2])};
     double c[3];
@@ -1482,7 +1492,208 @@ static bool project_point(const struct mbp2t_projection_struct &projection, doub
         return false;
     *u = projection.cx + projection.fx * c[0] / c[2];
     *v = projection.cy - projection.fy * c[1] / c[2];
+    if (depth != NULL)
+        *depth = c[2];   // along the optical axis, the standoff of the correction table
     return true;
+}
+
+/* The factor that the pixels of an image are multiplied by so that it looks as it would with the reference camera gain and exposure, as
+   mbphotomosaic does for --correction-camera-settings: 10^((reference gain - gain) / 20) for the gain in dB, and for the exposure time, which
+   the camera sets in steps, the ratio of the steps of its brightness (1 at 8000 microseconds or more, 1.14 from 4000, 1.4 from 2000, 2 from 1000
+   and 1 below that). A gain or exposure that is not positive is not known, and is not corrected for (mbphotomosaic would take a gain of zero
+   as a gain of 0 dB). */
+static double exposure_step(double exposure)
+{
+    if (exposure >= 7999.0)
+        return 1.0;
+    if (exposure >= 3999.0)
+        return 1.14;
+    if (exposure >= 1999.0)
+        return 1.4;
+    if (exposure >= 999.0)
+        return 2.0;
+    return 1.0;
+}
+
+static double camera_settings_factor(double gain, double exposure, double reference_gain, double reference_exposure)
+{
+    double factor = 1.0;
+    if (gain > 0.0 && reference_gain > 0.0)
+        factor *= pow(10.0, (reference_gain - gain) / 20.0);
+    if (exposure > 0.0 && reference_exposure > 0.0)
+        factor *= exposure_step(exposure) / exposure_step(reference_exposure);
+    return factor;
+}
+
+/* The 3D table of the correction of the brightness and color of an image by the position of the pixel in the image and the standoff, made by
+   mbgetphotocorrection and used by mbphotomosaic with --correction-file: an OpenCV file with the bounds of the table (the first and last value and
+   the spacing of x, y and z, in pixels and meters), and for each camera a table of Y (and Cr and Cb, for version 3 and later) with the average
+   intensity of the pixels there. A node k of the table is at k times the spacing in x and y and at the first value plus k times the spacing in z. A
+   pixel is corrected by the ratio of the reference intensity, the average of the centers of the tables of the two cameras, to the intensity that the
+   table has at its position and standoff. */
+struct mbp2t_correction_struct {
+    bool loaded = false;
+    bool color = false;                 // there are tables of Cr and Cb
+    int version = 0;
+    double xmin = 0.0, xmax = 0.0, dx = 0.0, ymin = 0.0, ymax = 0.0, dy = 0.0, zmin = 0.0, zmax = 0.0, dz = 0.0;
+    int nx = 0, ny = 0, nz = 0;
+    cv::Mat y[2], cr[2], cb[2];
+    double reference_y = 0.0, reference_cr = 0.0, reference_cb = 0.0;
+    double reference_gain = 0.0, reference_exposure = 0.0;   // dB and microseconds, of a file of version 2 or later, else those of mbphotomosaic
+};
+
+/* What the texture of the surface does to the images, besides the camera settings of the planes: the table, and the dark images of
+   --dark-image-ignore and --dark-image-multiply, as in mbphotomosaic by the mean of Y of the undistorted image. */
+struct mbp2t_texture_options_struct {
+    const struct mbp2t_correction_struct *correction = NULL;
+    bool dark_ignore = false;
+    double dark_ignore_threshold = 0.0;
+    bool dark_multiply = false;
+    double dark_multiply_threshold = 0.0;
+    double dark_multiply_factor = 1.0;
+};
+
+/* Read a correction file. A reference gain and exposure of the command line, if there are any (greater than zero), replace those of the file. Returns
+   false with a message for a file that cannot be read or has tables that are not of the same shape. */
+static bool load_correction(const char *file, double gain_override, double exposure_override, struct mbp2t_correction_struct *correction,
+                            std::string *message)
+{
+    cv::FileStorage storage;
+    try {
+        storage.open(file, cv::FileStorage::READ);
+    }
+    catch (const cv::Exception &) {
+    }
+    if (!storage.isOpened()) {
+        *message = std::string("Unable to read the image correction file ") + file;
+        return false;
+    }
+    cv::Mat bounds;
+    int version = 1;
+    storage["ImageCorrectionVersion"] >> version;
+    storage["ImageCorrectionBounds"] >> bounds;
+    if (bounds.empty() || bounds.rows != 3 || bounds.cols < 3 || bounds.depth() != CV_32F) {
+        *message = std::string("The image correction file ") + file + " has no 3 by 3 ImageCorrectionBounds of floats";
+        return false;
+    }
+    correction->version = version;
+    correction->xmin = bounds.at<float>(0, 0); correction->xmax = bounds.at<float>(0, 1); correction->dx = bounds.at<float>(0, 2);
+    correction->ymin = bounds.at<float>(1, 0); correction->ymax = bounds.at<float>(1, 1); correction->dy = bounds.at<float>(1, 2);
+    correction->zmin = bounds.at<float>(2, 0); correction->zmax = bounds.at<float>(2, 1); correction->dz = bounds.at<float>(2, 2);
+    if (!(correction->dx > 0.0 && correction->dy > 0.0 && correction->dz > 0.0)) {
+        *message = std::string("The image correction file ") + file + " has a spacing that is not greater than zero";
+        return false;
+    }
+    if (version >= 2) {
+        storage["ImageCorrectionReferenceGain"] >> correction->reference_gain;
+        storage["ImageCorrectionReferenceExposure"] >> correction->reference_exposure;
+    }
+    else {
+        correction->reference_gain = 14.0;
+        correction->reference_exposure = 8000.0;
+    }
+    if (gain_override > 0.0)
+        correction->reference_gain = gain_override;
+    if (exposure_override > 0.0)
+        correction->reference_exposure = exposure_override;
+    correction->color = version >= 3;
+    if (version <= 2) {
+        storage["ImageCorrectionTable1"] >> correction->y[0];
+        storage["ImageCorrectionTable2"] >> correction->y[1];
+    }
+    else {
+        storage["ImageCorrectionTableY1"] >> correction->y[0];
+        storage["ImageCorrectionTableCr1"] >> correction->cr[0];
+        storage["ImageCorrectionTableCb1"] >> correction->cb[0];
+        storage["ImageCorrectionTableY2"] >> correction->y[1];
+        storage["ImageCorrectionTableCr2"] >> correction->cr[1];
+        storage["ImageCorrectionTableCb2"] >> correction->cb[1];
+    }
+    storage.release();
+    for (int camera = 0; camera < 2; camera++) {
+        std::vector<const cv::Mat *> tables = {&correction->y[camera]};
+        if (correction->color) {
+            tables.push_back(&correction->cr[camera]);
+            tables.push_back(&correction->cb[camera]);
+        }
+        for (const cv::Mat *table : tables) {
+            if (table->empty() || table->dims != 3 || table->depth() != CV_32F || table->size[0] < 2 || table->size[1] < 2 || table->size[2] < 2) {
+                *message = std::string("The image correction file ") + file + " has a table that is not three-dimensional of floats with at least two values on each side";
+                return false;
+            }
+            if (camera == 0 && table == &correction->y[0]) {
+                correction->nx = table->size[0];
+                correction->ny = table->size[1];
+                correction->nz = table->size[2];
+            }
+            else if (table->size[0] != correction->nx || table->size[1] != correction->ny || table->size[2] != correction->nz) {
+                *message = std::string("The image correction file ") + file + " has tables of different sizes";
+                return false;
+            }
+        }
+    }
+
+    /* the reference: the average of the intensities at the centers of the two tables, where the center is the middle of the standoffs at the middle of the
+       image that have data, as mbphotomosaic finds it */
+    const int icen = correction->nx / 2, jcen = correction->ny / 2;
+    double center_y[2], center_cr[2] = {0.0, 0.0}, center_cb[2] = {0.0, 0.0};
+    for (int camera = 0; camera < 2; camera++) {
+        int kcen = correction->nz / 2, k0 = correction->nz, k1 = -1;
+        for (int k = 0; k < correction->nz; k++) {
+            if (correction->y[camera].at<float>(icen, jcen, k) > 0.0f) {
+                if (k0 > k)
+                    k0 = k;
+                k1 = k;
+            }
+            else if (k == 1 && k0 == 0) {   /* an isolated value at k = 0 is not data */
+                k0 = correction->nz;
+                k1 = -1;
+            }
+        }
+        if (k1 >= k0)
+            kcen = (k0 + k1) / 2;
+        center_y[camera] = correction->y[camera].at<float>(icen, jcen, kcen);
+        if (correction->color) {
+            center_cr[camera] = correction->cr[camera].at<float>(icen, jcen, kcen);
+            center_cb[camera] = correction->cb[camera].at<float>(icen, jcen, kcen);
+        }
+    }
+    correction->reference_y = 0.5 * (center_y[0] + center_y[1]);
+    correction->reference_cr = 0.5 * (center_cr[0] + center_cr[1]);
+    correction->reference_cb = 0.5 * (center_cb[0] + center_cb[1]);
+    correction->loaded = true;
+    return true;
+}
+
+/* The value of a table at the pixel (u, v) of an image and a standoff in meters, interpolated in the three directions between the eight nodes around
+   it. A node without data (zero) takes the mean of those around the point that have, and a point with none of them has no value (zero). */
+static double correction_value(const struct mbp2t_correction_struct &correction, const cv::Mat &table, double u, double v, double standoff)
+{
+    const double fx = u / correction.dx, fy = v / correction.dy, fz = (standoff - correction.zmin) / correction.dz;
+    const int ix = std::min(std::max((int)floor(fx), 0), correction.nx - 2);
+    const int iy = std::min(std::max((int)floor(fy), 0), correction.ny - 2);
+    const int iz = std::min(std::max((int)floor(fz), 0), correction.nz - 2);
+    const double wx = std::min(std::max(fx - ix, 0.0), 1.0);
+    const double wy = std::min(std::max(fy - iy, 0.0), 1.0);
+    const double wz = std::min(std::max(fz - iz, 0.0), 1.0);
+    double node[8], sum = 0.0;
+    int ndata = 0;
+    for (int n = 0; n < 8; n++) {
+        node[n] = table.at<float>(ix + (n & 1), iy + ((n >> 1) & 1), iz + ((n >> 2) & 1));
+        if (node[n] > 0.0) {
+            sum += node[n];
+            ndata++;
+        }
+    }
+    if (ndata == 0)
+        return 0.0;
+    double value = 0.0;
+    for (int n = 0; n < 8; n++) {
+        if (!(node[n] > 0.0))
+            node[n] = sum / ndata;
+        value += node[n] * ((n & 1) ? wx : 1.0 - wx) * (((n >> 1) & 1) ? wy : 1.0 - wy) * (((n >> 2) & 1) ? wz : 1.0 - wz);
+    }
+    return value;
 }
 
 /* The undistorted images that were used last, as the images of a mosaic are undistorted: the images that a tile uses are most of the images of
@@ -1525,6 +1736,24 @@ static cv::Mat cached_image(struct mbp2t_image_cache_struct *cache, const std::v
     return image;
 }
 
+/* The mean of Y of the undistorted image of a plane, as mbphotomosaic finds it for the dark images, kept in means (negative until it is found; an
+   image that cannot be read is not dark). */
+static double image_mean_y(struct mbp2t_image_cache_struct *cache, const std::vector<mbp2t_plane_struct> &planes, size_t index,
+                           const struct mbp2t_calibration_struct *calibration, std::vector<double> *means)
+{
+    if ((*means)[index] >= 0.0)
+        return (*means)[index];
+    double mean_y = 1.0e9;
+    const Mat image = cached_image(cache, planes, index, calibration);
+    if (!image.empty() && image.type() == CV_8UC3) {
+        Mat ycrcb;
+        cvtColor(image, ycrcb, COLOR_BGR2YCrCb);
+        mean_y = cv::mean(ycrcb)[0];
+    }
+    (*means)[index] = mean_y;
+    return mean_y;
+}
+
 // The grey of a texel that no image shows
 #define MBP2T_TEXTURE_FILL 192
 
@@ -1534,11 +1763,12 @@ static cv::Mat cached_image(struct mbp2t_image_cache_struct *cache, const std::v
    interpolation. Texels outside the mesh and those that no image shows keep the fill. Returns the number of texels painted. */
 static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level_i, int level_j, double tile_size, int nvertices, int size,
                          const std::vector<mbp2t_plane_struct> &planes, const std::vector<mbp2t_projection_struct> &projections,
-                         const struct mbp2t_calibration_struct *calibration, struct mbp2t_image_cache_struct *cache, cv::Mat *mosaic)
+                         const struct mbp2t_calibration_struct *calibration, struct mbp2t_image_cache_struct *cache,
+                         const struct mbp2t_texture_options_struct *options, std::vector<double> *means, cv::Mat *mosaic)
 {
     const int n = nvertices;
     const size_t ntexels = (size_t)size * size;
-    std::vector<float> best(ntexels, -1.0f), best_u(ntexels, 0.0f), best_v(ntexels, 0.0f);
+    std::vector<float> best(ntexels, -1.0f), best_u(ntexels, 0.0f), best_v(ntexels, 0.0f), best_depth(ntexels, 0.0f);
     std::vector<int> owner(ntexels, -1);
     const double east0 = level_i * tile_size;
     const double north0 = level_j * tile_size;
@@ -1546,6 +1776,8 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
         const mbp2t_projection_struct &projection = projections[p];
         if (projection.maximum[0] < east0 || projection.minimum[0] > east0 + tile_size
             || projection.maximum[1] < north0 || projection.minimum[1] > north0 + tile_size)
+            continue;
+        if (options->dark_ignore && image_mean_y(cache, planes, p, calibration, means) < options->dark_ignore_threshold)
             continue;
         const int x0 = std::max(0, (int)floor((std::max(projection.minimum[0], east0) - east0) / tile_size * size));
         const int x1 = std::min(size - 1, (int)ceil((std::min(projection.maximum[0], east0 + tile_size) - east0) / tile_size * size));
@@ -1563,8 +1795,8 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
                 const double wa = fa - ia, wb = fb - ib;
                 const double up = (1.0 - wb) * ((1.0 - wa) * tile.lattice_up[k00] + wa * tile.lattice_up[k10])
                                   + wb * ((1.0 - wa) * tile.lattice_up[k01] + wa * tile.lattice_up[k11]);
-                double u, v;
-                if (!project_point(projection, east0 + (x + 0.5) / size * tile_size, north0 + (1.0 - (y + 0.5) / size) * tile_size, up, &u, &v))
+                double u, v, depth;
+                if (!project_point(projection, east0 + (x + 0.5) / size * tile_size, north0 + (1.0 - (y + 0.5) / size) * tile_size, up, &u, &v, &depth))
                     continue;
                 if (u < 0.0 || v < 0.0 || u > projection.width - 1.0 || v > projection.height - 1.0)
                     continue;
@@ -1576,6 +1808,7 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
                     best[t] = score;
                     best_u[t] = (float)u;
                     best_v[t] = (float)v;
+                    best_depth[t] = (float)depth;
                     owner[t] = (int)p;
                 }
             }
@@ -1591,6 +1824,12 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
         const Mat image = cached_image(cache, planes, (size_t)entry.first, calibration);
         if (image.empty() || image.type() != CV_8UC3)
             continue;
+        const mbp2t_plane_struct &plane = planes[(size_t)entry.first];
+        double dark_factor = 1.0;   // of --dark-image-multiply, for a dark image
+        if (options->dark_multiply && image_mean_y(cache, planes, (size_t)entry.first, calibration, means) < options->dark_multiply_threshold)
+            dark_factor = options->dark_multiply_factor;
+        const double factor = plane.intensity_factor * dark_factor;
+        const struct mbp2t_correction_struct *correction = options->correction;
         for (size_t t : entry.second) {
             const double u = std::min(std::max((double)best_u[t], 0.0), image.cols - 1.0);
             const double v = std::min(std::max((double)best_v[t], 0.0), image.rows - 1.0);
@@ -1600,8 +1839,43 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
             const cv::Vec3b &p00 = image.at<cv::Vec3b>(v0, u0), &p10 = image.at<cv::Vec3b>(v0, u1);
             const cv::Vec3b &p01 = image.at<cv::Vec3b>(v1, u0), &p11 = image.at<cv::Vec3b>(v1, u1);
             cv::Vec3b &out = mosaic->at<cv::Vec3b>((int)(t / size), (int)(t % size));
+            double bgr[3];
             for (int c = 0; c < 3; c++)
-                out[c] = (unsigned char)floor((1.0 - fv) * ((1.0 - fu) * p00[c] + fu * p10[c]) + fv * ((1.0 - fu) * p01[c] + fu * p11[c]) + 0.5);
+                bgr[c] = (1.0 - fv) * ((1.0 - fu) * p00[c] + fu * p10[c]) + fv * ((1.0 - fu) * p01[c] + fu * p11[c]);
+            if (correction == NULL) {
+                for (int c = 0; c < 3; c++)
+                    out[c] = (unsigned char)std::min(255.0, floor(factor * bgr[c] + 0.5));
+            }
+            else {
+                /* in Y, Cr and Cb as mbphotomosaic does: the factor of the camera settings, and the ratio of the reference to the table for Y (and
+                   for Cr and Cb) at the pixel and the standoff multiply them */
+                const unsigned char b8 = (unsigned char)std::min(255.0, floor(dark_factor * bgr[0] + 0.5));   // an image that is multiplied is saturated first
+                const unsigned char g8 = (unsigned char)std::min(255.0, floor(dark_factor * bgr[1] + 0.5));
+                const unsigned char r8 = (unsigned char)std::min(255.0, floor(dark_factor * bgr[2] + 0.5));
+                const double y0 = 0.299 * r8 + 0.587 * g8 + 0.114 * b8;
+                const unsigned char Y = cv::saturate_cast<unsigned char>(y0);
+                const unsigned char Cr = cv::saturate_cast<unsigned char>((r8 - y0) * 0.713 + 128.0);
+                const unsigned char Cb = cv::saturate_cast<unsigned char>((b8 - y0) * 0.564 + 128.0);
+                const int camera = plane.camera;
+                double y_factor = 1.0, cr_factor = 1.0, cb_factor = 1.0;
+                const double table_y = correction_value(*correction, correction->y[camera], u, v, best_depth[t]);
+                if (table_y > 0.0 && correction->reference_y > 0.0)
+                    y_factor = correction->reference_y / table_y;
+                if (correction->color) {
+                    const double table_cr = correction_value(*correction, correction->cr[camera], u, v, best_depth[t]);
+                    const double table_cb = correction_value(*correction, correction->cb[camera], u, v, best_depth[t]);
+                    if (table_cr > 0.0 && correction->reference_cr > 0.0)
+                        cr_factor = correction->reference_cr / table_cr;
+                    if (table_cb > 0.0 && correction->reference_cb > 0.0)
+                        cb_factor = correction->reference_cb / table_cb;
+                }
+                const unsigned char Y2 = cv::saturate_cast<unsigned char>(plane.intensity_factor * y_factor * Y);
+                const unsigned char Cr2 = correction->color ? cv::saturate_cast<unsigned char>(cr_factor * Cr) : Cr;
+                const unsigned char Cb2 = correction->color ? cv::saturate_cast<unsigned char>(cb_factor * Cb) : Cb;
+                out[0] = cv::saturate_cast<unsigned char>(Y2 + 1.773 * (Cb2 - 128));
+                out[1] = cv::saturate_cast<unsigned char>(Y2 - 0.714 * (Cr2 - 128) - 0.344 * (Cb2 - 128));
+                out[2] = cv::saturate_cast<unsigned char>(Y2 + 1.403 * (Cr2 - 128));
+            }
             npainted++;
         }
     }
@@ -1718,7 +1992,8 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
 static int write_surface_tileset(int verbose, const char *directory, void *topogrid_ptr, int lonflip,
                                  const char *soundings_path, int min_soundings, struct mbp2t_sounding_grid_struct *soundings,
                                  const std::vector<mbp2t_plane_struct> &planes, const double origin_lonlath[3], double lift,
-                                 double tile_size, int nvertices, const struct mbp2t_calibration_struct *calibration, int texture_size,
+                                 double tile_size, int nvertices, const struct mbp2t_calibration_struct *calibration,
+                                 const struct mbp2t_texture_options_struct *texture_options, int texture_size,
                                  bool texture_png, int jpeg_quality, const char *command_line, int *nlevels_out, int *ntextured_out,
                                  int *nimages_failed_out)
 {
@@ -1916,6 +2191,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
     int ntextured = 0;
     if (texture_size > 0) {
         struct mbp2t_image_cache_struct cache;
+        std::vector<double> means(planes.size(), -1.0);   // of Y of the images, for the dark ones, found when they are needed
         std::vector<mbp2t_projection_struct> projections(planes.size());
         for (size_t p = 0; p < planes.size(); p++)
             make_projection(verbose, calibration, frame, planes[p], &projections[p]);
@@ -1928,7 +2204,8 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
             if (k == 0) {
                 if (!build_surface_tile(verbose, source, frame, origin_lonlath, 0, i, j, spacings_top, nvertices, &tile))
                     return 0;
-                painted = paint_texture(tile, i, j, tile_size, nvertices, texture_size, planes, projections, calibration, &cache, mosaic) > 0;
+                painted = paint_texture(tile, i, j, tile_size, nvertices, texture_size, planes, projections, calibration, &cache,
+                                         texture_options, &means, mosaic) > 0;
             }
             else
                 for (int dy = 0; dy < 2; dy++)
@@ -2101,11 +2378,27 @@ int main(int argc, char** argv)
     int     surface_vertices = 255;      // vertices on a side of a tile: 3.1 cm apart at the finest level with the defaults
     int     surface_texture_size = 2048; // pixels on a side of the texture of a tile, 0 for tiles of the geometry alone
     bool    surface_texture_png = false; // PNG, not JPEG, for the textures of the surface
+    bool    correction_camera_settings = false;   // --correction-camera-settings: the images of the texture are made as bright as with the reference gain and exposure
+    double  reference_gain = 14.0;               // dB, as mbphotomosaic takes it for a correction file that has none
+    double  reference_exposure = 8000.0;         // microseconds
+    bool    reference_gain_specified = false;
+    mb_path CorrectionFile;                       // --correction-file or the imagelist's: the 3D table of the correction of the images of the texture
+    bool    correction_file_specified = false;
+    bool    correction_file_cli = false;          // given on the command line, which an imagelist does not replace
+    bool    dark_ignore_specified = false;        // --dark-image-ignore=threshold: an image with a mean of Y below it is not used for the texture
+    bool    dark_ignore_cli = false;
+    double  dark_ignore_threshold = 0.0;
+    bool    dark_multiply_specified = false;      // --dark-image-multiply=threshold/factor: an image with a mean of Y below the threshold is multiplied by the factor
+    bool    dark_multiply_cli = false;
+    double  dark_multiply_threshold = 0.0;
+    double  dark_multiply_factor = 1.0;
+    bool    reference_exposure_specified = false;
     bool    lift_requested = false;   // --lift, as --geoorigin works: not given, no lift; given without a value, the lift is decided from the lowest
     bool    lift_given = false;       // point of the planes (the surface tileset); given with a value, that many meters. For the tileset only: a GLB is never lifted
     double  lift = 0.0;
     int     texture_size = 1024;
     int     jpeg_quality = 85;
+    memset(CorrectionFile, 0, sizeof(mb_path));
     std::vector<mbp2t_plane_struct> planes;
     int     use_camera_mode = MBP2T_USE_LEFT;
     int     camera_sensor = -1;
@@ -2160,6 +2453,12 @@ int main(int argc, char** argv)
         {"surface-min-soundings",           required_argument,    NULL, 0},
         {"surface-texture-size",            required_argument,    NULL, 0},
         {"surface-texture-format",          required_argument,    NULL, 0},
+        {"correction-camera-settings",      no_argument,          NULL, 0},
+        {"reference-gain",                  required_argument,    NULL, 0},
+        {"reference-exposure",              required_argument,    NULL, 0},
+        {"correction-file",                 required_argument,    NULL, 0},
+        {"dark-image-ignore",               required_argument,    NULL, 0},
+        {"dark-image-multiply",             required_argument,    NULL, 0},
         {"lift",                            optional_argument,    NULL, 0},
         {"texture-size",                    required_argument,    NULL, 0},
         {"jpeg-quality",                    required_argument,    NULL, 0},
@@ -2176,7 +2475,13 @@ int main(int argc, char** argv)
         };
 
     /* set default imagelist file name and initialize file names */
-    snprintf(ImageListFile, sizeof(ImageListFile), "imagelist.mb-2");
+    /* the default imagelist is imagelistc.mb-2, the imagelist with the corrections of its images, if there is one in the directory, else imagelist.mb-2 */
+    {
+        FILE *corrected = fopen("imagelistc.mb-2", "r");
+        snprintf(ImageListFile, sizeof(ImageListFile), "%s", corrected != NULL ? "imagelistc.mb-2" : "imagelist.mb-2");
+        if (corrected != NULL)
+            fclose(corrected);
+    }
     memset(PosesFile, 0, sizeof(mb_path));
     memset(StereoCameraCalibrationFile, 0, sizeof(mb_path));
     memset(PlatformFile, 0, sizeof(mb_path));
@@ -2363,6 +2668,59 @@ int main(int argc, char** argv)
                     errflg++;
                 }
             }
+            else if (strcmp("correction-camera-settings", options[option_index].name) == 0)
+                correction_camera_settings = true;
+            else if (strcmp("reference-gain", options[option_index].name) == 0) {
+                char *end = NULL;
+                reference_gain = strtod(optarg, &end);
+                if (end == optarg || *end != '\0' || !isfinite(reference_gain) || !(reference_gain > 0.0)) {
+                    fprintf(stderr,"\n--reference-gain=%s is not a gain in dB greater than zero\n", optarg);
+                    errflg++;
+                }
+                reference_gain_specified = true;
+            }
+            else if (strcmp("reference-exposure", options[option_index].name) == 0) {
+                char *end = NULL;
+                reference_exposure = strtod(optarg, &end);
+                if (end == optarg || *end != '\0' || !isfinite(reference_exposure) || !(reference_exposure > 0.0)) {
+                    fprintf(stderr,"\n--reference-exposure=%s is not an exposure time in microseconds greater than zero\n", optarg);
+                    errflg++;
+                }
+                reference_exposure_specified = true;
+            }
+            else if (strcmp("correction-file", options[option_index].name) == 0) {
+                snprintf(CorrectionFile, sizeof(mb_path), "%s", optarg);
+                correction_file_specified = true;
+                correction_file_cli = true;
+            }
+            else if (strcmp("dark-image-ignore", options[option_index].name) == 0) {
+                char *end = NULL;
+                dark_ignore_threshold = strtod(optarg, &end);
+                if (end == optarg || *end != '\0' || !isfinite(dark_ignore_threshold) || !(dark_ignore_threshold > 0.0)) {
+                    fprintf(stderr,"\n--dark-image-ignore=%s is not a mean of Y greater than zero\n", optarg);
+                    errflg++;
+                }
+                dark_ignore_specified = true;
+                dark_ignore_cli = true;
+            }
+            else if (strcmp("dark-image-multiply", options[option_index].name) == 0) {
+                char *end = NULL;
+                dark_multiply_threshold = strtod(optarg, &end);
+                if (end == optarg || *end != '/' || !isfinite(dark_multiply_threshold) || !(dark_multiply_threshold > 0.0)) {
+                    fprintf(stderr,"\n--dark-image-multiply=%s is not threshold/factor, a mean of Y and a factor, both greater than zero\n", optarg);
+                    errflg++;
+                }
+                else {
+                    char *end2 = NULL;
+                    dark_multiply_factor = strtod(end + 1, &end2);
+                    if (end2 == end + 1 || *end2 != '\0' || !isfinite(dark_multiply_factor) || !(dark_multiply_factor > 0.0)) {
+                        fprintf(stderr,"\n--dark-image-multiply=%s is not threshold/factor, a mean of Y and a factor, both greater than zero\n", optarg);
+                        errflg++;
+                    }
+                }
+                dark_multiply_specified = true;
+                dark_multiply_cli = true;
+            }
             else if (strcmp("lift", options[option_index].name) == 0) {
                 lift_requested = true;
                 if (optarg != NULL) {
@@ -2469,6 +2827,22 @@ int main(int argc, char** argv)
             errflg++;
             break;
         }
+    if (correction_camera_settings && !surface_specified) {
+        fprintf(stderr,"\n--correction-camera-settings corrects the images of the texture that --surface-tileset writes; use it too\n");
+        errflg++;
+    }
+    if ((reference_gain_specified || reference_exposure_specified) && !correction_camera_settings && !correction_file_cli) {
+        fprintf(stderr,"\n--reference-gain and --reference-exposure are the settings that --correction-camera-settings or --correction-file corrects to; use one of them too\n");
+        errflg++;
+    }
+    if ((correction_file_cli || dark_ignore_cli || dark_multiply_cli) && !surface_specified) {
+        fprintf(stderr,"\n--correction-file, --dark-image-ignore and --dark-image-multiply correct the images of the texture that --surface-tileset writes; use it too\n");
+        errflg++;
+    }
+    if (correction_file_cli && correction_camera_settings) {
+        fprintf(stderr,"\n--correction-file and --correction-camera-settings are two ways to correct the images; use one of them\n");
+        errflg++;
+    }
     if (lift_requested && !surface_specified) {
         fprintf(stderr,"\n--lift lifts the tileset that --surface-tileset writes; use it too\n");
         errflg++;
@@ -2519,6 +2893,9 @@ int main(int argc, char** argv)
         fprintf(stderr,"     surface_min_soundings:            %d\n", surface_min_soundings);
         fprintf(stderr,"     surface_texture_size:             %d\n", surface_texture_size);
         fprintf(stderr,"     surface_texture_format:           %s\n", surface_texture_png ? "png" : "jpeg");
+        fprintf(stderr,"     correction_camera_settings:       %s\n", correction_camera_settings ? "yes" : "no");
+        fprintf(stderr,"     reference_gain:                   %f\n", reference_gain);
+        fprintf(stderr,"     reference_exposure:               %f\n", reference_exposure);
         fprintf(stderr,"     lift:                             %s\n", !lift_requested ? "none"
                                                                  : lift_given ? "given" : "decided from the lowest plane");
         if (lift_given)
@@ -2646,6 +3023,25 @@ int main(int argc, char** argv)
             else if (parameter_value(imageLeftFile, "--tide-file=", &value)) {
                 if (parameter_path(value, imageRightFile, TideFile))
                     tide_specified = true;
+            }
+            else if (parameter_value(imageLeftFile, "--correction-file=", &value)) {
+                if (!correction_file_cli && parameter_path(value, imageRightFile, CorrectionFile))
+                    correction_file_specified = true;
+            }
+            else if (parameter_value(imageLeftFile, "--dark-image-ignore=", &value)) {
+                double threshold;
+                if (!dark_ignore_cli && sscanf(value, "%lf", &threshold) == 1 && threshold > 0.0) {
+                    dark_ignore_threshold = threshold;
+                    dark_ignore_specified = true;
+                }
+            }
+            else if (parameter_value(imageLeftFile, "--dark-image-multiply=", &value)) {
+                double threshold, factor;
+                if (!dark_multiply_cli && sscanf(value, "%lf/%lf", &threshold, &factor) == 2 && threshold > 0.0 && factor > 0.0) {
+                    dark_multiply_threshold = threshold;
+                    dark_multiply_factor = factor;
+                    dark_multiply_specified = true;
+                }
             }
             continue;
         }
@@ -2977,6 +3373,8 @@ int main(int argc, char** argv)
                 plane.camera_roll = camera_roll;
                 plane.camera_pitch = camera_pitch;
                 plane.shown = !hidden;
+                plane.gain = cameras[iimage] == MBP2T_CAMERA_LEFT ? left_gain : right_gain;
+                plane.exposure = cameras[iimage] == MBP2T_CAMERA_LEFT ? left_exposure : right_exposure;
                 for (int icorner = 0; icorner < 4; icorner++) {
                     plane.lon[icorner] = corner_lon[icorner];
                     plane.lat[icorner] = corner_lat[icorner];
@@ -2990,6 +3388,59 @@ int main(int argc, char** argv)
     status = mb_imagelist_close(verbose, &imagelist_ptr, &error);
     if (pfp != NULL)
         fclose(pfp);
+
+    /* the correction of the images of the texture: the file with its table, if there is one (an imagelist can have it, and the surface tileset
+       uses it), and the factor of the camera settings, which is that of --correction-camera-settings with its reference gain and exposure, or with a
+       file those of the file (zero in the files that mbgetphotocorrection makes without them, which corrects nothing), as mbphotomosaic has it */
+    struct mbp2t_correction_struct correction;
+    struct mbp2t_texture_options_struct texture_options;
+    if (surface_specified) {
+        if (correction_file_specified && correction_camera_settings) {
+            fprintf(stderr,"\nThe imagelist has a correction file, %s, and --correction-camera-settings is given too; use one of them\n", CorrectionFile);
+            exit(MB_ERROR_BAD_PARAMETER);
+        }
+        if (correction_file_specified) {
+            std::string message;
+            if (!load_correction(CorrectionFile, reference_gain_specified ? reference_gain : 0.0,
+                                 reference_exposure_specified ? reference_exposure : 0.0, &correction, &message)) {
+                fprintf(stderr,"\n%s\n", message.c_str());
+                exit(MB_ERROR_BAD_PARAMETER);
+            }
+            texture_options.correction = &correction;
+            LOG_INFO("[correction]", "image correction table", CorrectionFile, "version", correction.version, ",", correction.nx, "x", correction.ny, "x",
+                     correction.nz, "nodes, reference Y", correction.reference_y, ", reference gain", correction.reference_gain, "dB and exposure",
+                     correction.reference_exposure, "us");
+        }
+        if (dark_ignore_specified) {
+            texture_options.dark_ignore = true;
+            texture_options.dark_ignore_threshold = dark_ignore_threshold;
+            LOG_INFO("[correction]", "images with a mean of Y below", dark_ignore_threshold, "are not used for the texture");
+        }
+        if (dark_multiply_specified) {
+            texture_options.dark_multiply = true;
+            texture_options.dark_multiply_threshold = dark_multiply_threshold;
+            texture_options.dark_multiply_factor = dark_multiply_factor;
+            LOG_INFO("[correction]", "images with a mean of Y below", dark_multiply_threshold, "are multiplied by", dark_multiply_factor);
+        }
+        const bool settings = correction_camera_settings || correction_file_specified;
+        const double settings_gain = correction_file_specified ? correction.reference_gain : reference_gain;
+        const double settings_exposure = correction_file_specified ? correction.reference_exposure : reference_exposure;
+        if (settings && !planes.empty()) {
+            double lowest = 0.0, highest = 0.0;
+            size_t ncorrected = 0;
+            for (size_t ip = 0; ip < planes.size(); ip++) {
+                planes[ip].intensity_factor = camera_settings_factor(planes[ip].gain, planes[ip].exposure, settings_gain, settings_exposure);
+                if (ip == 0 || planes[ip].intensity_factor < lowest)
+                    lowest = planes[ip].intensity_factor;
+                if (ip == 0 || planes[ip].intensity_factor > highest)
+                    highest = planes[ip].intensity_factor;
+                if (planes[ip].intensity_factor != 1.0)
+                    ncorrected++;
+            }
+            LOG_INFO("[correction]", "camera settings, to a gain of", settings_gain, "dB and an exposure of", settings_exposure, "us:", ncorrected, "of",
+                     planes.size(), "images are corrected, by factors from", lowest, "to", highest);
+        }
+    }
 
     /* the planes of the GLB: those that --max-overlap has not left out. The surface tileset takes all of the planes, for its texture */
     std::vector<mbp2t_plane_struct> shown_planes;
@@ -3060,7 +3511,7 @@ int main(int argc, char** argv)
                 surface_result = write_surface_tileset(verbose, SurfaceDirectory, topogrid_ptr, lonflip,
                                                        surface_soundings_specified ? (const char *)SurfaceSoundings : NULL, surface_min_soundings,
                                                        &soundings_grid, planes, origin, surface_lift,
-                                                       surface_tile_size, surface_vertices, &calibration, surface_texture_size,
+                                                       surface_tile_size, surface_vertices, &calibration, &texture_options, surface_texture_size,
                                                        surface_texture_png, jpeg_quality, command_line.c_str(), &nsurface_levels,
                                                        &nsurface_textured, &nsurface_failed);
             if (surface_result == 0) {
