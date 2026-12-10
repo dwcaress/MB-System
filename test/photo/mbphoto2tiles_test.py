@@ -903,7 +903,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
     all_planes, _ = self.surface(grid, '--surface-tile-size=2', directory='all')
     _, thinned_by_stride = self.surface(grid, '--surface-tile-size=2', '--stride=2', directory='stride')
     result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN, '--max-overlap=0.4',
-                          '--surface-tileset=thin', '--surface-tile-size=2', '--surface-vertices=9', '--surface-texture-size=0')
+                          '--surface-tileset=thin', '--surface-tile-size=2', '--surface-vertices=9', '--surface-texture-size=0', '--no-draco')
     self.assertEqual(result.returncode, 0, result.stderr)
     # the GLB holds the five planes that --max-overlap keeps, and so do the poses
     document, _ = read_glb(os.path.join(self.dir, 'images.glb'))
@@ -936,7 +936,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
 
   def surface(self, grid, *args, directory='surface'):
     result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
-                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb',
+                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb', '--no-draco',
                           '--surface-texture-size=0', *args)
     self.assertEqual(result.returncode, 0, result.stderr)
     with open(os.path.join(self.dir, directory, 'tileset.json')) as f:
@@ -1403,6 +1403,117 @@ class Mbphoto2tilesTest(unittest.TestCase):
     result = self.run_cmd('--input=imagelist.mb-2', '--threads=3', '--verbose', '--verbose')
     self.assertRegex(result.stderr, r'threads:\s+3\n')
 
+  def dracoRun(self, grid, directory, *args):
+    """The surface of a grid with the options of surface() but with Draco as it is by default, unless args say --no-draco."""
+    result = self.run_cmd('--input=imagelist.mb-2', '--topography-grid=' + grid, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
+                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=33', '--no-glb',
+                          '--surface-texture-size=64', '--surface-texture-format=png', *args)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(os.path.join(self.dir, directory, 'tileset.json')) as f:
+      return json.load(f), result
+
+  def tileFiles(self, directory):
+    files = {}
+    for root, _, names in os.walk(os.path.join(self.dir, directory)):
+      for name in names:
+        if name.endswith('.glb'):
+          with open(os.path.join(root, name), 'rb') as f:
+            files[os.path.relpath(os.path.join(root, name), os.path.join(self.dir, directory))] = f.read()
+    return files
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testSurfaceTilesAreCompressedWithDraco(self):
+    self.patternImages()
+    grid = self.makeGrid('flat.grd', '-840')
+    tileset, result = self.dracoRun(grid, 'compressed')
+    plain_tileset, _ = self.dracoRun(grid, 'arrays', '--no-draco')
+    self.assertIn('compressed with Draco, positions to 0.001 m and normals in 10 bits', result.stderr)
+    compressed, arrays = self.tileFiles('compressed'), self.tileFiles('arrays')
+    self.assertEqual(sorted(compressed), sorted(arrays))
+    self.assertGreater(len(compressed), 5)
+    textured = 0
+    for name in compressed:
+      document, binary = read_glb(os.path.join(self.dir, 'compressed', name))
+      plain, plain_binary = read_glb(os.path.join(self.dir, 'arrays', name))
+      self.assertEqual(document['extensionsRequired'], ['KHR_draco_mesh_compression'])
+      self.assertIn('KHR_draco_mesh_compression', document['extensionsUsed'])
+      self.assertNotIn('extensionsRequired', plain)
+      primitive = document['meshes'][0]['primitives'][0]
+      self.assertEqual(primitive['attributes'], {'POSITION': 0, 'NORMAL': 1, 'TEXCOORD_0': 2})
+      stream = primitive['extensions']['KHR_draco_mesh_compression']
+      self.assertEqual(stream['bufferView'], 0)
+      self.assertEqual(sorted(stream['attributes']), ['NORMAL', 'POSITION', 'TEXCOORD_0'])
+      self.assertEqual(len(set(stream['attributes'].values())), 3)
+      view = document['bufferViews'][0]
+      self.assertEqual(binary[view['byteOffset']:view['byteOffset'] + 5], b'DRACO')
+      # the accessors have no buffer views, and say what the stream decodes to
+      for accessor in document['accessors']:
+        self.assertNotIn('bufferView', accessor)
+      self.assertEqual(document['accessors'][3]['componentType'], 5125)
+      plain_accessors = plain['accessors']
+      self.assertGreaterEqual(document['accessors'][0]['count'], plain_accessors[0]['count'])
+      self.assertEqual(document['accessors'][3]['count'], plain_accessors[3]['count'])
+      self.assertEqual(document['accessors'][0]['min'], plain_accessors[0]['min'])
+      self.assertEqual(document['accessors'][0]['max'], plain_accessors[0]['max'])
+      content = document['asset']['extras']['MB-System']['content']
+      self.assertEqual(content['compression']['extension'], 'KHR_draco_mesh_compression')
+      self.assertLessEqual(content['compression']['positionStep'], 0.001)
+      self.assertGreater(content['compression']['positionStep'], 0.0005)
+      self.assertEqual(content['compression']['normalBits'], 10)
+      self.assertNotIn('compression', plain['asset']['extras']['MB-System']['content'])
+      self.assertEqual(content['triangles'], plain['asset']['extras']['MB-System']['content']['triangles'])
+      # the texture is the same, and its buffer view follows the stream
+      self.assertEqual(('images' in document), ('images' in plain))
+      if 'images' in document:
+        textured += 1
+        self.assertEqual(document['images'][0]['bufferView'], 1)
+        a, b = document['bufferViews'][1], plain['bufferViews'][plain['images'][0]['bufferView']]
+        self.assertEqual(a['byteLength'], b['byteLength'])
+        self.assertEqual(binary[a['byteOffset']:a['byteOffset'] + a['byteLength']], plain_binary[b['byteOffset']:b['byteOffset'] + b['byteLength']])
+        self.assertIn('KHR_materials_unlit', document['extensionsUsed'])
+      self.assertEqual(document['buffers'][0]['byteLength'], len(binary))
+      self.assertLess(len(compressed[name]), len(arrays[name]))
+    self.assertGreater(textured, 0)
+    # the tileset is that of the arrays, apart from the provenance, which tells the options
+    for t in (tileset, plain_tileset):
+      t['extras'].pop('provenance')
+    self.assertEqual(tileset, plain_tileset)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testDracoPrecisionAndNormalBitsAndThreads(self):
+    self.patternImages()
+    grid = self.makeGrid('flat.grd', '-840')
+    self.dracoRun(grid, 'fine', '--threads=1')
+    _, result = self.dracoRun(grid, 'coarse', '--draco-precision=0.05', '--draco-normal-bits=6', '--threads=1')
+    self.assertIn('positions to 0.05 m and normals in 6 bits', result.stderr)
+    self.dracoRun(grid, 'threads', '--threads=8')
+    fine, coarse, threads = self.tileFiles('fine'), self.tileFiles('coarse'), self.tileFiles('threads')
+    self.assertEqual(fine, threads)   # the same bytes on any number of threads
+    for name in fine:
+      document, _ = read_glb(os.path.join(self.dir, 'coarse', name))
+      content = document['asset']['extras']['MB-System']['content']['compression']
+      self.assertLessEqual(content['positionStep'], 0.05)
+      self.assertEqual(content['normalBits'], 6)
+      self.assertLess(len(coarse[name]), len(fine[name]), name)
+
+  def testDracoOptions(self):
+    result = self.run_cmd('--help')
+    for option in ('--no-draco', '--draco-precision=meters', '--draco-normal-bits=n'):
+      self.assertIn(option, result.stderr)
+    for value in ('0', '-1', 'x', '', '1x'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--draco-precision=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('--draco-precision: ', result.stderr)
+      self.assertIn('is not a size in meters', result.stderr)
+    for value in ('1', '31', 'x', '', '8.5'):
+      result = self.run_cmd('--input=imagelist.mb-2', '--draco-normal-bits=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('--draco-normal-bits: ', result.stderr)
+      self.assertIn('is not a number of bits', result.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--no-draco', '--draco-precision=0.01', '--verbose', '--verbose')
+    self.assertRegex(result.stderr, r'draco:\s+no\n')
+    self.assertRegex(result.stderr, r'draco_precision:\s+0.010000\n')
+
   def testCameraSettingsCorrectionOptions(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--correction-camera-settings')
     self.assertNotEqual(result.returncode, 0)
@@ -1514,7 +1625,7 @@ class Mbphoto2tilesTest(unittest.TestCase):
 
   def surfaceOfSoundings(self, path, *args, directory='surface'):
     result = self.run_cmd('--input=imagelist.mb-2', '--surface-soundings=' + path, '--geoorigin=%.6f,%.6f,%.3f' % self.ORIGIN,
-                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb',
+                          '--surface-tileset=' + directory, '--surface-tile-size=8', '--surface-vertices=9', '--no-glb', '--no-draco',
                           '--surface-texture-size=0', '--standoff=3', *args)
     return result
 

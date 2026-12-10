@@ -43,6 +43,8 @@ endforeach()
 
 # mbphoto2tiles logs as mbmesh and mbglb2tiles do, with the header-only logger of mbmesh
 target_include_directories(mbphoto2tiles PRIVATE ${CMAKE_SOURCE_DIR}/src/mbmesh/include)
+# and writes the tiles of the surface with the Draco compression that mbmesh, mbgrd2gltf and mbglb2tiles share (src/mbdraco)
+target_link_libraries(mbphoto2tiles PRIVATE mbdraco)
 
 set(scripts mbm_makeimagelist)
 

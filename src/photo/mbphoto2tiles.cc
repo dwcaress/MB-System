@@ -86,6 +86,7 @@ extern "C"
 #include "opencv2/core/utils/filesystem.hpp"
 
 #include "util/logger.h"   // the logger of mbmesh and mbglb2tiles, header only
+#include "draco_mesh.h"    // the Draco compression that mbmesh, mbgrd2gltf and mbglb2tiles share (src/mbdraco)
 
 // a message in the printf style, to the log at the level given, with the file, function and line of the caller
 #define MBP2T_LOG(level, ...) \
@@ -125,6 +126,9 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--surface-min-soundings=n\n"
                         "\t--surface-texture-size=pixels\n"
                         "\t--surface-texture-format=jpeg|png\n"
+                        "\t--no-draco\n"
+                        "\t--draco-precision=meters\n"
+                        "\t--draco-normal-bits=n\n"
                         "\t--threads=n\n"
                         "\t--correction-camera-settings\n"
                         "\t--reference-gain=dB\n"
@@ -1934,31 +1938,62 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
 }
 
 /* Write a tile of the surface as a GLB: one primitive with positions, normals and texture coordinates, in the east-up-south frame of the
-   GeoOrigin. The material is the grey that MeshLab gives a mesh with no color, lit, or with the encoded image of a texture (JPEG or PNG) its
-   texture, unlit as the image planes are so that the colors of the photographs are not changed. Returns false for a failure to write the file. */
+   GeoOrigin, compressed with Draco (KHR_draco_mesh_compression, as the tiles of mbmesh and mbglb2tiles are) unless draco.enabled is false, or
+   as arrays if the compression fails. The positions are quantized over the largest range of the tile to a step of draco.precision meters at most,
+   so the vertices on the edge that two tiles share can differ by half a step. The material is the grey that MeshLab gives a mesh with no color, lit,
+   or with the encoded image of a texture (JPEG or PNG) its texture, unlit as the image planes are so that the colors of the photographs are not
+   changed. Returns false for a failure to write the file. */
 static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_tile_struct &tile, const struct mbp2t_frame_struct &frame,
-                              const double origin_lonlath[3], const std::vector<unsigned char> *texture, bool texture_png)
+                              const double origin_lonlath[3], const std::vector<unsigned char> *texture, bool texture_png,
+                              const mbdraco::Settings &draco)
 {
-    const size_t nvertices = tile.position.size() / 3;
-    const size_t nindices = tile.index.size();
+    size_t nvertices = tile.position.size() / 3;
+    size_t nindices = tile.index.size();
     std::vector<unsigned char> bin;
     float minimum[3] = {1e30f, 1e30f, 1e30f}, maximum[3] = {-1e30f, -1e30f, -1e30f};
     for (size_t v = 0; v < nvertices; v++)
         for (int axis = 0; axis < 3; axis++) {
-            put_float(&bin, tile.position[3 * v + axis]);
             minimum[axis] = std::min(minimum[axis], tile.position[3 * v + axis]);
             maximum[axis] = std::max(maximum[axis], tile.position[3 * v + axis]);
         }
-    const size_t normal_offset = bin.size();
-    for (size_t i = 0; i < tile.normal.size(); i++)
-        put_float(&bin, tile.normal[i]);
-    const size_t texcoord_offset = bin.size();
-    for (size_t i = 0; i < tile.texcoord.size(); i++)
-        put_float(&bin, tile.texcoord[i]);
-    const size_t index_offset = bin.size();
-    for (size_t i = 0; i < nindices; i++)
-        put_uint16(&bin, tile.index[i]);
-    const size_t index_length = bin.size() - index_offset;
+
+    /* the mesh as a Draco stream, which is the first buffer view, or as arrays, which are the first four */
+    mbdraco::Encoded encoded;
+    int position_bits = 0;
+    double position_step = 0.0;
+    bool compressed = false;
+    if (draco.enabled && mbdraco::available()) {
+        const double range = std::max(maximum[0] - minimum[0], std::max(maximum[1] - minimum[1], maximum[2] - minimum[2]));
+        position_bits = mbdraco::position_bits(range, draco.precision);
+        position_step = range / (std::pow(2.0, position_bits) - 1.0);
+        const std::vector<std::uint32_t> indices(tile.index.begin(), tile.index.end());
+        std::string reason;
+        compressed = mbdraco::encode(tile.position, &tile.normal, indices, position_bits, draco.normal_bits, &encoded, &reason, NULL, &tile.texcoord);
+        if (!compressed)
+            MBP2T_LOG(mbmesh::LogLevel::WARN, "Draco compression of %s failed (%s); written without compression", glb_file, reason.c_str());
+    }
+    size_t normal_offset = 0, texcoord_offset = 0, index_offset = 0, index_length = 0;
+    if (compressed) {
+        bin = encoded.data;
+        nvertices = encoded.point_count;
+        nindices = 3 * encoded.face_count;
+    }
+    else {
+        for (size_t v = 0; v < nvertices; v++)
+            for (int axis = 0; axis < 3; axis++)
+                put_float(&bin, tile.position[3 * v + axis]);
+        normal_offset = bin.size();
+        for (size_t i = 0; i < tile.normal.size(); i++)
+            put_float(&bin, tile.normal[i]);
+        texcoord_offset = bin.size();
+        for (size_t i = 0; i < tile.texcoord.size(); i++)
+            put_float(&bin, tile.texcoord[i]);
+        index_offset = bin.size();
+        for (size_t i = 0; i < nindices; i++)
+            put_uint16(&bin, tile.index[i]);
+        index_length = bin.size() - index_offset;
+    }
+    const size_t stream_length = bin.size();
     pad_to_four(&bin, 0);
     size_t image_offset = 0, image_length = 0;
     if (texture != NULL) {
@@ -1967,43 +2002,62 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
         image_length = texture->size();
         pad_to_four(&bin, 0);
     }
+    const int image_view = compressed ? 1 : 4;
 
     std::ostringstream json;
     json.precision(10);
     json << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"MB-System mbphoto2tiles\",\"extras\":{\"MB-System\":{"
          << "\"content\":{\"role\":\"surface\",\"description\":\"A tile of the seafloor surface of a topography grid\",\"textured\":"
          << (texture != NULL ? "true" : "false") << ",\"vertices\":" << nvertices
-         << ",\"triangles\":" << nindices / 3 << "},"
+         << ",\"triangles\":" << nindices / 3;
+    if (compressed)
+        json << ",\"compression\":{\"extension\":\"KHR_draco_mesh_compression\",\"positionBits\":" << position_bits << ",\"positionStep\":"
+             << position_step << ",\"normalBits\":" << draco.normal_bits << "}";
+    json << "},"
          << "\"vertexConvention\":\"Vertices are meters in the local east-up-south frame at the GeoOrigin (glTF Y up): X east, Y up, Z south.\","
          << "\"verticalReference\":\"A depth is negated and used as a height above the WGS 84 ellipsoid. No geoid correction is applied.\","
          << "\"georeference\":{\"crs\":\"EPSG:4978\",\"center\":[" << frame.center[0] << "," << frame.center[1] << "," << frame.center[2] << "],"
          << "\"geodeticCenter\":{\"crs\":\"EPSG:4979\",\"longitude\":" << origin_lonlath[0] << ",\"latitude\":" << origin_lonlath[1]
          << ",\"height\":" << origin_lonlath[2] << "},\"extent\":{\"west\":" << tile.west << ",\"east\":" << tile.east << ",\"south\":" << tile.south
          << ",\"north\":" << tile.north << "},\"heightReference\":\"ellipsoid\",\"vertexCoordinates\":\"localEastUpSouth\",\"schemaVersion\":1},"
-         << "\"schemaVersion\":1}}},"
-         << (texture != NULL ? "\"extensionsUsed\":[\"KHR_materials_unlit\"]," : "")
-         << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":\"surface\"}],"
+         << "\"schemaVersion\":1}}},";
+    if (compressed)
+        json << (texture != NULL ? "\"extensionsUsed\":[\"KHR_draco_mesh_compression\",\"KHR_materials_unlit\"],"
+                                 : "\"extensionsUsed\":[\"KHR_draco_mesh_compression\"],")
+             << "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],";
+    else if (texture != NULL)
+        json << "\"extensionsUsed\":[\"KHR_materials_unlit\"],";
+    json << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":\"surface\"}],"
          << "\"meshes\":[{\"name\":\"surface\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,"
-         << "\"material\":0,\"mode\":4}]}],";
+         << "\"material\":0,\"mode\":4";
+    if (compressed)
+        json << ",\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":0,\"attributes\":{\"POSITION\":" << encoded.position_id
+             << ",\"NORMAL\":" << encoded.normal_id << ",\"TEXCOORD_0\":" << encoded.texcoord_id << "}}}";
+    json << "}]}],";
     if (texture != NULL)
         json << "\"materials\":[{\"name\":\"surface\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0.0,"
              << "\"roughnessFactor\":1.0},\"doubleSided\":true,\"extensions\":{\"KHR_materials_unlit\":{}}}],"
              << "\"textures\":[{\"sampler\":0,\"source\":0}],"
              << "\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":33071,\"wrapT\":33071}],"
-             << "\"images\":[{\"bufferView\":4,\"mimeType\":\"" << (texture_png ? "image/png" : "image/jpeg") << "\",\"name\":\"surface\"}],";
+             << "\"images\":[{\"bufferView\":" << image_view << ",\"mimeType\":\"" << (texture_png ? "image/png" : "image/jpeg") << "\",\"name\":\"surface\"}],";
     else
         json << "\"materials\":[{\"name\":\"surface\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.75,0.75,0.75,1.0],\"metallicFactor\":0.0,"
              << "\"roughnessFactor\":1.0},\"doubleSided\":true}],";
-    json << ""
-         << "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" << nvertices << ",\"type\":\"VEC3\",\"min\":[" << minimum[0] << ","
+    /* with Draco the accessors have no buffer view: the stream gives the values, and the indices are 32 bit */
+    json << "\"accessors\":[{" << (compressed ? "" : "\"bufferView\":0,") << "\"componentType\":5126,\"count\":" << nvertices
+         << ",\"type\":\"VEC3\",\"min\":[" << minimum[0] << ","
          << minimum[1] << "," << minimum[2] << "],\"max\":[" << maximum[0] << "," << maximum[1] << "," << maximum[2] << "]},"
-         << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << nvertices << ",\"type\":\"VEC3\"},"
-         << "{\"bufferView\":2,\"componentType\":5126,\"count\":" << nvertices << ",\"type\":\"VEC2\"},"
-         << "{\"bufferView\":3,\"componentType\":5123,\"count\":" << nindices << ",\"type\":\"SCALAR\"}],"
-         << "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << 12 * nvertices << ",\"target\":34962},"
-         << "{\"buffer\":0,\"byteOffset\":" << normal_offset << ",\"byteLength\":" << 12 * nvertices << ",\"target\":34962},"
-         << "{\"buffer\":0,\"byteOffset\":" << texcoord_offset << ",\"byteLength\":" << 8 * nvertices << ",\"target\":34962},"
-         << "{\"buffer\":0,\"byteOffset\":" << index_offset << ",\"byteLength\":" << index_length << ",\"target\":34963}";
+         << "{" << (compressed ? "" : "\"bufferView\":1,") << "\"componentType\":5126,\"count\":" << nvertices << ",\"type\":\"VEC3\"},"
+         << "{" << (compressed ? "" : "\"bufferView\":2,") << "\"componentType\":5126,\"count\":" << nvertices << ",\"type\":\"VEC2\"},"
+         << "{" << (compressed ? "" : "\"bufferView\":3,") << "\"componentType\":" << (compressed ? 5125 : 5123) << ",\"count\":" << nindices
+         << ",\"type\":\"SCALAR\"}],";
+    if (compressed)
+        json << "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << stream_length << "}";
+    else
+        json << "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << 12 * nvertices << ",\"target\":34962},"
+             << "{\"buffer\":0,\"byteOffset\":" << normal_offset << ",\"byteLength\":" << 12 * nvertices << ",\"target\":34962},"
+             << "{\"buffer\":0,\"byteOffset\":" << texcoord_offset << ",\"byteLength\":" << 8 * nvertices << ",\"target\":34962},"
+             << "{\"buffer\":0,\"byteOffset\":" << index_offset << ",\"byteLength\":" << index_length << ",\"target\":34963}";
     if (texture != NULL)
         json << ",{\"buffer\":0,\"byteOffset\":" << image_offset << ",\"byteLength\":" << image_length << "}";
     json << "],\"buffers\":[{\"byteLength\":" << bin.size() << "}]}";
@@ -2105,8 +2159,8 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                                  const std::vector<mbp2t_plane_struct> &planes, const double origin_lonlath[3], double lift,
                                  double tile_size, int nvertices, const struct mbp2t_calibration_struct *calibration,
                                  const struct mbp2t_texture_options_struct *texture_options, int nthreads, int texture_size,
-                                 bool texture_png, int jpeg_quality, const char *command_line, int *nlevels_out, int *ntextured_out,
-                                 int *nimages_failed_out)
+                                 bool texture_png, int jpeg_quality, const mbdraco::Settings &draco, const char *command_line, int *nlevels_out,
+                                 int *ntextured_out, int *nimages_failed_out)
 {
     *ntextured_out = 0;
     *nimages_failed_out = 0;
@@ -2261,7 +2315,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                     char path[2 * MB_PATH_MAXLINE];
                     snprintf(uri, sizeof(uri), "L%d/tile_%d_%d.glb", k, cell.i, cell.j);
                     snprintf(path, sizeof(path), "%s/%s", directory, uri);
-                    if (texture_size == 0 && !write_surface_glb(path, tile, frame, origin_lonlath, NULL, false)) {
+                    if (texture_size == 0 && !write_surface_glb(path, tile, frame, origin_lonlath, NULL, false, draco)) {
                         first_pass_failed = true;
                         return;
                     }
@@ -2425,7 +2479,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                 char path[2 * MB_PATH_MAXLINE];
                 snprintf(path, sizeof(path), "%s/%s", directory, cell.uri.c_str());
                 mbp2t_timer write_timer(MBP2T_T_WRITE);
-                if (!write_surface_glb(path, tile, frame, origin_lonlath, painted ? &encoded : NULL, texture_png))
+                if (!write_surface_glb(path, tile, frame, origin_lonlath, painted ? &encoded : NULL, texture_png, draco))
                     return -1;
             }
             return painted ? 1 : 0;
@@ -2558,6 +2612,7 @@ int main(int argc, char** argv)
     int     surface_vertices = 255;      // vertices on a side of a tile: 3.1 cm apart at the finest level with the defaults
     int     surface_texture_size = 2048; // pixels on a side of the texture of a tile, 0 for tiles of the geometry alone
     bool    surface_texture_png = false; // PNG, not JPEG, for the textures of the surface
+    mbdraco::Settings draco;     // Draco compression of the tiles of the surface: on, to a millimeter and 10 bits of normal, unless --no-draco etc.
     int     threads = std::max(1, std::min((int)std::thread::hardware_concurrency(), 4));   // --threads: the tiles of the surface that are made at the same time
     bool    correction_camera_settings = false;   // --correction-camera-settings: the images of the texture are made as bright as with the reference gain and exposure
     double  reference_gain = 14.0;               // dB, as mbphotomosaic takes it for a correction file that has none
@@ -2635,6 +2690,9 @@ int main(int argc, char** argv)
         {"surface-texture-size",            required_argument,    NULL, 0},
         {"surface-texture-format",          required_argument,    NULL, 0},
         {"threads",                         required_argument,    NULL, 0},
+        {"no-draco",                        no_argument,          NULL, 0},
+        {"draco-precision",                 required_argument,    NULL, 0},
+        {"draco-normal-bits",               required_argument,    NULL, 0},
         {"correction-camera-settings",      no_argument,          NULL, 0},
         {"reference-gain",                  required_argument,    NULL, 0},
         {"reference-exposure",              required_argument,    NULL, 0},
@@ -2859,6 +2917,22 @@ int main(int argc, char** argv)
                 }
                 else
                     threads = (int)value;
+            }
+            else if (strcmp("no-draco", options[option_index].name) == 0)
+                draco.enabled = false;
+            else if (strcmp("draco-precision", options[option_index].name) == 0) {
+                std::string problem;
+                if (!mbdraco::parse_precision(optarg, &draco.precision, &problem)) {
+                    fprintf(stderr,"\n--draco-precision: %s\n", problem.c_str());
+                    errflg++;
+                }
+            }
+            else if (strcmp("draco-normal-bits", options[option_index].name) == 0) {
+                std::string problem;
+                if (!mbdraco::parse_normal_bits(optarg, &draco.normal_bits, &problem)) {
+                    fprintf(stderr,"\n--draco-normal-bits: %s\n", problem.c_str());
+                    errflg++;
+                }
             }
             else if (strcmp("correction-camera-settings", options[option_index].name) == 0)
                 correction_camera_settings = true;
@@ -3086,6 +3160,9 @@ int main(int argc, char** argv)
         fprintf(stderr,"     surface_texture_size:             %d\n", surface_texture_size);
         fprintf(stderr,"     surface_texture_format:           %s\n", surface_texture_png ? "png" : "jpeg");
         fprintf(stderr,"     threads:                          %d\n", threads);
+        fprintf(stderr,"     draco:                            %s\n", draco.enabled ? "yes" : "no");
+        fprintf(stderr,"     draco_precision:                  %f\n", draco.precision);
+        fprintf(stderr,"     draco_normal_bits:                %d\n", draco.normal_bits);
         fprintf(stderr,"     correction_camera_settings:       %s\n", correction_camera_settings ? "yes" : "no");
         fprintf(stderr,"     reference_gain:                   %f\n", reference_gain);
         fprintf(stderr,"     reference_exposure:               %f\n", reference_exposure);
@@ -3702,13 +3779,21 @@ int main(int argc, char** argv)
                 MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to make the tileset directory <%s>", SurfaceDirectory);
                 surface_result = -1;
             }
-            else
+            else {
+                if (!draco.enabled)
+                    LOG_INFO("[draco]", "compression of the tiles of the surface is off (--no-draco): they are written as arrays");
+                else if (!mbdraco::available())
+                    LOG_INFO("[draco]", "this build does not include Draco: the tiles of the surface are written as arrays");
+                else
+                    LOG_INFO("[draco]", "the tiles of the surface are compressed with Draco, positions to", draco.precision, "m and normals in",
+                             draco.normal_bits, "bits");
                 surface_result = write_surface_tileset(verbose, SurfaceDirectory, topogrid_ptr, lonflip,
                                                        surface_soundings_specified ? (const char *)SurfaceSoundings : NULL, surface_min_soundings,
                                                        &soundings_grid, planes, origin, surface_lift,
                                                        surface_tile_size, surface_vertices, &calibration, &texture_options, threads, surface_texture_size,
-                                                       surface_texture_png, jpeg_quality, command_line.c_str(), &nsurface_levels,
+                                                       surface_texture_png, jpeg_quality, draco, command_line.c_str(), &nsurface_levels,
                                                        &nsurface_textured, &nsurface_failed);
+            }
             if (surface_result == 0) {
                 if (surface_soundings_specified)
                     MBP2T_LOG(mbmesh::LogLevel::ERROR, "No surface tileset written: the soundings do not cover the image planes");
