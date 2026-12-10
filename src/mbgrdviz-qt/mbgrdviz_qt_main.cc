@@ -39,6 +39,7 @@
 
 #include <QFile>
 
+#include "mb_icons_qt.h"
 #include "mbgrdviz_qt_controller.h"
 #include "mbgrdviz_qt_window.h"
 #include "mbvq.h"
@@ -166,46 +167,31 @@ int main(int argc, char **argv) {
   }
 
   /* one renderer per process, chosen before the QApplication exists: the one
-     --renderer names, else the one MB_RENDERER names, else the build's
-     default (QRhi where it is built, else the legacy OpenGL backend); the
-     check follows */
-  mbvq::choose_backend(renderer, true);
-  int status = 0;
-  {
-    QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("mbgrdviz-qt"));
+     MB_RENDERER names, else the build's default (QRhi on macOS and the
+     legacy OpenGL backend elsewhere, each where it is built) */
+  mbvq::set_backend_from_environment();
+  QApplication app(argc, argv);
+  QApplication::setApplicationName(QStringLiteral("mbgrdviz-qt"));
+  mbicons::set_application_icon("mbgrdviz-qt");
 
-    /* before any widget: the QRhi API that can draw here, or the end of this
-       start (a restart with the legacy OpenGL drawing, or status 14) */
-    if (mbvq::check_renderer(renderer, verbose, &status) == mbvq::StartNext::Go) {
-      /* the controller holds the menus and opens the maps; the window shows them */
-      mbgvq::Controller controller;
-      MbgrdvizWindow window(&controller);
-      /* a QRhi view whose window has no QRhi brings one message over this
-         window, once per run (mbvq.h) */
-      mbvq::set_failure_parent(&window);
-      QObject::connect(&window, &MbgrdvizWindow::closed, &app, &QApplication::quit);
-      window.show();
+  /* the controller holds the menus and opens the maps; the window shows them */
+  mbgvq::Controller controller;
+  MbgrdvizWindow window(&controller);
+  QObject::connect(&window, &MbgrdvizWindow::closed, &app, &QApplication::quit);
+  window.show();
 
-      /* initialize the vizualization code */
-      mbgrdviz_verbose = verbose;
-      mbvq::start(verbose);
-      for (int i = 0; i < MBV_MAX_WINDOWS; i++)
-        mbgrdviz_mbview_id[i] = false;
-      do_mbgrdviz_sensitivity();
+  /* initialize the vizualization code */
+  mbgrdviz_verbose = verbose;
+  mbvq::start(verbose);
+  for (int i = 0; i < MBV_MAX_WINDOWS; i++)
+    mbgrdviz_mbview_id[i] = false;
+  do_mbgrdviz_sensitivity();
 
-      /* open the files specified on the command line */
-      if (ifileflag > 0) {
-        const size_t instance = controller.openPrimary(QFile::decodeName(ifile));
-        if (jfileflag > 0 && instance != MBV_NO_WINDOW) {
-          controller.openOverlay(instance, QFile::decodeName(jfile));
-        }
-      }
-      else if (testflag > 0) {
-        controller.openPrimary(QString());
-      }
-
-      return app.exec();
+  /* open the files specified on the command line */
+  if (ifileflag > 0) {
+    const size_t instance = controller.openPrimary(QFile::decodeName(ifile));
+    if (jfileflag > 0 && instance != MBV_NO_WINDOW) {
+      controller.openOverlay(instance, QFile::decodeName(jfile));
     }
   }
 

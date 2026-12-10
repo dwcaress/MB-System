@@ -45,6 +45,7 @@
 #include <QString>
 
 #include "mb_define.h"
+#include "mb_icons_qt.h"
 #include "mb_process.h"
 #include "mb_status.h"
 #include "mbvt_core.h"
@@ -205,6 +206,7 @@ int main(int argc, char **argv) {
   const bool saving = !save_edit.empty() || save_swath || save_res;
   if (!dump && !saving) {
     QApplication app(argc, argv);
+    mbicons::set_application_icon("mbvelocitytool-qt");
     const bool quiet = !export_file.empty();
     mbvt::VelocityWindow window(verbose, nthreads, anglemode, btime_i, etime_i, quiet);
     mbvt::VelocityWidget *editor = window.editor();

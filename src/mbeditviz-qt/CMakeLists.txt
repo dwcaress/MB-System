@@ -59,4 +59,6 @@ add_executable(mbeditviz-qt mbeditviz_qt_main.cc)
 set_target_properties(mbeditviz-qt PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbeditviz-qt PRIVATE mbeditviz-qt-ui)
 
+mb_qt_app_icon(mbeditviz-qt mbeditviz-qt "Bathymetry editor and patch test tool")
+
 install(TARGETS mbeditviz-qt DESTINATION ${CMAKE_INSTALL_BINDIR})
