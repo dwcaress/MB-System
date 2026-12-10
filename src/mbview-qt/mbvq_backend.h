@@ -32,8 +32,9 @@
  * defined) draws what the core records in a batch (mbv_draw_batch.h) with
  * Metal, Direct3D, Vulkan or OpenGL, without any OpenGL call of the core. The
  * null backend (mbvq_backend_null.cc) draws nothing. One backend per process,
- * chosen in main() before the QApplication exists (mbvq.h); the views come
- * from the backend chosen.
+ * chosen in main() before the QApplication exists (mbvq.h); the programs
+ * confirm its QRhi API after the QApplication, before any widget
+ * (check_renderer()). The views come from the backend chosen.
  */
 
 #ifndef MBVIEW_QT_MBVQ_BACKEND_H
@@ -64,9 +65,12 @@ bool rhi_api_possible(RhiApi api);
    backend this build lacks what resolve_backend() makes of it, an API this
    platform cannot have QRhi with the platform's API. Never a backend this
    build lacks. What choose_backend() asks before set_backend(), also for the
-   value of --renderer: the line names the value as source=value. */
+   value of --renderer: the line names the value as source=value. With
+   check_follows (the start-up check follows), a line whose result is QRhi
+   with the platform's API ends "the first API that works here" instead of
+   naming that API. */
 void choose_renderer(const char *value, Backend *backend, RhiApi *api, std::string *message,
-                     const char *source = "MB_RENDERER");
+                     const char *source = "MB_RENDERER", bool check_follows = false);
 /* the backend and API that a request becomes in this build, and the line to
    write to stderr (empty if none): a backend this build has stays as asked;
    QRhi where this build has none gives the legacy OpenGL backend, and the

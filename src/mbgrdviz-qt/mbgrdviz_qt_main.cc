@@ -25,7 +25,9 @@
  * mbgrdviz-qt: the Qt6 version of mbgrdviz. The options and the opening of
  * the files on the command line are those of the Motif mbgrdviz
  * (src/mbgrdviz/mbgrdviz_main.c), with --renderer in addition (mbvq.h); the
- * program logic is the shared src/mbgrdviz/mbgrdviz_core.c.
+ * program logic is the shared src/mbgrdviz/mbgrdviz_core.c. Before its first
+ * window the program checks that its QRhi API can draw here, and where
+ * nothing can, starts again with the legacy OpenGL drawing or ends.
  */
 
 #include <getopt.h>
@@ -166,34 +168,45 @@ int main(int argc, char **argv) {
   /* one renderer per process, chosen before the QApplication exists: the one
      --renderer names, else the one MB_RENDERER names, else the build's
      default (QRhi on macOS and the legacy OpenGL backend elsewhere, each
-     where it is built) */
-  mbvq::choose_backend(renderer);
-  QApplication app(argc, argv);
-  QApplication::setApplicationName(QStringLiteral("mbgrdviz-qt"));
+     where it is built); the check follows */
+  mbvq::choose_backend(renderer, true);
+  int status = 0;
+  {
+    QApplication app(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("mbgrdviz-qt"));
 
-  /* the controller holds the menus and opens the maps; the window shows them */
-  mbgvq::Controller controller;
-  MbgrdvizWindow window(&controller);
-  QObject::connect(&window, &MbgrdvizWindow::closed, &app, &QApplication::quit);
-  window.show();
+    /* before any widget: the QRhi API that can draw here, or the end of this
+       start (a restart with the legacy OpenGL drawing, or status 14) */
+    if (mbvq::check_renderer(renderer, verbose, &status) == mbvq::StartNext::Go) {
+      /* the controller holds the menus and opens the maps; the window shows them */
+      mbgvq::Controller controller;
+      MbgrdvizWindow window(&controller);
+      QObject::connect(&window, &MbgrdvizWindow::closed, &app, &QApplication::quit);
+      window.show();
 
-  /* initialize the vizualization code */
-  mbgrdviz_verbose = verbose;
-  mbvq::start(verbose);
-  for (int i = 0; i < MBV_MAX_WINDOWS; i++)
-    mbgrdviz_mbview_id[i] = false;
-  do_mbgrdviz_sensitivity();
+      /* initialize the vizualization code */
+      mbgrdviz_verbose = verbose;
+      mbvq::start(verbose);
+      for (int i = 0; i < MBV_MAX_WINDOWS; i++)
+        mbgrdviz_mbview_id[i] = false;
+      do_mbgrdviz_sensitivity();
 
-  /* open the files specified on the command line */
-  if (ifileflag > 0) {
-    const size_t instance = controller.openPrimary(QFile::decodeName(ifile));
-    if (jfileflag > 0 && instance != MBV_NO_WINDOW) {
-      controller.openOverlay(instance, QFile::decodeName(jfile));
+      /* open the files specified on the command line */
+      if (ifileflag > 0) {
+        const size_t instance = controller.openPrimary(QFile::decodeName(ifile));
+        if (jfileflag > 0 && instance != MBV_NO_WINDOW) {
+          controller.openOverlay(instance, QFile::decodeName(jfile));
+        }
+      }
+      else if (testflag > 0) {
+        controller.openPrimary(QString());
+      }
+
+      return app.exec();
     }
   }
-  else if (testflag > 0) {
-    controller.openPrimary(QString());
-  }
 
-  return app.exec();
+  /* no widget was made, and the QApplication is gone: a pending restart,
+     else the status */
+  return mbvq::finish_renderer_check(status);
 }
