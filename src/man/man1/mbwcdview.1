@@ -256,7 +256,10 @@ column, \fBValue\fP, holds the value of the picked sample or cell (dB, or degree
 single beam angles).
 The image is drawn on the graphics card through Qt's QRhi (Metal on macOS,
 Direct3D 11 on Windows, OpenGL on Linux), or with OpenGL where \fBmbwcdview\fP
-was built with Qt older than 6.8, so stepping through the pings is fast.
+was built without QRhi, so stepping through the pings is fast.
+QRhi needs \fB\-DbuildQt6Rhi=ON\fP (the default), Qt 6.8 or later,
+Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
+qt6-base-private-dev).
 
 Below the swath (or beside it) the window shows the curtain: the water column of the
 whole file seen from the side, as an echogram of a single beam echosounder shows it.
