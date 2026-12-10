@@ -179,8 +179,15 @@ def main():
         command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
         ok &= check("--surface-grid drapes the mosaic over that grid, as the tileset mosaic_on_multibeam of the images subdirectory",
                     command.line() == f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb "
-                                      f"--surface-tileset images/mosaic_on_multibeam --max-overlap=0.1 {G} --lift=856" and
+                                      f"--surface-tileset images/mosaic_on_multibeam --max-overlap=0.1 --threads 8 {G} --lift=856" and
                     command.outputs[-1] == "images/mosaic_on_multibeam/tileset.json" and "multibeam/ZTopo.grd" in command.inputs, command.line())
+        options.threads = 3
+        ok &= check("--threads of the macro is passed on to mbphoto2tiles for the tiles of the surface",
+                    " --threads 3 " in [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0].line())
+        options.extra_mbphoto2tiles = ["--threads=2"]
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0].line()
+        ok &= check("a --threads in --mbphoto2tiles-args decides, with none of the macro's", line.count("--threads") == 1 and "--threads=2" in line, line)
+        options.extra_mbphoto2tiles, options.threads = [], 8
         options.surface_grid = "lidar/ZTopo.grd"
         command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
         ok &= check("the grid of another subdirectory is the surface and sets the distance of each image: mosaic_on_lidar",

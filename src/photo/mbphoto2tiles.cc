@@ -61,7 +61,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <functional>
 #include <list>
 #include <map>
@@ -121,6 +125,7 @@ char usage_message[] = "mbphoto2tiles \n"
                         "\t--surface-min-soundings=n\n"
                         "\t--surface-texture-size=pixels\n"
                         "\t--surface-texture-format=jpeg|png\n"
+                        "\t--threads=n\n"
                         "\t--correction-camera-settings\n"
                         "\t--reference-gain=dB\n"
                         "\t--reference-exposure=microseconds\n"
@@ -1696,6 +1701,19 @@ static double correction_value(const struct mbp2t_correction_struct &correction,
     return value;
 }
 
+/* Where the time goes in making the surface tileset, in seconds that the threads together spend (so that with threads it is more than the time that
+   passes): the first pass over the lattice of tiles that builds each tile to see whether it has data, the second that builds the tiles of L0 again for
+   their textures and the coarser ones, the choice of the image of each texel, reading and undistorting the images, taking the pixels, reducing the
+   textures of the children, encoding the textures and writing the GLBs. Logged at the end. */
+enum { MBP2T_T_GEOMETRY_PLAN, MBP2T_T_GEOMETRY_TILES, MBP2T_T_SELECT, MBP2T_T_READ, MBP2T_T_PIXELS, MBP2T_T_REDUCE, MBP2T_T_ENCODE, MBP2T_T_WRITE, MBP2T_T_COUNT };
+static std::atomic<long long> mbp2t_nanoseconds[MBP2T_T_COUNT];
+struct mbp2t_timer {
+    int what;
+    std::chrono::steady_clock::time_point begin;
+    explicit mbp2t_timer(int w) : what(w), begin(std::chrono::steady_clock::now()) {}
+    ~mbp2t_timer() { mbp2t_nanoseconds[what] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count(); }
+};
+
 /* The undistorted images that were used last, as the images of a mosaic are undistorted: the images that a tile uses are most of the images of
    its neighbors, which the tiles of a level are made next to, so that each image is read a few times, not once for each tile. An image that
    cannot be read is remembered as such. */
@@ -1704,27 +1722,50 @@ struct mbp2t_image_cache_struct {
     size_t bytes = 0;
     size_t limit = (size_t)512 << 20;
     std::set<size_t> failed;
+    std::mutex mutex;                          // for all of this, and for the means of the images; the threads of the tiles share the cache
+    std::condition_variable loaded;
+    std::set<size_t> loading;                  // images that a thread is reading, which the others wait for rather than read again
 };
 
 static cv::Mat cached_image(struct mbp2t_image_cache_struct *cache, const std::vector<mbp2t_plane_struct> &planes, size_t index,
                             const struct mbp2t_calibration_struct *calibration)
 {
-    for (auto entry = cache->entries.begin(); entry != cache->entries.end(); ++entry)
-        if (entry->first == index) {
-            cache->entries.splice(cache->entries.begin(), cache->entries, entry);
-            return entry->second;
-        }
+    std::unique_lock<std::mutex> lock(cache->mutex);
+    for (;;) {
+        for (auto entry = cache->entries.begin(); entry != cache->entries.end(); ++entry)
+            if (entry->first == index) {
+                cache->entries.splice(cache->entries.begin(), cache->entries, entry);
+                return entry->second;
+            }
+        if (cache->loading.count(index) == 0)
+            break;
+        cache->loaded.wait(lock);
+    }
+    cache->loading.insert(index);
+    lock.unlock();
+
     const mbp2t_plane_struct &plane = planes[index];
-    Mat image = imread(plane.imageFile, IMREAD_COLOR);
-    if (image.empty()) {
-        MBP2T_LOG(mbmesh::LogLevel::WARN, "Unable to read image %s for the surface texture", plane.imageFile);
+    Mat image;
+    {
+        mbp2t_timer timer(MBP2T_T_READ);
+        try {
+            image = imread(plane.imageFile, IMREAD_COLOR);
+            if (image.empty())
+                MBP2T_LOG(mbmesh::LogLevel::WARN, "Unable to read image %s for the surface texture", plane.imageFile);
+            else if (!plane.rectified && calibration->distCoeffs[plane.camera].total() > 0) {
+                Mat undistorted;
+                undistort(image, undistorted, calibration->cameraMatrix[plane.camera], calibration->distCoeffs[plane.camera], noArray());
+                image = undistorted;
+            }
+        }
+        catch (const std::exception &) {
+            image = Mat();
+        }
+    }
+
+    lock.lock();
+    if (image.empty())
         cache->failed.insert(index);
-    }
-    else if (!plane.rectified && calibration->distCoeffs[plane.camera].total() > 0) {
-        Mat undistorted;
-        undistort(image, undistorted, calibration->cameraMatrix[plane.camera], calibration->distCoeffs[plane.camera], noArray());
-        image = undistorted;
-    }
     const size_t size = image.empty() ? 0 : image.total() * image.elemSize();
     while (!cache->entries.empty() && cache->bytes + size > cache->limit) {
         const cv::Mat &oldest = cache->entries.back().second;
@@ -1733,6 +1774,8 @@ static cv::Mat cached_image(struct mbp2t_image_cache_struct *cache, const std::v
     }
     cache->entries.push_front(std::make_pair(index, image));
     cache->bytes += size;
+    cache->loading.erase(index);
+    cache->loaded.notify_all();
     return image;
 }
 
@@ -1741,8 +1784,11 @@ static cv::Mat cached_image(struct mbp2t_image_cache_struct *cache, const std::v
 static double image_mean_y(struct mbp2t_image_cache_struct *cache, const std::vector<mbp2t_plane_struct> &planes, size_t index,
                            const struct mbp2t_calibration_struct *calibration, std::vector<double> *means)
 {
-    if ((*means)[index] >= 0.0)
-        return (*means)[index];
+    {
+        std::lock_guard<std::mutex> lock(cache->mutex);
+        if ((*means)[index] >= 0.0)
+            return (*means)[index];
+    }
     double mean_y = 1.0e9;
     const Mat image = cached_image(cache, planes, index, calibration);
     if (!image.empty() && image.type() == CV_8UC3) {
@@ -1750,6 +1796,7 @@ static double image_mean_y(struct mbp2t_image_cache_struct *cache, const std::ve
         cvtColor(image, ycrcb, COLOR_BGR2YCrCb);
         mean_y = cv::mean(ycrcb)[0];
     }
+    std::lock_guard<std::mutex> lock(cache->mutex);
     (*means)[index] = mean_y;
     return mean_y;
 }
@@ -1772,6 +1819,7 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
     std::vector<int> owner(ntexels, -1);
     const double east0 = level_i * tile_size;
     const double north0 = level_j * tile_size;
+    std::unique_ptr<mbp2t_timer> select_timer(new mbp2t_timer(MBP2T_T_SELECT));
     for (size_t p = 0; p < planes.size(); p++) {
         const mbp2t_projection_struct &projection = projections[p];
         if (projection.maximum[0] < east0 || projection.minimum[0] > east0 + tile_size
@@ -1814,6 +1862,8 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
             }
     }
 
+    select_timer.reset();
+
     /* take the pixels, an image at a time */
     std::map<int, std::vector<size_t>> texels;
     for (size_t t = 0; t < ntexels; t++)
@@ -1824,6 +1874,7 @@ static int paint_texture(const struct mbp2t_surface_tile_struct &tile, int level
         const Mat image = cached_image(cache, planes, (size_t)entry.first, calibration);
         if (image.empty() || image.type() != CV_8UC3)
             continue;
+        mbp2t_timer pixel_timer(MBP2T_T_PIXELS);
         const mbp2t_plane_struct &plane = planes[(size_t)entry.first];
         double dark_factor = 1.0;   // of --dark-image-multiply, for a dark image
         if (options->dark_multiply && image_mean_y(cache, planes, (size_t)entry.first, calibration, means) < options->dark_multiply_threshold)
@@ -1982,6 +2033,66 @@ static bool write_surface_glb(const char *glb_file, const struct mbp2t_surface_t
     return true;
 }
 
+/* Run fn(0) to fn(n - 1) on up to nthreads threads, the calling thread included. */
+static void parallel_for(size_t n, int nthreads, const std::function<void(size_t)> &fn)
+{
+    if (nthreads <= 1 || n <= 1) {
+        for (size_t i = 0; i < n; i++)
+            fn(i);
+        return;
+    }
+    std::atomic<size_t> next(0);
+    auto work = [&]() {
+        for (;;) {
+            const size_t i = next++;
+            if (i >= n)
+                break;
+            fn(i);
+        }
+    };
+    std::vector<std::thread> workers;
+    for (size_t t = 1; t < std::min((size_t)nthreads, n); t++)
+        workers.emplace_back(work);
+    work();
+    for (std::thread &worker : workers)
+        worker.join();
+}
+
+/* Run the tasks, those that there are threads for at the same time. The budget is the number of threads that may be started besides those that are
+   running: a task gets a thread of its own if one is free, and the calling thread runs the others one after the other, the first of them included,
+   so that the tasks that these start in turn (the children of a tile) share the same threads, which are never more than the budget and the
+   calling thread. */
+struct mbp2t_thread_budget {
+    std::atomic<int> available;
+    explicit mbp2t_thread_budget(int n) : available(n) {}
+};
+
+static void run_tasks(struct mbp2t_thread_budget *budget, const std::vector<std::function<void()>> &tasks)
+{
+    std::vector<std::thread> threads;
+    std::vector<size_t> own;
+    for (size_t t = 0; t < tasks.size(); t++) {
+        bool got = false;
+        if (t > 0) {
+            int free = budget->available.load();
+            while (free > 0 && !budget->available.compare_exchange_weak(free, free - 1)) {
+            }
+            got = free > 0;
+        }
+        if (got)
+            threads.emplace_back([&budget, &tasks, t]() {
+                tasks[t]();
+                budget->available++;
+            });
+        else
+            own.push_back(t);
+    }
+    for (size_t t : own)
+        tasks[t]();
+    for (std::thread &thread : threads)
+        thread.join();
+}
+
 /* Write the seafloor surface of the topography grid as a 3D Tiles tileset of levels of detail in the directory, in the layout that
    mbglb2tiles writes: tileset.json and tile_I_J.glb in L<level>. A tile is a mesh of nvertices on a side over a square of the lattice anchored at
    the GeoOrigin, tile_size meters across at L0 and twice as wide at each coarser level with the same number of vertices, so the spacing of the
@@ -1993,7 +2104,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                                  const char *soundings_path, int min_soundings, struct mbp2t_sounding_grid_struct *soundings,
                                  const std::vector<mbp2t_plane_struct> &planes, const double origin_lonlath[3], double lift,
                                  double tile_size, int nvertices, const struct mbp2t_calibration_struct *calibration,
-                                 const struct mbp2t_texture_options_struct *texture_options, int texture_size,
+                                 const struct mbp2t_texture_options_struct *texture_options, int nthreads, int texture_size,
                                  bool texture_png, int jpeg_quality, const char *command_line, int *nlevels_out, int *ntextured_out,
                                  int *nimages_failed_out)
 {
@@ -2119,33 +2230,66 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
             MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to make the tileset directory <%s>", level_directory);
             return -1;
         }
-        for (const auto &square : wanted) {
+        /* each square is built on its own, on the threads, and what they give is put together in the order of the squares */
+        struct square_result {
             mbp2t_cell_struct cell;
-            cell.i = square.first;
-            cell.j = square.second;
+            bool built = false;
+            bool failed = false;
+            double west = 0.0, east = 0.0, south = 0.0, north = 0.0;
+        };
+        const std::vector<std::pair<int, int>> squares_list(wanted.begin(), wanted.end());
+        std::vector<square_result> results(squares_list.size());
+        std::atomic<bool> first_pass_failed(false);
+        parallel_for(squares_list.size(), nthreads, [&](size_t n_square) {
+            square_result &result = results[n_square];
+            mbp2t_cell_struct &cell = result.cell;
+            cell.i = squares_list[n_square].first;
+            cell.j = squares_list[n_square].second;
             cell.geometric_error = (k == 0) ? 0.0 : spacing;
             for (int axis = 0; axis < 3; axis++) {
                 cell.minimum[axis] = 1e30;
                 cell.maximum[axis] = -1e30;
             }
             mbp2t_surface_tile_struct tile;
-            if (build_surface_tile(verbose, source, frame, origin_lonlath, k, cell.i, cell.j, spacing, nvertices, &tile)) {
-                char uri[MB_PATH_MAXLINE];
-                char path[2 * MB_PATH_MAXLINE];
-                snprintf(uri, sizeof(uri), "L%d/tile_%d_%d.glb", k, cell.i, cell.j);
-                snprintf(path, sizeof(path), "%s/%s", directory, uri);
-                if (texture_size == 0 && !write_surface_glb(path, tile, frame, origin_lonlath, NULL, false))
-                    return -1;
-                cell.uri = uri;
-                ntiles++;
-                for (int axis = 0; axis < 3; axis++) {
-                    cell.minimum[axis] = tile.minimum[axis];
-                    cell.maximum[axis] = tile.maximum[axis];
+            try {
+                {
+                    mbp2t_timer timer(MBP2T_T_GEOMETRY_PLAN);
+                    result.built = build_surface_tile(verbose, source, frame, origin_lonlath, k, cell.i, cell.j, spacing, nvertices, &tile);
                 }
-                west = std::min(west, tile.west);
-                east = std::max(east, tile.east);
-                south = std::min(south, tile.south);
-                north = std::max(north, tile.north);
+                if (result.built) {
+                    char uri[MB_PATH_MAXLINE];
+                    char path[2 * MB_PATH_MAXLINE];
+                    snprintf(uri, sizeof(uri), "L%d/tile_%d_%d.glb", k, cell.i, cell.j);
+                    snprintf(path, sizeof(path), "%s/%s", directory, uri);
+                    if (texture_size == 0 && !write_surface_glb(path, tile, frame, origin_lonlath, NULL, false)) {
+                        first_pass_failed = true;
+                        return;
+                    }
+                    cell.uri = uri;
+                    for (int axis = 0; axis < 3; axis++) {
+                        cell.minimum[axis] = tile.minimum[axis];
+                        cell.maximum[axis] = tile.maximum[axis];
+                    }
+                    result.west = tile.west;
+                    result.east = tile.east;
+                    result.south = tile.south;
+                    result.north = tile.north;
+                }
+            }
+            catch (const std::exception &) {
+                first_pass_failed = true;
+            }
+        });
+        if (first_pass_failed)
+            return -1;
+        for (square_result &result : results) {
+            mbp2t_cell_struct &cell = result.cell;
+            if (result.built) {
+                ntiles++;
+                west = std::min(west, result.west);
+                east = std::max(east, result.east);
+                south = std::min(south, result.south);
+                north = std::max(north, result.north);
             }
             /* the box holds those of the tiles below it */
             if (k > 0)
@@ -2188,9 +2332,10 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
 
     /* the textures and the files of the tiles, from the top down so that only the textures along one branch are held at a time: a tile of L0 is
        painted from the images and a coarser one is made of the textures of the four tiles under it, each reduced to half the size */
-    int ntextured = 0;
+    std::atomic<int> ntextured(0);
     if (texture_size > 0) {
         struct mbp2t_image_cache_struct cache;
+        struct mbp2t_thread_budget budget(nthreads - 1);
         std::vector<double> means(planes.size(), -1.0);   // of Y of the images, for the dark ones, found when they are needed
         std::vector<mbp2t_projection_struct> projections(planes.size());
         for (size_t p = 0; p < planes.size(); p++)
@@ -2202,29 +2347,62 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
             mbp2t_surface_tile_struct tile;
             bool painted = false;
             if (k == 0) {
-                if (!build_surface_tile(verbose, source, frame, origin_lonlath, 0, i, j, spacings_top, nvertices, &tile))
+                bool built;
+                {
+                    mbp2t_timer timer(MBP2T_T_GEOMETRY_TILES);
+                    built = build_surface_tile(verbose, source, frame, origin_lonlath, 0, i, j, spacings_top, nvertices, &tile);
+                }
+                if (!built)
                     return 0;
                 painted = paint_texture(tile, i, j, tile_size, nvertices, texture_size, planes, projections, calibration, &cache,
                                          texture_options, &means, mosaic) > 0;
             }
-            else
+            else {
+                /* the tiles under it, each on a thread if there is one free; the textures are put together in the order of the tiles, so that the
+                   output does not depend on the threads */
+                struct child_struct {
+                    int dx, dy;
+                    cv::Mat mosaic;
+                    int result;
+                };
+                std::vector<child_struct> children;
                 for (int dy = 0; dy < 2; dy++)
-                    for (int dx = 0; dx < 2; dx++) {
-                        if (levels[k - 1].count(std::make_pair(2 * i + dx, 2 * j + dy)) == 0)
-                            continue;
-                        cv::Mat child;
-                        const int result = render(k - 1, 2 * i + dx, 2 * j + dy, &child);
-                        if (result < 0)
-                            return -1;
-                        if (result == 0)
-                            continue;
-                        cv::Mat half;
-                        cv::resize(child, half, cv::Size(texture_size / 2, texture_size / 2), 0.0, 0.0, cv::INTER_AREA);
-                        half.copyTo((*mosaic)(cv::Rect(dx * (texture_size / 2), (1 - dy) * (texture_size / 2), texture_size / 2, texture_size / 2)));
-                        painted = true;
+                    for (int dx = 0; dx < 2; dx++)
+                        if (levels[k - 1].count(std::make_pair(2 * i + dx, 2 * j + dy)) != 0)
+                            children.push_back({dx, dy, cv::Mat(), 0});
+                std::vector<std::function<void()>> tasks;
+                for (child_struct &child : children)
+                    tasks.push_back([&, k, i, j]() {
+                        try {
+                            child.result = render(k - 1, 2 * i + child.dx, 2 * j + child.dy, &child.mosaic);
+                        }
+                        catch (const std::exception &) {
+                            child.result = -1;
+                        }
+                    });
+                run_tasks(&budget, tasks);
+                for (child_struct &child : children) {
+                    if (child.result < 0)
+                        return -1;
+                    if (child.result == 0)
+                        continue;
+                    cv::Mat half;
+                    {
+                        mbp2t_timer timer(MBP2T_T_REDUCE);
+                        cv::resize(child.mosaic, half, cv::Size(texture_size / 2, texture_size / 2), 0.0, 0.0, cv::INTER_AREA);
+                        half.copyTo((*mosaic)(cv::Rect(child.dx * (texture_size / 2), (1 - child.dy) * (texture_size / 2), texture_size / 2, texture_size / 2)));
                     }
+                    child.mosaic.release();
+                    painted = true;
+                }
+            }
             if (!cell.uri.empty()) {
-                if (k > 0 && !build_surface_tile(verbose, source, frame, origin_lonlath, k, i, j, spacings_top * pow(2.0, k), nvertices, &tile))
+                bool built = true;
+                if (k > 0) {
+                    mbp2t_timer timer(MBP2T_T_GEOMETRY_TILES);
+                    built = build_surface_tile(verbose, source, frame, origin_lonlath, k, i, j, spacings_top * pow(2.0, k), nvertices, &tile);
+                }
+                if (!built)
                     return painted ? 1 : 0;
                 std::vector<unsigned char> encoded;
                 if (painted) {
@@ -2237,6 +2415,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                         parameters.push_back(IMWRITE_JPEG_QUALITY);
                         parameters.push_back(jpeg_quality);
                     }
+                    mbp2t_timer encode_timer(MBP2T_T_ENCODE);
                     if (!imencode(texture_png ? ".png" : ".jpg", *mosaic, encoded, parameters)) {
                         MBP2T_LOG(mbmesh::LogLevel::ERROR, "Unable to encode the texture of tile %s", cell.uri.c_str());
                         return -1;
@@ -2245,6 +2424,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
                 }
                 char path[2 * MB_PATH_MAXLINE];
                 snprintf(path, sizeof(path), "%s/%s", directory, cell.uri.c_str());
+                mbp2t_timer write_timer(MBP2T_T_WRITE);
                 if (!write_surface_glb(path, tile, frame, origin_lonlath, painted ? &encoded : NULL, texture_png))
                     return -1;
             }
@@ -2257,7 +2437,7 @@ static int write_surface_tileset(int verbose, const char *directory, void *topog
         }
         *nimages_failed_out = (int)cache.failed.size();
     }
-    *ntextured_out = ntextured;
+    *ntextured_out = ntextured.load();
 
     std::ostringstream role;
     role.precision(12);
@@ -2378,6 +2558,7 @@ int main(int argc, char** argv)
     int     surface_vertices = 255;      // vertices on a side of a tile: 3.1 cm apart at the finest level with the defaults
     int     surface_texture_size = 2048; // pixels on a side of the texture of a tile, 0 for tiles of the geometry alone
     bool    surface_texture_png = false; // PNG, not JPEG, for the textures of the surface
+    int     threads = std::max(1, std::min((int)std::thread::hardware_concurrency(), 4));   // --threads: the tiles of the surface that are made at the same time
     bool    correction_camera_settings = false;   // --correction-camera-settings: the images of the texture are made as bright as with the reference gain and exposure
     double  reference_gain = 14.0;               // dB, as mbphotomosaic takes it for a correction file that has none
     double  reference_exposure = 8000.0;         // microseconds
@@ -2453,6 +2634,7 @@ int main(int argc, char** argv)
         {"surface-min-soundings",           required_argument,    NULL, 0},
         {"surface-texture-size",            required_argument,    NULL, 0},
         {"surface-texture-format",          required_argument,    NULL, 0},
+        {"threads",                         required_argument,    NULL, 0},
         {"correction-camera-settings",      no_argument,          NULL, 0},
         {"reference-gain",                  required_argument,    NULL, 0},
         {"reference-exposure",              required_argument,    NULL, 0},
@@ -2667,6 +2849,16 @@ int main(int argc, char** argv)
                     fprintf(stderr,"\n--surface-texture-format=%s is not jpeg or png\n", optarg);
                     errflg++;
                 }
+            }
+            else if (strcmp("threads", options[option_index].name) == 0) {
+                char *end = NULL;
+                const long value = strtol(optarg, &end, 10);
+                if (end == optarg || *end != '\0' || value < 1 || value > 256) {
+                    fprintf(stderr,"\n--threads=%s is not a whole number from 1 to 256\n", optarg);
+                    errflg++;
+                }
+                else
+                    threads = (int)value;
             }
             else if (strcmp("correction-camera-settings", options[option_index].name) == 0)
                 correction_camera_settings = true;
@@ -2893,6 +3085,7 @@ int main(int argc, char** argv)
         fprintf(stderr,"     surface_min_soundings:            %d\n", surface_min_soundings);
         fprintf(stderr,"     surface_texture_size:             %d\n", surface_texture_size);
         fprintf(stderr,"     surface_texture_format:           %s\n", surface_texture_png ? "png" : "jpeg");
+        fprintf(stderr,"     threads:                          %d\n", threads);
         fprintf(stderr,"     correction_camera_settings:       %s\n", correction_camera_settings ? "yes" : "no");
         fprintf(stderr,"     reference_gain:                   %f\n", reference_gain);
         fprintf(stderr,"     reference_exposure:               %f\n", reference_exposure);
@@ -3394,6 +3587,8 @@ int main(int argc, char** argv)
        file those of the file (zero in the files that mbgetphotocorrection makes without them, which corrects nothing), as mbphotomosaic has it */
     struct mbp2t_correction_struct correction;
     struct mbp2t_texture_options_struct texture_options;
+    if (surface_specified && threads > 1)
+        cv::setNumThreads(1);   // the tiles are the threads; OpenCV does not start its own in each of them
     if (surface_specified) {
         if (correction_file_specified && correction_camera_settings) {
             fprintf(stderr,"\nThe imagelist has a correction file, %s, and --correction-camera-settings is given too; use one of them\n", CorrectionFile);
@@ -3511,7 +3706,7 @@ int main(int argc, char** argv)
                 surface_result = write_surface_tileset(verbose, SurfaceDirectory, topogrid_ptr, lonflip,
                                                        surface_soundings_specified ? (const char *)SurfaceSoundings : NULL, surface_min_soundings,
                                                        &soundings_grid, planes, origin, surface_lift,
-                                                       surface_tile_size, surface_vertices, &calibration, &texture_options, surface_texture_size,
+                                                       surface_tile_size, surface_vertices, &calibration, &texture_options, threads, surface_texture_size,
                                                        surface_texture_png, jpeg_quality, command_line.c_str(), &nsurface_levels,
                                                        &nsurface_textured, &nsurface_failed);
             if (surface_result == 0) {
@@ -3527,6 +3722,10 @@ int main(int argc, char** argv)
                 snprintf(text, sizeof(text), "Surface tileset of %d tiles in %d levels written to %s/tileset.json (GeoOrigin %.8f %.8f %.3f, lift %.3f m)",
                          nsurface_tiles, nsurface_levels, SurfaceDirectory, origin[0], origin[1], origin[2], surface_lift);
                 LOG_INFO("[output]", text);
+                const char *names[MBP2T_T_COUNT] = {"geometry (first pass)", "geometry (tiles)", "choice of image per texel", "read and undistort",
+                                                    "pixels", "reduce", "encode", "write"};
+                for (int w = 0; w < MBP2T_T_COUNT; w++)
+                    LOG_DEBUG("[timing]", names[w], mbp2t_nanoseconds[w].load() * 1.0e-9, "s");
             }
         }
     }

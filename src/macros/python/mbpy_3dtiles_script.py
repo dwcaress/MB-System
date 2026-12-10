@@ -398,6 +398,9 @@ def plan(options: TilesOptions) -> List[Command]:
         if options.max_overlap is not None and not any(a.startswith("--max-overlap") for a in options.extra_mbphoto2tiles):
             args.append(f"--max-overlap={format_number(options.max_overlap, 6)}")
         # the lift is only for the surface tileset: the GLB of the image planes is never lifted, and the program refuses --lift without a surface
+        # --threads is for the tiles of the surface, so only with one
+        if surface and options.threads and not any(a.startswith("--threads") for a in options.extra_mbphoto2tiles):
+            args += ["--threads", str(options.threads)]
         args += [geoorigin] + (lift if surface else []) + options.extra_mbphoto2tiles
         commands.append(Command("mbphoto2tiles", args, f"The stereo images of {images} as posed image planes in a GLB" + (f", and as the texture of the surface {options.surface_grid}" if surface else ""),
                                 outputs=[f"{images}/image_planes.glb", f"{images}/poses.txt"] + ([f"{images}/{surface_name}/tileset.json"] if surface else []),

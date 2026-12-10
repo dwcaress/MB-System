@@ -1363,6 +1363,46 @@ class Mbphoto2tilesTest(unittest.TestCase):
       self.assertNotEqual(result.returncode, 0, option)
       self.assertIn(option.split('=')[0] + '=', result.stderr)
 
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testThreadsDoNotChangeTheSurfaceTileset(self):
+    self.patternImages()
+    grid = self.makeGrid('flat.grd', '-840')
+    outputs = []
+    for n, directory in ((1, 'serial'), (4, 'threads4'), (16, 'threads16')):
+      tileset, result = self.surface(grid, '--surface-texture-size=64', '--surface-texture-format=png', '--threads=%d' % n, directory=directory)
+      tileset['extras'].pop('provenance')
+      files = {}
+      for root, _, names in os.walk(os.path.join(self.dir, directory)):
+        for name in names:
+          if name.endswith('.glb'):
+            with open(os.path.join(root, name), 'rb') as f:
+              files[os.path.relpath(os.path.join(root, name), os.path.join(self.dir, directory))] = f.read()
+      outputs.append((tileset, files))
+    self.assertGreater(len(outputs[0][1]), 5)
+    for tileset, files in outputs[1:]:
+      self.assertEqual(tileset, outputs[0][0])
+      self.assertEqual(sorted(files), sorted(outputs[0][1]))
+      for name in files:
+        self.assertEqual(files[name], outputs[0][1][name], name)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make a topography grid')
+  def testThreadsWithTheDarkImageOptionsAndACorrectionFile(self):
+    args = ('--correction-file=ImageCorrectionStereo.yml', '--dark-image-ignore=1', '--dark-image-multiply=150/1.5')
+    results = []
+    for n in (1, 4):
+      texels, result = self.grayOfTheTexture(100, *args, '--threads=%d' % n, correction=self.correctionFile())
+      self.assertGreater(len(texels), 50)
+      results.append(sorted(texels))
+    self.assertEqual(results[0], results[1])
+
+  def testThreadsOption(self):
+    for value in ('0', '-1', 'x', '4x', '257', ''):
+      result = self.run_cmd('--input=imagelist.mb-2', '--threads=' + value)
+      self.assertNotEqual(result.returncode, 0, value)
+      self.assertIn('--threads=%s is not a whole number from 1 to 256' % value, result.stderr)
+    result = self.run_cmd('--input=imagelist.mb-2', '--threads=3', '--verbose', '--verbose')
+    self.assertRegex(result.stderr, r'threads:\s+3\n')
+
   def testCameraSettingsCorrectionOptions(self):
     result = self.run_cmd('--input=imagelist.mb-2', '--correction-camera-settings')
     self.assertNotEqual(result.returncode, 0)

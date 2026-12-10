@@ -67,7 +67,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     g.add_argument("--lift", metavar="METERS", help="how far every tileset is lifted above the ellipsoid, so that GeoTileset refines it [enough to put the lowest point of the lowest grid of the survey 10 m above it, to a meter]")
     g.add_argument("--reference-subdir", default=script.DEFAULT_REFERENCE_SUBDIR, metavar="NAME", help="the subdirectory whose grid sets the GeoOrigin and the lift of the whole survey [multibeam]")
     g.add_argument("-L", "--lod", type=float, default=0.1, metavar="METERS", help="mbmesh: the smallest feature size [0.1]")
-    g.add_argument("--threads", type=int, default=8, metavar="N", help="mbmesh: chunks reconstructed at once [8]")
+    g.add_argument("--threads", type=int, default=8, metavar="N", help="mbmesh: chunks reconstructed at once, and mbphoto2tiles: tiles of the surface made at once [8]")
     g.add_argument("--no-label-chunks", action="store_true", help="mbmesh: do not draw the outline and the name of each chunk in the page")
     g.add_argument("--x3dom-url", default="./x3dom-full.js", metavar="URL", help="the X3DOM script of the pages of mbglb2tiles and of the survey; a GeoTileset needs a build that has it [./x3dom-full.js]. "
                    "It is relative to each page, so that every page needs to find it there")

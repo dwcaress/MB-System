@@ -18,6 +18,7 @@ mbphoto2tiles [\fB\-V\fP|\fB\-\-verbose\fP \fB\-H\fP|\fB\-\-help\fP \fB\-\-input
 \fB\-\-surface\-vertices=\fP\fIn\fP
 \fB\-\-surface\-soundings=\fP\fIdatalist|file\fP \fB\-\-surface\-min\-soundings=\fP\fIn\fP
 \fB\-\-surface\-texture\-size=\fP\fIpixels\fP \fB\-\-surface\-texture\-format=\fP\fIjpeg|png\fP
+\fB\-\-threads=\fP\fIn\fP
 \fB\-\-correction\-camera\-settings\fP \fB\-\-reference\-gain=\fP\fIdB\fP \fB\-\-reference\-exposure=\fP\fImicroseconds\fP
 \fB\-\-correction\-file=\fP\fIimagecorrection.yaml\fP \fB\-\-dark\-image\-ignore=\fP\fIthreshold\fP
 \fB\-\-dark\-image\-multiply=\fP\fIthreshold/factor\fP
@@ -257,6 +258,10 @@ Sets the size in pixels of the side of the square texture of a tile of the surfa
 .B \-\-surface\-texture\-format=\fIjpeg|png\fP
 .br
 Sets the format of the texture of a tile of the surface: jpeg (the default), with the quality of \fB\-\-jpeg\-quality\fP, or png, which is lossless and larger.
+.TP
+.B \-\-threads=\fIn\fP
+.br
+Sets the number of tiles of the surface of \fB\-\-surface\-tileset\fP that are made at the same time, a whole number from 1 to 256. The default is the smaller of the number of processor cores and 4. The tiles are independent: each is built from the grid or the soundings, its texture is painted from the images, and the textures of the tiles of a coarser level are made of those of the tiles under them, so the threads work on different branches of the tree of tiles and share the images that they have read (the memory for them, 512 MB, is not multiplied by the threads, but each thread holds the texture of the tile that it makes, 4 bytes by 3 channels by the square of \fB\-\-surface\-texture\-size\fP, and those of the tiles under it). The files are the same whatever the number of threads. Most of the time of a run goes to choosing the image of each texel, which scales with the threads; reading the images from a slow disk may not. With \fB\-V\fP the log has the time that the threads together spend in each step, which is more than the time that passes.
 .TP
 .B \-\-correction\-camera\-settings
 .br
