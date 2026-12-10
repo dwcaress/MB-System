@@ -16,6 +16,8 @@ Version 5.0
 .br
 --input=file {-Ifile}
 .br
+--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null
+.br
 --simple-mean-grid {-G}
 .br
 --verbose {-V}]
@@ -76,6 +78,16 @@ Prints a description of the program and its options, then exits.
 Lists the swath files of a datalist (or one swath file) as available for
 editing.
 .TP
+.B \-\-renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy\-gl|null
+Chooses how the map, its profiles and the 3D soundings are drawn, with the
+values of \fBMB_RENDERER\fP (see ENVIRONMENT), which it overrides. The value
+can also follow as the next argument (\fB\-\-renderer metal\fP); if the
+option is given more than once, the last one counts. An unknown or missing
+value is a usage error. The option has no short form and cannot be
+abbreviated, and it is looked for before the other options: a file whose
+name is \fB\-\-renderer\fP or begins with \fB\-\-renderer=\fP is given as
+\fB./\-\-renderer...\fP.
+.TP
 .B \-\-simple\-mean\-grid \-G
 Grids with the simple mean algorithm instead of the footprint algorithm.
 .TP
@@ -87,7 +99,9 @@ stderr stream. Give it twice for debugging output.
 .TP
 .B MB_RENDERER
 Chooses how the map, its profiles and the 3D soundings are drawn, once when
-the program starts. \fBauto\fP draws with QRhi and the platform's graphics
+the program starts. The option \fB\-\-renderer\fP takes the same values and
+comes first: where it is given, \fBMB_RENDERER\fP is not read.
+\fBauto\fP draws with QRhi and the platform's graphics
 API (Metal on macOS, Direct3D 11 on Windows, OpenGL on Linux); \fBmetal\fP,
 \fBd3d11\fP, \fBd3d12\fP, \fBvulkan\fP and \fBopengl\fP draw with QRhi
 and that API where the platform has it, else with the platform's API;
@@ -97,7 +111,8 @@ drawing. On macOS QRhi cannot draw with OpenGL, whose context there lacks
 instancing: the views show the message described below, so there
 \fBopengl\fP is only for tests.
 .IP
-Without \fBMB_RENDERER\fP, or with a value not listed above, the program draws
+Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
+not listed above, the program draws
 with QRhi on macOS and with the legacy OpenGL drawing on Linux and Windows; a
 program built with only one of the two draws with that one. A value it cannot
 follow gives one line on the stderr stream saying what it draws with instead.

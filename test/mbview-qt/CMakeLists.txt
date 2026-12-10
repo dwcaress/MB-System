@@ -77,6 +77,17 @@ target_link_libraries(mbview_qt_embed_test PRIVATE mbview-qt mbio Qt6::Widgets $
 add_test(NAME mbview_qt_embed_test COMMAND mbview_qt_embed_test --null)
 set_tests_properties(mbview_qt_embed_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# The choice of the backend from the command line, in every build: --option
+# checks the option --renderer of the programs on argument lists, its
+# precedence over MB_RENDERER and the lines on stderr, in processes of its own
+# (--choose), without a window and with its own watchdog.
+add_executable(mbview_qt_choice_test mbview_qt_choice_test.cc)
+set_target_properties(mbview_qt_choice_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(mbview_qt_choice_test PRIVATE mbview-qt mbaux mbio Qt6::Widgets ${mbvq_test_gl} ${MB_SYSLIBS})
+
+add_test(NAME mbview_qt_choice_option COMMAND mbview_qt_choice_test --option)
+set_tests_properties(mbview_qt_choice_option PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
 # The QRhi backend, where it is built (src/mbview-qt sets MBVQ_RHI): four
 # headless modes on the offscreen platform, each with its own watchdog. The
 # Metal mode returns 77 (skipped) where no Metal QRhi can be made. --display

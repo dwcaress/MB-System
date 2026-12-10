@@ -24,8 +24,8 @@
 /*
  * mbgrdviz-qt: the Qt6 version of mbgrdviz. The options and the opening of
  * the files on the command line are those of the Motif mbgrdviz
- * (src/mbgrdviz/mbgrdviz_main.c); the program logic is the shared
- * src/mbgrdviz/mbgrdviz_core.c.
+ * (src/mbgrdviz/mbgrdviz_main.c), with --renderer in addition (mbvq.h); the
+ * program logic is the shared src/mbgrdviz/mbgrdviz_core.c.
  */
 
 #include <getopt.h>
@@ -62,12 +62,17 @@ const char usage_message[] =
     "\t--grid-file=grdfile {-Igrdfile}\n"
     "\t--help {-H}\n"
     "\t--overlay-file=grdfile {-Jgrdfile}\n"
+    "\t--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null\n"
     "\t--test {-T}\n"
     "\t--verbose {-V}\n\n";
 
 }  // namespace
 
 int main(int argc, char **argv) {
+  /* --renderer first, before getopt_long permutes argv: a valid one leaves
+     argv, a bad one stays for getopt_long to reject (mbvq.h) */
+  const mbvq::RendererOption renderer = mbvq::take_renderer_option(&argc, argv);
+
   int error = MB_ERROR_NO_ERROR;
   int verbose = 0;
   int help = 0;
@@ -159,9 +164,10 @@ int main(int argc, char **argv) {
   }
 
   /* one renderer per process, chosen before the QApplication exists: the one
-     MB_RENDERER names, else the build's default (QRhi on macOS and the
-     legacy OpenGL backend elsewhere, each where it is built) */
-  mbvq::set_backend_from_environment();
+     --renderer names, else the one MB_RENDERER names, else the build's
+     default (QRhi on macOS and the legacy OpenGL backend elsewhere, each
+     where it is built) */
+  mbvq::choose_backend(renderer);
   QApplication app(argc, argv);
   QApplication::setApplicationName(QStringLiteral("mbgrdviz-qt"));
 

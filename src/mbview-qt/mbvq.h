@@ -35,6 +35,8 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
+#include <vector>
 
 class QString;
 class QWidget;
@@ -44,10 +46,10 @@ namespace mbvq {
 class MapWidget;
 class SoundingsWidget;
 
-/* The renderer of the program. One backend per process: call
-   set_backend_from_environment() or set_backend() in main() before creating
-   the QApplication, because the OpenGL backend sets the default surface
-   format there. */
+/* The renderer of the program. One backend per process: call choose_backend()
+   (after take_renderer_option()), set_backend_from_environment() or
+   set_backend() in main() before creating the QApplication, because the
+   OpenGL backend sets the default surface format there. */
 enum class Backend {
   LegacyGL, /* the mbview OpenGL drawing code in a 2.1 compatibility context */
   Null,     /* draws nothing, for tests without a display */
@@ -68,8 +70,29 @@ bool backend_built(Backend backend);
    d3d11, d3d12, vulkan, opengl, legacy-gl or null), else the default of this
    build: on macOS QRhi where it is built, elsewhere the legacy OpenGL backend
    where it is built, otherwise the other one; in main() before creating the
-   QApplication */
+   QApplication. It is choose_backend() without --renderer. */
 void set_backend_from_environment();
+
+/* --renderer of the command line, taken out of argv before the program parses
+   its options */
+struct RendererOption {
+  bool given = false; /* a valid --renderer was taken out */
+  std::string value;  /* its value: the last one given */
+  /* argv as the pre-pass left it, before getopt_long and the QApplication
+     change it: for a restart */
+  std::vector<std::string> arguments;
+};
+/* first in main(): every --renderer=V and --renderer V with a valid V (a value
+   of MB_RENDERER) before "--" leaves argv (argc lowered, argv[argc] stays
+   nullptr, the order of the rest kept); a missing or unknown value stays,
+   after one line on stderr, for the program's own parser to reject */
+RendererOption take_renderer_option(int *argc, char **argv);
+/* before the QApplication: --renderer's value, else MB_RENDERER, else this
+   build's default */
+void choose_backend(const RendererOption &option);
+/* the MB_RENDERER value for a program this one starts; empty: the environment
+   unchanged */
+std::string renderer_for_tools();
 
 /* The point size of the 3D soundings view in logical pixels, 0.5 to 8 (3 by
    default; the core draws 3 pixel points), times the screen's pixel ratio:

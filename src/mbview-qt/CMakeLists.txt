@@ -130,6 +130,7 @@ add_library(
   mbvq.h
   mbvq_backend.h
   mbvq_backend_null.cc
+  mbvq_choice.cc
   mbvq_input.cc
   mbvq_input.h
   mbvq_lists.cc
