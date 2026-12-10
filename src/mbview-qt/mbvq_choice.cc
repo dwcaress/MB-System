@@ -103,10 +103,13 @@ long long epoch_ms() {
           .count());
 }
 
-/* "<API>: <reason>" for each probe, "; " between them, for M7 and M8 */
-std::string reasons(const std::vector<ProbeResult> &probes) {
+/* "<API>: <reason>" for each probe, "; " between them, for M7 and M8; the
+   probes that work only where the program's texts list them (list_working) */
+std::string reasons(const std::vector<ProbeResult> &probes, bool list_working) {
   std::string text;
   for (const ProbeResult &probe : probes) {
+    if (probe.works && !list_working)
+      continue;
     if (!text.empty())
       text += "; ";
     text += std::string(rhi_api_name(probe.api)) + ": " + probe.reason;
@@ -170,14 +173,14 @@ RhiApi platform_api() {
 /* the end of M1, M2 and M4 where the views are drawn with QRhi and the
    platform's API: that API, or where the start-up check follows
    (check_start(), in mbview-qt check_renderer()) whichever API it finds */
-std::string rhi_tail(bool check_follows) {
-  return std::string("the views are drawn with QRhi and ") +
+std::string rhi_tail(const ProgramTexts &texts, bool check_follows) {
+  return std::string(texts.drawn) + " with QRhi and " +
          (check_follows ? "the first API that works here" : rhi_api_name(RhiApi::Default));
 }
 
 }  // namespace
 
-RendererOption take_renderer_option(int *argc, char **argv) {
+RendererOption take_renderer_option(int *argc, char **argv, const ProgramTexts &texts) {
   RendererOption option;
   /* the launcher's variables as main() found them, for a restart: Qt's xcb
      platform removes DESKTOP_STARTUP_ID */
@@ -208,7 +211,7 @@ RendererOption take_renderer_option(int *argc, char **argv) {
         continue;
       }
       if (line.empty())
-        line = std::string("mbview-qt: --renderer needs one of ") + renderer_values;
+        line = std::string(texts.name) + ": --renderer needs one of " + renderer_values;
     }
     else if (look && std::strncmp(element, prefix, sizeof(prefix) - 1) == 0) {
       const char *value = element + sizeof(prefix) - 1;
@@ -218,8 +221,9 @@ RendererOption take_renderer_option(int *argc, char **argv) {
         continue;
       }
       if (line.empty())
-        line = value[0] == '\0' ? std::string("mbview-qt: --renderer needs one of ") + renderer_values
-                                : std::string("mbview-qt: --renderer=") + value + " is not one of " + renderer_values;
+        line = value[0] == '\0'
+                   ? std::string(texts.name) + ": --renderer needs one of " + renderer_values
+                   : std::string(texts.name) + ": --renderer=" + value + " is not one of " + renderer_values;
     }
     argv[kept++] = element;
   }
@@ -236,8 +240,10 @@ RendererOption take_renderer_option(int *argc, char **argv) {
   return option;
 }
 
-void choose_renderer(const BuildFacts &build, const char *value, Backend *backend, RhiApi *api, std::string *message,
-                     const char *source, bool check_follows) {
+RendererOption take_renderer_option(int *argc, char **argv) { return take_renderer_option(argc, argv, ProgramTexts()); }
+
+void choose_renderer(const BuildFacts &build, const ProgramTexts &texts, const char *value, Backend *backend,
+                     RhiApi *api, std::string *message, const char *source, bool check_follows) {
   /* the default of the build and platform, without a line */
   const Backend default_backend = build.rhi ? Backend::Rhi : Backend::LegacyGL;
   *backend = default_backend;
@@ -250,43 +256,65 @@ void choose_renderer(const BuildFacts &build, const char *value, Backend *backen
   if (!parse_renderer(value, backend, api)) {
     *backend = default_backend;
     *api = RhiApi::Default;
-    *message = "mbview-qt: " + name + " is not one of auto, metal, d3d11, d3d12, vulkan, opengl, legacy-gl and null; " +
-               (default_backend == Backend::Rhi ? rhi_tail(check_follows)
-                                                : std::string("the views are drawn with OpenGL"));
+    *message = std::string(texts.name) + ": " + name +
+               " is not one of auto, metal, d3d11, d3d12, vulkan, opengl, legacy-gl and null; " +
+               (default_backend == Backend::Rhi ? rhi_tail(texts, check_follows)
+                                                : std::string(texts.drawn) + " with OpenGL");
+  }
+  else if (*backend == Backend::Null && !texts.null_drawing) {
+    /* a program without a null drawing: the default of the build, and a line
+       saying so */
+    *backend = default_backend;
+    *api = RhiApi::Default;
+    *message = std::string(texts.name) + ": " + name + " is not possible here: " + texts.name +
+               " has no null drawing; " +
+               (default_backend == Backend::Rhi ? rhi_tail(texts, check_follows)
+                                                : std::string(texts.drawn) + " with OpenGL");
   }
   else if (!built(build, *backend)) {
     /* the other backend, and a line saying so; where it is QRhi with the
        platform's API and the check follows, the check finds the API */
-    resolve_backend(build, backend, api, message);
-    const std::string today = rhi_tail(false);
+    resolve_backend(build, texts, backend, api, message);
+    const std::string today = rhi_tail(texts, false);
     if (check_follows && *backend == Backend::Rhi && message->size() >= today.size() &&
         message->compare(message->size() - today.size(), today.size(), today) == 0)
-      message->replace(message->size() - today.size(), today.size(), rhi_tail(true));
+      message->replace(message->size() - today.size(), today.size(), rhi_tail(texts, true));
   }
   else if (*backend == Backend::Rhi && !rhi_api_possible(*api)) {
     *api = RhiApi::Default;
-    *message = "mbview-qt: " + name + " is not possible on this platform, which has " + possible_api_names() + "; " +
-               rhi_tail(check_follows);
+    *message = std::string(texts.name) + ": " + name + " is not possible on this platform, which has " +
+               possible_api_names() + "; " + rhi_tail(texts, check_follows);
   }
 }
 
-void resolve_backend(const BuildFacts &build, Backend *backend, RhiApi *api, std::string *message) {
+void choose_renderer(const BuildFacts &build, const char *value, Backend *backend, RhiApi *api, std::string *message,
+                     const char *source, bool check_follows) {
+  choose_renderer(build, ProgramTexts(), value, backend, api, message, source, check_follows);
+}
+
+void resolve_backend(const BuildFacts &build, const ProgramTexts &texts, Backend *backend, RhiApi *api,
+                     std::string *message) {
   message->clear();
   if (built(build, *backend))
     return;
   if (*backend == Backend::Rhi) {
     *backend = Backend::LegacyGL;
     *api = RhiApi::Default;
-    *message = "mbview-qt: this build has no QRhi drawing (it needs -DbuildQt6Rhi=ON, Qt 6.8 or later, Qt Shader "
-               "Tools and Qt's private Gui headers); the views are drawn with OpenGL";
+    *message = std::string(texts.name) +
+               ": this build has no QRhi drawing (it needs -DbuildQt6Rhi=ON, Qt 6.8 or later, Qt Shader Tools and "
+               "Qt's private Gui headers); " +
+               texts.drawn + " with OpenGL";
   }
   else {
     *backend = Backend::Rhi;
     *api = RhiApi::Default;
-    *message = std::string("mbview-qt: this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON); the "
-                           "views are drawn with QRhi and ") +
-               rhi_api_name(RhiApi::Default);
+    *message = std::string(texts.name) +
+               ": this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON); " + rhi_tail(texts, false);
   }
+}
+
+void resolve_backend(const BuildFacts &build, Backend *backend, RhiApi *api, std::string *message) {
+  resolve_backend(build, ProgramTexts(), backend, api, message);
 }
 
 bool parse_renderer(const char *value, Backend *backend, RhiApi *api) {
@@ -403,7 +431,7 @@ Platform this_platform() {
    software flag is not set, then OpenGL on Windows; OpenGL, then Vulkan
    elsewhere. A step is probed only where its API is possible and its probe
    compiled; the chain stops at the first API that works. */
-StartDecision decide_start(const StartInput &input) {
+StartDecision decide_start(const StartInput &input, const ProgramTexts &texts) {
   StartDecision decision;
   decision.api = input.api;
   /* rows 1 to 3: as asked, without a probe */
@@ -453,19 +481,19 @@ StartDecision decide_start(const StartInput &input) {
     decision.api = works.api;
     if (decision.probes.size() == 1) {
       if (works.cpu_device)
-        decision.line = std::string("mbview-qt: the views are drawn with QRhi and ") + rhi_api_name(works.api) +
+        decision.line = std::string(texts.name) + ": " + texts.drawn + " with QRhi and " + rhi_api_name(works.api) +
                         software_tail(works);
     }
     else {
       std::string line;
       for (size_t k = 0; k + 1 < decision.probes.size(); k++) {
         const ProbeResult &failed = decision.probes[k];
-        line += (k == 0 ? std::string("mbview-qt: QRhi cannot draw with ") + rhi_api_name(failed.api) + " here ("
+        line += (k == 0 ? std::string(texts.name) + ": QRhi cannot draw with " + rhi_api_name(failed.api) + " here ("
                         : std::string("; nor with ") + rhi_api_name(failed.api) + " (") +
                 failed.reason + ")";
       }
       decision.line =
-          line + "; the views are drawn with QRhi and " + rhi_api_name(works.api) + software_tail(works);
+          line + "; " + texts.drawn + " with QRhi and " + rhi_api_name(works.api) + software_tail(works);
     }
     return decision;
   }
@@ -474,10 +502,11 @@ StartDecision decide_start(const StartInput &input) {
   decision.action = StartAction::Exit;
   decision.api = RhiApi::Default;
   if (input.platform == Platform::AppleSilicon) {
-    decision.line = std::string("mbview-qt: the views cannot be drawn: Metal cannot start on this Mac (no Metal "
-                                "device); ") +
-                    (input.legacy_built ? "--renderer=legacy-gl draws them with OpenGL"
-                                        : "this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)");
+    decision.line = std::string(texts.name) + ": " + texts.cannot +
+                    ": Metal cannot start on this Mac (no Metal device); " +
+                    (input.legacy_built ? std::string("--renderer=legacy-gl ") + texts.draws + " with OpenGL"
+                                        : std::string("this build has no legacy OpenGL drawing (it needs "
+                                                      "-DbuildQt6LegacyGL=ON)"));
     return decision;
   }
   /* an Intel Mac with the legacy drawing: one OpenGL probe, for the rule of
@@ -492,7 +521,8 @@ StartDecision decide_start(const StartInput &input) {
   if (input.legacy_built && opengl_made && input.can_restart) {
     decision.action = StartAction::Restart;
     decision.api = RhiApi::Default;
-    decision.line = "mbview-qt: QRhi cannot draw here (" + reasons(decision.probes) +
+    decision.line = std::string(texts.name) + ": QRhi cannot draw here (" +
+                    reasons(decision.probes, texts.list_working) +
                     "); the program starts again with --renderer=legacy-gl, which draws with OpenGL";
     return decision;
   }
@@ -500,12 +530,15 @@ StartDecision decide_start(const StartInput &input) {
                      : !opengl_made
                          ? "the legacy OpenGL drawing needs an OpenGL context, which cannot be made here"
                          : "this program cannot start again by itself; --renderer=legacy-gl draws with OpenGL";
-  decision.line = "mbview-qt: the views cannot be drawn here: QRhi cannot draw (" + reasons(decision.probes) +
-                  "), and " + tail + " (--renderer=<api> draws with that API without this check)";
+  decision.line = std::string(texts.name) + ": " + texts.cannot + " here: QRhi cannot draw (" +
+                  reasons(decision.probes, texts.list_working) + "), and " + tail +
+                  " (--renderer=<api> draws with that API without this check)";
   return decision;
 }
 
-StartInput start_input(const StartRequest &request, const RendererOption &option, int verbose) {
+StartDecision decide_start(const StartInput &input) { return decide_start(input, ProgramTexts()); }
+
+StartInput start_input(const StartRequest &request, const RendererOption &option, int verbose, ProbeFeature feature) {
   StartInput input;
   input.platform = hooks.replace_platform ? hooks.platform : this_platform();
   input.backend = request.backend;
@@ -517,8 +550,9 @@ StartInput start_input(const StartRequest &request, const RendererOption &option
 #ifdef MBRENDERER_HAVE_PROBE
   input.rhi_platform = hooks.replace_rhi_platform ? hooks.rhi_platform : rhi_backend::platform_draws();
   input.software_flag = rhi_backend::prefer_software();
+  /* a lambda: the probe's name has two overloads */
   if (!probe)
-    probe = rhi_backend::probe_api;
+    probe = [feature](RhiApi api, bool software) { return rhi_backend::probe_api(api, software, feature); };
   input.probeable = [verbose](RhiApi api) {
     const bool built = rhi_backend::probe_built(api);
     if (!built && verbose >= 2)
@@ -532,6 +566,7 @@ StartInput start_input(const StartRequest &request, const RendererOption &option
      a test hook says the platform composes with QRhi */
   input.rhi_platform = hooks.replace_rhi_platform && hooks.rhi_platform;
   input.probeable = [](RhiApi) { return false; };
+  (void)feature;
 #endif
   input.probe = [probe, verbose](RhiApi api, bool software) {
     probe_calls++;
@@ -545,6 +580,10 @@ StartInput start_input(const StartRequest &request, const RendererOption &option
     return result;
   };
   return input;
+}
+
+StartInput start_input(const StartRequest &request, const RendererOption &option, int verbose) {
+  return start_input(request, option, verbose, ProbeFeature::Instancing);
 }
 
 std::vector<std::string> restart_arguments(const std::vector<std::string> &arguments) {
@@ -611,7 +650,8 @@ void set_check_hooks(const CheckHooks &replacements) { hooks = replacements; }
 
 int check_probe_calls() { return probe_calls; }
 
-StartDecision check_start(const StartRequest &request, const RendererOption &option, int verbose, int *status) {
+StartDecision check_start(const StartRequest &request, const RendererOption &option, int verbose, int *status,
+                          const ProgramTexts &texts, ProbeFeature feature) {
   /* where nothing is checked: draw as asked */
   StartDecision asked;
   asked.api = request.api;
@@ -632,7 +672,7 @@ StartDecision check_start(const StartRequest &request, const RendererOption &opt
   }
   if (verbose >= 2)
     std::fprintf(stderr, "dbg2  renderer check started at %lld\n", epoch_ms());
-  const StartDecision decision = decide_start(start_input(request, option, verbose));
+  const StartDecision decision = decide_start(start_input(request, option, verbose, feature), texts);
   if (!decision.line.empty())
     std::fprintf(stderr, "%s\n", decision.line.c_str());
   switch (decision.action) {
@@ -669,6 +709,10 @@ StartDecision check_start(const StartRequest &request, const RendererOption &opt
   *status = status_cannot_draw;
 #endif
   return decision;
+}
+
+StartDecision check_start(const StartRequest &request, const RendererOption &option, int verbose, int *status) {
+  return check_start(request, option, verbose, status, ProgramTexts(), ProbeFeature::Instancing);
 }
 
 int finish_renderer_check(int status) {

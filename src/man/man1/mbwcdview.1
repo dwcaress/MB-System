@@ -1,5 +1,4 @@
-.TH mbwcdview 1 "30 November 2026" "MB-System 5.0" "MB-System 5.0"
-
+.TH mbwcdview 1 "7 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbwcdview\fP \- Display water column data, one swath at a time and as a curtain.
 
@@ -76,7 +75,8 @@ Version 5.0
 .br
 \fB\-\-nav\fP=\fIfile\fP
 .br
-
+\fB\-\-renderer\fP=\fBauto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null\fP
+.br
 \fB\-\-dump\fP
 .br
 \fB\-\-verbose\fP {\fB\-V\fP}
@@ -567,7 +567,15 @@ files (*.r2rnav) do; or year, month, day, hour, minute, second, seconds since 19
 longitude and latitude, as MB-System navigation; or seconds since 1970, longitude
 and latitude. Fields are separated by spaces, tabs or commas; lines starting with #
 or // are left out. Knudsen SEG-Y files, for example, hold no positions.
-> master
+.TP
+.B \-\-renderer\fP=\fBauto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null
+Chooses how the swath is drawn, with the values of \fBMB_RENDERER\fP (see
+ENVIRONMENT), which it overrides. The value can also follow as the next
+argument (\fB\-\-renderer metal\fP); if the option is given more than once,
+the last one counts. An unknown or missing value is a usage error. The option
+has no short form and cannot be abbreviated, and it is looked for before the
+other options: an input file whose name is \fB\-\-renderer\fP or begins with
+\fB\-\-renderer=\fP is given as \fB./\-\-renderer...\fP.
 .TP
 .B \-\-dump
 Print a summary of the survey line and exit: the files found, the numbers of
@@ -605,9 +613,70 @@ Print the usage message and exit.
 .SH ENVIRONMENT
 .TP
 .B MB_RENDERER
-Set to \fBlegacy-gl\fP to draw with OpenGL instead of QRhi, where
-\fBmbwcdview\fP was built with both (\fB\-DbuildQt6LegacyGL=ON\fP, the default
-except on macOS).
+Chooses how the swath is drawn, once when the program starts.
+The option \fB\-\-renderer\fP takes the same values and comes first: where it
+is given, \fBMB_RENDERER\fP is not read.
+\fBauto\fP draws with QRhi and the platform's graphics API (Metal on macOS,
+Direct3D 11 on Windows, OpenGL on Linux); \fBmetal\fP, \fBd3d11\fP,
+\fBd3d12\fP, \fBvulkan\fP and \fBopengl\fP draw with QRhi and that API
+where the platform has it, else with the platform's API; \fBlegacy-gl\fP
+draws with the legacy OpenGL drawing, the OpenGL code of \fBmbwcdview\fP.
+\fBnull\fP, which draws nothing in the other Qt6 tools, gives the default
+here, with one line on the stderr stream: \fBmbwcdview\fP has no null drawing.
+\fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On macOS it is
+only for tests: there QRhi's OpenGL has Apple's OpenGL 2.1 context, which the
+swath has not been tried with; where QRhi cannot draw the swath, its view
+stays empty, and the window shows no message about it.
+.IP
+Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
+not listed above, the program draws with QRhi on every platform; a
+program built with only one of the two draws with that one. A value it cannot
+follow gives one line on the stderr stream saying what it draws with instead.
+.IP
+Where the program is to draw the window with QRhi and the platform's graphics
+API (without \fB\-\-renderer\fP and \fBMB_RENDERER\fP where QRhi is the
+default, with \fBauto\fP, or with a value that gives the platform's API
+instead, as above), it checks before its window which QRhi graphics
+API can draw here, in this order: Metal on macOS; QRhi's OpenGL, then Vulkan
+on Linux; Direct3D 11, Direct3D 12, Direct3D 11 on a software adapter, then
+OpenGL on Windows. QRhi's OpenGL works for the swath where it has 32 bit
+indices (OpenGL, OpenGL ES 3.0, or OpenGL ES 2.0 with OES_element_index_uint).
+It draws with the first that works, and writes one line on
+the stderr stream where that is not the first one, or where it is a software
+renderer, which can be slow. QRhi's OpenGL does not report whether its driver
+is a software renderer, so no line says that it is one (for example Mesa's
+llvmpipe in a virtual machine). A named API (\fBmetal\fP, \fBd3d11\fP,
+\fBd3d12\fP, \fBvulkan\fP, \fBopengl\fP) is used as given, without
+this check.
+.IP
+Where no QRhi graphics API can draw, the program writes one line and ends
+with exit status 14 before its window; it never starts again by itself. Where
+the legacy OpenGL drawing is built, the line says that
+\fB\-\-renderer=legacy-gl\fP draws with OpenGL, on Apple Silicon without Metal
+and wherever an OpenGL context can be made (on an Intel Mac too, not tested);
+otherwise it says why nothing can draw: the legacy OpenGL drawing is not
+built, or the OpenGL context that it needs cannot be made.
+.IP
+The check and a named API are for the window only: \fB\-\-export\fP,
+\fB\-\-export-curtain\fP and \fB\-\-export-3d\fP make no check. \fB\-\-export\fP
+draws the swath of its image with the legacy OpenGL drawing where that was
+chosen, else with QRhi in its own order of APIs (Metal on macOS; Direct3D 11,
+then OpenGL on Windows; OpenGL elsewhere). Where QRhi cannot make the image,
+one line on the stderr stream says so, and the swath is drawn with the legacy
+OpenGL drawing where that is built and an OpenGL context can be made, except
+on Apple Silicon, where the line names \fB\-\-renderer=legacy-gl\fP instead;
+otherwise the image is written without the swath.
+Save Image in the window makes its image in the same way, so where the
+window draws with Vulkan or Direct3D 12, the saved image can lack the swath.
+.IP
+With \fBQT_WIDGETS_RHI\fP set, Qt composes every window with its own choice
+of graphics API, and a view whose API differs cannot draw.
+.IP
+The legacy OpenGL drawing is built in two cases: with
+\fB\-DbuildQt6LegacyGL=ON\fP (the default except on macOS), and when QRhi is
+not built. QRhi needs \fB\-DbuildQt6Rhi=ON\fP (the default), Qt 6.8 or later,
+Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
+qt6-base-private-dev).
 
 .SH EXAMPLES
 To view a Kongsberg survey line, open either of its files:
@@ -651,6 +720,7 @@ To write the echogram of an EK60 line and its detected bottom as LAS files for Q
 .br
 	mbwcdview \-I EX1404L1_EK60_\-D20140815\-T003903.raw \-\-export-3d=curtain,bottom \-\-range=\-80/\-20 \-\-format-3d=las
 .br
+
 To show a Kongsberg TOPAS SEG-Y line whose headers hold UTM zone 31 north coordinates
 in metres while saying seconds of arc, with the sound speed its water depths were found with:
 .br
@@ -666,6 +736,7 @@ To place a Knudsen 3260 SEG-Y line, which holds no positions, with the R2R navig
 .br
 	mbwcdview \-I 0001_2026_150_0407_130003_CHP3.5_FLT_000.sgy \-\-nav=NA177_full_qc.r2rnav \-\-bottom
 .br
+
 To go through the lines of a datalist:
 .br
 	mbwcdview \-I datalist.mb-1

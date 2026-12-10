@@ -25,18 +25,20 @@
  * The choice library mbrenderer, a second static library of this directory
  * that mbview-qt links: the choice of the backend and the start-up check of
  * the QRhi API (check_renderer() of mbvq.h) without mbview-qt's state, so
- * that another program can use them. mbview-qt is its only user so far;
- * mbwcdview is to use it too. A program gives it the facts of its build and
- * the request of its check as parameters; mbview-qt's functions of mbvq.h
- * give them from its state (mbvq_ui.cc), and start_input(option, verbose)
- * and set_rhi_api() below are mbview-qt's too. The library also holds
+ * that another program can use them, as mbwcdview does. A program gives it
+ * the facts of its build and the request of its check as parameters, and
+ * the texts of its lines and the feature of its OpenGL probe (ProgramTexts,
+ * ProbeFeature), where the functions without them give mbview-qt's;
+ * mbview-qt's functions of mbvq.h give the facts and the request from its
+ * state (mbvq_ui.cc), and start_input(option, verbose) and set_rhi_api()
+ * below are mbview-qt's too. The library also holds
  * take_renderer_option() and finish_renderer_check() of mbvq.h and
  * parse_renderer(), rhi_api_possible() and rhi_api_name() of
  * mbvq_backend.h. The start-up check: the decision, which is pure, so that a
  * test can script any platform's probes; the restart; the probes of the QRhi
  * backend (mbvq_rhi_probe.cc); and the hooks the tests replace the platform
- * with. The hosts of mbview-qt use mbvq.h; no drawing file includes this
- * header.
+ * with. The hosts of mbview-qt use mbvq.h; no drawing file of mbview-qt
+ * includes this header.
  */
 
 #ifndef MBVIEW_QT_MBVQ_CHOICE_H
@@ -57,12 +59,37 @@ struct BuildFacts {
   bool rhi = false;    /* the QRhi drawing is built */
   bool legacy = false; /* the legacy OpenGL drawing is built */
 };
+/* the texts of a program's lines, whether it has a null drawing, and whether
+   the failure list of M7 and M8 names the probes that work too; the
+   defaults are mbview-qt's */
+struct ProgramTexts {
+  const char *name = "mbview-qt";
+  const char *drawn = "the views are drawn";
+  const char *cannot = "the views cannot be drawn";
+  const char *draws = "draws them";
+  bool null_drawing = true;
+  bool list_working = true;
+};
+/* what the OpenGL probe asks of a QRhi besides being made: instancing, which
+   every view of mbview-qt needs, or 32 bit indices; declared outside the
+   probe block, so that every build can name it */
+enum class ProbeFeature { Instancing, ElementIndexUint };
 /* choose_renderer() and resolve_backend() of mbvq_backend.h for a build with
    these facts: its default is QRhi where it is built, otherwise the legacy
    OpenGL backend. mbview-qt's give its own facts. */
 void choose_renderer(const BuildFacts &build, const char *value, Backend *backend, RhiApi *api, std::string *message,
                      const char *source = "MB_RENDERER", bool check_follows = false);
 void resolve_backend(const BuildFacts &build, Backend *backend, RhiApi *api, std::string *message);
+/* the same with the texts of a program's lines; the two above give
+   mbview-qt's. Where the texts have no null drawing, null gives the build's
+   default and a line saying so. */
+void choose_renderer(const BuildFacts &build, const ProgramTexts &texts, const char *value, Backend *backend,
+                     RhiApi *api, std::string *message, const char *source = "MB_RENDERER", bool check_follows = false);
+void resolve_backend(const BuildFacts &build, const ProgramTexts &texts, Backend *backend, RhiApi *api,
+                     std::string *message);
+/* take_renderer_option() of mbvq.h with the program's name in the line
+   about a bad element; the one of mbvq.h names mbview-qt */
+RendererOption take_renderer_option(int *argc, char **argv, const ProgramTexts &texts);
 
 /* the platforms the chain of APIs differs for; "Linux" stands for every
    platform that is neither macOS nor Windows */
@@ -109,6 +136,9 @@ struct StartDecision {
 /* the decision of the start-up check: rows 1 to 10 of the table in
    mbvq_choice.cc; it probes through input.probe and touches nothing else */
 StartDecision decide_start(const StartInput &input);
+/* the same with the texts of a program's lines; the one above gives
+   mbview-qt's */
+StartDecision decide_start(const StartInput &input, const ProgramTexts &texts);
 
 /* the platform this program runs on; on macOS from the sysctl
    hw.optional.arm64, which platform_from_sysctl() reads: Apple Silicon only
@@ -128,6 +158,9 @@ struct StartRequest {
    and probes, with the test hooks where they are set; the probes are
    counted, and at verbose 2 or more each writes a dbg2 line */
 StartInput start_input(const StartRequest &request, const RendererOption &option, int verbose);
+/* the same where the OpenGL probe asks for the feature; the one above asks
+   for instancing */
+StartInput start_input(const StartRequest &request, const RendererOption &option, int verbose, ProbeFeature feature);
 /* what check_renderer() decides on: start_input() with mbview-qt's backend,
    API and build as the request (mbvq_ui.cc) */
 StartInput start_input(const RendererOption &option, int verbose);
@@ -169,6 +202,10 @@ int check_probe_calls();
    restart. check_renderer() is mbview-qt's: the request from its state, and
    on Draw the API of its views (set_rhi_api()). */
 StartDecision check_start(const StartRequest &request, const RendererOption &option, int verbose, int *status);
+/* the same with the texts of a program's lines and the feature its OpenGL
+   probe asks for; the one above gives mbview-qt's, with instancing */
+StartDecision check_start(const StartRequest &request, const RendererOption &option, int verbose, int *status,
+                          const ProgramTexts &texts, ProbeFeature feature);
 
 /* the API of the QRhi views made from now on, chosen by the check before any
    view exists; the backend stays as it is (mbvq_ui.cc) */
@@ -190,6 +227,9 @@ bool prefer_software();
 /* a QRhi of the API made and deleted on the GUI thread, as Qt's window code
    makes it; software: Direct3D 11 on the software adapter (WARP) */
 ProbeResult probe_api(RhiApi api, bool software = false);
+/* the same where the OpenGL probe asks for the feature; the one above asks
+   for instancing */
+ProbeResult probe_api(RhiApi api, bool software, ProbeFeature feature);
 }  // namespace rhi_backend
 #endif
 

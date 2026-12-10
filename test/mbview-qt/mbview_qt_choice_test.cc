@@ -47,7 +47,11 @@
  *        from the sysctl (platform_from_sysctl; this_platform() of an arm64
  *        build); the choice library with the facts of both kinds of build
  *        (M3, M4) and with this build's, the request of the check
- *        (start_input) and the check without a QApplication (check_start)
+ *        (start_input) and the check without a QApplication (check_start);
+ *        the library with mbwcdview's texts and its OpenGL probe's feature
+ *        (ProgramTexts, ProbeFeature): its lines, P1 too where stderr can be
+ *        read through a pipe (POSIX), null not possible, and the failure list
+ *        without the probes that work, against mbview-qt's, which names them
  *   mbview_qt_choice_test --restart   the restart (restart_program), in
  *        processes of their own: this program replaces itself by exec with
  *        --renderer=legacy-gl second, the same process ID and the arguments
@@ -98,6 +102,10 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "mbvq.h"
 #include "mbvq_backend.h"
@@ -761,6 +769,7 @@ enum class Outcome {
   Works,    /* a QRhi that draws */
   WorksCpu, /* the same on a software renderer */
   Refused,  /* a QRhi without instancing (OpenGL) */
+  Indices,  /* a QRhi without 32 bit indices (OpenGL, asked for them) */
   Fails     /* no QRhi */
 };
 
@@ -785,6 +794,8 @@ std::string failure_reason(RhiApi api, bool software) {
 
 const std::string refused = "Mesa llvmpipe (LLVM 21.1.8, 128 bits) 2.1 Mesa 26.0.8 has no instancing, which needs "
                             "OpenGL 3.3 or OpenGL ES 3.0";
+const std::string refused_indices = "Test GPU OpenGL ES 2.0 has no 32 bit indices, which need OpenGL, OpenGL ES 3.0 or "
+                                    "OES_element_index_uint";
 const std::string cpu_device = "llvmpipe (LLVM 21.1.8, 128 bits)";
 const std::string warp_device = "Microsoft Basic Render Driver";
 
@@ -802,6 +813,10 @@ ProbeResult scripted(RhiApi api, bool software, Outcome outcome) {
   case Outcome::Refused:
     result.made = true;
     result.reason = refused;
+    break;
+  case Outcome::Indices:
+    result.made = true;
+    result.reason = refused_indices;
     break;
   case Outcome::Fails:
     result.reason = failure_reason(api, software);
@@ -840,7 +855,9 @@ struct Decide {
   std::vector<std::string> calls; /* the probes made, in order */
 };
 
-void check_decide(const Decide &c) {
+/* with a program's texts where texts is not nullptr, named in the check's
+   line; else decide_start() without them */
+void check_decide(const Decide &c, const mbvq::ProgramTexts *texts = nullptr, const char *program = nullptr) {
   std::vector<std::string> calls;
   mbvq::StartInput input;
   input.platform = c.platform;
@@ -871,15 +888,16 @@ void check_decide(const Decide &c) {
         outcome = entry.second;
     return scripted(api, software, outcome);
   };
-  const mbvq::StartDecision decision = mbvq::decide_start(input);
+  const mbvq::StartDecision decision = texts != nullptr ? mbvq::decide_start(input, *texts) : mbvq::decide_start(input);
   /* the probes recorded are the calls, each with its step */
   bool steps = decision.probes.size() == calls.size();
   for (size_t i = 0; steps && i < calls.size(); i++)
     steps = step_name(decision.probes[i].api, decision.probes[i].software) == calls[i];
   const bool ok = decision.action == c.action && decision.api == c.draw && decision.line == c.line &&
                   calls == c.calls && steps;
-  check(ok, std::string("row ") + c.what + " on " + platform_name(c.platform) + ": " + action_name(decision.action) +
-                " with " + api_name(decision.api) + ", probes " + joined(calls) +
+  const std::string texts_named = program != nullptr ? std::string(" with ") + program + "'s texts" : std::string();
+  check(ok, std::string("row ") + c.what + texts_named + " on " + platform_name(c.platform) + ": " +
+                action_name(decision.action) + " with " + api_name(decision.api) + ", probes " + joined(calls) +
                 (ok ? std::string()
                     : " (expected " + std::string(action_name(c.action)) + " with " + api_name(c.draw) + ", probes " +
                           joined(c.calls) + ", line '" + c.line + "'; line '" + decision.line + "')"));
@@ -1284,6 +1302,311 @@ void check_build_facts() {
             drawn + ")");
 }
 
+/*--------------------------------------------------------------------*/
+/* the library with a program's texts and the feature of its OpenGL probe
+   (ProgramTexts, ProbeFeature), as mbwcdview gives them */
+
+/* mbwcdview's texts: its swath, no null drawing, and a failure list without
+   the probes that work */
+mbvq::ProgramTexts wcdview_texts() {
+  mbvq::ProgramTexts texts;
+  texts.name = "mbwcdview";
+  texts.drawn = "the swath is drawn";
+  texts.cannot = "the swath cannot be drawn";
+  texts.draws = "draws it";
+  texts.null_drawing = false;
+  texts.list_working = false;
+  return texts;
+}
+
+/* decide_start() with mbwcdview's texts: M11, M6 with its OpenGL probe
+   refused for 32 bit indices, M8 (a) to (c) and M9 (it never restarts, so
+   never M7); and an Intel Mac whose OpenGL probe after Metal works, whose
+   failure list leaves that probe out with these texts and names it with an
+   empty reason with mbview-qt's, given or by default */
+void check_decisions_texts() {
+  const Platform as = Platform::AppleSilicon, im = Platform::IntelMac, win = Platform::Windows,
+                 lin = Platform::Linux;
+  const Backend rhi = Backend::Rhi;
+  const RhiApi def = RhiApi::Default;
+  const StartAction draw = StartAction::Draw, exit = StartAction::Exit;
+  const Outcome works = Outcome::Works, cpu = Outcome::WorksCpu, indices = Outcome::Indices;
+  const std::string w8 = "mbwcdview: the swath cannot be drawn here: QRhi cannot draw (";
+  const std::string m8_end = " (--renderer=<api> draws with that API without this check)";
+  const std::string tail_a = "), and this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)";
+  const std::string tail_b = "), and the legacy OpenGL drawing needs an OpenGL context, which cannot be made here";
+  const std::string tail_c = "), and this program cannot start again by itself; --renderer=legacy-gl draws with OpenGL";
+  const mbvq::ProgramTexts wcd = wcdview_texts();
+
+  const Decide cases[] = {
+      {"4", as, rhi, def, true, false, false, false, {{"metal", works}}, {}, {}, draw, RhiApi::Metal, "", {"metal"}},
+      {"4 (M11, the software flag)", win, rhi, def, true, false, false, true, {{"d3d11", cpu}}, {}, {}, draw,
+       RhiApi::Direct3D11,
+       "mbwcdview: the swath is drawn with QRhi and Direct3D 11 on a software renderer (Microsoft Basic Render "
+       "Driver), which can be slow",
+       {"d3d11"}},
+      {"5 (OpenGL without 32 bit indices, before Vulkan)", lin, rhi, def, true, true, false, false,
+       {{"opengl", indices}, {"vulkan", works}}, {}, {}, draw, RhiApi::Vulkan,
+       "mbwcdview: QRhi cannot draw with OpenGL here (" + refused_indices +
+           "); the swath is drawn with QRhi and Vulkan",
+       {"opengl", "vulkan"}},
+      {"7", lin, rhi, def, true, true, false, false, {}, {}, {}, exit, def,
+       w8 + "OpenGL: no OpenGL context; Vulkan: no Vulkan instance" + tail_b + m8_end, {"opengl", "vulkan"}},
+      {"8", lin, rhi, def, true, false, false, false, {{"opengl", indices}}, {}, {}, exit, def,
+       w8 + "OpenGL: " + refused_indices + "; Vulkan: no Vulkan instance" + tail_a + m8_end, {"opengl", "vulkan"}},
+      {"9", lin, rhi, def, true, true, false, false, {{"opengl", indices}}, {}, {}, exit, def,
+       w8 + "OpenGL: " + refused_indices + "; Vulkan: no Vulkan instance" + tail_c + m8_end, {"opengl", "vulkan"}},
+      {"9 (the OpenGL probe after Metal works)", im, rhi, def, true, true, false, false, {{"opengl", works}}, {}, {},
+       exit, def, w8 + "Metal: no Metal device" + tail_c + m8_end, {"metal", "opengl"}},
+      {"10 (the legacy drawing built)", as, rhi, def, true, true, false, false, {{"opengl", works}}, {}, {}, exit, def,
+       "mbwcdview: the swath cannot be drawn: Metal cannot start on this Mac (no Metal device); --renderer=legacy-gl "
+       "draws it with OpenGL",
+       {"metal"}},
+      {"10 (without it)", as, rhi, def, true, false, false, false, {{"opengl", works}}, {}, {}, exit, def,
+       "mbwcdview: the swath cannot be drawn: Metal cannot start on this Mac (no Metal device); this build has no "
+       "legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)",
+       {"metal"}},
+  };
+  for (const Decide &c : cases)
+    check_decide(c, &wcd, "mbwcdview");
+
+  /* the same Intel Mac with mbview-qt's texts: the line as before the
+     texts, the OpenGL probe that works with its empty reason included */
+  const Decide listed = {"9 (the OpenGL probe after Metal works)", im, rhi, def, true, true, false, false,
+                         {{"opengl", works}}, {}, {}, exit, def,
+                         "mbview-qt: the views cannot be drawn here: QRhi cannot draw (Metal: no Metal device; "
+                         "OpenGL: " +
+                             tail_c + m8_end,
+                         {"metal", "opengl"}};
+  const mbvq::ProgramTexts own{};
+  check_decide(listed);
+  check_decide(listed, &own, "mbview-qt");
+}
+
+/* the choice by the library with a program's texts, for a build with the
+   facts given: the backend, the API and the line, as chosen() gives them */
+std::string chosen_with(const mbvq::BuildFacts &build, const mbvq::ProgramTexts &texts, const char *value,
+                        bool check_follows, const char *source = "--renderer") {
+  Backend backend = Backend::Null;
+  RhiApi api = RhiApi::Metal;
+  std::string line = "before";
+  mbvq::choose_renderer(build, texts, value, &backend, &api, &line, source, check_follows);
+  return std::string(backend_name(backend)) + " " + api_name(api) + (line.empty() ? "" : ": " + line);
+}
+
+/* the same for a backend that resolve_backend() resolves, asked with Vulkan */
+std::string resolved_with(const mbvq::BuildFacts &build, const mbvq::ProgramTexts &texts, Backend backend) {
+  RhiApi api = RhiApi::Vulkan;
+  std::string line = "before";
+  mbvq::resolve_backend(build, texts, &backend, &api, &line);
+  return std::string(backend_name(backend)) + " " + api_name(api) + (line.empty() ? "" : ": " + line);
+}
+
+/* the choice with mbwcdview's texts for the facts of each kind of build: M1
+   (from MB_RENDERER, as the option leaves a bad value to the program's
+   parser after P1), M2, M3 and M4 in its words, with their tails where a
+   check follows; null not possible: the build's default with a line;
+   null kept with mbview-qt's texts; and the functions without texts are
+   those with mbview-qt's */
+void check_choice_texts() {
+  const mbvq::ProgramTexts wcd = wcdview_texts();
+  const mbvq::ProgramTexts own{};
+  const std::string platform = mbvq::rhi_api_name(RhiApi::Default);
+  const std::string qrhi = "; the swath is drawn with QRhi and " + platform;
+  const std::string first = "; the swath is drawn with QRhi and the first API that works here";
+  const std::string opengl = "; the swath is drawn with OpenGL";
+  mbvq::BuildFacts without_rhi, without_legacy, both;
+  without_rhi.legacy = true;
+  without_legacy.rhi = true;
+  both.rhi = both.legacy = true;
+
+  const std::string m1 = "mbwcdview: MB_RENDERER=bogus is not one of " + values;
+  check(chosen_with(without_legacy, wcd, "bogus", false, "MB_RENDERER") == "rhi default: " + m1 + qrhi &&
+            chosen_with(without_legacy, wcd, "bogus", true, "MB_RENDERER") == "rhi default: " + m1 + first &&
+            chosen_with(without_rhi, wcd, "bogus", true, "MB_RENDERER") == "legacy-gl default: " + m1 + opengl,
+        "M1 with mbwcdview's texts: the QRhi tails, and the OpenGL drawing without QRhi (" +
+            chosen_with(without_legacy, wcd, "bogus", true, "MB_RENDERER") + ")");
+  const std::string m2 =
+      "mbwcdview: --renderer=" + impossible + " is not possible on this platform, which has " + possible_names();
+  check(chosen_with(both, wcd, impossible.c_str(), false) == "rhi default: " + m2 + qrhi &&
+            chosen_with(both, wcd, impossible.c_str(), true) == "rhi default: " + m2 + first,
+        "M2 with mbwcdview's texts: the platform's API, or with a check the first API that works (" +
+            chosen_with(both, wcd, impossible.c_str(), true) + ")");
+  const std::string m3 = "mbwcdview: this build has no QRhi drawing (it needs -DbuildQt6Rhi=ON, Qt 6.8 or later, Qt "
+                         "Shader Tools and Qt's private Gui headers); the swath is drawn with OpenGL";
+  check(resolved_with(without_rhi, wcd, Backend::Rhi) == "legacy-gl default: " + m3 &&
+            chosen_with(without_rhi, wcd, "auto", false) == "legacy-gl default: " + m3 &&
+            chosen_with(without_rhi, wcd, "vulkan", true) == "legacy-gl default: " + m3,
+        "M3 with mbwcdview's texts, the same with a check (" + chosen_with(without_rhi, wcd, "vulkan", true) + ")");
+  const std::string m4 = "mbwcdview: this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)";
+  check(resolved_with(without_legacy, wcd, Backend::LegacyGL) == "rhi default: " + m4 + qrhi &&
+            chosen_with(without_legacy, wcd, "legacy-gl", false) == "rhi default: " + m4 + qrhi &&
+            chosen_with(without_legacy, wcd, "legacy-gl", true) == "rhi default: " + m4 + first,
+        "M4 with mbwcdview's texts: its own end replaced where a check follows (" +
+            chosen_with(without_legacy, wcd, "legacy-gl", true) + ")");
+
+  const std::string e3 = " is not possible here: mbwcdview has no null drawing";
+  check(chosen_with(without_legacy, wcd, "null", true) == "rhi default: mbwcdview: --renderer=null" + e3 + first &&
+            chosen_with(both, wcd, "null", false) == "rhi default: mbwcdview: --renderer=null" + e3 + qrhi &&
+            chosen_with(without_rhi, wcd, "null", true) ==
+                "legacy-gl default: mbwcdview: --renderer=null" + e3 + opengl &&
+            chosen_with(both, wcd, "null", true, "MB_RENDERER") ==
+                "rhi default: mbwcdview: MB_RENDERER=null" + e3 + first,
+        "null with mbwcdview's texts: not possible, the build's default with a line (" +
+            chosen_with(both, wcd, "null", true) + ")");
+  check(chosen_with(both, own, "null", true) == "null default" &&
+            chosen_with(without_rhi, own, "null", false) == "null default" &&
+            chosen(&both, "null", true) == "null default",
+        "null with mbview-qt's texts, given or by default: the null backend, no line");
+
+  /* the functions without texts against those with mbview-qt's */
+  const char *const list[] = {nullptr,  "",       "auto",      "metal", "d3d11", "d3d12",
+                              "vulkan", "opengl", "legacy-gl", "null",  "Metal", "bogus"};
+  const struct {
+    const char *name;
+    const mbvq::BuildFacts *facts;
+  } builds[] = {{"without QRhi", &without_rhi}, {"without the legacy drawing", &without_legacy}, {"with both", &both}};
+  std::string differ;
+  for (const auto &build : builds) {
+    for (const char *value : list) {
+      for (const bool follows : {false, true})
+        if (chosen(build.facts, value, follows) != chosen_with(*build.facts, own, value, follows))
+          differ += std::string(differ.empty() ? "" : ", ") + build.name + " " + (value != nullptr ? value : "(none)");
+    }
+    for (const Backend backend : {Backend::Rhi, Backend::LegacyGL, Backend::Null}) {
+      if (resolved(build.facts, backend) != resolved_with(*build.facts, own, backend))
+        differ += std::string(differ.empty() ? "" : ", ") + build.name + " " + backend_name(backend);
+    }
+  }
+  check(differ.empty(), std::string("choose_renderer() and resolve_backend() without texts are those with mbview-qt's "
+                                    "texts, for the facts of each kind of build") +
+                            (differ.empty() ? std::string() : " (they differ for " + differ + ")"));
+}
+
+/* take_renderer_option() on an argument list, with a program's texts or
+   without them: the option, what the program's parser gets after argv[0],
+   and on POSIX the line on stderr, read through a pipe for the call (one
+   short line at most, which the pipe holds) */
+struct Taken {
+  mbvq::RendererOption option;
+  std::vector<std::string> left;
+  std::string line;
+};
+
+Taken taken(const std::vector<std::string> &list, const mbvq::ProgramTexts *texts) {
+  Taken result;
+  Arguments arguments(list);
+  int argc = arguments.argc();
+#ifndef _WIN32
+  int ends[2] = {-1, -1};
+  int saved = -1;
+  bool piped = pipe(ends) == 0;
+  if (!piped)
+    ends[0] = ends[1] = -1;
+  if (piped) {
+    std::fflush(stderr);
+    saved = dup(STDERR_FILENO);
+    piped = saved >= 0 && dup2(ends[1], STDERR_FILENO) >= 0;
+    close(ends[1]);
+  }
+  if (!piped)
+    result.line = "(stderr not read through a pipe)";
+#endif
+  result.option = texts != nullptr ? mbvq::take_renderer_option(&argc, arguments.argv(), *texts)
+                                   : mbvq::take_renderer_option(&argc, arguments.argv());
+#ifndef _WIN32
+  if (piped) {
+    std::fflush(stderr);
+    dup2(saved, STDERR_FILENO);
+    char buffer[512];
+    ssize_t got = 0;
+    while ((got = read(ends[0], buffer, sizeof(buffer))) > 0)
+      result.line.append(buffer, static_cast<size_t>(got));
+  }
+  if (saved >= 0)
+    close(saved);
+  if (ends[0] >= 0)
+    close(ends[0]);
+#endif
+  for (int i = 1; i < argc; i++)
+    result.left.push_back(arguments.argv()[i]);
+  return result;
+}
+
+/* take_renderer_option() with mbwcdview's texts: the same option and
+   arguments as without them, and P1 in its words where stderr can be read
+   here (POSIX), against mbview-qt's without texts */
+void check_option_texts() {
+  const mbvq::ProgramTexts wcd = wcdview_texts();
+  const std::vector<std::vector<std::string>> lists = {{"--renderer=metal", "-I", "a file"},
+                                                       {"--renderer", "null", "-V"},
+                                                       {"--renderer"},
+                                                       {"--renderer=", "-V"},
+                                                       {"--renderer=bogus", "--renderer", "x"},
+                                                       {"--", "--renderer=bogus"}};
+  bool same = true;
+  std::vector<std::string> lines, own_lines;
+  for (const std::vector<std::string> &list : lists) {
+    const Taken with = taken(list, &wcd);
+    const Taken without = taken(list, nullptr);
+    same = same && with.option.given == without.option.given && with.option.value == without.option.value &&
+           with.option.arguments == without.option.arguments && with.left == without.left;
+    lines.push_back(with.line);
+    own_lines.push_back(without.line);
+  }
+  check(same, "take_renderer_option() with mbwcdview's texts: the option, its value, the argument copy and what the "
+              "program's parser gets as without texts");
+#ifndef _WIN32
+  const std::string missing = ": --renderer needs one of " + values + "\n";
+  const std::string unknown = ": --renderer=bogus is not one of " + values + "\n";
+  const std::vector<std::string> expected = {"", "", "mbwcdview" + missing, "mbwcdview" + missing,
+                                             "mbwcdview" + unknown, ""};
+  const std::vector<std::string> own_expected = {"", "", "mbview-qt" + missing, "mbview-qt" + missing,
+                                                 "mbview-qt" + unknown, ""};
+  const bool ok = lines == expected && own_lines == own_expected;
+  std::string seen;
+  for (const std::vector<std::string> *got : {&lines, &own_lines})
+    for (const std::string &line : *got)
+      seen += std::string(seen.empty() ? "" : " | ") +
+              (line.empty() ? std::string("(none)") : line.substr(0, line.find('\n')));
+  check(ok, "P1 with mbwcdview's texts in its words, and without texts in mbview-qt's" +
+                (ok ? std::string() : " (lines: " + seen + ")"));
+#endif
+}
+
+/* start_input() and check_start() with the feature of mbwcdview's OpenGL
+   probe and its texts: the request as with instancing; without a
+   QApplication nothing is probed or checked */
+void check_feature_texts() {
+  const mbvq::ProgramTexts wcd = wcdview_texts();
+  const mbvq::RendererOption option = option_of({"-V"});
+  const mbvq::StartRequest request = {Backend::Rhi, RhiApi::Default, true};
+  const mbvq::StartInput with = mbvq::start_input(request, option, 0, mbvq::ProbeFeature::ElementIndexUint);
+  const mbvq::StartInput without = mbvq::start_input(request, option, 0);
+  check(with.platform == without.platform && with.backend == without.backend && with.api == without.api &&
+            with.legacy_built == without.legacy_built && with.can_restart == without.can_restart &&
+            with.rhi_platform == without.rhi_platform && with.software_flag == without.software_flag &&
+            with.possible && with.probeable && with.probe,
+        "start_input() with 32 bit indices for the OpenGL probe: the request, the platform and the flags as with "
+        "instancing, and a probe");
+
+  const int calls = mbvq::check_probe_calls();
+  const mbvq::StartRequest requests[] = {{Backend::Rhi, RhiApi::Default, true},
+                                         {Backend::LegacyGL, RhiApi::Default, true},
+                                         {Backend::Rhi, RhiApi::Vulkan, false}};
+  bool as_asked = true;
+  for (const mbvq::StartRequest &asked : requests) {
+    int status = 7;
+    const mbvq::StartDecision decision =
+        mbvq::check_start(asked, option, 0, &status, wcd, mbvq::ProbeFeature::ElementIndexUint);
+    as_asked = as_asked && decision.action == StartAction::Draw && decision.api == asked.api &&
+               decision.line.empty() && decision.probes.empty() && status == 7;
+  }
+  check(as_asked && mbvq::check_probe_calls() == calls,
+        "check_start() with mbwcdview's texts and 32 bit indices, without a QApplication: draw as asked, no line, no "
+        "probe, the status as it was");
+}
+
 int decide() {
   check_decisions();
   check_restart_arguments();
@@ -1292,6 +1615,10 @@ int decide() {
   check_restart_copy();
   check_launcher_env();
   check_build_facts();
+  check_decisions_texts();
+  check_choice_texts();
+  check_option_texts();
+  check_feature_texts();
   return result();
 }
 

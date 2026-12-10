@@ -60,7 +60,7 @@ class SoundingsWidget;
    Of the tests, only mbview_qt_choice_test calls it, with its hooks. The
    choice and the check without mbview-qt's state are a static library of
    their own, mbrenderer (mbvq_choice.h), which mbview-qt links and which
-   mbwcdview is to use too; mbview-qt keeps the backend and the API of its
+   mbwcdview uses too; mbview-qt keeps the backend and the API of its
    views. */
 enum class Backend {
   LegacyGL, /* the mbview OpenGL drawing code in a 2.1 compatibility context */

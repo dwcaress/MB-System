@@ -23,11 +23,12 @@
 #------------------------------------------------------------------------------
 
 # mbwcdview: Qt6 water column viewer (CMake only, built with -DbuildQt6Tools=ON).
-# Needs Qt6 Widgets and libmbio. The swath is drawn with QRhi (Metal on macOS,
-# Direct3D 11 on Windows, OpenGL on Linux) when Qt 6.8 or later is found with its
-# private Gui module and Qt Shader Tools, and with OpenGL (Qt6 OpenGL and
-# OpenGLWidgets) otherwise. -DbuildQt6LegacyGL=ON, the default except on macOS,
-# builds the OpenGL drawing too, chosen at run time with MB_RENDERER=legacy-gl.
+# Needs Qt6 Widgets and libmbio. The swath is drawn with QRhi when Qt 6.8 or later
+# is found with its private Gui module and Qt Shader Tools, and with OpenGL (Qt6
+# OpenGL and OpenGLWidgets) otherwise. -DbuildQt6LegacyGL=ON, the default except on
+# macOS, builds the OpenGL drawing too. --renderer, else MB_RENDERER, chooses the
+# drawing at run time (legacy-gl: OpenGL), and before the window the start-up check
+# of mbrenderer (src/mbview-qt) confirms the QRhi API that can draw here.
 # The tool is built as two libraries, so that another program can use it, and a
 # small program: mbwcdview-core reads the data and traces the rays, without Qt,
 # and mbwcdview-ui holds the plot and the windows.
@@ -51,6 +52,12 @@ if(buildQt6Rhi)
   find_package(Qt6 QUIET COMPONENTS GuiPrivate ShaderTools)
 endif()
 mb_qt6_rhi_check(mbwcdview_rhi mbwcdview_rhi_needs)
+# mbrenderer's start-up probe follows mbview-qt's call of mb_qt6_rhi_check() (MBVQ_RHI, set by
+# src/mbview-qt, which the top level adds first); without the probe a QRhi start would draw unchecked
+if((mbwcdview_rhi AND NOT MBVQ_RHI) OR (MBVQ_RHI AND NOT mbwcdview_rhi))
+  message(FATAL_ERROR "mbwcdview: its QRhi drawing (${mbwcdview_rhi}) and the start-up probe of mbrenderer "
+                      "(${MBVQ_RHI}) differ")
+endif()
 set(mbwcdview_gl ${buildQt6LegacyGL})
 if(NOT mbwcdview_rhi)
   set(mbwcdview_gl ON)
@@ -120,6 +127,8 @@ add_library(
   viridis.h)
 
 target_link_libraries(mbwcdview-ui PUBLIC mbwcdview-core Qt6::Widgets)
+# the renderer's choice and start-up check (wcd_plot.h), with mbview-qt's library mbrenderer
+target_link_libraries(mbwcdview-ui PRIVATE mbrenderer)
 
 if(mbwcdview_rhi)
   target_sources(mbwcdview-ui PRIVATE wcd_swath_rhi.cc wcd_swath_rhi.h wcd_view_rhi.cc wcd_view_rhi.h)
@@ -136,7 +145,7 @@ endif()
 
 add_executable(mbwcdview mbwcdview.cc)
 
-target_link_libraries(mbwcdview PRIVATE mbwcdview-ui)
+target_link_libraries(mbwcdview PRIVATE mbwcdview-ui mbrenderer)
 
 # Qt6 needs C++17
 set_target_properties(mbwcdview-core mbwcdview-ui mbwcdview PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

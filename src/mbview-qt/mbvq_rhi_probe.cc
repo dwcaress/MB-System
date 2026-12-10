@@ -25,11 +25,12 @@
  * The probes of the start-up check (mbvq_choice.h): whether the platform
  * composes its windows with QRhi, and whether a QRhi of an API can be made
  * here as Qt's window code makes it for a QRhiWidget, with Qt's flags, and
- * can draw the views (OpenGL needs instancing). Each probe makes no pipeline
- * and no frame, deletes its QRhi before it returns and runs on the GUI
- * thread. Qt's own warnings are neither captured nor silenced. The platform
- * is asked RhiBasedRendering only: on macOS asking it for OpenGL makes an
- * OpenGL context.
+ * can draw the program's views (OpenGL needs the feature the program asks
+ * for: instancing by default, which every view of mbview-qt needs, or 32 bit
+ * indices). Each probe makes no pipeline and no frame, deletes its QRhi
+ * before it returns and runs on the GUI thread. Qt's own warnings are
+ * neither captured nor silenced. The platform is asked RhiBasedRendering
+ * only: on macOS asking it for OpenGL makes an OpenGL context.
  */
 
 #include <QElapsedTimer>
@@ -55,8 +56,8 @@
 #endif
 
 /* RhiBasedRendering has the value of Qt's library only while the headers
-   declare RasterGLSurface: mbview-qt must not raise Qt's deprecation cut-off
-   to 6.11 or later */
+   declare RasterGLSurface: mbrenderer, which compiles this file, must not
+   raise Qt's deprecation cut-off to 6.11 or later */
 #if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0) && QT_VERSION < QT_VERSION_CHECK(7, 0, 0)
 #if !QT_REMOVAL_QT7_DEPRECATED_SINCE(6, 11)
 #error "the deprecation cut-off removes QPlatformIntegration::RasterGLSurface"
@@ -132,7 +133,7 @@ void probe_direct3d(RhiApi api, bool software, ProbeResult *result) {
                                                : "no Direct3D 11 device";
 }
 
-void probe_opengl(ProbeResult *result) {
+void probe_opengl(ProbeFeature feature, ProbeResult *result) {
 #if QT_CONFIG(opengl)
   /* the fallback surface is no context check: a null QRhi is the failure */
   QRhiGles2InitParams params;
@@ -144,10 +145,19 @@ void probe_opengl(ProbeResult *result) {
     result->made = true;
     /* OpenGL reports no device type */
     note_device(rhi, false, result);
-    /* every view refuses a QRhi without instancing */
-    result->works = rhi->isFeatureSupported(QRhi::Instancing);
-    if (!result->works)
-      result->reason = result->device + " has no instancing, which needs OpenGL 3.3 or OpenGL ES 3.0";
+    /* the program's views refuse a QRhi without the feature they need (every
+       view of mbview-qt one without instancing) */
+    if (feature == ProbeFeature::ElementIndexUint) {
+      result->works = rhi->isFeatureSupported(QRhi::ElementIndexUint);
+      if (!result->works)
+        result->reason =
+            result->device + " has no 32 bit indices, which need OpenGL, OpenGL ES 3.0 or OES_element_index_uint";
+    }
+    else {
+      result->works = rhi->isFeatureSupported(QRhi::Instancing);
+      if (!result->works)
+        result->reason = result->device + " has no instancing, which needs OpenGL 3.3 or OpenGL ES 3.0";
+    }
     /* the QRhi before its surface */
     delete rhi;
   }
@@ -156,6 +166,7 @@ void probe_opengl(ProbeResult *result) {
   }
   delete surface;
 #else
+  (void)feature;
   result->reason = "no OpenGL context";
 #endif
 }
@@ -224,7 +235,7 @@ bool probe_built(RhiApi api) {
 
 bool prefer_software() { return window_flags().testFlag(QRhi::PreferSoftwareRenderer); }
 
-ProbeResult probe_api(RhiApi api, bool software) {
+ProbeResult probe_api(RhiApi api, bool software, ProbeFeature feature) {
   ProbeResult result;
   result.api = api;
   result.software = software && api == RhiApi::Direct3D11;
@@ -241,7 +252,7 @@ ProbeResult probe_api(RhiApi api, bool software) {
     probe_direct3d(api, result.software, &result);
     break;
   case RhiApi::OpenGL:
-    probe_opengl(&result);
+    probe_opengl(feature, &result);
     break;
   case RhiApi::Vulkan:
     probe_vulkan(&result);
@@ -253,6 +264,8 @@ ProbeResult probe_api(RhiApi api, bool software) {
   result.ms = double(timer.nsecsElapsed()) / 1.0e6;
   return result;
 }
+
+ProbeResult probe_api(RhiApi api, bool software) { return probe_api(api, software, ProbeFeature::Instancing); }
 
 }  // namespace rhi_backend
 
