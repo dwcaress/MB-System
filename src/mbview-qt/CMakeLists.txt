@@ -27,19 +27,21 @@
 # without Motif (MBVIEW_NO_MOTIF); the Motif library in src/mbview is unchanged.
 # The QRhi backend (Metal on macOS, Direct3D 11 on Windows, OpenGL elsewhere)
 # draws what the core records in a batch; it needs Qt 6.8 or later with its
-# private Gui module and Qt Shader Tools, and is the default on macOS. The
-# legacy OpenGL backend runs the mbview drawing code in a 2.1 compatibility
+# private Gui module and Qt Shader Tools, and is the default where it is built.
+# The legacy OpenGL backend runs the mbview drawing code in a 2.1 compatibility
 # context; it is built with -DbuildQt6LegacyGL=ON, the default except on macOS,
-# and always without QRhi, and is the default elsewhere where it is built.
+# and always without QRhi; it is the default where QRhi is not built, and the
+# programs start again with it where no QRhi API can draw but an OpenGL
+# context can be made (never on Apple Silicon).
 # Where QRhi can read storage buffers in the fragment stage (Metal, Vulkan,
 # OpenGL 4.3, and ES 3.1 where the driver can; Direct3D draws quads), the QRhi
 # backend splats the 3D soundings drawn at 1 physical pixel with compute shaders
 # (2 pixels can be asked for); those shaders and the resolve that reads their
 # storage buffers are built for GLSL ES 3.10 and GLSL 4.30 only.
-# MB_RENDERER chooses another backend at run time. The core keeps its OpenGL
-# drawing code in every build, so the system OpenGL and GLU stay linked, and on
-# macOS GL_SILENCE_DEPRECATION hides the deprecation warnings of the OpenGL
-# framework.
+# --renderer, else MB_RENDERER, chooses another backend at run time. The core
+# keeps its OpenGL drawing code in every build, so the system OpenGL and GLU
+# stay linked, and on macOS GL_SILENCE_DEPRECATION hides the deprecation
+# warnings of the OpenGL framework.
 
 if(APPLE)
   list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/build-utils")
@@ -168,7 +170,7 @@ if(WIN32)
   target_link_libraries(mbview-qt PUBLIC mb_xdr_win32)
 endif()
 
-# the QRhi backend: the default on macOS
+# the QRhi backend: the default wherever it is built
 if(mbvq_rhi)
   target_sources(mbview-qt PRIVATE mbvq_rhi.h mbvq_rhi_model.cc mbvq_rhi_model.h mbvq_rhi_glu.cc mbvq_rhi_glu.h
                                    mbvq_rhi_frame.cc mbvq_rhi_frame.h mbvq_rhi_renderer.cc mbvq_rhi_renderer.h
@@ -197,7 +199,7 @@ if(mbvq_rhi)
                   shaders/mbvq_splat_resolve.frag)
 endif()
 
-# the legacy OpenGL backend: the default elsewhere where it is built
+# the legacy OpenGL backend: the default without QRhi, otherwise the fallback
 if(mbvq_gl)
   find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
   target_sources(mbview-qt PRIVATE mbvq_backend_gl.cc)
@@ -213,7 +215,7 @@ endif()
 if(mbvq_rhi AND mbvq_gl AND APPLE)
   message(STATUS "mbview-qt: the maps, profiles and 3D soundings are drawn with QRhi, or with OpenGL with MB_RENDERER=legacy-gl")
 elseif(mbvq_rhi AND mbvq_gl)
-  message(STATUS "mbview-qt: the maps, profiles and 3D soundings are drawn with OpenGL, or with QRhi with MB_RENDERER=auto")
+  message(STATUS "mbview-qt: the maps, profiles and 3D soundings are drawn with QRhi, or with OpenGL with --renderer=legacy-gl or where QRhi cannot start")
 elseif(mbvq_rhi)
   message(STATUS "mbview-qt: the maps, profiles and 3D soundings are drawn with QRhi")
 elseif(APPLE)

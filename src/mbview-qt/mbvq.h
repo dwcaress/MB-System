@@ -76,10 +76,10 @@ Backend backend();
 bool backend_built(Backend backend);
 /* the backend that the environment variable MB_RENDERER names (auto, metal,
    d3d11, d3d12, vulkan, opengl, legacy-gl or null), else the default of this
-   build: on macOS QRhi where it is built, elsewhere the legacy OpenGL backend
-   where it is built, otherwise the other one; in main() before creating the
-   QApplication. It is choose_backend() without --renderer; the programs
-   confirm the QRhi API after the QApplication with check_renderer(). */
+   build: QRhi where it is built, otherwise the legacy OpenGL backend; in
+   main() before creating the QApplication. It is choose_backend() without
+   --renderer; the programs confirm the QRhi API after the QApplication with
+   check_renderer(). */
 void set_backend_from_environment();
 
 /* --renderer of the command line, taken out of argv before the program parses
@@ -114,11 +114,13 @@ enum class StartNext { Go, End };
    works here (Metal on macOS; Direct3D 11, Direct3D 12, Direct3D 11 on the
    software adapter, then OpenGL on Windows; OpenGL, then Vulkan elsewhere),
    with one line on stderr where it is not the first or is a software
-   renderer. Where none works: a restart with --renderer=legacy-gl where an
-   OpenGL QRhi could be made and the legacy OpenGL drawing is built (never on
-   Apple Silicon), else one line and status 14. Nothing for the other
-   backends, a named API, a platform that composes without QRhi (offscreen)
-   or a call after the first widget. verbose 2 or more writes dbg2 lines. */
+   renderer that QRhi reports as such (not on OpenGL, which reports no
+   device type). Where none works: a restart with --renderer=legacy-gl
+   where an OpenGL QRhi could be made and the legacy OpenGL drawing is built
+   (never on Apple Silicon), else one line and status 14. Nothing for the
+   other backends, a named API, a platform that composes without QRhi
+   (offscreen) or a call after the first widget. verbose 2 or more writes
+   dbg2 lines. */
 StartNext check_renderer(const RendererOption &option, int verbose, int *status);
 /* after the QApplication's scope: a pending restart (POSIX: the program
    replaces this process, and the call returns only on failure, with a line

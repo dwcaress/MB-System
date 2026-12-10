@@ -50,8 +50,8 @@ int main(int argc, char **argv) {
 
   /* one renderer per process, chosen before the QApplication exists: the one
      --renderer names, else the one MB_RENDERER names, else the build's
-     default (QRhi on macOS and the legacy OpenGL backend elsewhere, each
-     where it is built); the check follows */
+     default (QRhi where it is built, else the legacy OpenGL backend); the
+     check follows */
   mbvq::choose_backend(renderer, !help);
   int status = 0;
   {
