@@ -140,11 +140,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
 
     g = p.add_argument_group("swath navigation / ping-number overlay")
-    g.add_argument("--nav-file", metavar="DATALIST", help="MB-System swath datalist to plot navigation from")
-    g.add_argument("--nav-format", metavar="FMT", help="datalist format code [auto-detected via mbformat]")
+    g.add_argument(
+        "--nav-file", action="append", default=[], metavar="DATALIST[:pen=..][:format=..]",
+        help="MB-System swath datalist to plot navigation from, optionally with its own pen and format, e.g. "
+             '"cruise1.mb-1:pen=1p,red" (repeatable; each one is plotted separately)',
+    )
+    g.add_argument("--nav-format", metavar="FMT", help="default datalist format code [auto-detected via mbformat]")
     g.add_argument("--nav-ticks", metavar="SPEC", help='tick/annotation spec, e.g. "0.25/1/4/0.15", or "F"/"FP" for filename annotation')
     g.add_argument("--ping-ticks", metavar="TICK/ANNOT/LEN", help='ping-number annotation spec, e.g. "50/100/0.1"')
-    g.add_argument("--nav-pen", metavar="PEN")
+    g.add_argument("--nav-pen", metavar="PEN", help="default pen for the navigation tracks [1p,black]")
 
     g = p.add_argument_group("GMT defaults")
     g.add_argument("--gmt-default", action="append", default=[], metavar="PARAM/VALUE", help="override a GMT default (repeatable)")
@@ -165,6 +169,25 @@ def parse_xy_overlay(spec: str) -> misc.XYOverlayEntry:
         file=file, symbol=styles["symbol"], fill=styles["fill"],
         segment="N", segchar=">", pen=styles["pen"],
     )
+
+
+def parse_nav_file(spec: str):
+    """Split "DATALIST[:pen=..][:format=..]" into (datalist, pen, format).
+    Only trailing ":pen=" / ":format=" fields are taken as styles, so a
+    datalist path that itself contains ":" is left whole."""
+    styles = {"pen": None, "format": None}
+    parts = spec.split(":")
+    while len(parts) > 1:
+        key, sep, value = parts[-1].partition("=")
+        if not sep or key not in styles:
+            break
+        if styles[key] is None:
+            styles[key] = value
+        parts.pop()
+    datalist = ":".join(parts)
+    if not datalist:
+        raise ValueError(f"no datalist given in --nav-file {spec!r}")
+    return datalist, styles["pen"], styles["format"]
 
 
 def build_cpt(args, grid_info: layout.GridInfo, lay: layout.Layout):
@@ -303,18 +326,19 @@ def main(argv=None) -> int:
             coast_pen=args.coast_pen,
         )
 
-    navigation = None
-    if args.nav_file:
-        swathformat = misc.resolve_swath_format(args.nav_file, args.nav_format)
+    navigation = []
+    for spec in args.nav_file:
+        datalist, pen, fmt = parse_nav_file(spec)
+        swathformat = misc.resolve_swath_format(datalist, fmt or args.nav_format)
         nav = misc.NavigationOptions(
-            swathnavdatalist=args.nav_file, swathformat=swathformat,
-            navigation_control=args.nav_ticks, nav_pen=args.nav_pen,
+            swathnavdatalist=datalist, swathformat=swathformat,
+            navigation_control=args.nav_ticks, nav_pen=pen or args.nav_pen,
         )
         if args.ping_ticks:
             tick, annot, ticklen = args.ping_ticks.split("/")
             nav.pingnumber_mode = True
             nav.pingnumber_tick, nav.pingnumber_annot, nav.pingnumber_tick_len = float(tick), float(annot), float(ticklen)
-        navigation = misc.resolve_navigation_control(nav, has_swathnavdatalist=True)
+        navigation.append(misc.resolve_navigation_control(nav, has_swathnavdatalist=True))
 
     xy_entries = [parse_xy_overlay(spec) for spec in args.xy_overlay]
 

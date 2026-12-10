@@ -124,6 +124,7 @@ from mbpy_grdplot_script import (
     _intensity_commands_mode3,
     _slope_commands,
     baseline_gmt_defaults,
+    gmt_figure_formats,
     write_cpt_file,
 )
 
@@ -548,6 +549,9 @@ def generate_script_3d(opts: ScriptOptions3D) -> str:
     r = f"-R{lay.region}/{lay.zmin:.10g}/{lay.zmax:.10g}"
     cptfile = opts.cpt_file or f"{opts.root}.cpt"
 
+    # ps is made as eps and renamed after gmt end; see gmt_figure_formats()
+    figure_formats, ps_from_eps = gmt_figure_formats(opts.output_format)
+
     lines = [
         "#!/usr/bin/env bash",
         "#",
@@ -556,12 +560,12 @@ def generate_script_3d(opts: ScriptOptions3D) -> str:
         "#",
         "set -e",
         "",
-        f"gmt begin {opts.root} {opts.output_format}",
+        f"gmt begin {opts.root} {figure_formats}",
         "",
     ]
 
     if opts.dpi:
-        lines.append(f"gmt figure {opts.root} {opts.output_format} E{opts.dpi}")
+        lines.append(f"gmt figure {opts.root} {figure_formats} E{opts.dpi}")
         lines.append("")
 
     lines.append("# Set temporary GMT defaults")
@@ -707,6 +711,12 @@ def generate_script_3d(opts: ScriptOptions3D) -> str:
 
     lines.append("gmt end")
     lines.append("")
+
+    if ps_from_eps:
+        lines.append("# GMT does not crop ps output to the plot, so the cropped eps")
+        lines.append("# output (also valid PostScript) is saved as the ps file")
+        lines.append(f"{ps_from_eps} {opts.root}.eps {opts.root}.ps")
+        lines.append("")
     return "\n".join(lines)
 
 

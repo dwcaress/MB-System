@@ -84,7 +84,7 @@ import math
 import shlex
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 
 from mbpy_color import CptLine
 from mbpy_layout import GridInfo, Layout
@@ -372,7 +372,9 @@ class ScriptOptions:
                                               # (mbm_grdplot line ~1932-1934)
     contour_file: Optional[str] = None   # grid to contour; defaults to `grid` if contour is set
     coast: Optional[CoastOptions] = None
-    navigation: Optional[NavigationOptions] = None   # requires .swathnavdatalist; see generate_script()
+    navigation: Union[NavigationOptions, List[NavigationOptions], None] = None
+                                             # one, or a list of several, each plotted by its own
+                                             # gmt mbcontour call; needs .swathnavdatalist (see generate_script())
     xy_entries: List[XYOverlayEntry] = field(default_factory=list)
     text_labels: List[str] = field(default_factory=list)   # raw "tx/ty/tsize/tangle/font/just/txt"
 
@@ -443,6 +445,9 @@ def generate_script(opts: ScriptOptions) -> str:
     r = f"-R{lay.region}"
     cptfile = opts.cpt_file or f"{opts.root}.cpt"
 
+    # ps is made as eps and renamed after gmt end; see gmt_figure_formats()
+    figure_formats, ps_from_eps = gmt_figure_formats(opts.output_format)
+
     lines = [
         "#!/usr/bin/env bash",
         "#",
@@ -451,7 +456,7 @@ def generate_script(opts: ScriptOptions) -> str:
         "#",
         "set -e",
         "",
-        f"gmt begin {opts.root} {opts.output_format}",
+        f"gmt begin {opts.root} {figure_formats}",
         "",
     ]
 
@@ -459,7 +464,7 @@ def generate_script(opts: ScriptOptions) -> str:
         # sets the final raster's own resolution (the psconvert-equivalent
         # -E<dpi>, not grdimage's own -E<dpi> below); see
         # ScriptOptions.dpi's docstring and gmt figure's "psconvertoptions".
-        lines.append(f"gmt figure {opts.root} {opts.output_format} E{opts.dpi}")
+        lines.append(f"gmt figure {opts.root} {figure_formats} E{opts.dpi}")
         lines.append("")
 
     # `gmt set` (not the classic-mode-era `gmt gmtset` name) sets GMT
@@ -655,20 +660,26 @@ def generate_script(opts: ScriptOptions) -> str:
         lines.append(" ".join(cparts))
         lines.append("")
 
-    if opts.navigation is not None and opts.navigation.swathnavdatalist:
+    if isinstance(opts.navigation, NavigationOptions):
+        navigations = [opts.navigation]
+    else:
+        navigations = list(opts.navigation or [])
+    for nav in navigations:
+        if not nav.swathnavdatalist:
+            continue
         # Port of the swath nav plot (mbm_grdplot lines ~2900-2940): the
         # ship track, tick/date annotations, filename label, and
         # ping-number annotations are all handled by MB-System's own
         # `gmt mbcontour` GMT supplement module, not built up here from
-        # primitive psxy-style calls. `opts.navigation.swathformat` must
-        # already be resolved to a concrete value (see
+        # primitive psxy-style calls. Each datalist gets its own call, so
+        # each can have its own pen. `nav.swathformat` must already be
+        # resolved to a concrete value (see
         # mbpy_misc.resolve_swath_format()) and navigation_control/
         # pingnumber_control already normalized (see
         # mbpy_misc.resolve_navigation_control()) -- this function
         # only assembles the command line, matching generate_script()'s
         # no-filesystem-access contract.
-        nav = opts.navigation
-        nparts = [f"gmt mbcontour -F{nav.swathformat} -I{nav.swathnavdatalist} {j} {r}"]
+        nparts = [f"gmt mbcontour -F{nav.swathformat} -I{shlex.quote(nav.swathnavdatalist)} {j} {r}"]
         if nav.navigation_mode:
             nparts.append(f"-D{nav.navigation_control}")
         if nav.name_mode and nav.name_perp:
@@ -678,12 +689,9 @@ def generate_script(opts: ScriptOptions) -> str:
         if nav.pingnumber_mode:
             nparts.append(f"-M{nav.pingnumber_control}")
         if nav.nav_pen:
-            # NOTE: mbm_grdplot's own comment on this flag (line ~2936-2938):
-            # mbcontour does not actually use standard GMT pen attributes
-            # for the track line, setting PostScript pen state directly
-            # instead -- so -W here is reproduced for parity but is
-            # documented upstream as not working.
-            nparts.append(f"-W{nav.nav_pen}")
+            # mbcontour draws the track line and its time ticks with
+            # this pen (width, color, style).
+            nparts.append(f"-W{shlex.quote(nav.nav_pen)}")
         lines.append(" ".join(nparts))
         lines.append("")
 
@@ -728,7 +736,35 @@ def generate_script(opts: ScriptOptions) -> str:
 
     lines.append("gmt end")
     lines.append("")
+
+    if ps_from_eps:
+        lines.append("# GMT does not crop ps output to the plot, so the cropped eps")
+        lines.append("# output (also valid PostScript) is saved as the ps file")
+        lines.append(f"{ps_from_eps} {opts.root}.eps {opts.root}.ps")
+        lines.append("")
     return "\n".join(lines)
+
+
+def gmt_figure_formats(output_format: str) -> Tuple[str, Optional[str]]:
+    """Return (formats for gmt begin/figure, command that turns the
+    EPS output into <root>.ps, or None when ps was not requested).
+
+    In modern mode GMT does not crop ps output: it is written on the
+    PS_MEDIA page (letter by default), so any part of a larger plot
+    that falls outside that page is lost. eps is cropped to the plotted
+    content like the raster formats, and an EPS file is valid
+    PostScript, so a requested ps is made as eps and moved (or copied,
+    if eps was also requested) to <root>.ps after gmt end.
+    """
+    formats = [f for f in output_format.split(",") if f]
+    if "ps" not in formats:
+        return output_format, None
+    mapped = []
+    for f in formats:
+        f = "eps" if f == "ps" else f
+        if f not in mapped:
+            mapped.append(f)
+    return ",".join(mapped), ("cp -f" if "eps" in formats else "mv -f")
 
 
 def generate_and_write(opts: ScriptOptions, script_path: str) -> None:

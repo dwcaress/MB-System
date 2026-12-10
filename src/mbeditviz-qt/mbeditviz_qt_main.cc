@@ -50,12 +50,26 @@ int main(int argc, char **argv) {
   const bool help = mbevq::asks_for_help(argc, argv);
 
   /* one renderer per process, chosen before the QApplication exists: the one
-     MB_RENDERER names, else the build's default (QRhi on macOS and the
-     legacy OpenGL backend elsewhere, each where it is built) */
-  mbvq::set_backend_from_environment();
-  QApplication app(qt_argc, argv);
-  QApplication::setApplicationName(QStringLiteral("mbeditviz-qt"));
-  mbicons::set_application_icon("mbeditviz-qt");
+     --renderer names, else the one MB_RENDERER names, else the build's
+     default (QRhi where it is built, else the legacy OpenGL backend); the
+     check follows */
+  mbvq::choose_backend(renderer, !help);
+  int status = 0;
+  {
+    QApplication app(qt_argc, argv);
+    QApplication::setApplicationName(QStringLiteral("mbeditviz-qt"));
+    mbicons::set_application_icon("mbeditviz-qt");
+
+    /* before any widget: the QRhi API that can draw here, or the end of this
+       start (a restart with the legacy OpenGL drawing, or status 14); the
+       verbose level of mbeditviz is read only in init() */
+    if (help || mbvq::check_renderer(renderer, 0, &status) == mbvq::StartNext::Go) {
+      MbeditvizWindow window;
+      /* a QRhi view whose window has no QRhi brings one message over this
+         window, once per run (mbvq.h) */
+      mbvq::set_failure_parent(&window);
+      QObject::connect(&window, &MbeditvizWindow::closed, &app, &QApplication::quit);
+      window.show();
 
       /* show the window before reading the input, as do_wait_until_viewed */
       QApplication::processEvents();

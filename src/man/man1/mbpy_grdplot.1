@@ -59,7 +59,7 @@ Version 5.0
 [\fB\-\-xy\-overlay\fP\fIfile\fP[\fI:fill=..\fP][\fI:symbol=..\fP][\fI:pen=..\fP]]
 [\fB\-\-text\fP\fIlon/lat/size/angle/font/justify/text\fP]
 .br
-[\fB\-\-nav\-file\fP\fIdatalist\fP]
+[\fB\-\-nav\-file\fP\fIdatalist\fP[\fI:pen=pen\fP][\fI:format=fmt\fP]]
 [\fB\-\-nav\-format\fP\fIfmt\fP]
 [\fB\-\-nav\-ticks\fP\fIspec\fP]
 [\fB\-\-ping\-ticks\fP\fItick/annot/len\fP]
@@ -132,6 +132,10 @@ input grid's basename with its extension removed.
 .B \-\-format \fIfmt\fP
 Output format passed to \fBgmt figure\fP: \fBpdf\fP, \fBpng\fP,
 \fBps\fP, \fBjpg\fP, \fBtif\fP, \fBeps\fP, ... Default \fBpdf\fP.
+Because GMT modern mode does not crop \fBps\fP output (it is written on a
+letter-size page, clipping larger plots), \fBps\fP is made as \fBeps\fP,
+which is cropped to the plot and is also valid PostScript, and saved as
+\fIroot\fP\fB.ps\fP.
 .TP
 .B \-\-title \fItext\fP
 Plot title, placed above the map frame.
@@ -284,12 +288,17 @@ Repeatable.
 Place a text label (\fBgmt text\fP), e.g.
 \fB\-122.2/36.6/12/0/1/LB/Monterey Bay\fP. Repeatable.
 .TP
-.B \-\-nav\-file \fIdatalist\fP
+.B \-\-nav\-file \fIdatalist\fP[\fI:pen=pen\fP][\fI:format=fmt\fP]
 MB-System swath datalist to plot navigation from, via MB-System's own
-\fBgmt mbcontour\fP GMT supplement module.
+\fBgmt mbcontour\fP GMT supplement module. Repeatable: each datalist
+is plotted separately, so each can be given its own pen and format, e.g.
+\fBcruise1.mb\-1:pen=1p,red\fP. A datalist without \fB:pen=\fP or
+\fB:format=\fP uses \fB\-\-nav\-pen\fP and \fB\-\-nav\-format\fP.
+\fB\-\-nav\-ticks\fP and \fB\-\-ping\-ticks\fP apply to all of them.
 .TP
 .B \-\-nav\-format \fIfmt\fP
-Datalist format code. Default: auto-detected via \fBmbformat\fP.
+Default datalist format code. Default: auto-detected via \fBmbformat\fP
+for each datalist.
 .TP
 .B \-\-nav\-ticks \fIspec\fP
 Tick/annotation spec, e.g. \fB0.25/1/4/0.15\fP, or \fBF\fP/\fBFP\fP to
@@ -300,7 +309,8 @@ Ping-number annotation spec along the navigation track, e.g.
 \fB50/100/0.1\fP.
 .TP
 .B \-\-nav\-pen \fIpen\fP
-Pen for the navigation track line.
+Default pen (width, color, style) for the navigation track lines, their time
+ticks and time annotations, e.g. \fB1p,red\fP [Default is a 1 point black line].
 .TP
 .B \-\-gmt\-default \fIparam/value\fP
 Override a GMT default parameter for this plot (e.g.
@@ -328,6 +338,18 @@ This produces \fBtopoplot.sh\fP (the generated GMT modern-mode
 shellscript), \fBtopoplot.cpt\fP (the color palette), and, because
 \fB\-\-execute\fP was given, runs the script immediately to produce
 \fBtopoplot.png\fP.
+
+To show the tracks of two cruises in different colors, give
+\fB\-\-nav\-file\fP once for each:
+
+.br
+ mbpy_grdplot \-I topo.grd \-O topotracks \-\-color\-mode 2 \\
+.br
+     \-\-nav\-file "cruise1.mb\-1:pen=1p,red" \\
+.br
+     \-\-nav\-file "cruise2.mb\-1:pen=1p,blue" \\
+.br
+     \-\-format png \-\-execute
 
 A plain color-fill map with a 100-meter contour overlay, written to a
 script for later inspection/execution rather than run immediately:
