@@ -138,6 +138,10 @@ Output root name. Default: the input's basename without its extension.
 .B \-\-format\fP \fIfmt\fP
 Output format passed to \fBgmt begin\fP: pdf, png, ps, jpg, tif, eps,
 \&... Default \fBpdf\fP.
+Because GMT modern mode does not crop \fBps\fP output (it is written on a
+letter-size page, clipping larger plots), \fBps\fP is made as \fBeps\fP,
+which is cropped to the plot and is also valid PostScript, and saved as
+\fIroot\fP\fB.ps\fP.
 .TP
 .B \-\-title\fP \fItext\fP
 Map title. Default: "Data List File \fIfile\fP" or "Data File

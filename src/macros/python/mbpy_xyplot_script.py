@@ -67,7 +67,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 import mbpy_layout as layout
-from mbpy_grdplot_script import baseline_gmt_defaults
+from mbpy_grdplot_script import baseline_gmt_defaults, gmt_figure_formats
 from mbpy_histplot_script import get_page_size_hist, get_base_tick_linear, get_base_tick_geo
 from mbpy_misc import CoastOptions
 
@@ -590,6 +590,9 @@ def generate_script_xy(opts: ScriptOptionsXY) -> str:
     j = f"-J{lay.projection}{lay.projection_pars}"
     r = f"-R{lay.region}"
 
+    # ps is made as eps and renamed after gmt end; see gmt_figure_formats()
+    figure_formats, ps_from_eps = gmt_figure_formats(opts.output_format)
+
     lines = [
         "#!/usr/bin/env bash",
         "#",
@@ -598,12 +601,12 @@ def generate_script_xy(opts: ScriptOptionsXY) -> str:
         "#",
         "set -e",
         "",
-        f"gmt begin {opts.root} {opts.output_format}",
+        f"gmt begin {opts.root} {figure_formats}",
         "",
     ]
 
     if opts.dpi:
-        lines.append(f"gmt figure {opts.root} {opts.output_format} E{opts.dpi}")
+        lines.append(f"gmt figure {opts.root} {figure_formats} E{opts.dpi}")
         lines.append("")
 
     lines.append("# Set temporary GMT defaults")
@@ -675,6 +678,12 @@ def generate_script_xy(opts: ScriptOptionsXY) -> str:
 
     lines.append("gmt end")
     lines.append("")
+
+    if ps_from_eps:
+        lines.append("# GMT does not crop ps output to the plot, so the cropped eps")
+        lines.append("# output (also valid PostScript) is saved as the ps file")
+        lines.append(f"{ps_from_eps} {opts.root}.eps {opts.root}.ps")
+        lines.append("")
     return "\n".join(lines)
 
 

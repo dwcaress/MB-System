@@ -350,19 +350,16 @@ int main(int argc, char **argv) {
 
   /* the program with its windows */
   if (replay.empty() && !dump && export_prefix.empty()) {
-    /* the renderer of the map view is chosen before the QApplication exists */
-    mbvq::set_backend_from_environment();
-    int qt_argc = 1;
-    QApplication app(qt_argc, argv);
-    mbicons::set_application_icon("mbnavadjust-qt");
-    mbvq::start(verbose);
-    ProjectController *controller = ProjectController::create();
-    controller->session().setVerbose(verbose);
-    controller->session().setResetCrossings(reset);
-    int exit_code = EXIT_SUCCESS;
+    /* one renderer per process for the map view, chosen before the
+       QApplication exists: the one --renderer names, else the one MB_RENDERER
+       names, else the build's default (QRhi where it is built, else the
+       legacy OpenGL backend); the check follows */
+    mbvq::choose_backend(renderer, true);
+    int status = EXIT_SUCCESS;
     {
       int qt_argc = 1;
       QApplication app(qt_argc, argv);
+      mbicons::set_application_icon("mbnavadjust-qt");
 
       /* before any widget, and before the output capture, which would send
          its line to the standard output and the Terminal dock: the QRhi API

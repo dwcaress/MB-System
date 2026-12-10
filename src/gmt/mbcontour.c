@@ -248,6 +248,11 @@ int *blue = NULL;
 int *label = NULL;
 int *tick = NULL;
 
+/* navigation track pen (-W): used in place of the line width and pen
+    requested by mb_track() while it draws the track and time ticks */
+static bool track_pen_use = false;
+static struct GMT_PEN track_pen;
+
 /* inch to map scale */
 double inchtolon;
 
@@ -314,6 +319,7 @@ void *New_mbcontour_Ctrl(struct GMT_CTRL *GMT) { /* Allocate and initialize a ne
 	Ctrl->T.active = false;
 	Ctrl->W.active = false;
 	Ctrl->W.pen = GMT->current.setting.map_default_pen;
+	Ctrl->W.pen.width = 1.0; /* points, the width used for the track when -W is not given */
 	Ctrl->W.active = false;
 	Ctrl->W.cpt_effect = false;
 	Ctrl->W.set_color = false;
@@ -369,6 +375,8 @@ int GMT_mbcontour_usage(struct GMTAPI_CTRL *API, int level) {
 	gmt_rgb_syntax(API->GMT, 'G', "Set transparency color for images that otherwise would result in 1-bit images.\n\t  ");
 	GMT_Option(API, "K");
 	GMT_Option(API, "O,P");
+	GMT_Message(API, GMT_TIME_NONE, "\t-W<pen> Set the pen for the navigation track and its time ticks and annotations (-D)\n");
+	GMT_Message(API, GMT_TIME_NONE, "\t   [Default is a 1 point black line].\n");
 	GMT_Message(API, GMT_TIME_NONE,
 	            "\t-p<pings> Sets the ping averaging of the input data [Default = 1, i.e. no ping average].\n");
 	GMT_Option(API, "R");
@@ -603,6 +611,7 @@ int GMT_mbcontour_parse(struct GMT_CTRL *GMT, struct MBCONTOUR_CTRL *Ctrl, struc
                     }
                     if (Ctrl->W.pen.cptmode) Ctrl->W.cpt_effect = true;
                     if (c) c[0] = '+';	/* Restore */
+                    Ctrl->W.active = true;
                     if (Ctrl->W.pen.rgb[0] < -4.0) Ctrl->W.sequential = irint (Ctrl->W.pen.rgb[0] + 7.0);
                 }
 			break;
@@ -770,12 +779,17 @@ void mbcontour_plot(double x, double y, int ipen) {
 
 /*--------------------------------------------------------------------------*/
 void mbcontour_setline(int linewidth) {
-	PSL_setlinewidth(PSL, (double)linewidth);
+	if (track_pen_use)
+		gmt_setpen(GMT, &track_pen);
+	else
+		PSL_setlinewidth(PSL, (double)linewidth);
 }
 
 /*--------------------------------------------------------------------------*/
 void mbcontour_newpen(int ipen) {
-	if (ipen > -1 && ipen < ncolor) {
+	if (track_pen_use)
+		gmt_setpen(GMT, &track_pen);
+	else if (ipen > -1 && ipen < ncolor) {
 		double rgb[4] = {
 		    red[ipen] / 255.0, green[ipen] / 255.0, blue[ipen] / 255.0,
 		    0, // To not fall into the transparency case of pslib.c/psl_putcolor()
@@ -1428,7 +1442,18 @@ int GMT_mbcontour(void *V_API, int mode, void *args) {
 						mb_contour(verbose, swath_plot, &error);
 
 					/* plot nav track */
-					if (plot_track)
+					if (plot_track && Ctrl->W.active) {
+						/* draw the track with the -W pen, then restore the
+						    pen state mb_track() leaves for later drawing */
+						track_pen = Ctrl->W.pen;
+						track_pen_use = true;
+						mb_track(verbose, swath_plot, &error);
+						track_pen_use = false;
+						PSL_setdash(PSL, NULL, 0.0);
+						mbcontour_setline(0);
+						mbcontour_newpen(0);
+					}
+					else if (plot_track)
 						mb_track(verbose, swath_plot, &error);
 
 					/* annotate pingnumber */

@@ -21,7 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
-- Version 5.8.3beta34    December 4, 2026
+- Version 5.8.3beta34    December 10, 2026
 - Version 5.8.3beta33    November 29, 2026
 - Version 5.8.3beta32    November 29, 2026
 - Version 5.8.3beta31    November 20, 2026
@@ -91,7 +91,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 
 ---
 
-#### 5.8.3beta34 (December 4, 2026)
+#### 5.8.3beta34 (December 10, 2026)
 
 MBIO library, formats 88, 89 and 191 (MBF\_RESON7KR, MBF\_RESON7K3, MBF\_IMAGE83P,
 src/mbio/mbsys\_reson7k.c, mbsys\_reson7k3.c, mbsys\_image83p.c): when mbpreprocess
@@ -119,6 +119,61 @@ when mbpreprocess was given a platform file but no navigation, sensordepth, head
 attitude data, the lidar positional and angular offsets were applied twice (formats 232-234)
 or repeatedly (format 231), and formats 231-233 could use undefined attitude values.
 Processing with external navigation and attitude data is unchanged.
+
+Macros mbpy\_grdplot, mbpy\_grd3dplot, mbpy\_histplot, mbpy\_xyplot and mbpy\_plot
+(src/macros/python): output requested with --format ps was clipped to a letter-size
+page, because GMT modern mode does not crop PostScript output. It is now made as
+cropped EPS, which is also valid PostScript, and saved as root.ps.
+
+Programs mbwcdview and mbpy\_wcdview (src/mbwcdview, src/python, src/man/man1): the
+view of one swath, now called the wedge view, is drawn at equal scale across track and
+in depth (a 1:1 check box turns this off); before, each axis was stretched to fill the
+window. mbwcdview also has a slant range window (Range Min and Range Max, or
+--slant-range=min/max) that leaves out the samples outside a band of ranges from the
+transducer. Contributed by Christian Ferreira.
+
+Programs mbgrdviz-qt, mbeditviz-qt, mbnavadjust-qt and mbwcdview and library mbview-qt
+(src/mbview-qt, src/mbgrdviz-qt, src/mbeditviz-qt, src/mbnavadjust-qt, src/mbwcdview,
+src/man/man1): the new option --renderer chooses how the views are drawn, with the
+values of MB\_RENDERER, which it overrides. QRhi is now the default wherever it is
+built, on Linux and Windows as on macOS. Before their first window the programs check
+which graphics API works and use the first that does; where none does, they restart
+with the legacy OpenGL drawing where it is built and usable (mbgrdviz-qt, mbeditviz-qt
+and mbnavadjust-qt), or exit with status 14. A view that cannot draw while a program
+runs brings up one message box. The renderer choice is now a library of its own,
+mbrenderer, in src/mbview-qt. Contributed by Christian Ferreira.
+
+Program mbnavadjust-qt (src/mbnavadjust-qt, src/man/man1/mbnavadjust-qt.1): the map of
+View > Visualize Survey now opens in a dock of the main window instead of a window of
+its own. Contributed by Christian Ferreira.
+
+Build system (build-utils/MbQt6Rhi.cmake, CMakeLists.txt, src/mbview-qt,
+src/mbwcdview): CMake no longer stops at the generate step where Qt's private Gui
+headers are missing, as with Qt 6.9 or later on Debian and Ubuntu without
+qt6-base-private-dev; the Qt6 tools are then built with OpenGL, and the configure
+messages name the missing package. mbview-qt and mbwcdview share one QRhi check.
+Contributed by Christian Ferreira.
+
+Library mbview-qt (src/mbview-qt): the map windows of mbgrdviz-qt, mbeditviz-qt and
+mbnavadjust-qt again show below the mouse mode box what each mouse button does, as the
+Motif window does. Contributed by Christian Ferreira.
+
+Programs mbgrdviz-qt, mbeditviz-qt, mbedit-qt, mbnavedit-qt, mbnavadjust-qt,
+mbvelocitytool-qt and mbwcdview (src/mbicons-qt, new): each now has its own application
+icon, after the original MB-System logo, so the tools can be told apart in the macOS
+Dock and Linux task bars. The CMake option qt6IconStyle chooses this style (vintage,
+the default) or a glossy macOS style (apple). On Linux the icons and a desktop entry
+for each tool are installed. CMake only. Contributed by Christian Ferreira.
+
+Programs mbgrdviz-qt, mbeditviz-qt and mbnavadjust-qt (src/mbgrdviz-qt,
+src/mbeditviz-qt, src/mbnavadjust-qt): the merge of the application icons (pull request
+1769) mixed the old and new start-up code, so these programs no longer compiled, and it
+dropped the --renderer start-up check. The current start-up is restored with the icons
+added.
+
+Tests mbgrid\_test and mbclean\_test (test/utilities): mbgrid and mbclean run mbinfo,
+mblist and mbcopy by name, so these tests used an installed MB-System, and failed where
+none was installed. They now use the programs just built.
 
 The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision

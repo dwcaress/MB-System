@@ -101,6 +101,10 @@ Output root name. Default: the input file's own basename.
 .TP
 .B \-\-format \fIfmt\fP
 Output format passed to \fBgmt figure\fP. Default \fBpdf\fP.
+Because GMT modern mode does not crop \fBps\fP output (it is written on a
+letter-size page, clipping larger plots), \fBps\fP is made as \fBeps\fP,
+which is cropped to the plot and is also valid PostScript, and saved as
+\fIroot\fP\fB.ps\fP.
 .TP
 .B \-\-title \fItext\fP
 Plot title. Default: "Frequency Histogram of \fIfile\fP".
