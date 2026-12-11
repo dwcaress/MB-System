@@ -561,6 +561,10 @@ int mbsys_simrad_survey_alloc(int verbose, void *mbio_ptr, void *store_ptr, int 
 			ping->ssraw[i] = 0;
 			ping->ssp[i] = 0;
 		}
+		for (int i = 0; i < MBSYS_SIMRAD_MAXPIXELS; i++) {
+			ping->ss[i] = 0;
+			ping->ssalongtrack[i] = 0;
+		}
 	}
 
 	if (verbose >= 2) {

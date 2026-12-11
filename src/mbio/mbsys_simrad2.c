@@ -5752,7 +5752,7 @@ int mbsys_simrad2_from_simrad(int verbose, struct mbsys_simrad_struct *istore, s
           if (above_xducer)
             oping->png_beamflag[i] = (char)(MB_FLAG_FLAG | MB_FLAG_SONAR);
           else if (iping->bath[i] > 0)
-            oping->png_beamflag[i] = MB_FLAG_NONE;
+            oping->png_beamflag[i] = iping->beamflag[i]; /* keeps edits of formats 53 and 54 */
           else
             oping->png_beamflag[i] = MB_FLAG_NULL;
         }
