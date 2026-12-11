@@ -67,6 +67,21 @@ class MbpreprocessTest(unittest.TestCase):
       self.assertRegex(output, r'Number of Records: +%d\n' % records)
       self.assertRegex(output, r'Number of Good Beams: +%d ' % good_beams)
 
+      # the beams must keep their depths and acrosstrack distances
+      def beams(filename, fmt):
+        cmd = [os.path.join(cmd_dir, 'mblist'), '-F%d' % fmt, '-I' + filename, '-MA', '-O#zD']
+        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmpdir, env=env).decode()
+        return [[float(v) for v in line.split()] for line in output.splitlines() if line.strip()]
+
+      source = beams(src_name, iformat)
+      converted = beams(ofile, 57)
+      self.assertEqual(len(source), good_beams)
+      self.assertEqual(len(converted), len(source))
+      for src_beam, out_beam in zip(source, converted):
+        self.assertEqual(src_beam[0], out_beam[0])
+        self.assertAlmostEqual(src_beam[1], out_beam[1], delta=0.005)
+        self.assertAlmostEqual(src_beam[2], out_beam[2], delta=0.005)
+
   def testOldSimradFormat51(self):
     self.CheckOldSimradToFormat57('mb51', 'tahoe_98_134.0.em1000.mb51', 51, 2, 120)
 
