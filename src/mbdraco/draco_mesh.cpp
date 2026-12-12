@@ -58,7 +58,8 @@ bool available() {
 }
 
 bool encode(const std::vector<float> &positions, const std::vector<float> *normals, const std::vector<std::uint32_t> &indices,
-                       int position_bits, int normal_bits, Encoded *result, std::string *error, const std::vector<std::uint8_t> *colors) {
+                       int position_bits, int normal_bits, Encoded *result, std::string *error, const std::vector<std::uint8_t> *colors,
+            const std::vector<float> *texcoords) {
     const auto fail = [&](const std::string &message) {
         if (error != nullptr) {
             *error = message;
@@ -78,6 +79,10 @@ bool encode(const std::vector<float> &positions, const std::vector<float> *norma
 
     if (colors != nullptr && colors->size() != positions.size()) {
         return fail("Draco: the colors and the positions differ in number");
+    }
+
+    if (texcoords != nullptr && texcoords->size() != 2 * point_count) {
+        return fail("Draco: the texture coordinates and the positions differ in number");
     }
 
     draco::Mesh mesh;
@@ -107,7 +112,19 @@ bool encode(const std::vector<float> &positions, const std::vector<float> *norma
             return fail("Draco: the color attribute could not be added");
         }
     }
+    int texcoord_attribute_id = -1;
+    if (texcoords != nullptr) {
+        draco::GeometryAttribute texcoord_attribute;
+        texcoord_attribute.Init(draco::GeometryAttribute::TEX_COORD, nullptr, 2, draco::DT_FLOAT32, false, 8, 0);
+        texcoord_attribute_id = mesh.AddAttribute(texcoord_attribute, true, static_cast<std::uint32_t>(point_count));
+        if (texcoord_attribute_id < 0) {
+            return fail("Draco: the texture coordinate attribute could not be added");
+        }
+    }
     for (std::size_t n = 0; n < point_count; n++) {
+        if (texcoord_attribute_id >= 0) {
+            mesh.attribute(texcoord_attribute_id)->SetAttributeValue(draco::AttributeValueIndex(static_cast<std::uint32_t>(n)), &(*texcoords)[2 * n]);
+        }
         if (color_attribute_id >= 0) {
             const float rgb[3] = {(*colors)[3 * n] / 255.0f, (*colors)[3 * n + 1] / 255.0f, (*colors)[3 * n + 2] / 255.0f};
             mesh.attribute(color_attribute_id)->SetAttributeValue(draco::AttributeValueIndex(static_cast<std::uint32_t>(n)), rgb);
@@ -127,6 +144,9 @@ bool encode(const std::vector<float> &positions, const std::vector<float> *norma
     encoder.SetAttributeQuantization(draco::GeometryAttribute::NORMAL, normal_bits);
     if (colors != nullptr) {
         encoder.SetAttributeQuantization(draco::GeometryAttribute::COLOR, 10);   // a step of 1/1023 at most, finer than the bytes they come from
+    }
+    if (texcoords != nullptr) {
+        encoder.SetAttributeQuantization(draco::GeometryAttribute::TEX_COORD, kTexcoordBits);
     }
     draco::EncoderBuffer buffer;
     const draco::Status status = encoder.EncodeMeshToBuffer(mesh, &buffer);
@@ -153,12 +173,15 @@ bool encode(const std::vector<float> &positions, const std::vector<float> *norma
     result->normal_id = decoded_normal != nullptr ? static_cast<int>(decoded_normal->unique_id()) : -1;
     const draco::PointAttribute *decoded_color = check->GetNamedAttribute(draco::GeometryAttribute::COLOR);
     result->color_id = decoded_color != nullptr ? static_cast<int>(decoded_color->unique_id()) : -1;
+    const draco::PointAttribute *decoded_texcoord = check->GetNamedAttribute(draco::GeometryAttribute::TEX_COORD);
+    result->texcoord_id = decoded_texcoord != nullptr ? static_cast<int>(decoded_texcoord->unique_id()) : -1;
     result->point_count = check->num_points();
     result->face_count = check->num_faces();
     return true;
 }
 
-bool decode(const std::vector<unsigned char> &data, std::vector<float> *positions, std::vector<std::uint32_t> *indices, std::string *error) {
+bool decode(const std::vector<unsigned char> &data, std::vector<float> *positions, std::vector<std::uint32_t> *indices, std::string *error,
+            std::vector<float> *texcoords) {
     draco::DecoderBuffer buffer;
     buffer.Init(reinterpret_cast<const char *>(data.data()), data.size());
     draco::Decoder decoder;
@@ -179,6 +202,17 @@ bool decode(const std::vector<unsigned char> &data, std::vector<float> *position
         float value[3];
         attribute->GetMappedValue(point, value);
         positions->insert(positions->end(), value, value + 3);
+    }
+    if (texcoords != nullptr) {
+        texcoords->clear();
+        const draco::PointAttribute *texcoord_attribute = mesh->GetNamedAttribute(draco::GeometryAttribute::TEX_COORD);
+        if (texcoord_attribute != nullptr) {
+            for (draco::PointIndex point(0); point < mesh->num_points(); point++) {
+                float value[2];
+                texcoord_attribute->GetMappedValue(point, value);
+                texcoords->insert(texcoords->end(), value, value + 2);
+            }
+        }
     }
     indices->clear();
     for (draco::FaceIndex face(0); face < mesh->num_faces(); face++) {
@@ -318,14 +352,14 @@ bool available() {
 }
 
 bool encode(const std::vector<float> &, const std::vector<float> *, const std::vector<std::uint32_t> &, int, int, Encoded *, std::string *error,
-            const std::vector<std::uint8_t> *) {
+            const std::vector<std::uint8_t> *, const std::vector<float> *) {
     if (error != nullptr) {
         *error = "this build does not include Draco";
     }
     return false;
 }
 
-bool decode(const std::vector<unsigned char> &, std::vector<float> *, std::vector<std::uint32_t> *, std::string *error) {
+bool decode(const std::vector<unsigned char> &, std::vector<float> *, std::vector<std::uint32_t> *, std::string *error, std::vector<float> *) {
     if (error != nullptr) {
         *error = "this build does not include Draco";
     }

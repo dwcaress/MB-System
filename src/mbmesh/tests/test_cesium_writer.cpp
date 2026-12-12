@@ -74,6 +74,23 @@ int main() {
                     has(page, "var scaleAxesExaggeration = 1;"),
                 "the page has the scale object and its check box");
 
+    // Navigation in the manner of the Examine mode of X3D, with what a track pad needs
+    ok &= check(has(page, "<select id='navigation-select' onchange='setNavigation(this.value);'>") && has(page, "<option value='examine'>") && has(page, "<option value='cesium'>") &&
+                    has(page, "setNavigation('examine');") && has(page, "controller.enableRotate = controller.enableTranslate = controller.enableZoom = controller.enableTilt = controller.enableLook = !examine;"),
+                "the page has a navigation menu, Examine by default, which takes the camera from the controller of CesiumJS");
+    ok &= check(has(page, "id='drag-orbit'") && has(page, "id='drag-pan'") && has(page, "id='drag-zoom'") && has(page, "function setNavigationDrag(drag)") &&
+                    has(page, "event.ctrlKey || event.metaKey") && has(page, "event.shiftKey") && has(page, "event.button === 1 ? 'pan' : event.button === 2 ? 'zoom'"),
+                "a drag orbits, and the buttons of the panel, Shift, Command or Control, and the middle and right buttons choose the action, so that no middle button is needed");
+    ok &= check(has(page, "addEventListener('wheel'") && has(page, "{ passive: false }") && has(page, "event.ctrlKey ? delta * 0.01 : -delta * 0.002") && has(page, "addEventListener('gesturechange'") &&
+                    has(page, "addEventListener('contextmenu'") && has(page, "overscroll-behavior: none") && has(page, "touchAction"),
+                "the scroll and the pinch zoom, in Safari too, and the page keeps the swipe, the pinch and the Control-click for itself");
+    ok &= check(has(page, "function navigationZoom(factor)") && has(page, "navigation.range *= ") && has(page, "addEventListener('dblclick'") && has(page, "scene.pickPosition(") &&
+                    has(page, "<input id='reverse-zoom-checkbox' type='checkbox' onclick='setNavigationReverse(this.checked);'>") && has(page, "addEventListener('keydown'"),
+                "the zoom is a change of the range to the pivot, a double-click sets the pivot, the zoom can be reversed, and the keys work");
+
+    ok &= check(has(page, "viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#ffffff');") && has(page, "viewer.scene.skyBox.show = false;") &&
+                    has(page, "viewer.scene.skyAtmosphere.show = false;"), "the background is white, so that dark track lines show");
+
     // Viewpoints of the user
     CesiumPageOptions with_views = options;
     CesiumUserViewpoint down;   // straight down, 100 m above the point

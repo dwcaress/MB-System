@@ -115,6 +115,40 @@ int main() {
     const double step_b = 118.0 / (std::pow(2.0, mbdraco::position_bits(118.0, 0.001)) - 1.0);
     check(used.position_step >= step_b * 0.99 && used.position_step <= 0.001, "the step recorded is the coarsest, no more than the precision");
 
+    // Texture coordinates, as the tiles of mbphoto2tiles have them: each point comes back with its own, within the step of 16 bits, and the
+    // ends of the range (the edges of a texture) are kept.
+    {
+        std::vector<float> uv_positions, uv_normals, texcoords;
+        std::vector<std::uint32_t> uv_indices;
+        const int n = 40;
+        grid(n, 0.05, 0.0, &uv_positions, &uv_normals, &uv_indices);
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                texcoords.insert(texcoords.end(), {static_cast<float>(i) / (n - 1), 1.0f - static_cast<float>(j) / (n - 1)});
+            }
+        }
+        mbdraco::Encoded encoded;
+        check(mbdraco::encode(uv_positions, &uv_normals, uv_indices, 12, 10, &encoded, &reason, nullptr, &texcoords), "encodes texture coordinates");
+        check(encoded.texcoord_id >= 0 && encoded.texcoord_id != encoded.position_id && encoded.texcoord_id != encoded.normal_id, "with an attribute of their own");
+        std::vector<float> back_positions, back_texcoords;
+        std::vector<std::uint32_t> back_indices;
+        check(mbdraco::decode(encoded.data, &back_positions, &back_indices, &reason, &back_texcoords), "they decode");
+        check(back_texcoords.size() == 2 * (back_positions.size() / 3) && back_positions.size() == uv_positions.size(), "one pair for each point");
+        // The grid has x = 0.05 i and y = 0.05 j, so the coordinates of a point are known from its position, in whatever order Draco keeps the points.
+        double worst = 0.0;
+        float lowest_u = 1.0f, highest_u = 0.0f;
+        for (std::size_t p = 0; p < back_positions.size() / 3; p++) {
+            const double u = back_positions[3 * p] / (0.05 * (n - 1)), v = 1.0 - back_positions[3 * p + 1] / (0.05 * (n - 1));
+            worst = std::max(worst, std::max(std::fabs(back_texcoords[2 * p] - u), std::fabs(back_texcoords[2 * p + 1] - v)));
+            lowest_u = std::min(lowest_u, back_texcoords[2 * p]);
+            highest_u = std::max(highest_u, back_texcoords[2 * p]);
+        }
+        check(worst < 0.002, "to the coordinate of the point they went in with");
+        check(lowest_u == 0.0f && std::fabs(highest_u - 1.0f) < 1.0e-6f, "and the edges of the texture are kept");
+        const std::vector<float> too_few(3, 0.0f);
+        check(!mbdraco::encode(uv_positions, nullptr, uv_indices, 12, 10, &encoded, &reason, nullptr, &too_few), "texture coordinates in the wrong number are refused");
+    }
+
     // A mesh that cannot be encoded says why.
     std::vector<std::uint32_t> none;
     check(!mbdraco::add_primitive(&model, &mesh, &buffer, positions_a, nullptr, none, defaults, 0, &used, &reason) && !reason.empty(), "no triangles is refused, with a reason");
