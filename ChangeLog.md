@@ -21,7 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
-- Version 5.8.3beta34    December 10, 2026
+- Version 5.8.3beta34    December 11, 2026
 - Version 5.8.3beta33    November 29, 2026
 - Version 5.8.3beta32    November 29, 2026
 - Version 5.8.3beta31    November 20, 2026
@@ -91,7 +91,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 
 ---
 
-#### 5.8.3beta34 (December 10, 2026)
+#### 5.8.3beta34 (December 11, 2026)
 
 MBIO library, formats 88, 89 and 191 (MBF\_RESON7KR, MBF\_RESON7K3, MBF\_IMAGE83P,
 src/mbio/mbsys\_reson7k.c, mbsys\_reson7k3.c, mbsys\_image83p.c): when mbpreprocess
@@ -175,9 +175,62 @@ Tests mbgrid\_test and mbclean\_test (test/utilities): mbgrid and mbclean run mb
 mblist and mbcopy by name, so these tests used an installed MB-System, and failed where
 none was installed. They now use the programs just built.
 
-The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
-(Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision
-and review.
+Program mbphotomosaic (src/photo/mbphotomosaic.cc): the intensity and color correction
+from an mbgetphotocorrection table (--correction-file) was not interpolated, so it
+changed in steps across each image, and the table was read at the wrong standoff
+unless its minimum standoff was zero (the default is 1 m). In sectioned processing
+the color correction was not applied at all. Mosaics made with a correction table
+will now differ from earlier ones (issue 1770).
+
+MBIO library, conversion of old Simrad formats 51, 53 and 54 to format 57
+(src/mbio/mbsys\_simrad.c, mbsys\_simrad2.c, mbr\_em300raw.c, mbr\_em300mba.c):
+mbpreprocess wrote format 54 (MBF\_EM12DARW) pings with no beam data, because that
+format records no operational mode and so has no beam angle table; extract and
+insert then wrote one element before the beam arrays. The beams are now always
+copied, with angles derived from the depths and acrosstrack distances when there is
+no table. A transducer depth of exactly 0 was stored so that the depths came out
+655.36 m too shallow. Beams flagged by hand in formats 53 and 54 became good beams;
+their flags are now kept. Formats 56 and 57 now reject beam number 0, so format 57
+files made from format 54 by earlier versions must be converted again. Contributed
+by Christian Ferreira.
+
+MBIO library (src/mbio/mb\_read\_ping.c): the array reallocation flags set by
+mb\_update\_arrays() were never cleared, so a later mb\_get\_all() could remap a current
+array pointer onto another array. With glibc 2.43 this made mbpreprocess abort on
+the format 54 test file. The flags are now cleared before each record is read.
+Contributed by Christian Ferreira.
+
+Program mbphoto2tiles (src/photo/mbphoto2tiles.cc, src/man/man1/mbphoto2tiles.1):
+new program that places the navigated images of an imagelist in 3D, for the survey
+pages of mbmesh (issue 1753). Each image becomes a textured plane perpendicular to
+the camera axis at its range to a topography grid (or at a fixed standoff), written
+as one GLB (images.glb by default), with the camera poses optionally written to
+--poses-file. --surface-tileset writes a 3D Tiles tileset of the seafloor, from the
+grid or from swath soundings (--surface-soundings), textured with a mosaic of the
+images, with optional brightness and color corrections as in mbphotomosaic,
+multithreaded (--threads) and Draco compressed. Images can be selected by time
+(--start, --end), thinned (--stride, --max-overlap) and drawn nearer the camera
+(--offset). The library mbdraco now also encodes texture coordinates. Contributed by
+Mike McCann.
+
+Macro mbpy\_3dtiles (src/macros/mbpy\_3dtiles, src/man/man1/mbpy\_3dtiles.1): the
+lift is now passed attached (--lift=value), so all the tilesets of a survey get the
+same lift, taken from the lowest grid of all its subdirectories. The script now runs
+mbphoto2tiles on an images subdirectory with an imagelist, can grid photogrammetry
+soundings with mbgrid, drapes the image mosaic over a chosen grid (--surface-grid,
+--surface-name), passes options to the survey page (--survey-page-args), and writes
+publish\_list.txt of the files a web server needs. Contributed by Mike McCann.
+
+Programs mbmesh, mbgrd2gltf and mbglb2tiles (src/mbmesh/src/io/cesium\_writer.cpp,
+x3dom\_writer.cpp): the CesiumJS pages now default to an Examine navigation like that
+of the X3D pages, which works with a trackpad (Shift-drag pans, Command or
+Control-drag zooms), with the old Cesium globe navigation still in a menu, and have
+a white background. In the X3DOM pages the Stats panel no longer covers the toolbox.
+Contributed by Mike McCann.
+
+The above work was done with the assistance of the AI coding assistants Claude Opus 5.5
+(Anthropic, model claude-opus-5-5) and Claude Sonnet 5.5 (Anthropic, model
+claude-sonnet-5-5), operating as Claude Code under developer supervision and review.
 
 ---
 
