@@ -226,7 +226,9 @@ target_link_libraries(
   PRIVATE NetCDF::NetCDF mbbitpack mbbsio mbsapi LibPROJ::LibPROJ
   PUBLIC TIRPC::TIRPC ${MB_SYSLIBS})
 if(WIN32)
-  target_link_libraries(mbio PRIVATE mb_xdr_win32)
+  # mb_define.h includes mb_xdr_win32.h, so every user of mbio needs its
+  # include directory; mb_defaults.c uses gethostname() from Winsock
+  target_link_libraries(mbio PUBLIC mb_xdr_win32 PRIVATE ws2_32)
 endif()
 # mb_io.h marks exported data with __declspec(dllexport/dllimport) for MSVC
 # DLL builds; a static mbio library must not get those markers.
