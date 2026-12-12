@@ -221,6 +221,9 @@ case "${host_os}" in
     *mingw32*|cygwin*)
 #    AC_DEFINE(WIN32, 1, [Turned on WIN32 define in config])
     AS_ECHO(["Identified WIN32 but with Cygwin - no WIN32 define added to mb_config.h"])
+    # Windows gives a program 1 MB of stack (Linux and macOS 8 MB); the main()
+    # of some programs (mbfilter, mbauvloglist, mbnavadjustmerge) needs more
+    LDFLAGS="${LDFLAGS} -Wl,--stack,8388608"
     ;;
     *)
     AS_ECHO(["Not WIN32 system"])
