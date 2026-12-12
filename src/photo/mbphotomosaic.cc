@@ -1165,7 +1165,7 @@ void process_image(int verbose, struct mbpm_process_struct *process,
         else {
             rr = control->standoff_target / vz;
             lon = process->camera_navlon + control->mtodeglon * vx * rr;
-            lat = process->camera_navlat + control->mtodeglon * vy * rr;
+            lat = process->camera_navlat + control->mtodeglat * vy * rr;
             topo = -process->camera_sensordepth -  control->standoff_target;
         }
         double image_center_standoff = rr;
@@ -1459,7 +1459,7 @@ void process_image(int verbose, struct mbpm_process_struct *process,
                     else {
                         rr = control->standoff_target / vz;
                         lon = process->camera_navlon + control->mtodeglon * vx * rr;
-                        lat = process->camera_navlat + control->mtodeglon * vy * rr;
+                        lat = process->camera_navlat + control->mtodeglat * vy * rr;
                         topo = -process->camera_sensordepth -  control->standoff_target;
                     }
                     zz = -process->camera_sensordepth - topo;
@@ -1804,7 +1804,7 @@ void process_image_sectioned(int verbose, struct mbpm_process_struct *process,
         else {
             rr = control->standoff_target / vz;
             lon = process->camera_navlon + control->mtodeglon * vx * rr;
-            lat = process->camera_navlat + control->mtodeglon * vy * rr;
+            lat = process->camera_navlat + control->mtodeglat * vy * rr;
             topo = -process->camera_sensordepth -  control->standoff_target;
         }
         double image_center_standoff = rr;
@@ -2021,7 +2021,7 @@ void process_image_sectioned(int verbose, struct mbpm_process_struct *process,
                             else {
                                 rr = control->standoff_target / vz;
                                 lon = process->camera_navlon + control->mtodeglon * vx * rr;
-                                lat = process->camera_navlat + control->mtodeglon * vy * rr;
+                                lat = process->camera_navlat + control->mtodeglat * vy * rr;
                                 topo = -process->camera_sensordepth -  control->standoff_target;
                             }
                             zz = -process->camera_sensordepth - topo;

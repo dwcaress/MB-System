@@ -21,6 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
+- Version 5.8.3beta35    December 12, 2026
 - Version 5.8.3beta34    December 11, 2026
 - Version 5.8.3beta33    November 29, 2026
 - Version 5.8.3beta32    November 29, 2026
@@ -88,6 +89,46 @@ or beta, are equally accessible as tarballs through the Github interface.
 - Version 5.8.1beta02    February 7, 2024
 - Version 5.8.1beta01    February 1, 2024
 - **Version 5.8.0          January 22, 2024**
+
+---
+
+#### 5.8.3beta35 (December 12, 2026)
+
+Program mbgetphotocorrection (src/photo/mbgetphotocorrection.cc): the correction table
+averages were accumulated in single precision, so in bins holding more than about ten
+million pixels (a few thousand images) they became inaccurate, by tens of percent for
+larger datasets. They are now accumulated in double precision; the table file is
+unchanged. The program now also stops with a usage error if a table dimension is less
+than 2 or the maximum standoff is not greater than the minimum, instead of crashing or
+writing an empty table.
+
+Program mbgetphotocorrection (src/photo/mbgetphotocorrection.cc,
+src/man/man1/mbgetphotocorrection.1): the bins at the edges of the images and of the
+standoff range are half as wide as the others, so the table values at the edges were
+means of pixels lying inside the table, which underestimated the correction where
+vignetting is strongest. Each value is now moved to its node using the gradient to
+the neighboring bins. Empty bins are now also filled independently of the order in
+which they are visited. The table nodes now span exactly the first to the last pixel
+column and row (the spacing was rounded down to whole pixels), and a --threads value
+below 1 now means one thread rather than the maximum. The table file is unchanged,
+but new tables will differ from earlier ones at the edges and in filled bins.
+
+Program mbphotomosaic (src/photo/mbphotomosaic.cc): without a topography grid, the
+pixel latitudes were computed with the longitude scale factor, so the north-south
+offsets of pixels from the camera were too large by a factor of 1/cos(latitude)
+(about 24% at 36 degrees). Mosaics made with a topography grid are unchanged.
+
+Program mbphotogrammetry (src/photo/mbphotogrammetry.cc): the offset of the first
+camera from the center of the stereo rig was added to the soundings along track
+instead of across track and the reverse, and the part of it taken from the platform
+model was not correctly rotated by the heading. The vertical component of the stereo
+calibration offset also had the wrong sign along track. Soundings now move by half the
+stereo baseline (and any platform model offset) across track. A --threads value below 1 now
+means one thread rather than the maximum.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
+(Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision
+and review.
 
 ---
 

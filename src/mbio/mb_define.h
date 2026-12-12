@@ -36,8 +36,8 @@
 #include <stdint.h>
 
 /* Define version and date for this release */
-#define MB_VERSION "5.8.3beta34"
-#define MB_VERSION_DATE "11 December 2026"
+#define MB_VERSION "5.8.3beta35"
+#define MB_VERSION_DATE "12 December 2026"
 
 /* CMake supports current OS's and so there is only one form of RPC and XDR and no mb_config.h file */
 #ifdef CMAKE_BUILD_SYSTEM
