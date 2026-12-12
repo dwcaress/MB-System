@@ -26,6 +26,7 @@ namespace mbdraco {
 
 constexpr double kDefaultPrecision = 0.001; // meters
 constexpr int kDefaultNormalBits = 10;
+constexpr int kTexcoordBits = 16;
 
 struct Settings {
     bool enabled = true;
@@ -46,6 +47,7 @@ struct Encoded {
     int position_id = 0;               // the unique ids of the attributes in the compressed mesh, as the extension names them
     int normal_id = -1;                // -1 for a mesh without normals
     int color_id = -1;                 // -1 for a mesh without colors
+    int texcoord_id = -1;              // -1 for a mesh without texture coordinates
     std::size_t point_count = 0;       // what the compressed mesh decodes to, which can differ from what was encoded
     std::size_t face_count = 0;        // (a vertex that touches the surface twice is made two, and a degenerate triangle goes)
 };
@@ -67,12 +69,16 @@ struct Encoded {
 // *error if it cannot.
 // colors, if not null, are three bytes (red, green, blue) for each vertex. Draco gets them as floats from 0 to 1, quantized to 10 bits, which is finer than the bytes: CesiumJS decodes
 // a Draco color of bytes wrongly. The glTF accessor of COLOR_0 is then FLOAT. Without Draco the colors are bytes.
+// texcoords, if not null, are two floats (u, v) for each vertex, quantized to kTexcoordBits bits, finer than a texel of the largest texture
+// that mbphoto2tiles makes (8192 pixels). The glTF accessor of TEXCOORD_0 is FLOAT.
 [[nodiscard]] bool encode(const std::vector<float> &positions, const std::vector<float> *normals, const std::vector<std::uint32_t> &indices,
                           int position_bits, int normal_bits, Encoded *result, std::string *error,
-                          const std::vector<std::uint8_t> *colors = nullptr);
+                          const std::vector<std::uint8_t> *colors = nullptr, const std::vector<float> *texcoords = nullptr);
 
-// The positions and faces of a compressed mesh, for tests: three floats for each point, three indices for each face.
-[[nodiscard]] bool decode(const std::vector<unsigned char> &data, std::vector<float> *positions, std::vector<std::uint32_t> *indices, std::string *error);
+// The positions and faces of a compressed mesh, for tests: three floats for each point, three indices for each face. If texcoords is not null it
+// gets the two floats of the texture coordinates of each point, in the order of the points (empty if the mesh has none).
+[[nodiscard]] bool decode(const std::vector<unsigned char> &data, std::vector<float> *positions, std::vector<std::uint32_t> *indices, std::string *error,
+                          std::vector<float> *texcoords = nullptr);
 
 // Compresses a mesh into a primitive of a glTF mesh: the quantization is chosen from the range of the positions and the settings,
 // the stream is appended to *buffer (at a multiple of four bytes) and a buffer view of the model is made for it, and the primitive

@@ -2,7 +2,9 @@
 """Check the commands of mbpy_3dtiles_script.py against the example commands of a LASS survey, and the helpers that set
 the GeoOrigin and the lift. Needs no program of MB-System; the one check that reads a grid needs gmt and is left out without it."""
 import os
+import shlex
 import shutil
+import struct
 import time
 import subprocess
 import sys
@@ -25,6 +27,25 @@ def check(name, ok, detail=""):
 def touch(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch()
+
+
+def write_mb251(path: str, lon: float, lat: float, depth: float, pings: int = 3, half_width: float = 0.4, step: float = 0.02):
+    """A swath file of format 251 (soundings of photogrammetry, mbr_photgram.c) of a flat seafloor depth meters below the sensor, which is at the sea surface, in a number of
+    pings 1e-5 degrees apart to the northeast, so that the bounds of the file, which are those of the pings, are an area. Little-endian: the 16-byte header, then for each ping the
+    size of the record, DDPG, the time, longitude, latitude and sensor depth as doubles, the heading, roll, pitch, speed and altitude as floats, the number of soundings, each as
+    across, along and depth (doubles) and the beam flag (0, a good sounding) and red, green and blue (bytes), then END! and a 16-bit checksum of the record."""
+    n = int(round(2 * half_width / step)) + 1
+    soundings = [(-half_width + i * step, -half_width + j * step, depth) for i in range(n) for j in range(n)]
+    out = b'##PHOTGRAM##V001'
+    for k in range(pings):
+        body = struct.pack('<4sddddfffffI', b'DDPG', 1.5e9 + k, lon + k * 1e-5, lat + k * 1e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, len(soundings))
+        for across, along, z in soundings:
+            body += struct.pack('<dddBBBB', across, along, z, 0, 0, 0, 0)
+        body += b'END!'
+        record = struct.pack('<I', len(body) + 6) + body
+        out += record + struct.pack('<H', sum(record) & 0xFFFF)
+    with open(path, 'wb') as f:
+        f.write(out)
 
 
 def main():
@@ -92,25 +113,173 @@ def main():
         options = script.TilesOptions(survey_directory=str(imaged), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
         commands = script.plan(options)
         images = [c for c in commands if c.program == "mbphoto2tiles"]
-        ok &= check("a subdirectory images with an imagelist gets one mbphoto2tiles, with the GeoOrigin and lift of the others, after the tilesets",
+        ok &= check("a subdirectory images with an imagelist gets one mbphoto2tiles, with the GeoOrigin of the others and no lift (it is only for a surface), after the tilesets",
                     len(images) == 1 and commands[-1] is images[0] and images[0].line() ==
-                    f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/images.glb --tileset images/tileset {G} --lift=856",
+                    f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb --max-overlap=0.1 {G}",
                     "\n".join(c.line() for c in commands))
-        ok &= check("its outputs are the GLB, the tileset and the poses; its inputs the imagelist and the grid",
-                    images[0].outputs == ["images/images.glb", "images/tileset/tileset.json", "images/poses.txt"] and
+        ok &= check("its outputs are the GLB and the poses, and no tileset of the image planes; its inputs the imagelist and the grid",
+                    images[0].outputs == ["images/image_planes.glb", "images/poses.txt"] and
                     images[0].inputs == ["images/imagelist.mb-2", "multibeam/ZTopo.grd"], str(images[0]))
         (imaged / "multibeam" / "ZTopo.grd").unlink()
         touch(imaged / "multibeam" / "datalistp.mb-1")
         line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
         ok &= check("without a grid the planes are at the standoff: no --topography-grid", "--topography-grid" not in line, line)
+        options.imagelist_name = "images/imagelist.mb-2"
+        warned = script.missing_inputs(options)
+        ok &= check("an imagelist given with the images subdirectory in its path is a warning that says what to use instead",
+                    any("images/images/imagelist.mb-2 not found" in w and "--imagelist imagelist.mb-2" in w for w in warned), str(warned))
+        options.imagelist_name = "imagelist.mb-2"
+        options.max_overlap = 0.25
+        line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--max-overlap of the macro is passed on", "--glb images/image_planes.glb --max-overlap=0.25 " in line, line)
+        options.extra_mbphoto2tiles = ["--max-overlap=0.5"]
+        line = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("a --max-overlap in --mbphoto2tiles-args decides, with none of the macro's", line.count("--max-overlap") == 1 and "--max-overlap=0.5" in line, line)
+        options.extra_mbphoto2tiles, options.max_overlap = [], 0.1
         options.images_subdirectory = None
         ok &= check("images_subdirectory None leaves the images out", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
         options.images_subdirectory = "images"
         options.survey_page = True
         commands = script.plan(options)
-        ok &= check("the survey page is stale when the images are made again", commands[-1].program == "mbmesh" and "images/images.glb" in commands[-1].inputs, str(commands[-1]))
+        ok &= check("the survey page is stale when the images are made again", commands[-1].program == "mbmesh" and "images/image_planes.glb" in commands[-1].inputs, str(commands[-1]))
         (imaged / "images" / "imagelist.mb-2").unlink()
         ok &= check("without the imagelist there is no mbphoto2tiles", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
+
+        print("\n=== the imagelist with the corrections: imagelistc.mb-2 ===")
+        corrected = Path(tmp) / "corrected"
+        touch(corrected / "multibeam" / "ZTopo.grd")
+        touch(corrected / "images" / "imagelist.mb-2")
+        options = script.TilesOptions(survey_directory=str(corrected), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("without an imagelistc.mb-2 the imagelist is imagelist.mb-2", "--input images/imagelist.mb-2 " in line.line(), line.line())
+        (corrected / "images" / "imagelistc.mb-2").write_text("#STEREOCAMERA\n##\n#PARAMETER --correction-file=ImageCorrectionStereo.yml\n#PARAMETER --dark-image-ignore=25.0\nimagelist.mb-2\n")
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("with an imagelistc.mb-2 it is the imagelist", "--input images/imagelistc.mb-2 " in line.line(), line.line())
+        ok &= check("a correction file that is not there is not an input; the imagelists are", line.inputs == ["images/imagelistc.mb-2", "images/imagelist.mb-2", "multibeam/ZTopo.grd"], str(line.inputs))
+        touch(corrected / "images" / "ImageCorrectionStereo.yml")
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("the correction file of the imagelist is an input, so that a new table makes the images again",
+                    line.inputs == ["images/imagelistc.mb-2", "images/ImageCorrectionStereo.yml", "images/imagelist.mb-2", "multibeam/ZTopo.grd"], str(line.inputs))
+        options.imagelist_name = "imagelist.mb-2"
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--imagelist decides over imagelistc.mb-2", "--input images/imagelist.mb-2 " in line.line() and line.inputs == ["images/imagelist.mb-2", "multibeam/ZTopo.grd"], line.line())
+        options.imagelist_name = None
+        options.images_subdirectory = None
+        ok &= check("images_subdirectory None leaves the images out whatever imagelist there is", not any(c.program == "mbphoto2tiles" for c in script.plan(options)))
+
+        print("\n=== the surface of the images: --surface-grid ===")
+        touch(imaged / "images" / "imagelist.mb-2")
+        touch(imaged / "multibeam" / "ZTopo.grd")
+        touch(imaged / "lidar" / "ZTopo.grd")
+        (imaged / "multibeam" / "datalistp.mb-1").unlink()
+        options = script.TilesOptions(survey_directory=str(imaged), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False)
+        plain = [c.line() for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("without --surface-grid there is no surface: the planes are at the range to the reference grid", "--surface-tileset" not in plain and "--topography-grid multibeam/ZTopo.grd" in plain, plain)
+        options.surface_grid = "multibeam/ZTopo.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--surface-grid drapes the mosaic over that grid, as the tileset mosaic_on_multibeam of the images subdirectory",
+                    command.line() == f"mbphoto2tiles --input images/imagelist.mb-2 --topography-grid multibeam/ZTopo.grd --poses-file images/poses.txt --glb images/image_planes.glb "
+                                      f"--surface-tileset images/mosaic_on_multibeam --max-overlap=0.1 --threads 8 {G} --lift=856" and
+                    command.outputs[-1] == "images/mosaic_on_multibeam/tileset.json" and "multibeam/ZTopo.grd" in command.inputs, command.line())
+        options.threads = 3
+        ok &= check("--threads of the macro is passed on to mbphoto2tiles for the tiles of the surface",
+                    " --threads 3 " in [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0].line())
+        options.extra_mbphoto2tiles = ["--threads=2"]
+        line = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0].line()
+        ok &= check("a --threads in --mbphoto2tiles-args decides, with none of the macro's", line.count("--threads") == 1 and "--threads=2" in line, line)
+        options.extra_mbphoto2tiles, options.threads = [], 8
+        options.surface_grid = "lidar/ZTopo.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("the grid of another subdirectory is the surface and sets the distance of each image: mosaic_on_lidar",
+                    "--topography-grid lidar/ZTopo.grd" in command.line() and "--surface-tileset images/mosaic_on_lidar " in command.line() and "lidar/ZTopo.grd" in command.inputs, command.line())
+        options.surface_name = "seafloor"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--surface-name names the tileset", "--surface-tileset images/seafloor " in command.line() and command.outputs[-1] == "images/seafloor/tileset.json", command.line())
+        options.surface_name = None
+        ok &= check("the name is mosaic_on_ and the first directory of the path, or the name of the grid if there is none",
+                    [script.surface_name_of(script.TilesOptions(surface_grid=g)) for g in ("multibeam/ZTopo.grd", "./lidar/deep/ZTopo.grd", "photogrammetry/ZTopo.grd", "ZTopo.grd")] ==
+                    ["mosaic_on_multibeam", "mosaic_on_lidar", "mosaic_on_photogrammetry", "mosaic_on_ZTopo"])
+        options.surface_grid = "multibeam/nothing.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("a surface grid that is not there is a warning and makes no surface; the planes keep the reference grid",
+                    "--surface-tileset" not in command.line() and "--topography-grid multibeam/ZTopo.grd" in command.line() and
+                    any("multibeam/nothing.grd not found" in w and "no surface" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
+        options.surface_grid = None
+        (imaged / "photogrammetry").mkdir()
+        (imaged / "photogrammetry" / "datalist.mb-1").write_text("a.mb251 251 1.0\nb.mb251 251 1.0\n")
+        touch(imaged / "photogrammetry" / "a.mb251")
+        touch(imaged / "photogrammetry" / "b.mb251")
+        ok &= check("a photogrammetry datalist is not gridded unless asked for", not any(c.program == "mbgrid" for c in script.plan(options)))
+
+        print("\n=== --photogrammetry-grid: the grid of the photogrammetry soundings (experimental) ===")
+        options.photogrammetry_subdirectory = "photogrammetry"
+        commands = script.plan(options)
+        programs = [c.program for c in commands]
+        grid_command = [c for c in commands if c.program == "mbgrid"]
+        ok &= check("a photogrammetry datalist gets one mbgrid, of topography, a mean, with no gap fill and NaN for no data, first",
+                    len(grid_command) == 1 and programs[0] == "mbgrid" and grid_command[0].line() ==
+                    "mbgrid -I photogrammetry/datalist.mb-1 -O photogrammetry/ZTopo -A2 -F1 -C0 -G3 -N '-E0.0625/0.0625/meters!'", "\n".join(c.line() for c in commands))
+        ok &= check("its output is the grid; its inputs are the datalist and the swath files",
+                    grid_command[0].outputs == ["photogrammetry/ZTopo.grd"] and grid_command[0].inputs == ["photogrammetry/datalist.mb-1", "photogrammetry/a.mb251", "photogrammetry/b.mb251"],
+                    str(grid_command[0]))
+        ok &= check("the grid gets mbgrd2gltf and mbglb2tiles like the others, after mbgrid, and no mbmesh; mbphoto2tiles does not use it unless --surface-grid says so",
+                    programs == ["mbgrid", "mbgrd2gltf", "mbgrd2gltf", "mbgrd2gltf", "mbglb2tiles", "mbglb2tiles", "mbglb2tiles", "mbphoto2tiles"] and
+                    "mbgrd2gltf --input photogrammetry/ZTopo.grd" in commands[3].line() and commands[3].inputs == ["photogrammetry/ZTopo.grd"] and
+                    commands[6].outputs[0] == "photogrammetry/ZTopo_tileset/tileset.json" and "--lift=856" in commands[6].line() and
+                    "--surface-tileset" not in commands[7].line() and "--topography-grid multibeam/ZTopo.grd" in commands[7].line(), "\n".join(c.line() for c in commands))
+        options.surface_grid = "photogrammetry/ZTopo.grd"
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("--surface-grid photogrammetry/ZTopo.grd drapes the mosaic over the grid that mbgrid makes: mosaic_on_photogrammetry",
+                    "--topography-grid photogrammetry/ZTopo.grd" in command.line() and "--surface-tileset images/mosaic_on_photogrammetry " in command.line() and
+                    command.inputs[-1] == "photogrammetry/ZTopo.grd", command.line())
+        options.photogrammetry_subdirectory = None
+        command = [c for c in script.plan(options) if c.program == "mbphoto2tiles"][0]
+        ok &= check("a photogrammetry grid that is not made and not there is no surface", "--surface-tileset" not in command.line(), command.line())
+        options.photogrammetry_subdirectory = "photogrammetry"
+        options.photogrammetry_spacing, options.extra_mbgrid = 0.05, ["-F2"]
+        line = [c.line() for c in script.plan(options) if c.program == "mbgrid"][0]
+        ok &= check("the spacing is attached to the units, and --mbgrid-args come last", "'-E0.05/0.05/meters!' -F2" in line and line.endswith("-F2"), line)
+        options.photogrammetry_spacing, options.extra_mbgrid = 0.0625, []
+        (imaged / "photogrammetry" / "datalist.mb-1").unlink()
+        ok &= check("a photogrammetry subdirectory with neither a datalist nor a grid is warned about",
+                    any("photogrammetry/datalist.mb-1 not found" in w and "no grid of the photogrammetry" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
+        touch(imaged / "photogrammetry" / "ZTopo.grd")
+        commands = script.plan(options)
+        ok &= check("a grid that is there without a datalist is not made again, and is used as the surface",
+                    not any(c.program == "mbgrid" for c in commands) and "--surface-tileset images/mosaic_on_photogrammetry " in [c for c in commands if c.program == "mbphoto2tiles"][0].line() and
+                    not any("photogrammetry" in w for w in script.missing_inputs(options)), str(script.missing_inputs(options)))
+        (imaged / "images" / "imagelist.mb-2").unlink()
+        (imaged / "photogrammetry" / "datalist.mb-1").write_text("a.mb251 251 1.0\n")
+        commands = script.plan(options)
+        ok &= check("without the imagelist the grid is still made, with its GLB and tileset, and there is no mbphoto2tiles",
+                    [c.line().split()[0] + " " + c.line().split()[2] for c in commands] ==
+                    ["mbgrid photogrammetry/datalist.mb-1", "mbgrd2gltf multibeam/ZTopo.grd", "mbgrd2gltf lidar/ZTopo.grd", "mbgrd2gltf photogrammetry/ZTopo.grd",
+                     "mbglb2tiles multibeam/ZTopo.glb", "mbglb2tiles lidar/ZTopo.glb", "mbglb2tiles photogrammetry/ZTopo.glb"],
+                    "\n".join(c.line() for c in commands))
+
+        if shutil.which("mbgrid") and shutil.which("mbdatalist") and shutil.which("gmt"):
+            print("\n=== mbgrid of a swath file of format 251, run ===")
+            real = Path(tmp) / "real"
+            (real / "photogrammetry").mkdir(parents=True)
+            (real / "images").mkdir()
+            (real / "images" / "imagelist.mb-2").write_text("")
+            write_mb251(str(real / "photogrammetry" / "flat.mb251"), -122.3, 36.39, 5.0)
+            (real / "photogrammetry" / "datalist.mb-1").write_text("flat.mb251 251 1.0\n")
+            real_options = script.TilesOptions(survey_directory=str(real), geoorigin=ORIGIN, lift_meters=856.0, survey_page=False, cesium_html=False, photogrammetry_subdirectory="photogrammetry")
+            # mbgrid takes the bounds from the .inf file of each swath file
+            subprocess.run(["mbdatalist", "-I", "photogrammetry/datalist.mb-1", "-N"], cwd=real, capture_output=True, check=True)
+            command = [c for c in script.plan(real_options) if c.program == "mbgrid"][0]
+            done = subprocess.run(shlex.split(command.line()), cwd=real, capture_output=True, text=True)
+            made = real / "photogrammetry" / "ZTopo.grd"
+            ok &= check("mbgrid makes the grid of the command", done.returncode == 0 and made.is_file(), done.stdout[-500:] + done.stderr[-500:])
+            if made.is_file():
+                extent = script.read_grid_extent(str(made))
+                ok &= check("it is topography (positive up: a seafloor 5 m below the sensor is at -5), over the area of the soundings",
+                            abs(extent.z_mean + 5.0) < 0.01 and abs(extent.z_min + 5.0) < 0.01 and extent.west <= -122.3 <= extent.east and extent.south <= 36.39 <= extent.north,
+                            str(extent))
+                size = subprocess.run(["gmt", "grdinfo", "-C", str(made)], capture_output=True, text=True).stdout.split()
+                ok &= check("the spacing is 6.25 cm: 5.63e-7 degrees of latitude",
+                            abs(float(size[8]) * 111000.0 - 0.0625) < 0.001, " ".join(size))
 
         print("\n=== options ===")
         touch(survey / "multibeam" / "ZTopo.grd")
@@ -128,6 +297,7 @@ def main():
         lines = [c.line() for c in script.plan(options)]
         ok &= check("without them no command has an option for CesiumJS", not any("cesium" in l for l in lines), "\n".join(lines))
         text = script.script_text(options, script.plan(options))
+        ok &= check("without the survey page there is no publish_list.txt", "publish_list.txt" not in text)
         ok &= check("the script stops on an error and starts in the survey directory", "set -euo pipefail" in text and f"cd {os.path.abspath(survey)}" in text)
         try:
             script.plan(script.TilesOptions(survey_directory=str(survey)))
@@ -164,7 +334,12 @@ case "$(basename $0)" in
   mbgrd2gltf) o=$(value --output); touch "$o.glb" "$o.html" "$o_cesium.html" "${o}_cesium.html" ;;
   mbmesh)
     i=$(value --input)
-    if [ "$i" = "." ]; then touch mbmesh_survey.html mbmesh_survey_cesium.html
+    if [ "$i" = "." ]; then
+      # a survey page that refers to a script and a style sheet, a log, a GLB, a tileset (once with the quotes of an HTML attribute) and a script of another web site
+      { echo "<script src='./x3dom-full.js'></script><link rel='stylesheet' href='./x3dom.css'>"
+        echo "<a href='multibeam/ZTopo.log'>log</a> uri: 'multibeam/ZTopo.glb' uri: 'multibeam/ZTopo_tileset/tileset.json'"
+        echo "uri: '&quot;lidar/mbmesh_output/tileset/tileset.json&quot;' <script src='https://example.org/x.js'></script>"; } > mbmesh_survey.html
+      touch mbmesh_survey_cesium.html
     else o=$(value --output); mkdir -p "$o"; touch "$o/mesh.glb" "$o/raw_mesh.glb" "$o/pointcloud.glb" "$o/track.glb" "$o.html" "${o}_cesium.html"; fi ;;
   mbglb2tiles)
     o=$(value --output); [ -z "$o" ] && o="$(dirname $(value --input))/tileset"
@@ -187,8 +362,16 @@ esac
 
         result, ran = run()
         ok &= check("a first run makes everything: 2 grids, 2 meshes, 2 tilesets of the grids, 2 of the meshes, the survey page", result.returncode == 0 and len(ran) == 9, result.stderr + "\n".join(ran))
+        listed = (fresh / "publish_list.txt").read_text().split() if (fresh / "publish_list.txt").exists() else []
+        ok &= check("publish_list.txt has the pages, and what they refer to on this web site, with the tilesets as directories",
+                    set(listed) == {"mbmesh_survey.html", "mbmesh_survey_cesium.html", "x3dom-full.js", "x3dom.css", "multibeam/ZTopo.log", "multibeam/ZTopo.glb",
+                                    "multibeam/ZTopo_tileset", "lidar/mbmesh_output/tileset"} and len(listed) == 8, str(listed))
+        ok &= check("a run says how to copy publish_list.txt, with rsync and with tar",
+                    "rsync -av -r --files-from=publish_list.txt . user@server:/path/to/directory/" in result.stdout and
+                    "tar -cf survey_3dtiles.tar -T publish_list.txt" in result.stdout, result.stdout)
         result, ran = run()
         ok &= check("a second run makes nothing, and says so", result.returncode == 0 and ran == [] and "Up to date, not made again" in result.stdout, result.stderr + "\n".join(ran))
+        ok &= check("a run that makes nothing still says how to copy publish_list.txt", "rsync -av -r --files-from=publish_list.txt" in result.stdout and "tar -cf" in result.stdout, result.stdout)
         # An input made newer: the grid of multibeam. Its GLB, its tileset and the survey page are stale; nothing else is.
         later = time.time() + 100
         os.utime(fresh / "multibeam" / "ZTopo.grd", (later, later))

@@ -245,6 +245,288 @@ const char *scale_axes_script() {
 )JS";
 }
 
+const char *navigation_script() {
+    return R"JS(    // Navigation in the manner of the Examine mode of X3D. The camera looks at a pivot, the center of rotation, from a range, a heading (compass, degrees
+    // clockwise from North, the way the camera looks) and a pitch (negative looks down), in the local frame of the pivot, so the vertical stays up.
+    // Drag: orbit the pivot. Shift and drag: pan. Command or Control and drag: zoom. The middle button pans and the right button zooms. The wheel, the two-finger
+    // scroll of a track pad and the pinch zoom toward the pivot; a double-click puts the pivot at the point under the pointer.
+    var navigation = { mode: 'examine', drag: 'orbit', pivot: null, heading: 0, pitch: -1.2, range: 1000, pose: null, reverse: false };
+    var navigationFrame = new Cesium.Matrix4();
+
+    function navigationLimits() {
+      var radius = viewSphere ? viewSphere.radius : 1000;
+      return { min: Math.max(0.05, radius * 0.0005), max: radius * 60 };
+    }
+
+    // Applies the state to the camera, and notes the pose that results so that a camera moved by something else is noticed.
+    function navigationApply() {
+      var camera = viewer.camera;
+      var limits = navigationLimits();
+      navigation.range = Math.min(limits.max, Math.max(limits.min, navigation.range));
+      navigation.pitch = Math.min(Cesium.Math.toRadians(89.5), Math.max(Cesium.Math.toRadians(-89.5), navigation.pitch));
+      var h = navigation.heading, p = navigation.pitch;
+      Cesium.Transforms.eastNorthUpToFixedFrame(navigation.pivot, undefined, navigationFrame);
+      var direction = Cesium.Matrix4.multiplyByPointAsVector(navigationFrame, new Cesium.Cartesian3(Math.cos(p) * Math.sin(h), Math.cos(p) * Math.cos(h), Math.sin(p)), new Cesium.Cartesian3());
+      var up = Cesium.Matrix4.multiplyByPointAsVector(navigationFrame, new Cesium.Cartesian3(-Math.sin(p) * Math.sin(h), -Math.sin(p) * Math.cos(h), Math.cos(p)), new Cesium.Cartesian3());
+      var position = Cesium.Cartesian3.subtract(navigation.pivot, Cesium.Cartesian3.multiplyByScalar(direction, navigation.range, new Cesium.Cartesian3()), new Cesium.Cartesian3());
+      camera.setView({ destination: position, orientation: { direction: direction, up: up } });
+      navigation.pose = { position: Cesium.Cartesian3.clone(camera.positionWC), direction: Cesium.Cartesian3.clone(camera.directionWC) };
+    }
+
+    // Takes the state from the camera: the pivot is the point on the view ray at the depth of the middle of the data.
+    function navigationFromCamera() {
+      var camera = viewer.camera;
+      var position = camera.positionWC, direction = camera.directionWC;
+      var center = viewSphere ? viewSphere.center : Cesium.Cartesian3.ZERO;
+      var range = Cesium.Cartesian3.dot(Cesium.Cartesian3.subtract(center, position, new Cesium.Cartesian3()), direction);
+      if (!(range > 0)) {
+        range = viewSphere ? viewSphere.radius * 2.5 : 1000;
+      }
+      navigation.range = range;
+      navigation.pivot = Cesium.Cartesian3.add(position, Cesium.Cartesian3.multiplyByScalar(direction, range, new Cesium.Cartesian3()), new Cesium.Cartesian3());
+      var toLocal = Cesium.Matrix4.inverseTransformation(Cesium.Transforms.eastNorthUpToFixedFrame(navigation.pivot), new Cesium.Matrix4());
+      var local = Cesium.Matrix4.multiplyByPointAsVector(toLocal, direction, new Cesium.Cartesian3());
+      navigation.pitch = Math.asin(Math.max(-1, Math.min(1, local.z)));
+      navigation.heading = Math.atan2(local.x, local.y);
+      if (Math.abs(local.z) > 0.9) {
+        // Looking nearly straight down or up, the heading is the way the top of the view points, as that of the direction is lost.
+        var top = Cesium.Matrix4.multiplyByPointAsVector(toLocal, camera.upWC, new Cesium.Cartesian3());
+        navigation.heading = local.z < 0 ? Math.atan2(top.x, top.y) : Math.atan2(-top.x, -top.y);
+      }
+    }
+
+    // Called at the start of every gesture: a camera that something else has moved, a viewpoint, is where the pivot and the angles are taken from again.
+    function navigationBegin() {
+      var camera = viewer.camera;
+      camera.cancelFlight();
+      var pose = navigation.pose;
+      if (!navigation.pivot || !pose || !Cesium.Cartesian3.equalsEpsilon(camera.positionWC, pose.position, 0, 0.01) ||
+          !Cesium.Cartesian3.equalsEpsilon(camera.directionWC, pose.direction, 1e-7, 1e-7)) {
+        navigationFromCamera();
+      }
+    }
+
+    function navigationOrbit(dx, dy) {
+      navigation.heading += dx * 0.005;
+      navigation.pitch -= dy * 0.005;
+      navigationApply();
+    }
+
+    // The scene follows the pointer: the pivot moves the other way, by the size of a pixel at the pivot.
+    function navigationPan(dx, dy) {
+      var camera = viewer.camera;
+      var fovy = camera.frustum.fovy || 0.785398;
+      var scale = 2 * navigation.range * Math.tan(fovy / 2) / viewer.canvas.clientHeight;
+      var shift = Cesium.Cartesian3.add(Cesium.Cartesian3.multiplyByScalar(camera.rightWC, -dx * scale, new Cesium.Cartesian3()),
+                                        Cesium.Cartesian3.multiplyByScalar(camera.upWC, dy * scale, new Cesium.Cartesian3()), new Cesium.Cartesian3());
+      Cesium.Cartesian3.add(navigation.pivot, shift, navigation.pivot);
+      navigationApply();
+    }
+
+    // factor is the change of the range: more than 1 moves away from the pivot.
+    function navigationZoom(factor) {
+      navigation.range *= navigation.reverse ? 1 / factor : factor;
+      navigationApply();
+    }
+
+    function setNavigationDrag(drag) {
+      navigation.drag = drag;
+      ['orbit', 'pan', 'zoom'].forEach(function (name) {
+        document.getElementById('drag-' + name).className = name === drag ? 'active' : '';
+      });
+    }
+
+    function setNavigationReverse(on) {
+      navigation.reverse = on;
+    }
+
+    function setNavigation(mode) {
+      navigation.mode = mode;
+      var controller = viewer.scene.screenSpaceCameraController;
+      var examine = mode === 'examine';
+      controller.enableRotate = controller.enableTranslate = controller.enableZoom = controller.enableTilt = controller.enableLook = !examine;
+      document.getElementById('examine-controls').style.display = examine ? '' : 'none';
+      viewer.canvas.style.touchAction = examine ? 'none' : '';
+    }
+
+    // The action of a drag is fixed when the button goes down: Control or Command (a track pad has no right button) zooms, Shift (no middle button) pans,
+    // and else the middle button pans, the right button zooms, and the left button does what the buttons of the panel say.
+    function navigationAction(event) {
+      if (event.ctrlKey || event.metaKey) {
+        return 'zoom';
+      }
+      if (event.shiftKey) {
+        return 'pan';
+      }
+      return event.button === 1 ? 'pan' : event.button === 2 ? 'zoom' : navigation.drag;
+    }
+
+    (function () {
+      var canvas = viewer.canvas;
+      var pointers = {};
+      var action = null, gesture = null;
+      var count = function () { return Object.keys(pointers).length; };
+      var pinch = function () {
+        var ids = Object.keys(pointers), a = pointers[ids[0]], b = pointers[ids[1]];
+        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+      };
+      var wheelPixels = function (event) {
+        return event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
+      };
+
+      canvas.addEventListener('pointerdown', function (event) {
+        if (navigation.mode !== 'examine') {
+          return;
+        }
+        navigationBegin();
+        pointers[event.pointerId] = { x: event.clientX, y: event.clientY };
+        try { canvas.setPointerCapture(event.pointerId); } catch (e) { /* not a pointer that can be captured */ }
+        if (count() === 2) {
+          gesture = pinch();
+        } else {
+          action = navigationAction(event);
+        }
+        event.preventDefault();
+      });
+      canvas.addEventListener('pointermove', function (event) {
+        var previous = pointers[event.pointerId];
+        if (navigation.mode !== 'examine' || !previous) {
+          return;
+        }
+        var dx = event.clientX - previous.x, dy = event.clientY - previous.y;
+        pointers[event.pointerId] = { x: event.clientX, y: event.clientY };
+        if (count() === 2 && gesture) {
+          // Two fingers: the distance between them zooms, and their middle pans.
+          var now = pinch();
+          navigationPan(now.x - gesture.x, now.y - gesture.y);
+          navigationZoom(gesture.d / now.d);
+          gesture = now;
+        } else if (count() === 1) {
+          if (action === 'pan') {
+            navigationPan(dx, dy);
+          } else if (action === 'zoom') {
+            navigationZoom(Math.exp(dy * 0.005));
+          } else {
+            navigationOrbit(dx, dy);
+          }
+        }
+        event.preventDefault();
+      });
+      var release = function (event) {
+        delete pointers[event.pointerId];
+        gesture = count() === 2 ? pinch() : null;
+        if (count() === 1) {
+          action = 'orbit';
+        }
+      };
+      canvas.addEventListener('pointerup', release);
+      canvas.addEventListener('pointercancel', release);
+
+      // The wheel, the two-finger scroll and, in Chrome and Firefox, the pinch (a wheel with ctrlKey) zoom toward the pivot. Shift pans with the scroll.
+      // preventDefault keeps the browser from going back a page on a swipe, and from zooming the page on a pinch.
+      canvas.addEventListener('wheel', function (event) {
+        if (navigation.mode !== 'examine') {
+          return;
+        }
+        event.preventDefault();
+        navigationBegin();
+        var scale = wheelPixels(event);
+        if (event.shiftKey && !event.ctrlKey) {
+          navigationPan(-(event.deltaX || event.deltaY) * scale, 0);
+          return;
+        }
+        var delta = Math.max(-300, Math.min(300, event.deltaY * scale));
+        // A pinch (ctrlKey) spreads to zoom in. The two-finger scroll goes the way of X3DOM: the fingers moving up zoom in, as the page would scroll down.
+        navigationZoom(Math.exp(event.ctrlKey ? delta * 0.01 : -delta * 0.002));
+      }, { passive: false });
+
+      // The pinch in Safari.
+      var startRange = 0;
+      canvas.addEventListener('gesturestart', function (event) {
+        event.preventDefault();
+        if (navigation.mode === 'examine') {
+          navigationBegin();
+          startRange = navigation.range;
+        }
+      });
+      canvas.addEventListener('gesturechange', function (event) {
+        event.preventDefault();
+        if (navigation.mode === 'examine' && startRange > 0 && event.scale > 0) {
+          navigation.range = navigation.reverse ? startRange * event.scale : startRange / event.scale;
+          navigationApply();
+        }
+      });
+      canvas.addEventListener('gestureend', function (event) { event.preventDefault(); });
+
+      // Control and click is a right click on a Mac: no menu over the scene.
+      canvas.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+
+      // A double-click puts the pivot at the point under the pointer, and the view moves there, the range and the angles as they are.
+      canvas.addEventListener('dblclick', function (event) {
+        if (navigation.mode !== 'examine') {
+          return;
+        }
+        navigationBegin();
+        var rect = canvas.getBoundingClientRect();
+        var picked;
+        try {
+          if (viewer.scene.pickPositionSupported) {
+            picked = viewer.scene.pickPosition(new Cesium.Cartesian2(event.clientX - rect.left, event.clientY - rect.top));
+          }
+        } catch (e) {
+          picked = undefined;
+        }
+        if (!Cesium.defined(picked)) {
+          showStatus('There is nothing under the pointer to look at.', false);
+          setTimeout(function () { showStatus('', false); }, 3000);
+          return;
+        }
+        var from = Cesium.Cartesian3.clone(navigation.pivot), started = Date.now();
+        var step = function () {
+          var t = Math.min(1, (Date.now() - started) / 500);
+          Cesium.Cartesian3.lerp(from, picked, t * t * (3 - 2 * t), navigation.pivot);
+          navigationApply();
+          if (t < 1 && navigation.mode === 'examine') {
+            requestAnimationFrame(step);
+          }
+        };
+        step();
+      });
+
+      // Keys: the arrows orbit, with Shift they pan, and + and - zoom.
+      window.addEventListener('keydown', function (event) {
+        var tag = event.target && event.target.tagName;
+        if (navigation.mode !== 'examine' || event.ctrlKey || event.metaKey || event.altKey || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+          return;
+        }
+        var arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+        if (event.key in arrows) {
+          navigationBegin();
+          var move = arrows[event.key];
+          if (event.shiftKey) {
+            navigationPan(move[0] * 40, move[1] * 40);
+          } else {
+            navigationOrbit(-move[0] * 10, -move[1] * 10);
+          }
+        } else if (event.key === '+' || event.key === '=' || event.key === '-' || event.key === '_') {
+          navigationBegin();
+          navigationZoom(event.key === '+' || event.key === '=' ? 0.85 : 1 / 0.85);
+        } else {
+          return;
+        }
+        event.preventDefault();
+      });
+    })();
+
+    setNavigation('examine');
+    setNavigationDrag('orbit');
+    var macintosh = /Mac|iPhone|iPad/.test(navigator.userAgent);
+    document.getElementById('navigation-help').textContent = 'Drag: orbit. ' + (macintosh ? 'Command' : 'Control') + ' and drag: zoom. Shift and drag: pan. ' +
+      'Two-finger scroll or pinch: zoom. Double-click: set the pivot. Arrow keys orbit, + and - zoom. The middle button pans and the right button zooms.';
+
+)JS";
+}
+
 }  // namespace
 
 std::filesystem::path cesium_page_path(const std::filesystem::path &output_directory) {
@@ -285,6 +567,8 @@ std::string cesium_page_text(const CesiumPageOptions &options) {
         << "    #panel .note { font-size: smaller; color: #444; }\n"
         << "    #panel .sub { margin-left: 1.6em; }\n"
         << "    #panel .log { margin-left: 0.8em; font-size: smaller; }\n"
+        << "    #panel button.active { font-weight: bold; background: #cfe3ff; }\n"
+        << "    html, body { overscroll-behavior: none; }\n"
         << "    #status { font-size: smaller; margin-top: 6px; }\n"
         << "    #status.error { color: #b00020; }\n"
         << "  </style>\n"
@@ -330,6 +614,16 @@ std::string cesium_page_text(const CesiumPageOptions &options) {
                 << ", this.checked);'> color by height</label>\n";
         }
     }
+    out << "    <label>Navigation: <select id='navigation-select' onchange='setNavigation(this.value);'>\n"
+        << "      <option value='examine'>Examine (as X3D)</option>\n"
+        << "      <option value='cesium'>Cesium (globe)</option>\n"
+        << "    </select></label>\n"
+        << "    <div id='examine-controls'>\n"
+        << "      <label>Drag: <button id='drag-orbit' onclick=\"setNavigationDrag('orbit');\">Orbit</button> <button id='drag-pan' onclick=\"setNavigationDrag('pan');\">Pan</button> "
+        << "<button id='drag-zoom' onclick=\"setNavigationDrag('zoom');\">Zoom</button></label>\n"
+        << "      <label><input id='reverse-zoom-checkbox' type='checkbox' onclick='setNavigationReverse(this.checked);'> reverse the zoom</label>\n"
+        << "      <div id='navigation-help' class='note'></div>\n"
+        << "    </div>\n";
     if (options.scale_axes) {
         out << "    <label><input id='scale-axes-checkbox' type='checkbox' checked onclick='setScaleAxes(this.checked);'> scale axes</label>\n";
     }
@@ -368,7 +662,12 @@ std::string cesium_page_text(const CesiumPageOptions &options) {
         << "    viewer.scene.globe.translucency.enabled = true;\n"
         << "    viewer.scene.globe.translucency.frontFaceAlpha = 0.45;\n"
         << "    viewer.scene.globe.show = " << (options.show_globe ? "true" : "false") << ";\n"
-        << "    viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#1c1f24');\n"
+        << "    // The star field, the sun, the moon and the atmosphere are drawn over the background color, and are black behind a hidden globe.\n"
+        << "    viewer.scene.skyBox.show = false;\n"
+        << "    viewer.scene.sun.show = false;\n"
+        << "    viewer.scene.moon.show = false;\n"
+        << "    viewer.scene.skyAtmosphere.show = false;\n"
+        << "    viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#ffffff');\n"
         << "\n"
         << "    function setGlobe(on) {\n"
         << "      viewer.scene.globe.show = on;\n"
@@ -412,6 +711,7 @@ std::string cesium_page_text(const CesiumPageOptions &options) {
         << "    }\n"
         << "\n"
         << (options.scale_axes ? scale_axes_script() : "")
+        << navigation_script()
         << "    // Loads a model once, and says when it is there. A tileset is a Cesium3DTileset. A GLB is a Model: its vertices are ECEF, or offsets from the\n"
         << "    // GeoOrigin, and glTF's axes are not turned (Z up, X forward are the identity), so that it is placed by the translation of the GeoOrigin alone.\n"
         << "    function loadModel(index) {\n"

@@ -1,8 +1,8 @@
-.TH mbpy_3dtiles 1 "12 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbpy_3dtiles 1 "9 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbpy_3dtiles\fP \- Create an executable shellscript which will make the
 standard 3D products of a survey (GLBs, OGC 3D Tiles tilesets and X3DOM and CesiumJS pages)
-with mbgrd2gltf, mbmesh, mbglb2tiles and mbphoto2tiles.
+with mbgrd2gltf, mbgrid, mbmesh, mbglb2tiles and mbphoto2tiles.
 
 .SH VERSION
 Version 5.0
@@ -14,7 +14,12 @@ Version 5.0
 [\fB\-\-geoorigin=\fP\fIlon,lat,elev\fP] [\fB\-\-lift\fP\fImeters\fP] [\fB\-\-reference\-subdir\fP\fIname\fP]
 [\fB\-L\fP\fImeters\fP] [\fB\-\-threads\fP\fIn\fP] [\fB\-\-no\-label\-chunks\fP]
 .br
-[\fB\-\-images\-subdir\fP\fIname\fP] [\fB\-\-imagelist\fP\fIname\fP] [\fB\-\-no\-images\fP]
+[\fB\-\-images\-subdir\fP\fIname\fP] [\fB\-\-imagelist\fP\fIname\fP] [\fB\-\-max\-overlap\fP\fIfraction\fP] [\fB\-\-no\-images\fP]
+.br
+[\fB\-\-surface\-grid\fP\fIpath\fP] [\fB\-\-surface\-name\fP\fIname\fP]
+.br
+[\fB\-\-photogrammetry\-grid\fP] [\fB\-\-photogrammetry\-subdir\fP\fIname\fP] [\fB\-\-photogrammetry\-datalist\fP\fIname\fP]
+[\fB\-\-photogrammetry\-spacing\fP\fImeters\fP] [\fB\-\-mbgrid\-args=\fP\fIargs\fP]
 .br
 [\fB\-\-x3dom\-url\fP\fIurl\fP] [\fB\-\-no\-cesium\-html\fP] [\fB\-\-cesium\-url\fP\fIurl\fP] [\fB\-\-no\-survey\-page\fP]
 [\fB\-\-mbgrd2gltf\-args=\fP\fIargs\fP] [\fB\-\-mbmesh\-args=\fP\fIargs\fP]
@@ -39,12 +44,20 @@ in the order that they run, with paths relative to the survey directory:
 3. \fBmbglb2tiles\fP of \fIdir\fP/ZTopo.glb (to \fIdir\fP/ZTopo_tileset) and of
 \fIdir\fP/mbmesh_output/mesh.glb, each with \-\-html \-\-cesium\-html \-\-x3dom\-url \-\-lift
 .br
-4. \fBmbphoto2tiles\fP \-\-input images/imagelist.mb\-2 \-\-topography\-grid \-\-poses\-file images/poses.txt \-\-glb images/images.glb
-\-\-tileset images/tileset \-\-geoorigin \-\-lift, if the subdirectory \fBimages\fP has the imagelist \fBimagelist.mb\-2\fP. The image planes are at the range to
-the grid of the reference subdirectory, if it has one (\fB\-\-topography\-grid\fP), and at the fixed standoff of the program if not. The imagelist has the platform,
-calibration and navigation files of the images in its \fB#PARAMETER\fP entries.
+4. \fBmbgrid\fP \-I photogrammetry/datalist.mb\-1 \-O photogrammetry/ZTopo \-A2 \-F1 \-C0 \-G3 \-N \-E0.0625/0.0625/meters!, only with \fB\-\-photogrammetry\-grid\fP,
+if the subdirectory \fBphotogrammetry\fP has a datalist of the photogrammetry soundings, \fBdatalist.mb\-1\fP. It is experimental: the soundings have outliers that a mean takes along with the others,
+so it is not made unless asked for. The grid is a mean of the soundings of each cell, topography as in the other \fBZTopo.grd\fP, a gap of no soundings NaN, with a spacing of 6.25 cm.
+\fBmbgrid\fP takes the bounds of the grid from the \fB.inf\fP file of each swath file (\fBmbdatalist \-N\fP makes them). The grid gets a GLB and a tileset like those of the other
+subdirectories, with \fBmbgrd2gltf\fP (1) and \fBmbglb2tiles\fP (3), but no mesh: \fBphotogrammetry/ZTopo.glb\fP and \fBphotogrammetry/ZTopo_tileset\fP. This command runs first in the
+shellscript, since its grid is an input of 1, 3 and 5. A grid that is already there, without a datalist, is used and not made again.
 .br
-5. \fBmbmesh\fP \-\-input . \-\-html \-\-cesium\-html \-\-geoorigin \-\-x3dom\-url, the survey pages, mbmesh_survey.html and mbmesh_survey_cesium.html.
+5. \fBmbphoto2tiles\fP \-\-input images/imagelistc.mb\-2 (or imagelist.mb\-2) \-\-topography\-grid \-\-poses\-file images/poses.txt \-\-glb images/image_planes.glb
+[\-\-surface\-tileset images/mosaic_on_\fIdir\fP] \-\-max\-overlap=0.1 \-\-geoorigin [\-\-lift], if the subdirectory \fBimages\fP has the imagelist \fBimagelistc.mb\-2\fP or \fBimagelist.mb\-2\fP. The image planes are at the range to
+the grid of the reference subdirectory, if it has one (\fB\-\-topography\-grid\fP), and at the fixed standoff of the program if not. With \fB\-\-surface\-grid\fP the program also makes the surface of that grid
+as a tileset, textured with a mosaic of the images, and the grid gives the distance of each image instead, since the program has one grid. The image planes are a GLB only, with no tileset, so that the lift, which is for tilesets, is given
+only with a surface.
+.br
+6. \fBmbmesh\fP \-\-input . \-\-html \-\-cesium\-html \-\-geoorigin \-\-x3dom\-url, the survey pages, mbmesh_survey.html and mbmesh_survey_cesium.html.
 .PP
 There is one GeoOrigin for a survey, which every program gets so that the models line up,
 and one lift, which every tileset gets. Without \fB\-\-geoorigin\fP the GeoOrigin is the center
@@ -66,6 +79,20 @@ option cannot be seen this way: use \fB\-\-force\fP, or \fBFORCE=1\fP in the env
 .PP
 The pages and their logs need a web server: from the
 survey directory, \fBpython3 \-m http.server\fP.
+.PP
+To put the survey pages on a web server without copying the survey directory, with its raw data, the shellscript ends by writing
+\fBpublish_list.txt\fP in the survey directory, if it makes the survey page. The list has the pages and what they refer to: the
+GLBs, the logs, the scripts and the style sheet of X3DOM and the tilesets, those that the pages refer to as the directory of each
+tileset, so that it follows whatever the survey directory holds, a tileset made by hand included. What is at other web sites,
+the scripts of CesiumJS for example, is not in it. The list is of what the pages refer to, so a file that a page names but that
+is missing is in the list, and \fBrsync\fP and \fBtar\fP report it. Copy it with, for example,
+.br
+\fBrsync \-av \-r \-\-files\-from=publish_list.txt . user@server:/path/to/directory/\fP
+.br
+or make a file to carry with \fBtar \-cf survey_3dtiles.tar \-T publish_list.txt\fP. The option \fB\-r\fP of \fBrsync\fP is needed, since
+\fB\-\-files\-from\fP does not recurse into the directories of the list without it. The GLBs and the tiles are
+compressed already, so \fB\-z\fP of \fBrsync\fP and \fBgzip\fP save little. The pages refer to the files by relative paths, so copy the whole list
+into one directory.
 
 .SH OPTIONS
 .TP
@@ -99,7 +126,7 @@ The subdirectory whose grid sets the GeoOrigin and the lift of the whole survey 
 The smallest feature size of \fBmbmesh\fP [0.1].
 .TP
 .B \-\-threads \fIn\fP, \-\-no\-label\-chunks
-Chunks that \fBmbmesh\fP reconstructs at once [8]; leave the chunk outlines out of the pages.
+Chunks that \fBmbmesh\fP reconstructs at once [8], and also the tiles of the surface that \fBmbphoto2tiles\fP makes at once with \fB\-\-surface\-grid\fP (a \fB\-\-threads\fP in \fB\-\-mbphoto2tiles\-args\fP is used instead); leave the chunk outlines out of the pages.
 .TP
 .B \-\-x3dom\-url \fIurl\fP
 The X3DOM script of the pages of \fBmbglb2tiles\fP and the survey page
@@ -113,10 +140,35 @@ The directory of the CesiumJS build that the pages for CesiumJS load, given to e
 [the default of each program, release 1.114 from Cesium's web site].
 .TP
 .B \-\-images\-subdir \fIname\fP
-The subdirectory with the imagelist of stereo images, which \fBmbphoto2tiles\fP makes into a GLB and a tileset with the GeoOrigin and the lift of the survey [images].
+The subdirectory with the imagelist of stereo images, which \fBmbphoto2tiles\fP makes into a GLB of posed image planes with the GeoOrigin of the survey [images].
 .TP
 .B \-\-imagelist \fIname\fP
-The imagelist of the images subdirectory [imagelist.mb\-2]. Without it the images are left out.
+The imagelist of the images subdirectory [\fBimagelistc.mb\-2\fP, the imagelist with the corrections of the images (a correction table and the thresholds of the dark images, in #PARAMETER entries, and the \fBimagelist.mb\-2\fP of the images), if the subdirectory has it, else \fBimagelist.mb\-2\fP]. The correction file that the imagelist names and the imagelists that it lists are inputs of the command, so that a new table makes the images again. Without an imagelist the images are left out.
+.TP
+.B \-\-max\-overlap \fIfraction\fP
+For \fBmbphoto2tiles\fP, leave out an image whose plane overlaps the planes of the images already kept by more than this fraction of its width, a number from 0 to 1; 1 leaves nothing out [0.1]. It sets which images make the image planes, those of the GLB and the poses. It does not thin the images that texture the surface: every image takes part in the mosaic, so that it has no gaps where the images that are not shown would have covered. A \fB\-\-max\-overlap\fP in \fB\-\-mbphoto2tiles\-args\fP is used instead.
+.TP
+.B \-\-surface\-grid \fIpath\fP
+Drape the mosaic of the images over this grid, a path relative to the survey directory, for example \fBmultibeam/ZTopo.grd\fP, as a surface tileset in the images subdirectory, named by \fB\-\-surface\-name\fP.
+The grid also gives the distance of each image, in place of the grid of the reference subdirectory, since \fBmbphoto2tiles\fP has one grid. A grid that is not there is a warning on standard error, and there is no
+surface [no surface].
+.TP
+.B \-\-surface\-name \fIname\fP
+The name of the tileset of \fB\-\-surface\-grid\fP, a directory of the images subdirectory. By default it is \fBmosaic_on_\fP\fIdir\fP, where \fIdir\fP is the first directory of the path of the grid
+(\fBmosaic_on_multibeam\fP, \fBmosaic_on_lidar\fP, \fBmosaic_on_photogrammetry\fP), or the name of the grid without its extension if the path has no directory. The survey page offers it as \fIname\fP (OGC 3D Tiles).
+.TP
+.B \-\-photogrammetry\-grid
+Experimental. Grid the soundings of photogrammetry, the datalist of the photogrammetry subdirectory, with \fBmbgrid\fP, and make a GLB and a tileset of the grid. \fB\-\-surface\-grid photogrammetry/ZTopo.grd\fP
+then drapes the mosaic over it. The soundings have outliers that the mean takes along with the others.
+.TP
+.B \-\-photogrammetry\-subdir \fIname\fP
+With \fB\-\-photogrammetry\-grid\fP, the subdirectory with the soundings as a datalist [photogrammetry].
+.TP
+.B \-\-photogrammetry\-datalist \fIname\fP
+With \fB\-\-photogrammetry\-grid\fP, the datalist of the photogrammetry subdirectory [datalist.mb\-1].
+.TP
+.B \-\-photogrammetry\-spacing \fImeters\fP
+With \fB\-\-photogrammetry\-grid\fP, the spacing of the grid, for \fBmbgrid\fP \-E [0.0625].
 .TP
 .B \-\-no\-images
 Leave out the images, \fBmbphoto2tiles\fP.
@@ -124,7 +176,7 @@ Leave out the images, \fBmbphoto2tiles\fP.
 .B \-\-no\-survey\-page
 Leave out the survey page.
 .TP
-.B \-\-mbgrd2gltf\-args=\fIargs\fP, \-\-mbmesh\-args=\fIargs\fP, \-\-mbglb2tiles\-args=\fIargs\fP, \-\-mbphoto2tiles\-args=\fIargs\fP
+.B \-\-mbgrd2gltf\-args=\fIargs\fP, \-\-mbgrid\-args=\fIargs\fP, \-\-mbmesh\-args=\fIargs\fP, \-\-mbglb2tiles\-args=\fIargs\fP, \-\-mbphoto2tiles\-args=\fIargs\fP
 More options for the programs, as one quoted string.
 .TP
 .B \-\-survey\-page\-args=\fIargs\fP
@@ -145,4 +197,4 @@ Monterey Bay Aquarium Research Institute, with the
 MB\-System macros by David W. Caress and Dale N. Chayes.
 
 .SH SEE ALSO
-\fBmbgrd2gltf\fP(1), \fBmbmesh\fP(1), \fBmbglb2tiles\fP(1), \fBmbphoto2tiles\fP(1), \fBmbpy_grdplot\fP(1)
+\fBmbgrd2gltf\fP(1), \fBmbgrid\fP(1), \fBmbmesh\fP(1), \fBmbglb2tiles\fP(1), \fBmbphoto2tiles\fP(1), \fBmbpy_grdplot\fP(1)
