@@ -54,10 +54,15 @@ contribute consistently to the same correction table.
 .P
 The 3D correction table (separate tables are maintained for each of the two
 cameras of a stereo pair) accumulates the mean Y, Cr, and Cb values in each
-x/y/z bin. After all images have been processed, any empty bins are filled in
-by two iterative passes: first averaging over neighboring x/y bins at the same
-standoff, then averaging over neighboring standoff bins at the same x/y
-location. The completed correction tables are written to an OpenCV YAML file
+x/y/z bin. The table values are at nodes spaced evenly from the first to the last
+image column and row and from the minimum to the maximum standoff, and each
+bin collects the pixels nearest its node, so the bins at the edges of the images
+and of the standoff range are half as wide as the others. After all images
+have been processed, the mean of each bin is moved from the mean position of its
+pixels to its node using the gradient between neighboring bins. Any empty bins
+are then filled in by two iterative passes: first averaging over neighboring
+x/y bins at the same standoff, then averaging over neighboring standoff bins at
+the same x/y location. The completed correction tables are written to an OpenCV YAML file
 using \fBcv::FileStorage\fP, together with the correction table dimensions and
 bounds and the reference gain and exposure values used. This file can be
 supplied to \fBmbphotomosaic\fP with its own \fB\-\-correction\-file\fP option to
