@@ -5225,7 +5225,7 @@ int mbsys_simrad2_from_simrad(int verbose, struct mbsys_simrad_struct *istore, s
   int status = MB_SUCCESS;
   struct mbsys_simrad_survey_struct *iping;
   struct mbsys_simrad2_ping_struct *oping;
-  double *angles_simrad;
+  double *angles_simrad = NULL;
   double bath_offset;
   double alpha, beta, theta, phi;
   int istep = 0;
@@ -5609,7 +5609,9 @@ int mbsys_simrad2_from_simrad(int verbose, struct mbsys_simrad_struct *istore, s
           situation,  but may also be due to an
           erroneously set installation depth of
           the either transducer or the water line. */
-      if (oping->png_xducer_depth > 0)
+      /* a depth of 0 needs no multiplier: 0 + 65536 does not fit the
+         16-bit field and would be written as 0 with multiplier -1 */
+      if (oping->png_xducer_depth >= 0)
         oping->png_offset_multiplier = 0;
       /* transmit transducer depth offset multiplier */
       else {
@@ -5656,15 +5658,19 @@ int mbsys_simrad2_from_simrad(int verbose, struct mbsys_simrad_struct *istore, s
         /* sampling rate (Hz) */
       }
 
-      /* get predefined table of beam angles using sonar type and operational mode */
+      /* get predefined table of beam angles using sonar type and operational mode
+         - formats that do not record the operational mode (e.g. format 54,
+         MBF_EM12DARW) have no table, then the beam angles are derived from
+         the depths and acrosstrack distances */
       bool interleave = false;
       int nbeams = 0;
       mbsys_simrad_beamangles(verbose, (void *)istore,
       		                    &interleave, &nbeams, &angles_simrad, error);
+      const bool use_angle_table = (nbeams > 0 && angles_simrad != NULL);
 
-      if (*error == MB_ERROR_NO_ERROR && nbeams > 0 && angles_simrad != NULL) {
+      if (*error == MB_ERROR_NO_ERROR) {
         /* if interleaved get center beam */
-        if (interleave) {
+        if (use_angle_table && interleave) {
           if (iping->bath_mode == 12 && abs(iping->bath_acrosstrack[28]) < abs(iping->bath_acrosstrack[29]))
             istep = 1;
           else if (iping->bath_mode == 13 && abs(iping->bath_acrosstrack[31]) < abs(iping->bath_acrosstrack[30]))
@@ -5698,7 +5704,16 @@ int mbsys_simrad2_from_simrad(int verbose, struct mbsys_simrad_struct *istore, s
           /* alongtrack distances in distance resolution units */
 
           alpha = 0.01 * iping->pitch;
-          if (istore->sonar == MBSYS_SIMRAD_EM1000 && iping->bath_mode == 13) {
+          if (!use_angle_table) {
+            /* angle from vertical, positive to port as in the tables */
+            const double depth = 0.01 * oping->png_depth_res * oping->png_depth[i];
+            const double acrosstrack = 0.01 * oping->png_distance_res * oping->png_acrosstrack[i];
+            if (depth > 0.0)
+              beta = 90.0 - RTD * atan2(acrosstrack, depth);
+            else
+              beta = 90.0;
+          }
+          else if (istore->sonar == MBSYS_SIMRAD_EM1000 && iping->bath_mode == 13) {
             beta = 90.0 - angles_simrad[oping->png_nbeams - 1 - (2 * i + istep)];
           }
           else if (istore->sonar == MBSYS_SIMRAD_EM1000 && interleave) {
@@ -5737,7 +5752,7 @@ int mbsys_simrad2_from_simrad(int verbose, struct mbsys_simrad_struct *istore, s
           if (above_xducer)
             oping->png_beamflag[i] = (char)(MB_FLAG_FLAG | MB_FLAG_SONAR);
           else if (iping->bath[i] > 0)
-            oping->png_beamflag[i] = MB_FLAG_NONE;
+            oping->png_beamflag[i] = iping->beamflag[i]; /* keeps edits of formats 53 and 54 */
           else
             oping->png_beamflag[i] = MB_FLAG_NULL;
         }

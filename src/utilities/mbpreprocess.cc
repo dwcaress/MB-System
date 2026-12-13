@@ -1613,6 +1613,8 @@ int main(int argc, char **argv) {
       oformat = MBF_IMAGEMBA;
     else if (iformat == MBF_3DWISSLR)
       oformat = MBF_3DWISSLP;
+    else if (iformat == MBF_R2SONICR)
+      oformat = MBF_R2SONICP;
     else if (iformat == MBF_OICGEODA)
       oformat = MBF_OICMBARI;
     else if (iformat == MBF_SB2100RW)
@@ -1686,6 +1688,10 @@ int main(int argc, char **argv) {
 					nav_async = MB_DATA_NAV1;
 					nav_async_kmall_auto = true;
 				}
+				else if (iformat == MBF_R2SONICP) {
+					nav_mode = MBPREPROCESS_MERGE_ASYNC;
+					nav_async = MB_DATA_NAV1;
+				}
 				else if (iformat == MBF_RESON7KR) {
 					nav_mode = MBPREPROCESS_MERGE_ASYNC;
 					nav_async = MB_DATA_NAV1;
@@ -1704,6 +1710,10 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_KEMKMALL) {
 					sensordepth_mode = MBPREPROCESS_MERGE_ASYNC;
 					sensordepth_async = MB_DATA_SENSORDEPTH;
+				}
+				else if (iformat == MBF_R2SONICP) {
+					sensordepth_mode = MBPREPROCESS_MERGE_ASYNC;
+					sensordepth_async = MB_DATA_NAV1;
 				}
 				else if (iformat == MBF_RESON7KR) {
 					sensordepth_mode = MBPREPROCESS_MERGE_ASYNC;
@@ -1725,6 +1735,10 @@ int main(int argc, char **argv) {
 					heading_async = MB_DATA_NAV1;
 					heading_async_kmall_auto = true;
 				}
+				else if (iformat == MBF_R2SONICP) {
+					heading_mode = MBPREPROCESS_MERGE_ASYNC;
+					heading_async = MB_DATA_NAV1;
+				}
 				else if (iformat == MBF_RESON7KR) {
 					heading_mode = MBPREPROCESS_MERGE_ASYNC;
 					heading_async = MB_DATA_HEADING;
@@ -1744,6 +1758,10 @@ int main(int argc, char **argv) {
 					attitude_mode = MBPREPROCESS_MERGE_ASYNC;
 					attitude_async = MB_DATA_NAV1;
 					attitude_async_kmall_auto = true;
+				}
+				else if (iformat == MBF_R2SONICP) {
+					attitude_mode = MBPREPROCESS_MERGE_ASYNC;
+					attitude_async = MB_DATA_NAV1;
 				}
 				else if (iformat == MBF_RESON7KR) {
 					attitude_mode = MBPREPROCESS_MERGE_ASYNC;
@@ -2873,6 +2891,8 @@ int main(int argc, char **argv) {
       oformat = MBF_IMAGEMBA;
     else if (iformat == MBF_3DWISSLR)
       oformat = MBF_3DWISSLP;
+    else if (iformat == MBF_R2SONICR)
+      oformat = MBF_R2SONICP;
     else if (iformat == MBF_OICGEODA)
       oformat = MBF_OICMBARI;
     else if (iformat == MBF_SB2100RW)

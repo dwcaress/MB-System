@@ -25,7 +25,7 @@
 # Tests of mbeditviz-qt. mbeditviz_qt_test runs without drawing (null backend,
 # offscreen platform): ctest checks the windows without data; with --data and
 # a datalist it also loads, grids and unloads swath data (not run by ctest).
-# mbeditviz_qt_test.py checks the usage text.
+# mbeditviz_qt_test.py checks the usage text and --renderer (60 s per run).
 
 if(APPLE)
   list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/build-utils")
@@ -52,5 +52,5 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME mbeditviz_qt_usage_test COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/mbeditviz_qt_test.py")
   set_tests_properties(mbeditviz_qt_usage_test PROPERTIES ENVIRONMENT
-                       "MBEDITVIZ_QT=$<TARGET_FILE:mbeditviz-qt>;QT_QPA_PLATFORM=offscreen")
+                       "MBEDITVIZ_QT=$<TARGET_FILE:mbeditviz-qt>;QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 endif()

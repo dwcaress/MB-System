@@ -24,7 +24,9 @@
 /*
  * Test of mbeditviz-qt without drawing (null backend):
  *   mbeditviz_qt_test              the windows, menus, buttons and dialogs
- *                                  without data (for ctest)
+ *                                  without data (for ctest), and which
+ *                                  command lines ask for the help, which
+ *                                  skips the start-up check (asks_for_help)
  *   mbeditviz_qt_test [--gl | --rhi] --data LIST  also with swath data from
  *                                  the datalist LIST, in Browse mode (nothing
  *                                  is written): the file list and status,
@@ -211,6 +213,59 @@ void start_watchdog(int seconds) {
     std::fflush(stdout);
     std::_Exit(4);
   }).detach();
+}
+
+/* whether the help is asked for, on a command line after the program's name
+   (asks_for_help, the start-up check's skip); argv must stay as it is */
+void check_help() {
+  const struct {
+    std::vector<std::string> arguments;
+    bool help;
+  } cases[] = {{{"-H"}, true},
+               {{"-h"}, true},
+               {{"--help"}, true},
+               {{"--h"}, true},
+               {{"--he"}, true},
+               {{"--hel"}, true},
+               {{"-VH"}, true},
+               {{"-vh"}, true},
+               {{"-G", "-h"}, true},
+               {{"-GgH"}, true},
+               {{"--input=x", "-H"}, true},
+               {{"--format=x", "-H"}, true},
+               {{"file", "-H"}, true},
+               {{"-I", "--", "-H"}, true},
+               {{"-I", "-H"}, false},
+               {{"-i", "-H"}, false},
+               {{"--input", "-H"}, false},
+               {{"--in", "-H"}, false},
+               {{"--i", "-H"}, false},
+               {{"--format", "-H"}, false},
+               {{"--for", "-H"}, false},
+               {{"-Fh"}, false},
+               {{"-fh"}, false},
+               {{"-F", "-H"}, false},
+               {{"-f", "-H"}, false},
+               {{"--", "-H"}, false},
+               {{"--help=x"}, false},
+               {{"--helpx"}, false},
+               {{"-I", "file", "-V", "-G"}, false},
+               {{}, false}};
+  for (const auto &c : cases) {
+    std::vector<std::string> strings(1, "mbeditviz-qt");
+    strings.insert(strings.end(), c.arguments.begin(), c.arguments.end());
+    std::vector<char *> argv;
+    for (std::string &argument : strings)
+      argv.push_back(&argument[0]);
+    argv.push_back(nullptr);
+    const std::vector<char *> before = argv;
+    const bool help = mbevq::asks_for_help(static_cast<int>(strings.size()), argv.data());
+    std::string line;
+    for (const std::string &argument : c.arguments)
+      line += (line.empty() ? "" : " ") + argument;
+    check(help == c.help && argv == before, "asks_for_help(" + (line.empty() ? std::string("nothing") : line) +
+                                                ") is " + (c.help ? "true" : "false") + ", argv unchanged");
+  }
 }
 
 /* the Motif button labels, converted as the window converts them */
@@ -417,6 +472,9 @@ int main(int argc, char **argv) {
                          "n [offset] | --parity-ref list edits\n");
     return 2;
   }
+  /* before any backend or QApplication: asks_for_help() is pure */
+  if (datalist == nullptr && !gl && !rhi)
+    check_help();
   if (!rhi)
     mbvq::set_backend(gl ? mbvq::Backend::LegacyGL : mbvq::Backend::Null);
   /* the checks that draw: with OpenGL or QRhi */

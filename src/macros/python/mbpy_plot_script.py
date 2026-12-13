@@ -71,7 +71,7 @@ import mbpy_color as color
 from mbpy_color import CptLine
 from mbpy_layout import Layout
 from mbpy_misc import CoastOptions, NavigationOptions, XYOverlayEntry
-from mbpy_grdplot_script import baseline_gmt_defaults, write_cpt_file
+from mbpy_grdplot_script import baseline_gmt_defaults, gmt_figure_formats, write_cpt_file
 
 NCPT = color.NCPT
 
@@ -565,10 +565,13 @@ def generate_script_plot(opts: ScriptOptionsPlot, command_line: Optional[str] = 
         file_list = opts.file_data
     file_list_q = q(file_list)
 
-    lines.append(f"gmt begin {q(opts.root)} {opts.output_format}")
+    # ps is made as eps and renamed after gmt end; see gmt_figure_formats()
+    figure_formats, ps_from_eps = gmt_figure_formats(opts.output_format)
+
+    lines.append(f"gmt begin {q(opts.root)} {figure_formats}")
     lines.append("")
     if opts.dpi:
-        lines.append(f"gmt figure {q(opts.root)} {opts.output_format} E{opts.dpi}")
+        lines.append(f"gmt figure {q(opts.root)} {figure_formats} E{opts.dpi}")
         lines.append("")
 
     lines.append("# Set temporary GMT defaults")
@@ -693,6 +696,12 @@ def generate_script_plot(opts: ScriptOptionsPlot, command_line: Optional[str] = 
     lines.append("")
     lines.append("gmt end")
     lines.append("")
+
+    if ps_from_eps:
+        lines.append("# GMT does not crop ps output to the plot, so the cropped eps")
+        lines.append("# output (also valid PostScript) is saved as the ps file")
+        lines.append(f"{ps_from_eps} {q(opts.root)}.eps {q(opts.root)}.ps")
+        lines.append("")
 
     cleanup = []
     if opts.fmt >= 0:

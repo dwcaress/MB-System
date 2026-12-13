@@ -199,6 +199,9 @@ constexpr const char *page_style = R"CSS(
       x3d { display: block; width: 100vw !important; height: 100vh !important; }
       x3d canvas { display: block; width: 100% !important; height: 100% !important; }
       .x3dom-logContainer { bottom: 0px; position: absolute; }
+      /* The statistics of X3DOM sit at the top right, over the toolbox and its Stats checkbox, which then cannot be unchecked: put
+         them at the bottom right. */
+      #x3dom-state-viewer { top: auto !important; bottom: 0px !important; right: 0px !important; }
       #log-panel {
         position: fixed;
         bottom: 0;

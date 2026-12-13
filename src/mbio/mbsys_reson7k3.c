@@ -8049,7 +8049,7 @@ int mbsys_reson7k3_extract_nav(int verbose, void *mbio_ptr, void *store_ptr, int
     *heading = RTD * Navigation->heading;
 
     /* get speed */
-    *heading = 3.6 * Navigation->speed;
+    *speed = 3.6 * Navigation->speed;
 
     /* get roll pitch and heave */
     if (mb_io_ptr->nattitude > 0) {

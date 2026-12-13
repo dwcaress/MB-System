@@ -18,7 +18,7 @@
 #    See README.md file for copying and redistribution conditions.
 #--------------------------------------------------------------------
 """mbwcdview (C++/Qt6) without a window: usage, --dump and --export on a synthetic
-*.kmall/*.kmwcd pair, *.wcd file and Reson 7k *.s7k file. Run only when built with
+*.kmall/*.kmwcd pair, *.wcd file, Reson 7k *.s7k file and R2Sonic *.wc file. Run only when built with
 -DbuildQt6Tools=ON."""
 
 import math
@@ -38,6 +38,7 @@ import synth_simrad_raw as SB  # noqa: E402
 import synth_s7k as R  # noqa: E402
 import synth_segy as G  # noqa: E402
 import synth_jsf as J  # noqa: E402
+import synth_r2sonic as R2  # noqa: E402
 
 
 def read_png(path):
@@ -151,10 +152,25 @@ class MbwcdviewTest(unittest.TestCase):
     cls.tmp.cleanup()
 
   def test_usage(self):
-    result = subprocess.run([self.program, "-H"], capture_output=True, text=True)
+    result = subprocess.run([self.program, "-H"], capture_output=True, text=True, timeout=60)
     self.assertEqual(result.returncode, 0)
     self.assertIn("usage: mbwcdview", result.stderr)
     self.assertIn("--slant-range=min/max", result.stderr)
+    self.assertIn("--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null", result.stderr)
+    # a missing or unknown --renderer value gives one line and stays for getopt_long, which rejects it
+    values = "auto, metal, d3d11, d3d12, vulkan, opengl, legacy-gl and null"
+    for arguments, line in ((["--renderer=bogus"], "mbwcdview: --renderer=bogus is not one of " + values),
+                            (["--renderer"], "mbwcdview: --renderer needs one of " + values),
+                            (["--renderer=Metal"], "mbwcdview: --renderer=Metal is not one of " + values)):
+      result = subprocess.run([self.program] + arguments, capture_output=True, text=True, timeout=60)
+      self.assertEqual(result.returncode, 9, arguments)
+      self.assertIn("usage: mbwcdview", result.stderr, arguments)
+      self.assertEqual(result.stderr.splitlines().count(line), 1, result.stderr)
+    # null is a valid value, though mbwcdview has no null drawing: -H returns before the choice, without a line
+    result = subprocess.run([self.program, "--renderer=null", "-H"], capture_output=True, text=True, timeout=60)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn("usage: mbwcdview", result.stderr)
+    self.assertNotIn("mbwcdview: --renderer", result.stderr)
 
   def test_dump(self):
     out = subprocess.run([self.program, "--dump", "-I", self.kmwcd, "--ping=1"], capture_output=True, text=True,
@@ -176,6 +192,18 @@ class MbwcdviewTest(unittest.TestCase):
                     "--size=800x600"], check=True)
     with open(image, "rb") as f:
       self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+    # --renderer=null: mbwcdview has no null drawing, so the image is drawn as by default, after one line
+    image = os.path.join(self.tmp.name, "ping_null.png")
+    result = subprocess.run([self.program, "-I", self.kmall, "--ping=1", "--renderer=null", "--export=" + image,
+                             "--size=400x300"], capture_output=True, text=True, timeout=120)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    with open(image, "rb") as f:
+      self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+    head = "mbwcdview: --renderer=null is not possible here: mbwcdview has no null drawing; the swath is drawn with "
+    lines = [line for line in result.stderr.splitlines() if line.startswith(head)]
+    self.assertEqual(len(lines), 1, result.stderr)
+    api = {"darwin": "Metal", "win32": "Direct3D 11"}.get(sys.platform, "OpenGL")
+    self.assertIn(lines[0][len(head):], ("QRhi and " + api, "OpenGL"))
 
   def test_export_draws_swath(self):
     # the swath is drawn on the graphics card (QRhi or OpenGL): the image area of the
@@ -845,6 +873,21 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertIn("ping number %d" % A.PINGS[2], out)
     self.assertIn("beams %d," % (A.nbeams_read(2) + 2), out)  # two empty beams mark the lost datagram
 
+  def test_dump_r2sonic(self):
+    """An R2Sonic *.wc file finds its survey file, the *.bath logged last before it (not the
+    later one), and its water column pings are matched to the survey pings by ping number."""
+    directory = os.path.join(self.tmp.name, "r2sonic")
+    os.makedirs(directory)
+    wc = R2.write_wc(directory)
+    bath = R2.write_bath(directory, R2.BATH_NAME, [R2.PING0 - 1, R2.PING0, R2.PING0 + 1])
+    R2.write_bath(directory, R2.LATER_BATH_NAME, [R2.PING0 + 50])
+    out = subprocess.run([self.program, "--dump", "-I", wc], capture_output=True, text=True, check=True).stdout
+    self.assertIn("survey file: %s\nwater column file: %s" % (os.path.abspath(bath), wc), out)
+    self.assertIn("survey pings 3,", out)
+    self.assertIn("water column pings 2, matched 2", out)
+    self.assertIn("ping number %d" % R2.PING0, out)
+    self.assertIn("beams %d," % R2.NBEAMS, out)
+
   def test_dump_s7k(self):
     """A *.s7k holds the survey pings and the water column; its soundings are the detections,
     which the water column gives in fractions of a sample, so the beams are compared with the
@@ -1046,6 +1089,9 @@ class MbwcdviewTest(unittest.TestCase):
                             capture_output=True, text=True, cwd=self.tmp.name, env=env, timeout=300)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn(" 0 failed", result.stdout)
+    # the lines of its start-up check cases with the test hooks (where QRhi is built): each once on stderr
+    for line in re.findall(r"^stderr line: (.*)$", result.stdout, re.M):
+      self.assertEqual(result.stderr.splitlines().count(line), 1, line)
 
   def test_embed(self):
     # two copies of the line, because each tool opens its own files

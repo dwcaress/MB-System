@@ -666,13 +666,17 @@ void process_stereopair(int verbose, struct mbpg_process_struct *process,
         double mtodeglon;
         double mtodeglat;
         mb_coor_scale(verbose, camera_navlat, &mtodeglon, &mtodeglat);
-        double pg_xtrack_offset = headingx * (process->image_left_navlon - camera_navlon) / mtodeglon
-                                    + headingx * (process->image_left_navlon - camera_navlon) / mtodeglon;
-        double pg_ltrack_offset = (process->image_left_navlat - camera_navlat) / mtodeglat;
+        double pg_east_offset = (process->image_left_navlon - camera_navlon) / mtodeglon;
+        double pg_north_offset = (process->image_left_navlat - camera_navlat) / mtodeglat;
+        double pg_xtrack_offset = headingy * pg_east_offset - headingx * pg_north_offset;
+        double pg_ltrack_offset = headingx * pg_east_offset + headingy * pg_north_offset;
         double pg_z_offset = process->image_left_sensordepth - camera_sensordepth;
-        pg_z_offset = process->image_left_sensordepth - camera_sensordepth;
+        // Camera 0 is at +0.5 * T from the rig center in the camera 0 frame
+        // (x right, y down, z forward along the optical axis). The soundings use
+        // x right as acrosstrack, y up (image rows reversed) as alongtrack, and
+        // z as depth, so the y component changes sign.
         pg_xtrack_offset += 0.5 * (control->T.at<double>(0));
-        pg_ltrack_offset += 0.5 * (control->T.at<double>(1));
+        pg_ltrack_offset -= 0.5 * (control->T.at<double>(1));
         pg_z_offset += 0.5 * (control->T.at<double>(2));
 
         Scalar avgPixelIntensityLeft = mean(img1);
@@ -1006,8 +1010,8 @@ void process_stereopair(int verbose, struct mbpg_process_struct *process,
 
                     /* calculate bathymetry */
                     sounding->depth = range * cos(alphar) * sin(betar) + pg_z_offset;
-                    sounding->alongtrack = range * sin(alphar) + pg_xtrack_offset;
-                    sounding->acrosstrack = range * cos(alphar) * cos(betar) + pg_ltrack_offset;
+                    sounding->alongtrack = range * sin(alphar) + pg_ltrack_offset;
+                    sounding->acrosstrack = range * cos(alphar) * cos(betar) + pg_xtrack_offset;
                     sounding->beamflag = MB_FLAG_NONE;
                     sounding->red = 0;
                     sounding->green = 0;
@@ -1304,10 +1308,12 @@ int main(int argc, char** argv)
             /* threads */
             else if (strcmp("threads", options[option_index].name) == 0)
                 {
-                sscanf (optarg,"%d", &numThreads);
+                int nthreads = 1;
+                sscanf (optarg,"%d", &nthreads);
+                numThreads = (nthreads > 1) ? (unsigned int)nthreads : 1;
+                numThreads = MIN(numThreads, MIN(numConcurrency, MB_THREAD_MAX));
                 if (numThreads < 1)
                     numThreads = 1;
-                numThreads = MIN(numThreads, MIN(numConcurrency, MB_THREAD_MAX));
                 }
 
             /*-------------------------------------------------------

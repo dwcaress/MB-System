@@ -57,6 +57,7 @@ set(executables
     mbminirovnav
     mbmosaic
     mbnavlist
+    mbphins2fnv
     mbprocess
     mbrolltimelag
     mbroutetime
