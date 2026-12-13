@@ -21,7 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
-- Version 5.8.3beta35    December 12, 2026
+- Version 5.8.3beta35    December 13, 2026
 - Version 5.8.3beta34    December 11, 2026
 - Version 5.8.3beta33    November 29, 2026
 - Version 5.8.3beta32    November 29, 2026
@@ -92,7 +92,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 
 ---
 
-#### 5.8.3beta35 (December 12, 2026)
+#### 5.8.3beta35 (December 13, 2026)
 
 Program mbgetphotocorrection (src/photo/mbgetphotocorrection.cc): the correction table
 averages were accumulated in single precision, so in bins holding more than about ten
@@ -125,6 +125,16 @@ model was not correctly rotated by the heading. The vertical component of the st
 calibration offset also had the wrong sign along track. Soundings now move by half the
 stereo baseline (and any platform model offset) across track. A --threads value below 1 now
 means one thread rather than the maximum.
+
+GSF library (src/gsf/gsf.c, gsf_dec.c, gsf_dec.h, gsf_compress.c, README.md): fixed
+memory errors when reading corrupt or malicious GSF files, reported in issue #1741 and
+found in a follow-up review. Unchecked counts and lengths in comment, sound velocity
+profile, processing and sensor parameter records, and in compressed beam arrays and
+intensity time series in ping records, could read or write beyond buffers and crash
+programs; a parameter count above 128 also corrupted the file table for the next file
+opened. These records are now rejected with a GSF error. Valid files decode exactly as
+before. The README now lists every change relative to the Leidos GSF 3.11 release so
+they can be carried forward to a later release.
 
 The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision

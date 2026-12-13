@@ -155,7 +155,7 @@ static int      DecodeSignedByteArray(double **array, const unsigned char *sptr,
 static int      DecodeFromByteToUnsignedShortArray(unsigned short **array, const unsigned char *sptr, int num_beams, const gsfScaleFactors *sf, int id, int handle);
 static int      DecodeBeamFlagsArray(unsigned char **array, const unsigned char *sptr, int num_beams, int handle);
 static int      DecodeQualityFlagsArray(unsigned char **array, const unsigned char *sptr, int num_beams, int sr_size, int handle);
-static int      DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_beams, int sensor_id, int handle);
+static int      DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_beams, int sensor_id, int handle, int max_size);
 static int      DecodeSeabeamSpecific(gsfSensorSpecific *sdata, const unsigned char *sptr);
 static int      DecodeEM12Specific(gsfSensorSpecific *sdata, const unsigned char *sptr);
 static int      DecodeEM100Specific(gsfSensorSpecific *sdata, const unsigned char *sptr);
@@ -920,9 +920,22 @@ gsfDecodeSwathBathymetryPing(gsfSwathBathyPing *ping, const unsigned char *sptr,
         subrecord_id = (ltemp & 0xFF000000) >> 24;
         subrecord_size = ltemp & 0x00FFFFFF;
 
-        field_size = (ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag & 0xF0);
+        /* MB-System issue #1741: scaleTable[] only has entries for the beam array
+         *  subrecords, so do not index it with the id of any other subrecord (e.g.
+         *  the scale factor or sensor specific subrecords, or a corrupt id). The
+         *  field size is only used by the beam array subrecords.
+         */
+        if ((subrecord_id < 1) || (subrecord_id > GSF_MAX_PING_ARRAY_SUBRECORDS))
+        {
+            field_size = GSF_FIELD_SIZE_DEFAULT;
+        }
+        else
+        {
+            field_size = (ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag & 0xF0);
+        }
 
-		if ((ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag & 0x0F) == GSF_DISABLE_COMPRESSION)
+		if ((subrecord_id >= 1) && (subrecord_id <= GSF_MAX_PING_ARRAY_SUBRECORDS) &&
+		    ((ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag & 0x0F) == GSF_DISABLE_COMPRESSION))
 		{
         	bytes_per_value = subrecord_size / (int) ping->number_beams;
         	switch (bytes_per_value)
@@ -998,6 +1011,16 @@ gsfDecodeSwathBathymetryPing(gsfSwathBathyPing *ping, const unsigned char *sptr,
             ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag &= 0x0F;
             ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag |= field_size;
             ping->scaleFactors.scaleTable[subrecord_id - 1].compressionFlag = ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag;
+
+            /* MB-System issue #1741: a compressed beam array is read using the
+             *  subrecord size, so that size must fit in the rest of the record.
+             */
+            if (((ft->rec.mb_ping.scaleFactors.scaleTable[subrecord_id - 1].compressionFlag & 0x0F) == GSF_ENABLE_COMPRESSION) &&
+                (subrecord_size > record_size - (int) (p - sptr)))
+            {
+                gsfError = GSF_MB_PING_RECORD_DECODE_FAILED;
+                return (-1);
+            }
         }
 
         switch (subrecord_id)
@@ -1952,7 +1975,7 @@ gsfDecodeSwathBathymetryPing(gsfSwathBathyPing *ping, const unsigned char *sptr,
                 break;
 
             case (GSF_SWATH_BATHY_SUBRECORD_INTENSITY_SERIES_ARRAY):
-                ret = DecodeBRBIntensity(&ft->rec.mb_ping.brb_inten, p, ping->number_beams, ping->sensor_id, handle);
+                ret = DecodeBRBIntensity(&ft->rec.mb_ping.brb_inten, p, ping->number_beams, ping->sensor_id, handle, record_size - (int) (p - sptr));
                 if (ret < 0)
                 {
                     return (-1);
@@ -7872,6 +7895,7 @@ DecodeR2SonicImagerySpecific(gsfSensorImagery *sdata, const unsigned char *sptr)
  *                to decode the sensor specific imagery information
  *    handle = the integer handle for the data file being read, which is used
  *             to store the current number of beams
+ *    max_size = the number of bytes left in the record (MB-System issue #1741)
  *
  * Returns : This function returns the number of bytes decoded if successful,
  *   or -1 if an error occurred.
@@ -7879,11 +7903,12 @@ DecodeR2SonicImagerySpecific(gsfSensorImagery *sdata, const unsigned char *sptr)
  * Error Conditions :
  *   GSF_MEMORY_ALLOCATION_FAILED
  *   GSF_INVALID_NUM_BEAMS
+ *   GSF_MB_PING_RECORD_DECODE_FAILED
  *
  ********************************************************************/
 
 static int
-DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_beams, int sensor_id, int handle)
+DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_beams, int sensor_id, int handle, int max_size)
 {
     const unsigned char  *ptr = sptr;
     gsfuShort       stemp;
@@ -7892,6 +7917,7 @@ DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_b
     int             id = GSF_SWATH_BATHY_SUBRECORD_INTENSITY_SERIES_ARRAY;
     int             sensor_size;
     int             bytes_per_sample;
+    int             sample_bytes;
     unsigned char   bytes_to_unpack[4];
 
     if (num_beams <= 0)
@@ -8023,11 +8049,27 @@ DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_b
     ptr += sensor_size;
 
     bytes_per_sample = (*idata)->bits_per_sample / 8;
+
+    /* MB-System issue #1741: each sample is stored in an unsigned int, so more
+     *  than four bytes per sample would write past the end of the samples array.
+     */
+    if (((*idata)->bits_per_sample != 12) && (bytes_per_sample > 4))
+    {
+        gsfError = GSF_MB_PING_RECORD_DECODE_FAILED;
+        return (-1);
+    }
+
     /* loop for the number of beams, allocating memory for the array of samples, and
     * loading each sample value from the byte stream into internal form
     */
     for (i = 0; i < num_beams; i++)
     {
+        /* MB-System issue #1741: the twelve byte beam header must fit in the record */
+        if ((int) (ptr - sptr) + 12 > max_size)
+        {
+            gsfError = GSF_MB_PING_RECORD_DECODE_FAILED;
+            return (-1);
+        }
 
         /* First two byte integer contains the number of samples for this beam */
         memcpy(&stemp, ptr, 2);
@@ -8046,6 +8088,17 @@ DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_b
 
         memcpy((*idata)->time_series[i].spare, ptr, 6);
         ptr += 6;
+
+        /* MB-System issue #1741: the samples for this beam must fit in the record */
+        if ((*idata)->bits_per_sample == 12)
+            sample_bytes = (((*idata)->time_series[i].sample_count + 1) / 2) * 3;
+        else
+            sample_bytes = (*idata)->time_series[i].sample_count * bytes_per_sample;
+        if ((int) (ptr - sptr) + sample_bytes > max_size)
+        {
+            gsfError = GSF_MB_PING_RECORD_DECODE_FAILED;
+            return (-1);
+        }
 
         /* Allocate memory for the array of samples if none has been allocated yet. */
         if ((*idata)->time_series[i].sample_count > samplesArraySize[handle - 1][i])
@@ -8147,6 +8200,7 @@ DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_b
  *    svp = a pointer to the gsfSVP structure to load
  *    ft = a pointer to the GSF_FILE_TABLE entry for the data file being decoded
  *    sptr = a pointer to the unsigned char buffer to read from
+ *    record_size = the number of bytes in the record (MB-System issue #1741)
  *
  * Returns :
  *  This function returns the number of bytes decoded if successful, or
@@ -8157,7 +8211,7 @@ DecodeBRBIntensity(gsfBRBIntensity **idata, const unsigned char *sptr, int num_b
  *
  ********************************************************************/
 int
-gsfDecodeSoundVelocityProfile(gsfSVP *svp, GSF_FILE_TABLE *ft, const unsigned char *sptr)
+gsfDecodeSoundVelocityProfile(gsfSVP *svp, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size)
 {
     const unsigned char *p = sptr;
     gsfuLong        ltemp;
@@ -8202,6 +8256,16 @@ gsfDecodeSoundVelocityProfile(gsfSVP *svp, GSF_FILE_TABLE *ft, const unsigned ch
     memcpy(&ltemp, p, 4);
     p += 4;
     svp->number_points = ntohl(ltemp);
+
+    /* MB-System issue #1741: each point is a four byte depth plus a four byte
+     *  sound speed, so the number of points must fit in the rest of the record.
+     */
+    if ((svp->number_points < 0) ||
+        (svp->number_points > (record_size - (int) (p - sptr)) / 8))
+    {
+        gsfError = GSF_SVP_RECORD_DECODE_FAILED;
+        return (-1);
+    }
 
     /* NULL out caller's memory pointers in case memory allocation fails */
     svp->depth = (double *) NULL;
@@ -8267,6 +8331,7 @@ gsfDecodeSoundVelocityProfile(gsfSVP *svp, GSF_FILE_TABLE *ft, const unsigned ch
  *   param = a pointer to the gsfProcessingParamters structure to populate
  *   ft = a pointer to the GSF_FILE_TABLE entry for the data file being decoded
  *   sptr = a pointer to the unsigned char buffer to read from
+ *   record_size = the number of bytes in the record (MB-System issue #1741)
  *
  * Returns : This function returns the number of bytes decoded if successful,
  *   or -1 on error.
@@ -8276,7 +8341,7 @@ gsfDecodeSoundVelocityProfile(gsfSVP *svp, GSF_FILE_TABLE *ft, const unsigned ch
  *
  ********************************************************************/
 int
-gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr)
+gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size)
 {
     const unsigned char *p = sptr;
     gsfuLong        ltemp;
@@ -8300,6 +8365,16 @@ gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft
     p += 2;
     param->number_parameters = (int) ntohs(stemp);
 
+    /* MB-System issue #1741: the library holds at most GSF_MAX_PROCESSING_PARAMETERS
+     *  parameters. Storing a larger count in the file table made gsfFree()
+     *  index past the end of the param[] array.
+     */
+    if (param->number_parameters > GSF_MAX_PROCESSING_PARAMETERS)
+    {
+        gsfError = GSF_PROCESS_PARAM_RECORD_DECODE_FAILED;
+        return (-1);
+    }
+
     if (ft->rec.process_parameters.number_parameters < param->number_parameters)
     {
         ft->rec.process_parameters.number_parameters = param->number_parameters;
@@ -8315,6 +8390,14 @@ gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft
 
         /* NULL caller's pointer in case memory allocation fails */
         param->param[i] = (char *) NULL;
+
+        /* MB-System issue #1741: the parameter text must fit in the rest of the record */
+        if ((param->param_size[i] < 0) ||
+            (param->param_size[i] > record_size - (int) (p - sptr)))
+        {
+            gsfError = GSF_PROCESS_PARAM_RECORD_DECODE_FAILED;
+            return (-1);
+        }
 
         /* Make sure we have memory to hold the parameter */
         if (ft->rec.process_parameters.param_size[i] < param->param_size[i])
@@ -8354,6 +8437,7 @@ gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft
  *    param = a pointer to a gsfSensorParameters structure to be populated
  *    ft = a pointer to the GSF_FILE_TABLE entry for the data file being decoded
  *    sptr = a pointer to an unsigned char buffer to read from.
+ *    record_size = the number of bytes in the record (MB-System issue #1741)
  *
  * Returns : This function returns the number of bytes decoded if successful,
  *  or -1 on error.
@@ -8363,7 +8447,7 @@ gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft
  *
  ********************************************************************/
 int
-gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr)
+gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size)
 {
     const unsigned char   *p = sptr;
     gsfuLong        ltemp;
@@ -8387,6 +8471,16 @@ gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const 
     p += 2;
     param->number_parameters = (int) ntohs(stemp);
 
+    /* MB-System issue #1741: the library holds at most GSF_MAX_SENSOR_PARAMETERS
+     *  parameters. Storing a larger count in the file table made gsfFree()
+     *  index past the end of the param[] array.
+     */
+    if (param->number_parameters > GSF_MAX_SENSOR_PARAMETERS)
+    {
+        gsfError = GSF_SENSOR_PARAM_RECORD_DECODE_FAILED;
+        return (-1);
+    }
+
     if (ft->rec.sensor_parameters.number_parameters < param->number_parameters)
     {
         ft->rec.sensor_parameters.number_parameters = param->number_parameters;
@@ -8402,6 +8496,14 @@ gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const 
 
         /* NULL caller's pointer in case memory allocation fails */
         param->param[i] = (char *) NULL;
+
+        /* MB-System issue #1741: the parameter text must fit in the rest of the record */
+        if ((param->param_size[i] < 0) ||
+            (param->param_size[i] > record_size - (int) (p - sptr)))
+        {
+            gsfError = GSF_SENSOR_PARAM_RECORD_DECODE_FAILED;
+            return (-1);
+        }
 
         /* Make sure we have memory to hold the parameter */
         if (ft->rec.sensor_parameters.param_size[i] < param->param_size[i])
@@ -8440,6 +8542,7 @@ gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const 
  *    comment = a pointer to the gsfComment structure to be loaded
  *    ft = a pointer to the GSF_FILE_TABLE entry for the data file being decoded
  *    sptr = a pointer to the unsigned char buffer to read from
+ *    record_size = the number of bytes in the record (MB-System issue #1741)
  *
  * Returns :
  *  This function returns the number of bytes decoded if successful, or
@@ -8450,7 +8553,7 @@ gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const 
  *
  ********************************************************************/
 int
-gsfDecodeComment(gsfComment *comment, GSF_FILE_TABLE *ft, const unsigned char *sptr)
+gsfDecodeComment(gsfComment *comment, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size)
 {
     const unsigned char *p = sptr;
     gsfuLong        ltemp;
@@ -8473,6 +8576,14 @@ gsfDecodeComment(gsfComment *comment, GSF_FILE_TABLE *ft, const unsigned char *s
     memcpy(&ltemp, p, 4);
     p += 4;
     comment->comment_length = ntohl(ltemp);
+
+    /* MB-System issue #1741: the comment text must fit in the rest of the record */
+    if ((comment->comment_length < 0) ||
+        (comment->comment_length > record_size - (int) (p - sptr)))
+    {
+        gsfError = GSF_COMMENT_RECORD_DECODE_FAILED;
+        return (-1);
+    }
 
     /* NULL out caller's pointer to dynamic memory in case allocation fails */
     comment->comment = (char *) NULL;
