@@ -4216,8 +4216,9 @@ int mbsys_kmbes_makess(
 												}
 										}
 								}
-								nsamples += mrz->sounding[i].SInumSamples;
 						}
+						/* seabed image samples of all soundings are stored in sequence, usable or not */
+						nsamples += mrz->sounding[i].SInumSamples;
 				}
 		}
 		
