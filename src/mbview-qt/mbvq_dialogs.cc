@@ -25,6 +25,7 @@
 #include "mbvq_dialogs.h"
 
 #include <QButtonGroup>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -32,6 +33,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
@@ -40,6 +43,7 @@
 #include <vector>
 
 #include "mbv_ui.h"
+#include "mbvq_backend.h"
 
 namespace mbvq {
 
@@ -439,6 +443,56 @@ void ControlDialogs::set_projection_label(const QString &text) {
   projection_text_ = text;
   if (projection_label_ != nullptr)
     projection_label_->setText(text);
+}
+
+/* The programs' failure message (set_failure_parent(), mbvq.h): one box over
+   the program's main window when a QRhi view's window has no QRhi. The QRhi
+   backend claims it and queues show_failure_message(), outside the paint. */
+namespace {
+
+QPointer<QWidget> failure_parent;
+/* at most one message per process: none yet, one queued, or one shown */
+enum class FailureMessage { None, Queued, Shown };
+FailureMessage failure_message = FailureMessage::None;
+
+}  // namespace
+
+void set_failure_parent(QWidget *parent) { failure_parent = parent; }
+
+bool claim_failure_message() {
+  if (failure_message != FailureMessage::None || failure_parent.isNull())
+    return false;
+  failure_message = FailureMessage::Queued;
+  return true;
+}
+
+void show_failure_message(const QString &api) {
+  /* the parent went before this queued call: no message, and a later failure
+     may claim it again */
+  if (failure_parent.isNull()) {
+    failure_message = FailureMessage::None;
+    return;
+  }
+  failure_message = FailureMessage::Shown;
+  /* macOS shows no window title: the text names the program; it names
+     --renderer=legacy-gl only where this build has the legacy OpenGL
+     drawing */
+  const QString program = QCoreApplication::applicationName();
+  const QString advice = backend_built(Backend::LegacyGL)
+                             ? QStringLiteral("Quit and start the program again with --renderer=legacy-gl to draw "
+                                              "the views with OpenGL.")
+                             : QStringLiteral("This build has no legacy OpenGL drawing (it needs "
+                                              "-DbuildQt6LegacyGL=ON).");
+  const QString text = QStringLiteral("%1: the views could not be drawn with QRhi (%2). %3").arg(program, api, advice);
+  auto *box = new QMessageBox(QMessageBox::Warning, program, text, QMessageBox::Close, failure_parent.data());
+  box->setTextFormat(Qt::PlainText);
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  /* a box is application-modal unless this comes before show(), and would
+     then block the windows that still draw; setModal(false) keeps the box's
+     window flags, which QMessageBox::setWindowModality() resets to those of
+     a plain dialog (without the fixed-size frame on Windows) */
+  box->setModal(false);
+  box->show();
 }
 
 }  // namespace mbvq

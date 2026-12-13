@@ -794,9 +794,11 @@ By default `INFO`, `WARN` and `ERROR` lines are shown. `-V` adds `DEBUG` lines, 
 
 ## Credits
 
+Led by Mike McCann, MBARI, who also leads `mbgrd2gltf` and `mbglb2tiles`, within the MB-System architecture of David W. Caress and Dale N. Chayes.
+
 - Initial implementation (PR #1584: reading swath datalists, projected and ECEF XYZ and GLB point clouds, the X3DOM viewer page, build, documentation and the `mbm_tmap` tiling macro): CSUMB Capstone, Spring 2026: Jorge Barrera-Simental, Kevin Crapo, Joceline Cortez-Arellano, Noah Mckegney, Lyn Larson, Metztli Herrera, Andre Gutierrez and David Martinez.
 - Construction and architectural layout of the mesh reconstruction pipeline (datalist reader, normal estimation, screened Poisson reconstruction, marching cubes, support trimming and the output writers): CSUMB Capstone, Summer 2026, Daniel Karnofel and Benjamin Shimek.
-- Continued refinement, Mike McCann (supervising Claude Sonnet 5.5, an AI coding agent from Anthropic), MBARI (issues #1559 and #1629): the ECEF frame and `--geoorigin`, chunked threaded reconstruction, Draco compression, OGC 3D Tiles tilesets with levels of detail for X3DOM (`mbglb2tiles`), the viewer and survey pages, and height colors.
+- Continued refinement, Mike McCann (supervising Claude, an AI coding agent from Anthropic), MBARI (issues #1559 and #1629): the ECEF frame and `--geoorigin`, chunked threaded reconstruction, Draco compression, OGC 3D Tiles tilesets with levels of detail for X3DOM (`mbglb2tiles`), the viewer and survey pages, and height colors.
 
 ## Copyright and License
 

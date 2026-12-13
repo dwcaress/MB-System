@@ -65,4 +65,6 @@ target_link_libraries(mbedit-qt PRIVATE mbedit-qt-ui)
 # Qt6 needs C++17
 set_target_properties(mbedit-qt-core mbedit-qt-ui mbedit-qt PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
+mb_qt_app_icon(mbedit-qt mbedit-qt "Interactive editor used to flag bad bathymetry values in swath sonar bathymetry data")
+
 install(TARGETS mbedit-qt DESTINATION ${CMAKE_INSTALL_BINDIR})

@@ -2933,9 +2933,6 @@ if ($swathnavdatalist)
     }
   if ($nav_pen)
     {
-    # Note: This doesn't work because mbcontour is not using the GMT pen attributes but
-    # instead setting PSL postscript values directly with mboncontour_setline() 
-    # and mbcontour_newpen()
     printf FCMD "-W$nav_pen \\\n\t";
     }
 

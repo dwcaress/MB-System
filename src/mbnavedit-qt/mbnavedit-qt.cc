@@ -44,6 +44,7 @@
 #include <QTimer>
 
 #include "mb_define.h"
+#include "mb_icons_qt.h"
 #include "mb_status.h"
 #include "mbne_canvas.h"
 #include "mbne_core.h"
@@ -615,6 +616,7 @@ int main(int argc, char **argv) {
   int qt_argc = 1;
   QApplication app(qt_argc, argv);
   QApplication::setApplicationName(mbne::PROGRAM_NAME);
+  mbicons::set_application_icon("mbnavedit-qt");
   mbne::NavEditWindow window;
   window.session().verbose = verbose;
   window.session().use_ping_data = session.use_ping_data;

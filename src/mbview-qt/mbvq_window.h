@@ -135,6 +135,7 @@ class MapWidget final : public QWidget {
   QAction *view_action_[MBVQ_VIEW_ITEMS] = {};
   QAction *mouse_action_[MBVQ_MOUSE_MODES] = {};
   QRadioButton *mouse_button_[MBVQ_MOUSE_MODES] = {};
+  QLabel *mouse_help_ = nullptr;
   QMenu *action_menu_ = nullptr;
   ControlDialogs *dialogs_ = nullptr;
   ProfileWindow *profile_ = nullptr;

@@ -45,6 +45,7 @@
 #include <QTimer>
 
 #include "mb_define.h"
+#include "mb_icons_qt.h"
 #include "mb_status.h"
 #include "mbe_canvas.h"
 #include "mbe_core.h"
@@ -700,6 +701,7 @@ int main(int argc, char **argv) {
   int qt_argc = 1;
   QApplication app(qt_argc, argv);
   QApplication::setApplicationName(mbe::PROGRAM_NAME);
+  mbicons::set_application_icon("mbedit-qt");
   mbe::EditorWindow window;
   window.session().verbose = verbose;
   window.session().btime_i[0] = session.btime_i[0];

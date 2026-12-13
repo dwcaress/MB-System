@@ -54,6 +54,12 @@ class GridDialog;
 
 namespace mbevq {
 
+/* whether the command line asks for the help, read as mbeditviz_init() reads
+   it (the options VvHhF:f:GgI:i:Rr and verbose, help, delete-input-file,
+   format, input, simple-mean-grid), up to "--": then the program skips the
+   start-up check of its renderer. argv is not changed. */
+bool asks_for_help(int argc, char **argv);
+
 class SwathController final : public QObject {
   Q_OBJECT
 

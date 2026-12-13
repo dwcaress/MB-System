@@ -559,7 +559,7 @@ struct ViewState {
   /* the 3D soundings view's camera press: the middle or right button down
      and the left up (the GPU-time fallback may draw fewer soundings) */
   bool camera_press = false;
-  int failures = 0;           /* failures it handled (renderFailed, a failed create()) */
+  int failures = 0;           /* failures it handled (renderFailed, a failed create() or frame, no render target) */
   bool renderer = false;      /* it holds a renderer */
   /* the map view's next frame fills, without the drag budget (the frame
      after the last mouse button's release, or after the button state was
