@@ -4631,7 +4631,6 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 			}
 
 			/* set scaling parameters */
-			const double depthoffset = ping->png_xducer_depth;
 			const double reflscale = 0.1;
 
 			/* get raw pixel size */
@@ -4651,12 +4650,14 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 				beamwidth = 2.5;
 			}
 
-			/* get median depth */
+			/* get median depth below the sonar (the swath geometry depends on the
+				height above the seafloor, not the depth below the sea surface,
+				which matters for AUVs and towed sonars) */
 			int nbathsort = 0;
 			double bathsort[MBSYS_SIMRAD3_MAXBEAMS];
 			for (int i = 0; i < ping->png_nbeams; i++) {
 				if (mb_beam_ok(ping->png_beamflag[i])) {
-					bathsort[nbathsort] = ping->png_depth[i] + depthoffset;
+					bathsort[nbathsort] = ping->png_depth[i];
 					nbathsort++;
 				}
 			}
