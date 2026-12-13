@@ -32,6 +32,7 @@
  */
 
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -4522,6 +4523,267 @@ int mb_pr_get_bathyslope(int verbose, int ndepths, double *depths, double *depth
 		fprintf(stderr, "dbg2       error:           %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:          %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Incidence angle of a beam or pixel on the seafloor from the swath profile
+   (mb_pr_set_bathyslope() and mb_pr_get_bathyslope()): the signed angle from
+   the vertical, positive to starboard, of the footprint seen from the sonar
+   at altitude above it, plus the angle of the across track seafloor slope
+   (depth increase per metre to starboard) when use_slope is set. One ping
+   holds no along track slope, so incidence_along is the along track angle of
+   the footprint over a seafloor level along track. Angles are in degrees,
+   range (footprint to sonar) in metres. Used by mbbackangle and mbprocess. */
+int mb_pr_get_incidence_profile(int verbose, double acrosstrack, double alongtrack, double altitude, double slope,
+                                bool use_slope, double *incidence, double *incidence_along, double *slope_across,
+                                double *range, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
+		fprintf(stderr, "dbg2       acrosstrack:     %f\n", acrosstrack);
+		fprintf(stderr, "dbg2       alongtrack:      %f\n", alongtrack);
+		fprintf(stderr, "dbg2       altitude:        %f\n", altitude);
+		fprintf(stderr, "dbg2       slope:           %f\n", slope);
+		fprintf(stderr, "dbg2       use_slope:       %d\n", use_slope);
+	}
+
+	*incidence = RTD * atan(acrosstrack / altitude);
+	*slope_across = 0.0;
+	if (use_slope) {
+		/* same expression as the code this replaced, so that results stay bit identical */
+		*incidence += RTD * atan(slope);
+		*slope_across = RTD * atan(slope);
+	}
+	*incidence_along = RTD * atan(alongtrack / altitude);
+	*range = sqrt(acrosstrack * acrosstrack + alongtrack * alongtrack + altitude * altitude);
+
+	*error = MB_ERROR_NO_ERROR;
+	const int status = MB_SUCCESS;
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       incidence:       %f\n", *incidence);
+		fprintf(stderr, "dbg2       incidence_along: %f\n", *incidence_along);
+		fprintf(stderr, "dbg2       slope_across:    %f\n", *slope_across);
+		fprintf(stderr, "dbg2       range:           %f\n", *range);
+		fprintf(stderr, "dbg2       error:           %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:          %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Incidence angle of a beam or pixel on a topography grid (topography positive
+   up, n_columns x n_rows values stored column by column, cell centres from
+   xmin, ymin with spacing dx, dy in degrees): the footprint position follows
+   from the sonar navigation and heading (headingx = sin(heading),
+   headingy = cos(heading)), its depth from the nearest grid cell, and the
+   seafloor normal (when use_slope is set, otherwise vertical) from the four
+   diagonal neighbours of that cell. incidence is the angle in degrees between
+   the look vector (footprint to sonar) and the normal, signed by the side of
+   the swath; incidence_across and incidence_along are its parts in the across
+   and along track vertical planes; slope_across and slope_along are the
+   seafloor slope angles (positive where the seafloor deepens to starboard and
+   ahead). If the nearest cell or one of its neighbours lies outside the grid
+   or holds no data, the function returns MB_FAILURE with
+   MB_ERROR_NOT_ENOUGH_DATA, and depth with depth_found set if the nearest cell
+   itself has a value; the caller then uses its own fallback. */
+int mb_pr_get_incidence_grid(int verbose, double acrosstrack, double alongtrack, double sensordepth, double navlon,
+                             double navlat, double mtodeglon, double mtodeglat, double headingx, double headingy,
+                             int n_columns, int n_rows, double xmin, double ymin, double dx, double dy, float nodatavalue,
+                             const float *data, bool use_slope, double *incidence, double *incidence_across,
+                             double *incidence_along, double *depth, bool *depth_found, double *slope_across,
+                             double *slope_along, double *range, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
+		fprintf(stderr, "dbg2       acrosstrack:     %f\n", acrosstrack);
+		fprintf(stderr, "dbg2       alongtrack:      %f\n", alongtrack);
+		fprintf(stderr, "dbg2       sensordepth:     %f\n", sensordepth);
+		fprintf(stderr, "dbg2       navlon:          %f\n", navlon);
+		fprintf(stderr, "dbg2       navlat:          %f\n", navlat);
+		fprintf(stderr, "dbg2       mtodeglon:       %g\n", mtodeglon);
+		fprintf(stderr, "dbg2       mtodeglat:       %g\n", mtodeglat);
+		fprintf(stderr, "dbg2       headingx:        %f\n", headingx);
+		fprintf(stderr, "dbg2       headingy:        %f\n", headingy);
+		fprintf(stderr, "dbg2       grid:            %d x %d from %f %f by %g %g\n", n_columns, n_rows, xmin, ymin, dx,
+		        dy);
+		fprintf(stderr, "dbg2       use_slope:       %d\n", use_slope);
+	}
+
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+	*depth_found = false;
+	*depth = 0.0;
+	*incidence = 0.0;
+	*incidence_across = 0.0;
+	*incidence_along = 0.0;
+	*slope_across = 0.0;
+	*slope_along = 0.0;
+	*range = 0.0;
+
+	/* get position in grid */
+	double r[3];
+	r[0] = headingy * acrosstrack + headingx * alongtrack;
+	r[1] = -headingx * acrosstrack + headingy * alongtrack;
+	const int ix = (navlon + r[0] * mtodeglon - xmin + 0.5 * dx) / dx;
+	const int jy = (navlat + r[1] * mtodeglat - ymin + 0.5 * dy) / dy;
+	const int kgrid = ix * n_rows + jy;
+	const int kgrid00 = (ix - 1) * n_rows + jy - 1;
+	const int kgrid01 = (ix - 1) * n_rows + jy + 1;
+	const int kgrid10 = (ix + 1) * n_rows + jy - 1;
+	const int kgrid11 = (ix + 1) * n_rows + jy + 1;
+	if (data != NULL && ix > 0 && ix < n_columns - 1 && jy > 0 && jy < n_rows - 1 && data[kgrid] > nodatavalue &&
+	    data[kgrid00] > nodatavalue && data[kgrid01] > nodatavalue && data[kgrid10] > nodatavalue &&
+	    data[kgrid11] > nodatavalue) {
+		/* get look vector for data (footprint to sonar, east, north, up) */
+		*depth = -data[kgrid];
+		*depth_found = true;
+		r[2] = data[kgrid] + sensordepth;
+		const double rr = -sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+		*range = -rr;
+		r[0] /= rr;
+		r[1] /= rr;
+		r[2] /= rr;
+
+		/* get normal vector to grid surface */
+		double v[3];
+		if (use_slope) {
+			double v1[3];
+			double v2[3];
+			v1[0] = 2.0 * dx / mtodeglon;
+			v1[1] = 2.0 * dy / mtodeglat;
+			v1[2] = data[kgrid11] - data[kgrid00];
+			v2[0] = -2.0 * dx / mtodeglon;
+			v2[1] = 2.0 * dy / mtodeglat;
+			v2[2] = data[kgrid01] - data[kgrid10];
+			v[0] = v1[1] * v2[2] - v2[1] * v1[2];
+			v[1] = v2[0] * v1[2] - v1[0] * v2[2];
+			v[2] = v1[0] * v2[1] - v2[0] * v1[1];
+			const double vv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+			v[0] /= vv;
+			v[1] /= vv;
+			v[2] /= vv;
+		}
+		else {
+			v[0] = 0.0;
+			v[1] = 0.0;
+			v[2] = 1.0;
+		}
+
+		/* angle between look vector and surface normal is the acos(r dot v) */
+		*incidence = RTD * acos(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+		if (acrosstrack < 0.0)
+			*incidence = -*incidence;
+
+		/* look vector and normal in the across track (starboard, up) and
+		   along track (forward, up) vertical planes */
+		const double r_stbd = r[0] * headingy - r[1] * headingx;
+		const double r_fwd = r[0] * headingx + r[1] * headingy;
+		const double v_stbd = v[0] * headingy - v[1] * headingx;
+		const double v_fwd = v[0] * headingx + v[1] * headingy;
+		*slope_across = RTD * atan2(v_stbd, v[2]);
+		*slope_along = RTD * atan2(v_fwd, v[2]);
+		*incidence_across = RTD * atan2(-r_stbd, r[2]) + *slope_across;
+		*incidence_along = RTD * atan2(-r_fwd, r[2]) + *slope_along;
+	}
+	else {
+		if (data != NULL && ix >= 0 && ix < n_columns && jy >= 0 && jy < n_rows && data[kgrid] > nodatavalue) {
+			*depth = -data[kgrid];
+			*depth_found = true;
+		}
+		status = MB_FAILURE;
+		*error = MB_ERROR_NOT_ENOUGH_DATA;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       incidence:        %f\n", *incidence);
+		fprintf(stderr, "dbg2       incidence_across: %f\n", *incidence_across);
+		fprintf(stderr, "dbg2       incidence_along:  %f\n", *incidence_along);
+		fprintf(stderr, "dbg2       depth:            %f\n", *depth);
+		fprintf(stderr, "dbg2       depth_found:      %d\n", *depth_found);
+		fprintf(stderr, "dbg2       slope_across:     %f\n", *slope_across);
+		fprintf(stderr, "dbg2       slope_along:      %f\n", *slope_along);
+		fprintf(stderr, "dbg2       range:            %f\n", *range);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:           %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Insonified seafloor area of one beam, after the Kongsberg EM technical note
+   "Backscattering and Seabed Image Reflectivity" (E. Hammerstad, 2000) and
+   X. Lurton, "An Introduction to Underwater Acoustics" (2010):
+     beam limited (near normal incidence):
+       A = psi_along psi_across R^2 / (cos(phi_along) cos(phi_across))
+     pulse limited (oblique incidence):
+       A = c tau psi_along R / (2 cos(phi_along) sin(|phi_across|))
+   with the beamwidths psi (degrees, -3 dB; along track usually the transmit
+   and across track the receive beamwidth), slant range R (m), the incidence
+   angles phi on the seafloor in the along and across track vertical planes
+   (degrees, from mb_pr_get_incidence_profile() or mb_pr_get_incidence_grid()),
+   the effective pulse length tau (s) and the sound speed c (m/s). The smaller
+   of the two applies, which changes over where the pulse footprint becomes
+   smaller than the beam footprint; regime is 0 for beam limited and 1 for
+   pulse limited. */
+int mb_pr_get_insonified_area(int verbose, double range, double incidence_across, double incidence_along,
+                              double beamwidth_along, double beamwidth_across, double pulse_length, double soundspeed,
+                              double *area, int *regime, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+		fprintf(stderr, "dbg2       range:            %f\n", range);
+		fprintf(stderr, "dbg2       incidence_across: %f\n", incidence_across);
+		fprintf(stderr, "dbg2       incidence_along:  %f\n", incidence_along);
+		fprintf(stderr, "dbg2       beamwidth_along:  %f\n", beamwidth_along);
+		fprintf(stderr, "dbg2       beamwidth_across: %f\n", beamwidth_across);
+		fprintf(stderr, "dbg2       pulse_length:     %g\n", pulse_length);
+		fprintf(stderr, "dbg2       soundspeed:       %f\n", soundspeed);
+	}
+
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+	*area = 0.0;
+	*regime = 0;
+
+	const double cos_along = cos(DTR * incidence_along);
+	const double cos_across = cos(DTR * incidence_across);
+	const double sin_across = fabs(sin(DTR * incidence_across));
+	if (range <= 0.0 || beamwidth_along <= 0.0 || beamwidth_across <= 0.0 || fabs(incidence_along) >= 90.0 ||
+	    fabs(incidence_across) >= 90.0) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_BAD_PARAMETER;
+	}
+	else {
+		*area = DTR * beamwidth_along * DTR * beamwidth_across * range * range / (cos_along * cos_across);
+		if (pulse_length > 0.0 && soundspeed > 0.0 && sin_across > 0.0) {
+			const double area_pulse = soundspeed * pulse_length * DTR * beamwidth_along * range / (2.0 * cos_along * sin_across);
+			if (area_pulse < *area) {
+				*area = area_pulse;
+				*regime = 1;
+			}
+		}
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       area:             %f\n", *area);
+		fprintf(stderr, "dbg2       regime:           %d\n", *regime);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:           %d\n", status);
 	}
 
 	return (status);

@@ -1181,6 +1181,18 @@ int mb_pr_set_bathyslopenew(int verbose, int nsmooth, int nbath, char *beamflag,
                             double *slopeacrosstrack, double *depthsmooth, int *error);
 int mb_pr_get_bathyslope(int verbose, int ndepths, double *depths, double *depthacrosstrack, int nslopes, double *slopes,
                          double *slopeacrosstrack, double acrosstrack, double *depth, double *slope, int *error);
+int mb_pr_get_incidence_profile(int verbose, double acrosstrack, double alongtrack, double altitude, double slope,
+                                bool use_slope, double *incidence, double *incidence_along, double *slope_across,
+                                double *range, int *error);
+int mb_pr_get_incidence_grid(int verbose, double acrosstrack, double alongtrack, double sensordepth, double navlon,
+                             double navlat, double mtodeglon, double mtodeglat, double headingx, double headingy,
+                             int n_columns, int n_rows, double xmin, double ymin, double dx, double dy, float nodatavalue,
+                             const float *data, bool use_slope, double *incidence, double *incidence_across,
+                             double *incidence_along, double *depth, bool *depth_found, double *slope_across,
+                             double *slope_along, double *range, int *error);
+int mb_pr_get_insonified_area(int verbose, double range, double incidence_across, double incidence_along,
+                              double beamwidth_along, double beamwidth_across, double pulse_length, double soundspeed,
+                              double *area, int *regime, int *error);
 int mb_pr_point_in_quad(int verbose, double px, double py, double *x, double *y, int *error);
 int mb_esf_check(int verbose, char *swathfile, char *esffile, int *found, int *error);
 int mb_esf_load(int verbose, const char *program_name, char *swathfile, bool load, int output, char *esffile, struct mb_esf_struct *esf,

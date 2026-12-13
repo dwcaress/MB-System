@@ -689,8 +689,6 @@ int main(int argc, char **argv) {
 
 	double mtodeglon, mtodeglat;
 	double headingx, headingy;
-	double r[3], rr;
-	double v1[3], v2[3], v[3], vv;
 	double slope;
 	double bathy;
 	double norm;
@@ -700,8 +698,7 @@ int main(int argc, char **argv) {
 	int ntabletot = 0;
 	int plot_status;
 
-	int ix, jy, kgrid;
-	int kgrid00, kgrid10, kgrid01, kgrid11;
+	int ix, jy;
 
 	/* set mode if necessary */
 	if (!amplitude_on && !sidescan_on) {
@@ -1394,64 +1391,24 @@ int main(int argc, char **argv) {
 							if (mb_beam_ok(beamflag[i])) {
 								namp++;
 								if (corr_topogrid) {
-									/* get position in grid */
-									r[0] = headingy * bathacrosstrack[i] + headingx * bathalongtrack[i];
-									r[1] = -headingx * bathacrosstrack[i] + headingy * bathalongtrack[i];
-									ix = (navlon + r[0] * mtodeglon - grid.xmin + 0.5 * grid.dx) / grid.dx;
-									jy = (navlat + r[1] * mtodeglat - grid.ymin + 0.5 * grid.dy) / grid.dy;
-									kgrid = ix * grid.n_rows + jy;
-									kgrid00 = (ix - 1) * grid.n_rows + jy - 1;
-									kgrid01 = (ix - 1) * grid.n_rows + jy + 1;
-									kgrid10 = (ix + 1) * grid.n_rows + jy - 1;
-									kgrid11 = (ix + 1) * grid.n_rows + jy + 1;
-									if (ix > 0 && ix < grid.n_columns - 1 && jy > 0 && jy < grid.n_rows - 1 &&
-									    grid.data[kgrid] > grid.nodatavalue && grid.data[kgrid00] > grid.nodatavalue &&
-									    grid.data[kgrid01] > grid.nodatavalue && grid.data[kgrid10] > grid.nodatavalue &&
-									    grid.data[kgrid11] > grid.nodatavalue) {
-										/* get look vector for data */
-										bathy = -grid.data[kgrid];
-										r[2] = grid.data[kgrid] + sensordepth;
-										rr = -sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-										r[0] /= rr;
-										r[1] /= rr;
-										r[2] /= rr;
-
-										/* get normal vector to grid surface */
-										if (corr_slope) {
-											v1[0] = 2.0 * grid.dx / mtodeglon;
-											v1[1] = 2.0 * grid.dy / mtodeglat;
-											v1[2] = grid.data[kgrid11] - grid.data[kgrid00];
-											v2[0] = -2.0 * grid.dx / mtodeglon;
-											v2[1] = 2.0 * grid.dy / mtodeglat;
-											v2[2] = grid.data[kgrid01] - grid.data[kgrid10];
-											v[0] = v1[1] * v2[2] - v2[1] * v1[2];
-											v[1] = v2[0] * v1[2] - v1[0] * v2[2];
-											v[2] = v1[0] * v2[1] - v2[0] * v1[1];
-											vv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-											v[0] /= vv;
-											v[1] /= vv;
-											v[2] /= vv;
+									/* incidence angle on the topography grid (mb_pr_get_incidence_grid()),
+									   else the flat seafloor angle at the grid depth or the altitude */
+									bool depth_found = false;
+									double incidence_across, incidence_along, slope_across, slope_along, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									if (mb_pr_get_incidence_grid(verbose, bathacrosstrack[i], bathalongtrack[i], sensordepth, navlon, navlat, mtodeglon,
+									                             mtodeglat, headingx, headingy, grid.n_columns, grid.n_rows, grid.xmin,
+									                             grid.ymin, grid.dx, grid.dy, grid.nodatavalue, grid.data, corr_slope, &angle,
+									                             &incidence_across, &incidence_along, &bathy, &depth_found, &slope_across,
+									                             &slope_along, &range, &incidence_error) != MB_SUCCESS) {
+										if (!depth_found) {
+											if (altitude > 0.0)
+												bathy = altitude + sensordepth;
+											else
+												bathy = altitude_default + sensordepth;
 										}
-										else {
-											v[0] = 0.0;
-											v[1] = 0.0;
-											v[2] = 1.0;
-										}
-
-										/* angle between look vector and surface normal
-										    is the acos(r dot v) */
-										angle = RTD * acos(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-										if (bathacrosstrack[i] < 0.0)
-											angle = -angle;
-									}
-									else {
-										if (ix >= 0 && ix < grid.n_columns && jy >= 0 && jy < grid.n_rows && grid.data[kgrid] > grid.nodatavalue)
-											bathy = -grid.data[kgrid];
-										else if (altitude > 0.0)
-											bathy = altitude + sensordepth;
-										else
-											bathy = altitude_default + sensordepth;
-										angle = RTD * atan(bathacrosstrack[i] / (bathy - sensordepth));
+										mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], bathy - sensordepth, 0.0, false, &angle,
+										                            &incidence_along, &slope_across, &range, &incidence_error);
 										slope = 0.0;
 									}
 								}
@@ -1468,9 +1425,10 @@ int main(int argc, char **argv) {
 										error = MB_ERROR_NO_ERROR;
 									}
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(bathacrosstrack[i] / altitude_use);
-									if (corr_slope)
-										angle += RTD * atan(slope);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], altitude_use, slope, corr_slope, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								else {
 									if (altitude > 0.0)
@@ -1479,7 +1437,10 @@ int main(int argc, char **argv) {
 										bathy = altitude_default + sensordepth;
 									slope = 0.0;
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(bathacrosstrack[i] / altitude_use);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], altitude_use, 0.0, false, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								if (bathy > 0.0) {
 									/* load amplitude into table */
@@ -1517,64 +1478,24 @@ int main(int argc, char **argv) {
 							if (ss[i] > MB_SIDESCAN_NULL) {
 								nss++;
 								if (corr_topogrid) {
-									/* get position in grid */
-									r[0] = headingy * ssacrosstrack[i] + headingx * ssalongtrack[i];
-									r[1] = -headingx * ssacrosstrack[i] + headingy * ssalongtrack[i];
-									ix = (navlon + r[0] * mtodeglon - grid.xmin + 0.5 * grid.dx) / grid.dx;
-									jy = (navlat + r[1] * mtodeglat - grid.ymin + 0.5 * grid.dy) / grid.dy;
-									kgrid = ix * grid.n_rows + jy;
-									kgrid00 = (ix - 1) * grid.n_rows + jy - 1;
-									kgrid01 = (ix - 1) * grid.n_rows + jy + 1;
-									kgrid10 = (ix + 1) * grid.n_rows + jy - 1;
-									kgrid11 = (ix + 1) * grid.n_rows + jy + 1;
-									if (ix > 0 && ix < grid.n_columns - 1 && jy > 0 && jy < grid.n_rows - 1 &&
-									    grid.data[kgrid] > grid.nodatavalue && grid.data[kgrid00] > grid.nodatavalue &&
-									    grid.data[kgrid01] > grid.nodatavalue && grid.data[kgrid10] > grid.nodatavalue &&
-									    grid.data[kgrid11] > grid.nodatavalue) {
-										/* get look vector for data */
-										bathy = -grid.data[kgrid];
-										r[2] = grid.data[kgrid] + sensordepth;
-										rr = -sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-										r[0] /= rr;
-										r[1] /= rr;
-										r[2] /= rr;
-
-										/* get normal vector to grid surface */
-										if (corr_slope) {
-											v1[0] = 2.0 * grid.dx / mtodeglon;
-											v1[1] = 2.0 * grid.dy / mtodeglat;
-											v1[2] = grid.data[kgrid11] - grid.data[kgrid00];
-											v2[0] = -2.0 * grid.dx / mtodeglon;
-											v2[1] = 2.0 * grid.dy / mtodeglat;
-											v2[2] = grid.data[kgrid01] - grid.data[kgrid10];
-											v[0] = v1[1] * v2[2] - v2[1] * v1[2];
-											v[1] = v2[0] * v1[2] - v1[0] * v2[2];
-											v[2] = v1[0] * v2[1] - v2[0] * v1[1];
-											vv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-											v[0] /= vv;
-											v[1] /= vv;
-											v[2] /= vv;
+									/* incidence angle on the topography grid (mb_pr_get_incidence_grid()),
+									   else the flat seafloor angle at the grid depth or the altitude */
+									bool depth_found = false;
+									double incidence_across, incidence_along, slope_across, slope_along, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									if (mb_pr_get_incidence_grid(verbose, ssacrosstrack[i], ssalongtrack[i], sensordepth, navlon, navlat, mtodeglon,
+									                             mtodeglat, headingx, headingy, grid.n_columns, grid.n_rows, grid.xmin,
+									                             grid.ymin, grid.dx, grid.dy, grid.nodatavalue, grid.data, corr_slope, &angle,
+									                             &incidence_across, &incidence_along, &bathy, &depth_found, &slope_across,
+									                             &slope_along, &range, &incidence_error) != MB_SUCCESS) {
+										if (!depth_found) {
+											if (altitude > 0.0)
+												bathy = altitude + sensordepth;
+											else
+												bathy = altitude_default + sensordepth;
 										}
-										else {
-											v[0] = 0.0;
-											v[1] = 0.0;
-											v[2] = 1.0;
-										}
-
-										/* angle between look vector and surface normal
-										    is the acos(r dot v) */
-										angle = RTD * acos(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-										if (ssacrosstrack[i] < 0.0)
-											angle = -angle;
-									}
-									else {
-										if (ix >= 0 && ix < grid.n_columns && jy >= 0 && jy < grid.n_rows && grid.data[kgrid] > grid.nodatavalue)
-											bathy = -grid.data[kgrid];
-										else if (altitude > 0.0)
-											bathy = altitude + sensordepth;
-										else
-											bathy = altitude_default + sensordepth;
-										angle = RTD * atan(ssacrosstrack[i] / (bathy - sensordepth));
+										mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], bathy - sensordepth, 0.0, false, &angle,
+										                            &incidence_along, &slope_across, &range, &incidence_error);
 										slope = 0.0;
 									}
 								}
@@ -1591,9 +1512,10 @@ int main(int argc, char **argv) {
 										error = MB_ERROR_NO_ERROR;
 									}
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(ssacrosstrack[i] / altitude_use);
-									if (corr_slope)
-										angle += RTD * atan(slope);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], altitude_use, slope, corr_slope, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								else {
 									if (altitude > 0.0)
@@ -1602,7 +1524,10 @@ int main(int argc, char **argv) {
 										bathy = altitude_default;
 									slope = 0.0;
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(ssacrosstrack[i] / altitude_use);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], altitude_use, 0.0, false, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								if (bathy > 0.0) {
 									/* load amplitude into table */

@@ -652,8 +652,6 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   int nslopes;
   double *slopes = nullptr;
   double *slopeacrosstrack = nullptr;
-  double r[3];
-  double v1[3], v2[3], v[3], vv;
   double slope;
   double bathy;
   double altitude_use;
@@ -5213,9 +5211,11 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
 
             if (bathy > 0.0) {
               altitude_use = bathy - sensordepth;
-              angle = RTD * atan(bathacrosstrack[i] / altitude_use);
-              if (process->mbp_ampcorr_slope != MBP_AMPCORR_IGNORESLOPE)
-                angle += RTD * atan(slope);
+              double incidence_along, slope_across, range;
+              int incidence_error = MB_ERROR_NO_ERROR;
+              mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], altitude_use, slope,
+                                          process->mbp_ampcorr_slope != MBP_AMPCORR_IGNORESLOPE, &angle,
+                                          &incidence_along, &slope_across, &range, &incidence_error);
               *status = get_anglecorr(verbose, ampcorrtableuse.nangle, ampcorrtableuse.angle,
                                      ampcorrtableuse.amplitude, angle, &correction, error);
               if (process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION)
@@ -5264,10 +5264,11 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
 
             if (bathy > 0.0) {
               altitude_use = bathy - sensordepth;
-              angle = RTD * atan(ssacrosstrack[i] / altitude_use);
-              if (process->mbp_sscorr_slope != MBP_SSCORR_IGNORESLOPE) {
-                angle += RTD * atan(slope);
-              }
+              double incidence_along, slope_across, range;
+              int incidence_error = MB_ERROR_NO_ERROR;
+              mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], altitude_use, slope,
+                                          process->mbp_sscorr_slope != MBP_SSCORR_IGNORESLOPE, &angle,
+                                          &incidence_along, &slope_across, &range, &incidence_error);
               *status = get_anglecorr(verbose, sscorrtableuse.nangle, sscorrtableuse.angle,
                                      sscorrtableuse.amplitude, angle, &correction, error);
               if (process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION) {
@@ -5309,63 +5310,21 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
         /* get seafloor slopes */
         for (int i = 0; i < namp; i++) {
           if (mb_beam_ok(beamflag[i])) {
-            /* get position in grid */
-            r[0] = headingy * bathacrosstrack[i] + headingx * bathalongtrack[i];
-            r[1] = -headingx * bathacrosstrack[i] + headingy * bathalongtrack[i];
-            const int ix = (navlon + r[0] * mtodeglon - grid->xmin + 0.5 * grid->dx) / grid->dx;
-            const int jy = (navlat + r[1] * mtodeglat - grid->ymin + 0.5 * grid->dy) / grid->dy;
-            const int kgrid = ix * grid->n_rows + jy;
-            const int kgrid00 = (ix - 1) * grid->n_rows + jy - 1;
-            const int kgrid01 = (ix - 1) * grid->n_rows + jy + 1;
-            const int kgrid10 = (ix + 1) * grid->n_rows + jy - 1;
-            const int kgrid11 = (ix + 1) * grid->n_rows + jy + 1;
-            if (ix > 0 && ix < grid->n_columns - 1 && jy > 0 && jy < grid->n_rows - 1 &&
-                grid->data[kgrid] > grid->nodatavalue && grid->data[kgrid00] > grid->nodatavalue &&
-                grid->data[kgrid01] > grid->nodatavalue && grid->data[kgrid10] > grid->nodatavalue &&
-                grid->data[kgrid11] > grid->nodatavalue) {
-              /* get look vector for data */
-              bathy = -grid->data[kgrid];
-              r[2] = grid->data[kgrid] + sensordepth;
-              rr = -sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-              r[0] /= rr;
-              r[1] /= rr;
-              r[2] /= rr;
-
-              /* get normal vector to grid surface */
-              if (process->mbp_ampcorr_slope == MBP_SSCORR_USETOPOSLOPE) {
-                v1[0] = 2.0 * grid->dx / mtodeglon;
-                v1[1] = 2.0 * grid->dy / mtodeglat;
-                v1[2] = grid->data[kgrid11] - grid->data[kgrid00];
-                v2[0] = -2.0 * grid->dx / mtodeglon;
-                v2[1] = 2.0 * grid->dy / mtodeglat;
-                v2[2] = grid->data[kgrid01] - grid->data[kgrid10];
-                v[0] = v1[1] * v2[2] - v2[1] * v1[2];
-                v[1] = v2[0] * v1[2] - v1[0] * v2[2];
-                v[2] = v1[0] * v2[1] - v2[0] * v1[1];
-                vv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-                v[0] /= vv;
-                v[1] /= vv;
-                v[2] /= vv;
-              }
-              else {
-                v[0] = 0.0;
-                v[1] = 0.0;
-                v[2] = 1.0;
-              }
-
-              /* angle between look vector and surface normal
-                  is the acos(r dot v) */
-              angle = RTD * acos(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-              if (bathacrosstrack[i] < 0.0)
-                angle = -angle;
-
-            }
-            else {
-              if (ix >= 0 && ix < grid->n_columns && jy >= 0 && jy < grid->n_rows && grid->data[kgrid] > grid->nodatavalue)
-                bathy = -grid->data[kgrid];
-              else
+            /* incidence angle on the topography grid (mb_pr_get_incidence_grid()),
+               else the flat seafloor angle at the grid depth or a fallback depth */
+            bool depth_found = false;
+            double incidence_across, incidence_along, slope_across, slope_along, range;
+            int incidence_error = MB_ERROR_NO_ERROR;
+            if (mb_pr_get_incidence_grid(verbose, bathacrosstrack[i], bathalongtrack[i], sensordepth, navlon, navlat, mtodeglon, mtodeglat,
+                                         headingx, headingy, grid->n_columns, grid->n_rows, grid->xmin, grid->ymin,
+                                         grid->dx, grid->dy, grid->nodatavalue, grid->data,
+                                         process->mbp_ampcorr_slope == MBP_SSCORR_USETOPOSLOPE, &angle, &incidence_across,
+                                         &incidence_along, &bathy, &depth_found, &slope_across, &slope_along, &range,
+                                         &incidence_error) != MB_SUCCESS) {
+              if (!depth_found)
                 bathy = bath[i];
-              angle = RTD * atan(bathacrosstrack[i] / (bathy - sensordepth));
+              mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], bathy - sensordepth, 0.0, false, &angle,
+                                          &incidence_along, &slope_across, &range, &incidence_error);
               slope = 0.0;
             }
 
@@ -5398,64 +5357,25 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
         /* get seafloor slopes */
         for (int i = 0; i < nss; i++) {
           if (ss[i] > MB_SIDESCAN_NULL) {
-            /* get position in grid */
-            r[0] = headingy * ssacrosstrack[i] + headingx * ssalongtrack[i];
-            r[1] = -headingx * ssacrosstrack[i] + headingy * ssalongtrack[i];
-            const int ix = (navlon + r[0] * mtodeglon - grid->xmin + 0.5 * grid->dx) / grid->dx;
-            const int jy = (navlat + r[1] * mtodeglat - grid->ymin + 0.5 * grid->dy) / grid->dy;
-            const int kgrid = ix * grid->n_rows + jy;
-            const int kgrid00 = (ix - 1) * grid->n_rows + jy - 1;
-            const int kgrid01 = (ix - 1) * grid->n_rows + jy + 1;
-            const int kgrid10 = (ix + 1) * grid->n_rows + jy - 1;
-            const int kgrid11 = (ix + 1) * grid->n_rows + jy + 1;
-            if (ix > 0 && ix < grid->n_columns - 1 && jy > 0 && jy < grid->n_rows - 1 &&
-                grid->data[kgrid] > grid->nodatavalue && grid->data[kgrid00] > grid->nodatavalue &&
-                grid->data[kgrid01] > grid->nodatavalue && grid->data[kgrid10] > grid->nodatavalue &&
-                grid->data[kgrid11] > grid->nodatavalue) {
-              /* get look vector for data */
-              bathy = -grid->data[kgrid];
-              r[2] = grid->data[kgrid] + sensordepth;
-              rr = -sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-              r[0] /= rr;
-              r[1] /= rr;
-              r[2] /= rr;
-
-              /* get normal vector to grid surface */
-              if (process->mbp_sscorr_slope == MBP_SSCORR_USETOPOSLOPE) {
-                v1[0] = 2.0 * grid->dx / mtodeglon;
-                v1[1] = 2.0 * grid->dy / mtodeglat;
-                v1[2] = grid->data[kgrid11] - grid->data[kgrid00];
-                v2[0] = -2.0 * grid->dx / mtodeglon;
-                v2[1] = 2.0 * grid->dy / mtodeglat;
-                v2[2] = grid->data[kgrid01] - grid->data[kgrid10];
-                v[0] = v1[1] * v2[2] - v2[1] * v1[2];
-                v[1] = v2[0] * v1[2] - v1[0] * v2[2];
-                v[2] = v1[0] * v2[1] - v2[0] * v1[1];
-                vv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-                v[0] /= vv;
-                v[1] /= vv;
-                v[2] /= vv;
+            /* incidence angle on the topography grid (mb_pr_get_incidence_grid()),
+               else the flat seafloor angle at the grid depth or a fallback depth */
+            bool depth_found = false;
+            double incidence_across, incidence_along, slope_across, slope_along, range;
+            int incidence_error = MB_ERROR_NO_ERROR;
+            if (mb_pr_get_incidence_grid(verbose, ssacrosstrack[i], ssalongtrack[i], sensordepth, navlon, navlat, mtodeglon, mtodeglat,
+                                         headingx, headingy, grid->n_columns, grid->n_rows, grid->xmin, grid->ymin,
+                                         grid->dx, grid->dy, grid->nodatavalue, grid->data,
+                                         process->mbp_sscorr_slope == MBP_SSCORR_USETOPOSLOPE, &angle, &incidence_across,
+                                         &incidence_along, &bathy, &depth_found, &slope_across, &slope_along, &range,
+                                         &incidence_error) != MB_SUCCESS) {
+              if (!depth_found) {
+                if (altitude > 0.0)
+                  bathy = altitude + sensordepth;
+                else
+                  bathy = altitude_default + sensordepth;
               }
-              else {
-                v[0] = 0.0;
-                v[1] = 0.0;
-                v[2] = 1.0;
-              }
-
-              /* angle between look vector and surface normal
-                  is the acos(r dot v) */
-              angle = RTD * acos(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-              if (ssacrosstrack[i] < 0.0)
-                angle = -angle;
-            }
-            else {
-              if (ix >= 0 && ix < grid->n_columns && jy >= 0 && jy < grid->n_rows && grid->data[kgrid] > grid->nodatavalue)
-                bathy = -grid->data[kgrid];
-              else if (altitude > 0.0)
-                bathy = altitude + sensordepth;
-              else
-                bathy = altitude_default + sensordepth;
-              angle = RTD * atan(ssacrosstrack[i] / (bathy - sensordepth));
+              mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], bathy - sensordepth, 0.0, false, &angle,
+                                          &incidence_along, &slope_across, &range, &incidence_error);
               slope = 0.0;
             }
 
