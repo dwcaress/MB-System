@@ -116,7 +116,9 @@ class MblistTest(unittest.TestCase):
       self.assertEqual(22, len(line.split('\t')))
     first = lines[0].split('\t')
     self.assertEqual('0', first[1])
-    self.assertEqual('15', first[5])  # source level, receiver sensitivity, range loss, area
+    # source level, receiver sensitivity, range loss: without XYZ 88 detection info
+    # bit 4 (as in this 2011 file) the beam reflectivity's area is not documented
+    self.assertEqual('7', first[5])
     self.assertEqual('31', first[6])  # the same and the angle model
     self.assertEqual('nan', first[11])  # source level is not recorded in .all data
     self.assertEqual('-34.00', first[15])

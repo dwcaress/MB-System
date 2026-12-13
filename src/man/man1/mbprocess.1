@@ -646,7 +646,9 @@ The \fBmbprocess\fP commands found in parameter files are:
         strength with the insonified area of the actual
         seafloor, before any amplitude or sidescan correction,
         for formats recording the sonar gain per beam
-        (Kongsberg kmall) [0]
+        (Kongsberg kmall) or using the sonar's flat
+        seafloor gain with the range to normal incidence
+        (Kongsberg .all, formats 58 and 59) [0]
           0: off
           1: on
    BSLEVELSLOPE mode
@@ -666,11 +668,14 @@ The \fBmbprocess\fP commands found in parameter files are:
         data [0.0/0.0]
    BSLEVELLAMBERT boolean
         removes the sonar's Lambert's law flattening from
-        values carrying its angle model [1]; with the
+        values carrying its angle model [0]; with the
         sonar's BSN, BSO and crossover angle (Kongsberg)
         its normal incidence correction is removed too
-          0: off
-          1: on
+          0: off, for imagery: angle tables then flatten
+             what is left, while restoring the specular
+             peak would leave part of it at nadir
+          1: on, for backscattering strength and the
+             angular response (mbbackangle --response)
 
  BACKSCATTER BEAM PATTERN CALIBRATION:
    BSPATTERNMODE boolean

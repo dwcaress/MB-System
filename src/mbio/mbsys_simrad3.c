@@ -4413,6 +4413,48 @@ int mbsys_simrad3_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int n
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Record the backscatter level states set by MB-System processing in the ping:
+   png_spare keeps the XYZ 88 scanning info in bits 0-7, the amplitude state in
+   bits 8-19 and the sidescan state in bits 20-31. Format 59 writes them with its
+   depth record (spare bytes of the XYZ 88 layout, ignored by earlier versions);
+   format 58 writes only the scanning info, keeping the Kongsberg datagram as it was. */
+int mbsys_simrad3_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+		fprintf(stderr, "dbg2       amp_state:      0x%x\n", amp_state);
+		fprintf(stderr, "dbg2       ss_state:       0x%x\n", ss_state);
+	}
+
+	struct mbsys_simrad3_struct *store = (struct mbsys_simrad3_struct *)store_ptr;
+
+	int status = MB_SUCCESS;
+	if (store->kind == MB_DATA_DATA) {
+		struct mbsys_simrad3_ping_struct *ping = &(store->pings[store->ping_index]);
+		const unsigned int spare = ((unsigned int)ping->png_spare & 0xFFu) | (((unsigned int)amp_state & 0xFFFu) << 8)
+		                           | (((unsigned int)ss_state & 0xFFFu) << 20);
+		ping->png_spare = (int)spare;
+		*error = MB_ERROR_NO_ERROR;
+	}
+	else {
+		status = MB_FAILURE;
+		*error = MB_ERROR_OTHER;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       error:          %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:         %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
 /* Backscatter level state and acquisition parameters of the current ping.
    Following Kongsberg's description of the EM backscatter processing
    (E. Hammerstad, EM Technical Note "Backscattering and Seabed Image
@@ -4459,9 +4501,36 @@ int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_pt
 			*error = MB_ERROR_BAD_PARAMETER;
 		}
 		else {
-			/* level states */
+			/* level states: the seabed image samples carry Kongsberg's full model (flat
+			   seafloor area, Lambert's law and normal incidence); the beam reflectivity of
+			   the XYZ datagram carries the angle model too when bit 4 of the beams'
+			   detection info is set (datagram description 850-160692/W) */
 			*amp_state = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_FLAT;
 			*ss_state = *amp_state | MB_RADIO_ANGLE_MODEL;
+			bool lambert = false;
+			for (int i = 0; i < *nbeams && !lambert; i++)
+				if (ping->png_detection[i] & 0x10)
+					lambert = true;
+			/* without the bit the content of the beam reflectivity is not documented
+			   (it scatters by several dB about the beam's seabed image samples), so it is
+			   not declared to carry the flat seafloor gain, and level reduction takes the
+			   beam's seabed image mean instead, as for KMALL without Lambert's law */
+			if (lambert)
+				*amp_state |= MB_RADIO_ANGLE_MODEL;
+			else
+				*amp_state = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_RANGE_LOSS;
+
+			/* states set by MB-System processing (format 59, png_spare bits 8-31) replace
+			   those of the sonar; format 58 keeps Kongsberg's spare bytes there, and a state
+			   written by MB-System always includes the range loss */
+			if (((struct mb_io_struct *)mbio_ptr)->format == MBF_EM710MBA) {
+				const int amp_state_mb = (int)(((unsigned int)ping->png_spare >> 8) & 0xFFFu);
+				const int ss_state_mb = (int)(((unsigned int)ping->png_spare >> 20) & 0xFFFu);
+				if (amp_state_mb & MB_RADIO_RANGE_LOSS)
+					*amp_state = amp_state_mb;
+				if (ss_state_mb & MB_RADIO_RANGE_LOSS)
+					*ss_state = ss_state_mb;
+			}
 
 			/* Kongsberg angular response model of the ping (seabed image datagram) */
 			if (ping->png_ss_read) {
@@ -4501,8 +4570,27 @@ int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_pt
 				source_level[i] = NAN;
 				receive_sensitivity[i] = NAN;
 				tvg[i] = NAN;
-				ss_mean[i] = NAN;
 				rx_angle[i] = (ping->png_raw_read && i < ping->png_raw_nbeams) ? 0.01 * ping->png_raw_rxpointangle[i] : NAN;
+
+				/* mean of the beam's seabed image samples (0.1 dB), in dB; the samples of
+				   all beams are stored in sequence (png_start_sample), as mbsys_simrad3_makess()
+				   reads them */
+				ss_mean[i] = NAN;
+				if (ping->png_ss_read && i < ping->png_nbeams_ss && ping->png_beam_samples[i] > 0
+				    && ping->png_start_sample[i] >= 0
+				    && ping->png_start_sample[i] + ping->png_beam_samples[i] <= MBSYS_SIMRAD3_MAXRAWPIXELS) {
+					double sum = 0.0;
+					int nsum = 0;
+					for (int k = 0; k < ping->png_beam_samples[i]; k++) {
+						const short sample = ping->png_ssraw[ping->png_start_sample[i] + k];
+						if (sample != EM3_INVALID_AMP) {
+							sum += 0.1 * sample;
+							nsum++;
+						}
+					}
+					if (nsum > 0)
+						ss_mean[i] = sum / nsum;
+				}
 			}
 			*error = MB_ERROR_NO_ERROR;
 		}

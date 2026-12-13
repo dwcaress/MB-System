@@ -304,7 +304,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	process->mbp_bslevel_slope = MBP_AMPCORR_IGNORESLOPE;
 	process->mbp_bslevel_beamwidth_along = 0.0;
 	process->mbp_bslevel_beamwidth_across = 0.0;
-	process->mbp_bslevel_lambert = MBP_BSLEVEL_ON;
+	process->mbp_bslevel_lambert = MBP_BSLEVEL_OFF;
 
 	/* backscatter beam pattern calibration */
 	process->mbp_bspattern_mode = MBP_BSPATTERN_OFF;
@@ -5002,12 +5002,17 @@ struct mb_pr_angle_model {
 /*--------------------------------------------------------------------*/
 /* Reduce one beam or pixel value carrying the sonar gain tvg to backscattering
    strength for mb_pr_get_bs_levels(); returns false (value unchanged) when the
-   value, gain or geometry does not allow it. */
+   value, gain or geometry does not allow it. When the format records no gain
+   (tvg not finite) but gives the range to normal incidence range_flat (> 0), the
+   gain is Kongsberg's flat seafloor law 40 log R + 2 alpha R - 10 log A_flat, with
+   A_flat for the angle acos(range_flat / R) from the vertical, as the sonar
+   assumes; with the same range and absorption as the reduction this changes the
+   value by 10 log(A_flat / A_true). */
 static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
-                               double beamwidth_across, double soundspeed, double tvg, double absorption,
-                               double pulse_length, double rx_angle, double acrosstrack, double alongtrack,
-                               const struct mb_pr_angle_model *model, double *value) {
-	if (!isfinite(*value) || !isfinite(tvg))
+                               double beamwidth_across, double soundspeed, double tvg, double range_flat,
+                               double absorption, double pulse_length, double rx_angle, double acrosstrack,
+                               double alongtrack, const struct mb_pr_angle_model *model, double *value) {
+	if (!isfinite(*value) || !(isfinite(tvg) || range_flat > 0.0))
 		return false;
 	double incidence_across, incidence_along, range;
 	mb_pr_bs_geometry(verbose, geometry, acrosstrack, alongtrack, &incidence_across, &incidence_along, &range);
@@ -5023,6 +5028,15 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
 	                              isfinite(pulse_length) ? pulse_length : 0.0, soundspeed, &area, &regime,
 	                              &error) != MB_SUCCESS || !(area > 0.0))
 		return false;
+	if (!isfinite(tvg)) {
+		double area_flat;
+		if (mb_pr_get_insonified_area(verbose, range, RTD * acos(MIN(range_flat / range, 1.0)), 0.0, beamwidth_along,
+		                              across, isfinite(pulse_length) ? pulse_length : 0.0, soundspeed, &area_flat, &regime,
+		                              &error) != MB_SUCCESS || !(area_flat > 0.0))
+			return false;
+		tvg = 40.0 * log10(range) + (isfinite(absorption) ? 2.0 * absorption * range / 1000.0 : 0.0) -
+		      10.0 * log10(area_flat);
+	}
 	*value = *value - tvg + 40.0 * log10(range) + (isfinite(absorption) ? 2.0 * absorption * range / 1000.0 : 0.0) -
 	         10.0 * log10(area);
 	/* the sonar's Lambert's law flattening, 20 log10(RI / R) with RI the vertical range at nadir */
@@ -5140,6 +5154,10 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 		}
 	}
 	const struct mb_pr_angle_model no_model = {0.0, 0.0, 0.0, 0.0, 0.0};
+
+	/* range to normal incidence of the sonar's flat seafloor law, for formats
+	   that record no gain per beam (see mb_pr_bs_level_one()) */
+	const double range_flat = (isfinite(range_normal) && range_normal > 0.0) ? range_normal : 0.0;
 	const struct mb_pr_angle_model *amp_model =
 	    (amp_has_gain ? (amp_state & MB_RADIO_ANGLE_MODEL) : (ss_state & MB_RADIO_ANGLE_MODEL)) ? &model : &no_model;
 	const struct mb_pr_angle_model *ss_model = (ss_state & MB_RADIO_ANGLE_MODEL) ? &model : &no_model;
@@ -5151,9 +5169,9 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			if (!mb_beam_ok(beamflag[i]))
 				continue;
 			double value = amp_has_gain ? amp[i] : ss_mean[i];
-			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[i], absorption[i],
-			                       pulse_length[i], rx_angle[i], bathacrosstrack[i], bathalongtrack[i], amp_model,
-			                       &value)) {
+			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[i], range_flat,
+			                       absorption[i], pulse_length[i], rx_angle[i], bathacrosstrack[i], bathalongtrack[i],
+			                       amp_model, &value)) {
 				amp[i] = value;
 				(*namp_reduced)++;
 			}
@@ -5170,7 +5188,7 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			int inearest = -1;
 			double dmin = 0.0;
 			for (int i = 0; i < nbeams; i++) {
-				if (mb_beam_ok(beamflag[i]) && isfinite(tvg[i])) {
+				if (mb_beam_ok(beamflag[i]) && (isfinite(tvg[i]) || range_flat > 0.0)) {
 					const double d = fabs(bathacrosstrack[i] - ssacrosstrack[j]);
 					if (inearest < 0 || d < dmin) {
 						inearest = i;
@@ -5182,8 +5200,8 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 				continue;
 			double value = ss[j];
 			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[inearest],
-			                       absorption[inearest], pulse_length[inearest], rx_angle[inearest], ssacrosstrack[j],
-			                       ssalongtrack[j], ss_model, &value)) {
+			                       range_flat, absorption[inearest], pulse_length[inearest], rx_angle[inearest],
+			                       ssacrosstrack[j], ssalongtrack[j], ss_model, &value)) {
 				ss[j] = value;
 				(*nss_reduced)++;
 			}

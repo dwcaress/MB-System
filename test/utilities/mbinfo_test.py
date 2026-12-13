@@ -96,8 +96,9 @@ class MbinfoTest(unittest.TestCase):
     self.assertNotIn('Backscatter:', output)
     output = subprocess.check_output([self.cmd, '-I' + src, '--backscatter']).decode()
     self.assertIn('Backscatter:', output)
-    self.assertIn('Applied to beam amplitude (2 pings):  source level, receiver sensitivity, range loss, '
-                  'flat-seafloor area\n', output)
+    # without XYZ 88 detection info bit 4 (2011 file) the beam amplitude is range loss only
+    self.assertIn('Applied to beam amplitude (2 pings):  source level, receiver sensitivity, range loss\n',
+                  output)
     self.assertIn('Applied to sidescan       (2 pings):  source level, receiver sensitivity, range loss, '
                   'flat-seafloor area, angle model\n', output)
     self.assertIn('Transmit sectors per ping (max):             8', output)

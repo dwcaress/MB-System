@@ -178,6 +178,47 @@ TEST(MbPrGetBsLevels, NotReducedTwiceOrWithoutGain) {
   EXPECT_EQ(0, amp_state);
 }
 
+// Kongsberg .all: no gain recorded, the flat seafloor law at the range to normal
+// incidence Rn is used (40 log R + 2 alpha R - 10 log A_flat, A_flat for acos(Rn / R))
+TEST(MbPrGetBsLevels, FlatSeafloorGainWithoutRecordedGain) {
+  for (const double range_normal : {kAltitude, 90.0}) {
+    Ping ping;
+    for (int i = 0; i < Ping::kBeams; i++)
+      ping.tvg[i] = NAN;
+    ping.range_normal = range_normal;
+    const Ping original = ping;
+    int amp_state, ss_state, namp, nss;
+    ping.Reduce(false, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+    EXPECT_EQ(4, namp);
+    EXPECT_EQ(2, nss);
+    EXPECT_EQ(kReduced, amp_state);
+    for (int i = 0; i < 4; i++) {
+      const double x = original.acrosstrack[i];
+      const double range = sqrt(x * x + kAltitude * kAltitude);
+      const double incidence = acos(std::min(range_normal / range, 1.0));
+      const double area_beam = kDegToRad * kDegToRad * range * range / cos(incidence);
+      const double area_pulse = fabs(sin(incidence)) > 0.0
+                                    ? kSoundspeed * kPulse * kDegToRad * range / (2.0 * fabs(sin(incidence)))
+                                    : area_beam;
+      const double tvg = 40.0 * log10(range) + 2.0 * kAbsorption * range / 1000.0 -
+                         10.0 * log10(std::min(area_beam, area_pulse));
+      EXPECT_NEAR(Expected(original.amp[i], tvg, x, false), ping.amp[i], 1e-9) << i;
+      // with the flat seafloor at the swath depth only the range terms cancel
+      if (range_normal == kAltitude)
+        EXPECT_NEAR(original.amp[i], ping.amp[i], 1e-9) << i;
+    }
+  }
+  // without the range to normal incidence nothing is reduced
+  Ping ping;
+  for (int i = 0; i < Ping::kBeams; i++)
+    ping.tvg[i] = NAN;
+  int amp_state, ss_state, namp, nss;
+  ping.Reduce(false, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+  EXPECT_EQ(0, namp);
+  EXPECT_EQ(0, nss);
+  EXPECT_EQ(kKongsbergFlattened, amp_state);
+}
+
 }  // namespace
 
 // Parameter file keywords of the angle-correction reference interval

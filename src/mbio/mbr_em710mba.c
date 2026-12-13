@@ -8402,7 +8402,7 @@ int mbr_em710mba_wr_bath2(int verbose, void *mbio_ptr, int swap, struct mbsys_si
 		mb_put_binary_short(swap, (unsigned short)ping->png_nbeams, (void *)&line[20]);
 		mb_put_binary_short(swap, (unsigned short)ping->png_nbeams_valid, (void *)&line[22]);
 		mb_put_binary_float(swap, (float)ping->png_sample_rate, (void *)&line[24]);
-		mb_put_binary_short(swap, (unsigned short)ping->png_spare, (void *)&line[28]);
+		mb_put_binary_short(swap, (unsigned short)(ping->png_spare & 0xFF), (void *)&line[28]);
 
 		/* compute checksum */
 		uchar_ptr = (mb_u_char *)line;
@@ -9833,6 +9833,7 @@ int mbr_register_em710mba(int verbose, void *mbio_ptr, int *error) {
 	mb_io_ptr->mb_io_extract_wcdimensions = &mbsys_simrad3_extract_wcdimensions;
 	mb_io_ptr->mb_io_extract_wc = &mbsys_simrad3_extract_wc;
 	mb_io_ptr->mb_io_extract_radiometry = &mbsys_simrad3_extract_radiometry;
+	mb_io_ptr->mb_io_insert_radiometry = &mbsys_simrad3_insert_radiometry;
 	mb_io_ptr->mb_io_extract_svp = &mbsys_simrad3_extract_svp;
 	mb_io_ptr->mb_io_insert_svp = &mbsys_simrad3_insert_svp;
 	mb_io_ptr->mb_io_ttimes = &mbsys_simrad3_ttimes;

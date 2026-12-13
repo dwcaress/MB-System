@@ -444,9 +444,10 @@
  *                                  # [0.0/0.0]
  *   BSLEVELLAMBERT boolean         # sets removal of the sonar's Lambert's law flattening from
  *                                  # values carrying the sonar's angle model, by adding
- *                                  # 20 log10(RI / R) (RI vertical range at nadir, R slant range) [1]
- *                                  #   0: off (Kongsberg kmall: TVG_dB taken to contain it)
- *                                  #   1: on
+ *                                  # 20 log10(RI / R) (RI vertical range at nadir, R slant range) [0]
+ *                                  #   0: off (Kongsberg kmall: TVG_dB taken to contain it); for
+ *                                  #      imagery, where angle tables flatten what is left
+ *                                  #   1: on, for backscattering strength and the angular response
  *
  * BACKSCATTER BEAM PATTERN CALIBRATION:
  *   BSPATTERNMODE boolean          # sets subtraction of the residual beam pattern per transmit
