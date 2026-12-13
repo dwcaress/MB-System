@@ -5652,6 +5652,27 @@ static int mb_pr_bspattern_find(const struct mb_pr_bspattern_struct *pattern, in
 			return k;
 	return -1;
 }
+/* The key a beam without a key of its own uses: the key of the same transmit
+   sector with the nearest pulse length, then the nearest frequency (sonar modes
+   dropped from the table by mbbackpattern, or not in its reference data). */
+static int mb_pr_bspattern_find_nearest(const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                                        double pulse_length) {
+	int knearest = -1;
+	for (int k = 0; k < pattern->nkeys; k++) {
+		if (pattern->key[k].sector != sector)
+			continue;
+		if (knearest < 0)
+			knearest = k;
+		else {
+			const double dp = fabs(pattern->key[k].pulse_length - pulse_length);
+			const double dpn = fabs(pattern->key[knearest].pulse_length - pulse_length);
+			if (dp < dpn - 1.0e-6 || (dp < dpn + 1.0e-6 && fabs(pattern->key[k].frequency - frequency) <
+			                                                  fabs(pattern->key[knearest].frequency - frequency)))
+				knearest = k;
+		}
+	}
+	return knearest;
+}
 static int mb_pr_bspattern_new_key(int verbose, struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
                                    double pulse_length, int *error) {
 	if (pattern->nkeys >= MB_PR_BSPATTERN_KEYS_MAX) {
@@ -5878,6 +5899,48 @@ double mb_pr_bspattern_change(const struct mb_pr_bspattern_struct *pattern) {
 	return (sqrt(MAX(pattern->half_rms * pattern->half_rms - pattern->parity_rms * pattern->parity_rms, 0.0)));
 }
 /*--------------------------------------------------------------------*/
+/* Beams of a key (sector, frequency and pulse length as stored in the table) over all
+   angle bins, and their mean residual (dB, of the sums while accumulating; NAN without
+   beams); 0 if the table has no such key. */
+long mb_pr_bspattern_key_beams(const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                               double pulse_length, double *mean) {
+	*mean = NAN;
+	const int k = mb_pr_bspattern_find(pattern, sector, frequency, pulse_length);
+	if (k < 0)
+		return (0);
+	long n = 0;
+	double sum = 0.0;
+	for (int i = 0; i < pattern->nbins; i++) {
+		n += pattern->key[k].count[i];
+		sum += pattern->key[k].sum[i];
+	}
+	if (n > 0)
+		*mean = sum / n;
+	return (n);
+}
+/*--------------------------------------------------------------------*/
+/* Remove key k from the table (before mb_pr_bspattern_finish(), so that the mean
+   residual removed is that of the keys kept). */
+int mb_pr_bspattern_remove_key(int verbose, struct mb_pr_bspattern_struct *pattern, int k, int *error) {
+	*error = MB_ERROR_NO_ERROR;
+	if (k < 0 || k >= pattern->nkeys) {
+		*error = MB_ERROR_BAD_PARAMETER;
+		return (MB_FAILURE);
+	}
+	if (verbose >= 2)
+		fprintf(stderr, "dbg2  MBIO function <%s>: key:%d sector:%d frequency:%f pulse:%f\n", __func__, k,
+		        pattern->key[k].sector, pattern->key[k].frequency, pattern->key[k].pulse_length);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&pattern->key[k].sum, error);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&pattern->key[k].count, error);
+	for (int j = k; j < pattern->nkeys - 1; j++)
+		pattern->key[j] = pattern->key[j + 1];
+	pattern->nkeys--;
+	pattern->key[pattern->nkeys].sum = NULL;
+	pattern->key[pattern->nkeys].count = NULL;
+	*error = MB_ERROR_NO_ERROR;
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
 int mb_pr_bspattern_write(int verbose, const char *file, const char *program, struct mb_pr_bspattern_struct *pattern,
                           int *error) {
 	FILE *fp = fopen(file, "w");
@@ -5904,9 +5967,11 @@ int mb_pr_bspattern_write(int verbose, const char *file, const char *program, st
 	fprintf(fp, "# outlier_limit: %.2f\n", pattern->outlier_limit);
 	if (pattern->half_rms >= 0.0 && pattern->parity_rms >= 0.0) {
 		fprintf(fp, "## Tables from the first and second half of the reference pings differ by (dB rms), and from the\n");
-		fprintf(fp, "## odd and even pings (noise): change within the reference data %.2f dB\n", mb_pr_bspattern_change(pattern));
+		fprintf(fp, "## alternate blocks of pings (noise): change within the reference data %.2f dB\n", mb_pr_bspattern_change(pattern));
 		fprintf(fp, "# half_difference: %.2f %.2f\n", pattern->half_rms, pattern->parity_rms);
 	}
+	if (pattern->nlocal > 0)
+		fprintf(fp, "## Local keys left out (beams from one part of the reference data only): %d\n", pattern->nlocal);
 	fprintf(fp, "## GSAB (Lamarche et al., 2011): A (dB) B (deg) C (dB) D E (dB) F (deg)\n");
 	fprintf(fp, "# gsab: %.4f %.4f %.4f %.4f %.4f %.4f\n", 10.0 * log10(pattern->gsab[0]), pattern->gsab[1],
 	        10.0 * log10(pattern->gsab[2]), pattern->gsab[3], 10.0 * log10(pattern->gsab[4]), pattern->gsab[5]);
@@ -6044,17 +6109,25 @@ int mb_pr_bspattern_read(int verbose, const char *file, struct mb_pr_bspattern_s
 /*--------------------------------------------------------------------*/
 /* Residual of the table for one beam, linearly interpolated in the beam angle
    between the neighbouring bins that hold values (or the nearest such bin when
-   the angle lies within one bin of the table's ends). */
-int mb_pr_bspattern_get(int verbose, const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
-                        double pulse_length, double rx_angle, double *residual, int *error) {
+   the angle lies within one bin of the table's ends). A beam whose key is not in
+   the table uses the key of the same transmit sector with the nearest pulse
+   length, then the nearest frequency (*fallback set). */
+static int mb_pr_bspattern_lookup(int verbose, const struct mb_pr_bspattern_struct *pattern, int sector,
+                                  double frequency, double pulse_length, double rx_angle, double *residual,
+                                  bool *fallback, int *error) {
 	*residual = 0.0;
+	*fallback = false;
 	*error = MB_ERROR_NO_ERROR;
 	if (!isfinite(rx_angle) || fabs(rx_angle) > 90.0) {
 		*error = MB_ERROR_NOT_ENOUGH_DATA;
 		return (MB_FAILURE);
 	}
 	mb_pr_bspattern_round_key(pattern, &sector, &frequency, &pulse_length);
-	const int k = mb_pr_bspattern_find(pattern, sector, frequency, pulse_length);
+	int k = mb_pr_bspattern_find(pattern, sector, frequency, pulse_length);
+	if (k < 0 && sector >= 0) {
+		k = mb_pr_bspattern_find_nearest(pattern, sector, frequency, pulse_length);
+		*fallback = k >= 0;
+	}
 	if (k < 0) {
 		*error = MB_ERROR_NOT_ENOUGH_DATA;
 		return (MB_FAILURE);
@@ -6083,14 +6156,22 @@ int mb_pr_bspattern_get(int verbose, const struct mb_pr_bspattern_struct *patter
 		return (MB_FAILURE);
 	}
 	if (verbose >= 2)
-		fprintf(stderr, "dbg2  MBIO function <%s>: sector:%d frequency:%f pulse:%f rx_angle:%f residual:%f\n", __func__,
-		        sector, frequency, pulse_length, rx_angle, *residual);
+		fprintf(stderr, "dbg2  MBIO function <%s>: sector:%d frequency:%f pulse:%f rx_angle:%f key:%d fallback:%d residual:%f\n",
+		        __func__, sector, frequency, pulse_length, rx_angle, k, *fallback, *residual);
 	return (MB_SUCCESS);
+}
+int mb_pr_bspattern_get(int verbose, const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                        double pulse_length, double rx_angle, double *residual, int *error) {
+	bool fallback;
+	return (mb_pr_bspattern_lookup(verbose, pattern, sector, frequency, pulse_length, rx_angle, residual, &fallback,
+	                               error));
 }
 /*--------------------------------------------------------------------*/
 /* Subtract the beam pattern residuals from the amplitudes of usable beams and
    from sidescan pixels (using the beam nearest across track); beams and pixels
-   whose key or angle the table does not cover are left unchanged. */
+   whose angle the table does not cover, or whose transmit sector has no key, are
+   left unchanged. *namp_fallback counts the beams corrected with another key of
+   their sector (see mb_pr_bspattern_lookup). */
 /* Whether the table may be applied to a ping with beam amplitude level state
    amp_state: not when the table was already applied (MB_RADIO_BEAM_PATTERN), and
    not when the ping's manufacturer calibration (MB_RADIO_CALIBRATION) differs
@@ -6109,7 +6190,8 @@ int mb_pr_bspattern_state_ok(const struct mb_pr_bspattern_struct *pattern, int a
 int mb_pr_bspattern_apply(int verbose, const struct mb_pr_bspattern_struct *pattern, int nbeams, const char *beamflag,
                           const double *bathacrosstrack, double *amp, const int *sector, const double *frequency,
                           const double *pulse_length, const double *rx_angle, int npixels, double *ss,
-                          const double *ssacrosstrack, int *namp_corrected, int *nss_corrected, int *error) {
+                          const double *ssacrosstrack, int *namp_corrected, int *nss_corrected, int *namp_fallback,
+                          int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2       nkeys:            %d\n", pattern->nkeys);
@@ -6118,15 +6200,19 @@ int mb_pr_bspattern_apply(int verbose, const struct mb_pr_bspattern_struct *patt
 	}
 	*namp_corrected = 0;
 	*nss_corrected = 0;
+	*namp_fallback = 0;
 	*error = MB_ERROR_NO_ERROR;
 	int get_error;
+	bool fallback;
 	for (int i = 0; i < nbeams; i++) {
 		double residual;
 		if (mb_beam_ok(beamflag[i]) &&
-		    mb_pr_bspattern_get(verbose, pattern, sector[i], frequency[i], pulse_length[i], rx_angle[i], &residual,
-		                        &get_error) == MB_SUCCESS) {
+		    mb_pr_bspattern_lookup(verbose, pattern, sector[i], frequency[i], pulse_length[i], rx_angle[i], &residual,
+		                           &fallback, &get_error) == MB_SUCCESS) {
 			amp[i] -= residual;
 			(*namp_corrected)++;
+			if (fallback)
+				(*namp_fallback)++;
 		}
 	}
 	for (int j = 0; j < npixels && ss != NULL; j++) {
@@ -6155,6 +6241,7 @@ int mb_pr_bspattern_apply(int verbose, const struct mb_pr_bspattern_struct *patt
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2       namp_corrected:   %d\n", *namp_corrected);
 		fprintf(stderr, "dbg2       nss_corrected:    %d\n", *nss_corrected);
+		fprintf(stderr, "dbg2       namp_fallback:    %d\n", *namp_fallback);
 	}
 	return (MB_SUCCESS);
 }

@@ -220,18 +220,61 @@ TEST(MbProcessBsPatternTest, ApplyBeamsAndPixels) {
   const int npixels = 3;
   double ss[npixels] = {-25.0, MB_SIDESCAN_NULL, -25.0};
   const double ssacrosstrack[npixels] = {-90.0, 0.0, 95.0};
-  int namp, nss, error;
+  int namp, nss, nfallback, error;
   ASSERT_EQ(MB_SUCCESS, mb_pr_bspattern_apply(0, &p.table, nbeams, beamflag, acrosstrack, amp, sector, frequency, pulse,
-                                              rx_angle, npixels, ss, ssacrosstrack, &namp, &nss, &error));
+                                              rx_angle, npixels, ss, ssacrosstrack, &namp, &nss, &nfallback, &error));
   const double mean = p.table.offset;
   EXPECT_EQ(2, namp);
   EXPECT_EQ(2, nss);
+  EXPECT_EQ(0, nfallback);
   EXPECT_NEAR(-30.0 - (1.0 - mean), amp[0], 1e-9);
   EXPECT_DOUBLE_EQ(-30.0, amp[1]);  // null beam unchanged
   EXPECT_NEAR(-30.0 - (2.0 - mean), amp[2], 1e-9);
   EXPECT_NEAR(-25.0 - (1.0 - mean), ss[0], 1e-9);
   EXPECT_DOUBLE_EQ(MB_SIDESCAN_NULL, ss[1]);
   EXPECT_NEAR(-25.0 - (2.0 - mean), ss[2], 1e-9);
+}
+
+// a beam whose key is not in the table uses the key of its transmit sector with the
+// nearest pulse length, then the nearest frequency; a sector without keys gets none
+TEST(MbProcessBsPatternTest, FallbackKey) {
+  int error;
+  mb_pr_bspattern_struct table;
+  mb_pr_bspattern_init(0, &table, MB_PR_BSPATTERN_KEY_SECTOR, 1.0, 5, &error);
+  for (int repeat = 0; repeat < 10; repeat++)
+    for (int a = -30; a <= 30; a++) {
+      mb_pr_bspattern_add(0, &table, 0, 270000.0, 0.0003, a, 1.0, &error);
+      mb_pr_bspattern_add(0, &table, 0, 300000.0, 0.0006, a, 3.0, &error);
+      mb_pr_bspattern_add(0, &table, 0, 400000.0, 0.0003, a, 5.0, &error);
+    }
+  mb_pr_bspattern_finish(0, &table, &error);
+  ASSERT_EQ(3, table.nkeys);
+  const double offset = table.offset;
+  double residual;
+  // 0.1 ms: nearest pulse 0.3 ms (two keys), of these the nearest frequency 270 kHz
+  ASSERT_EQ(MB_SUCCESS, mb_pr_bspattern_get(0, &table, 0, 260000.0, 0.0001, 10.0, &residual, &error));
+  EXPECT_NEAR(1.0 - offset, residual, 1e-9);
+  ASSERT_EQ(MB_SUCCESS, mb_pr_bspattern_get(0, &table, 0, 390000.0, 0.0001, 10.0, &residual, &error));
+  EXPECT_NEAR(5.0 - offset, residual, 1e-9);
+  // 0.7 ms: nearest pulse 0.6 ms
+  ASSERT_EQ(MB_SUCCESS, mb_pr_bspattern_get(0, &table, 0, 270000.0, 0.0007, 10.0, &residual, &error));
+  EXPECT_NEAR(3.0 - offset, residual, 1e-9);
+  // no key for sector 1
+  EXPECT_EQ(MB_FAILURE, mb_pr_bspattern_get(0, &table, 1, 270000.0, 0.0003, 10.0, &residual, &error));
+  // counted by mb_pr_bspattern_apply
+  const char beamflag[2] = {MB_FLAG_NONE, MB_FLAG_NONE};
+  const double acrosstrack[2] = {-10.0, 10.0};
+  double amp[2] = {-30.0, -30.0};
+  const int sector[2] = {0, 0};
+  const double frequency[2] = {270000.0, 260000.0};
+  const double pulse[2] = {0.0003, 0.0001};
+  const double rx_angle[2] = {-10.0, 10.0};
+  int namp, nss, nfallback;
+  ASSERT_EQ(MB_SUCCESS, mb_pr_bspattern_apply(0, &table, 2, beamflag, acrosstrack, amp, sector, frequency, pulse,
+                                              rx_angle, 0, nullptr, nullptr, &namp, &nss, &nfallback, &error));
+  EXPECT_EQ(2, namp);
+  EXPECT_EQ(1, nfallback);
+  mb_pr_bspattern_free(0, &table, &error);
 }
 
 TEST(MbProcessBsPatternTest, IncidenceRange) {

@@ -1335,6 +1335,9 @@ int mb_pr_fit_gsab(int verbose, int n, const double *angle, const double *level,
                                                response are not used in the table */
 #define MB_PR_BSPATTERN_CHANGE_LIMIT 1.0  /* warn when the half tables differ by more than this (dB rms)
                                                beyond the sampling noise */
+#define MB_PR_BSPATTERN_LOCAL_SHARE 0.1   /* a key with less than this share of its beams in one half of
+                                               the reference pings is local: its table holds the seafloor
+                                               where it was logged (mbbackpattern) */
 #define MB_PR_BSPATTERN_SONARCAL_UNKNOWN -1 /* manufacturer calibration of the reference data not recorded */
 #define MB_PR_BSPATTERN_SONARCAL_NONE 0     /* reference data without manufacturer calibration */
 #define MB_PR_BSPATTERN_SONARCAL_APPLIED 1  /* reference data with manufacturer calibration (MB_RADIO_CALIBRATION) */
@@ -1360,8 +1363,9 @@ struct mb_pr_bspattern_struct {
   long noutliers;               /* beams not added because of outlier_limit */
   double half_rms;              /* rms difference (dB) of tables from the first and the second half of the
                                    reference pings (-1: not computed) */
-  double parity_rms;            /* rms difference (dB) of tables from the odd and the even pings: the sampling
+  double parity_rms;            /* rms difference (dB) of tables from alternate blocks of pings: the sampling
                                    noise of half_rms (-1: not computed) */
+  int nlocal;                   /* local keys left out of the table (MB_PR_BSPATTERN_LOCAL_SHARE) */
   double gsab[MB_PR_GSAB_NPAR]; /* seafloor angular response removed before taking residuals
                                    (A, C, E linear here, in dB in the table file) */
   double gsab_rms;
@@ -1378,6 +1382,9 @@ int mb_pr_bspattern_incidence_range(int verbose, int nbins, double dangle, const
 int mb_pr_bspattern_compare(int verbose, const struct mb_pr_bspattern_struct *table_a,
                             const struct mb_pr_bspattern_struct *table_b, int *nbins, double *rms, int *error);
 double mb_pr_bspattern_change(const struct mb_pr_bspattern_struct *pattern);
+long mb_pr_bspattern_key_beams(const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                               double pulse_length, double *mean);
+int mb_pr_bspattern_remove_key(int verbose, struct mb_pr_bspattern_struct *pattern, int k, int *error);
 int mb_pr_bspattern_init(int verbose, struct mb_pr_bspattern_struct *pattern, int key_mode, double dangle, int min_count,
                          int *error);
 int mb_pr_bspattern_free(int verbose, struct mb_pr_bspattern_struct *pattern, int *error);
@@ -1393,7 +1400,8 @@ int mb_pr_bspattern_state_ok(const struct mb_pr_bspattern_struct *pattern, int a
 int mb_pr_bspattern_apply(int verbose, const struct mb_pr_bspattern_struct *pattern, int nbeams, const char *beamflag,
                           const double *bathacrosstrack, double *amp, const int *sector, const double *frequency,
                           const double *pulse_length, const double *rx_angle, int npixels, double *ss,
-                          const double *ssacrosstrack, int *namp_corrected, int *nss_corrected, int *error);
+                          const double *ssacrosstrack, int *namp_corrected, int *nss_corrected, int *namp_fallback,
+                          int *error);
 int mb_pr_get_insonified_area(int verbose, double range, double incidence_across, double incidence_along,
                               double beamwidth_along, double beamwidth_across, double pulse_length, double soundspeed,
                               double *area, int *regime, int *error);

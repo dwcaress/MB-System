@@ -28,13 +28,22 @@ class MbbackpatternTest(unittest.TestCase):
     self.assertIn('residual beam pattern', output)
     for option in ('--angle-bin=degrees {-Ddegrees}', '--format=format {-Fformat}', '--help {-H}',
                    '--input=datalist {-Idatalist}', '--key=sector|angle {-Ksector|angle}',
-                   '--min-count=count {-Ncount}', '--output=file {-Ofile}', '--verbose {-V}'):
+                   '--local-keys=drop|keep {-Ldrop|keep}', '--min-count=count {-Ncount}', '--output=file {-Ofile}', '--verbose {-V}'):
       self.assertIn(option, output)
 
   def testBadKey(self):
     raised = False
     try:
       subprocess.check_output([self.cmd, '--key=sonar'], stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as e:
+      raised = True
+      self.assertIn(b'usage: mbbackpattern', e.output)
+    self.assertTrue(raised)
+
+  def testBadLocalKeys(self):
+    raised = False
+    try:
+      subprocess.check_output([self.cmd, '--local-keys=ignore'], stderr=subprocess.STDOUT)
     except subprocess.CalledProcessError as e:
       raised = True
       self.assertIn(b'usage: mbbackpattern', e.output)

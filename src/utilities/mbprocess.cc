@@ -976,6 +976,7 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   struct mb_pr_bspattern_struct *bspattern = nullptr;
   int bspattern_namp_total = 0;
   int bspattern_nss_total = 0;
+  int bspattern_namp_fallback_total = 0;
   int bspattern_nping_skipped = 0;
   int bspattern_sonar_calibration = MB_PR_BSPATTERN_SONARCAL_UNKNOWN;
   double slope;
@@ -5723,19 +5724,21 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
         /* subtract the residual beam pattern per transmit sector and beam angle */
         int namp_corrected = 0;
         int nss_corrected = 0;
+        int namp_fallback = 0;
         if (bspattern != nullptr && !mb_pr_bspattern_state_ok(bspattern, amp_state)) {
           bspattern_nping_skipped++;
         }
         else if (bspattern != nullptr) {
           mb_pr_bspattern_apply(verbose, bspattern, nbath, beamflag, bathacrosstrack, amp, rad_sector, rad_frequency,
                                 rad_pulse_length, rad_rx_angle, nss, ss, ssacrosstrack, &namp_corrected,
-                                &nss_corrected, &rad_error);
+                                &nss_corrected, &namp_fallback, &rad_error);
           if (namp_corrected > 0)
             amp_state_new |= MB_RADIO_BEAM_PATTERN;
           if (nss_corrected > 0)
             ss_state_new |= MB_RADIO_BEAM_PATTERN;
           bspattern_namp_total += namp_corrected;
           bspattern_nss_total += nss_corrected;
+          bspattern_namp_fallback_total += namp_fallback;
         }
 
         if (namp_reduced > 0 || nss_reduced > 0 || namp_corrected > 0 || nss_corrected > 0)
@@ -6382,6 +6385,12 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       fprintf(stderr, "%d amplitude and %d sidescan values corrected for the beam pattern\n", bspattern_namp_total,
               bspattern_nss_total);
   }
+  if (bspattern_namp_fallback_total > 0)
+    fprintf(stderr,
+            "\nNote: %d amplitude values have no key of their own in the beam pattern table (a sonar mode left out\n"
+            "by mbbackpattern or not in its reference data) and were corrected with the key of the same transmit\n"
+            "sector with the nearest pulse length and frequency\n",
+            bspattern_namp_fallback_total);
   if (ctd_used && ctd_nping_logged > 0)
     fprintf(stderr,
             "\nWarning: %d pings kept the logged absorption: no beam had a logged absorption, a frequency and a\n"

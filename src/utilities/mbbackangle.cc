@@ -1930,10 +1930,10 @@ int main(int argc, char **argv) {
 						}
 						/* as mbprocess: not to pings whose manufacturer calibration differs from the table's */
 						if (bs_pattern_on && mb_pr_bspattern_state_ok(bs_pattern, amp_state)) {
-							int namp_corrected, nss_corrected;
+							int namp_corrected, nss_corrected, namp_fallback;
 							mb_pr_bspattern_apply(verbose, bs_pattern, beams_bath, beamflag, bathacrosstrack, amp, rad_sector,
 							                      rad_frequency, rad_pulse_length, rad_rx_angle, pixels_ss, ss, ssacrosstrack,
-							                      &namp_corrected, &nss_corrected, &rad_error);
+							                      &namp_corrected, &nss_corrected, &namp_fallback, &rad_error);
 							ping_amp_state |= MB_RADIO_BEAM_PATTERN;
 							ping_ss_state |= MB_RADIO_BEAM_PATTERN;
 						}
