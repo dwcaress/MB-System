@@ -583,11 +583,22 @@ int main(int argc, char **argv) {
             run.user = user;
         } else if (const char *user_name = std::getenv("LOGNAME")) {
             run.user = user_name;
+#ifdef _WIN32
+        } else if (const char *windows_user = std::getenv("USERNAME")) {
+            run.user = windows_user;
+#endif
         }
+#ifdef _WIN32
+        // gethostname() needs Winsock started on Windows; the computer name is in the environment
+        if (const char *host = std::getenv("COMPUTERNAME")) {
+            run.host = host;
+        }
+#else
         char host[256] = "";
         if (gethostname(host, sizeof(host) - 1) == 0) {
             run.host = host;
         }
+#endif
 
         std::error_code absolute_error;
         const std::filesystem::path datalist = std::filesystem::absolute(options.input_datalist, absolute_error);
