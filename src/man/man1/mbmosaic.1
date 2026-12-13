@@ -257,6 +257,23 @@ A datalist file containing references to all of the swath files actually
 contibuting to the grid is also created. This file is named by adding
 a ".mb-1" suffix to the root string.
 
+When amplitude or sidescan is mosaicked, a text file describing the
+backscatter in the mosaic is also created, named by adding ".bsinfo" to
+the grid filename (e.g. "root.grd.bsinfo"). For each swath file
+contributing to the mosaic it lists the level state of the values (the
+corrections applied, as reported by \fBmbinfo\fP \fB\-\-backscatter\fP,
+sampled from the first ten data pings), the level reduction, angle
+correction and sidescan recalculation settings of the file's parameter
+file (including whether its angle correction table was averaged in dB or
+linear intensity), and the resulting processing level BL0 to BL4 as defined
+by Schimel et al. (2018). The header records how the cell values were made
+(single value or weighted mean, averaging domain, priority), and a summary
+counts the files per level state, processing level and processing setting,
+marking a mixture as MIXED. When the processing level of the contributing
+files is known, the grid title says it, for example
+"Backscatter BL4, linear mean (dB)"; otherwise the title is "Amplitude Grid"
+or "Sidescan Grid" as before.
+
 The \fB\-M\fP option causes \fBmbmosaic\fP to output two additional
 grids, the first ("root_num.grd") being the number of high priority
 data points used within each bin, and the second ("root_sd.grd")

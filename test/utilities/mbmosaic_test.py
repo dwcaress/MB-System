@@ -80,5 +80,43 @@ class MbmosaicTest(unittest.TestCase):
       self.assertGreater(sum(1 for d, l in cells if l > d + 0.01), len(cells) // 2)
 
 
+  def testBackscatterInfo(self):
+    # an amplitude mosaic is described in <grid file>.bsinfo: one section per
+    # contributing file with its level state and parameter file settings
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--priority-range=1',
+           '--grid-spacing=5/5/meters!', '--bounds=-120.0121/-120.0108/39.2139/39.2155', '--grid-format=4']
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      subprocess.check_output(cmd + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmpdir)
+      with open(os.path.join(tmpdir, 'plain.asc.bsinfo')) as info:
+        text = info.read()
+      self.assertIn('data: beam amplitude', text)
+      self.assertIn('averaging db', text)
+      self.assertIn('file: ' + swath, text)
+      self.assertIn('level state: 0x080 (unknown)', text)
+      self.assertIn('parameter file: none', text)
+      self.assertIn('processing level: unknown', text)
+      self.assertIn('grid title: Amplitude Grid', text)
+      self.assertIn('summary: 1 files', text)
+      self.assertNotIn('MIXED', text)
+
+      with open(os.path.join(tmpdir, swath + '.par'), 'w') as par:
+        par.write('AMPCORRMODE 1\nAMPCORRFILE missing.aga\nAMPCORRREFERENCE 20/60\n')
+      subprocess.check_output(cmd + ['--output=par', '--average=linear'], stderr=subprocess.STDOUT, cwd=tmpdir)
+      with open(os.path.join(tmpdir, 'par.asc.bsinfo')) as info:
+        text = info.read()
+      self.assertIn('averaging linear', text)
+      self.assertIn('AMPCORRMODE 1', text)
+      self.assertIn('AMPCORRREFERENCE 20/60', text)
+      self.assertIn('table averaging: table not found', text)
+      self.assertIn('processing level: unknown, angle table applied', text)
+
+
 if __name__ == '__main__':
   unittest.main()
