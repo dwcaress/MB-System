@@ -245,6 +245,29 @@ bool name_time(const std::string &path, std::string &line, double &time_d) {
   return true;
 }
 
+/* time from an R2Sonic file name YYYYMMDD_HHMMSS... */
+bool r2sonic_name_time(const std::string &path, double &time_d) {
+  static const std::regex pattern("^(\\d{4})(\\d{2})(\\d{2})_(\\d{2})(\\d{2})(\\d{2})");
+  std::smatch m;
+  const std::string name = std::filesystem::path(path).filename().string();
+  if (!std::regex_search(name, m, pattern))
+    return false;
+  time_d = epoch_seconds(std::stoi(m[1]), std::stoi(m[2]), std::stoi(m[3]), std::stoi(m[4]), std::stoi(m[5]),
+                         std::stoi(m[6]));
+  return true;
+}
+
+/* an R2Sonic water column file: its first packet is a WCD0 packet */
+bool is_r2sonic_wc(const std::string &path) {
+  FILE *fp = std::fopen(path.c_str(), "rb");
+  if (fp == nullptr)
+    return false;
+  char name[4] = {0, 0, 0, 0};
+  const bool ok = std::fread(name, 1, 4, fp) == 4 && std::memcmp(name, "WCD0", 4) == 0;
+  std::fclose(fp);
+  return ok;
+}
+
 std::string lower_extension(const std::string &path) {
   std::string ext = std::filesystem::path(path).extension().string();
   std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
@@ -321,6 +344,8 @@ int get_format(const std::string &path) {
     return MBF_EM710RAW;  // the same
   if (lower_extension(path) == ".seg")
     return MBF_SEGYSEGY;  // a SEG-Y suffix (Kongsberg TOPAS) that mb_get_format() does not know
+  if (lower_extension(path) == ".wc" && is_r2sonic_wc(path))
+    return MBF_R2SONICR;  // R2Sonic water column; not recognised by mb_get_format() (as *.kmwcd)
   std::vector<char> file(path.begin(), path.end());
   file.push_back('\0');
   std::vector<char> root(MB_PATH_MAXLINE, '\0');
@@ -374,7 +399,45 @@ bool read_datalist(const std::string &path, std::vector<std::pair<std::string, i
 }
 
 /*--------------------------------------------------------------------*/
+/* the survey file of an R2Sonic *.wc file: in the same directory, the *.mb272, *.bath or *.r2sc file
+   whose name time is the latest at or before that of the *.wc file (a survey file is logged for longer
+   than a water column file), at most a day earlier; of files with the same time a *.mb272 is preferred
+   (one processed by mbprocess, *p.mb272, first), then *.bath, then *.r2sc */
+static std::string find_r2sonic_survey(const std::string &path) {
+  double time_d;
+  if (!r2sonic_name_time(path, time_d))
+    return std::string();
+  const std::filesystem::path dir = std::filesystem::absolute(std::filesystem::path(path)).parent_path();
+  std::string best;
+  double best_time = 0.0;
+  int best_rank = 0;
+  std::error_code ec;
+  for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+    const std::string cand = entry.path().string();
+    const std::string ext = lower_extension(cand);
+    const std::string stem = entry.path().stem().string();
+    int rank = 0;
+    if (ext == ".mb272")
+      rank = (!stem.empty() && stem.back() == 'p') ? 4 : 3;
+    else if (ext == ".bath")
+      rank = 2;
+    else if (ext == ".r2sc")
+      rank = 1;
+    double cand_time;
+    if (rank == 0 || !r2sonic_name_time(cand, cand_time) || cand_time > time_d || time_d - cand_time > 86400.0)
+      continue;
+    if (best.empty() || cand_time > best_time || (cand_time == best_time && rank > best_rank)) {
+      best = cand;
+      best_time = cand_time;
+      best_rank = rank;
+    }
+  }
+  return best;
+}
+
 std::string find_companion(const std::string &path, double max_offset_s) {
+  if (lower_extension(path) == ".wc")
+    return find_r2sonic_survey(path);
   std::string line;
   double time_d;
   if (!name_time(path, line, time_d))
@@ -718,7 +781,7 @@ bool Line::load(const std::string &path, const Progress &progress, std::string *
     return has_wc;
   }
   const std::string ext = lower_extension(path);
-  const bool is_kmwcd = ext == ".kmwcd" || ext == ".wcd";
+  const bool is_kmwcd = ext == ".kmwcd" || ext == ".wcd" || ext == ".wc";
   const bool is_kmall = ext == ".kmall" || ext == ".all";
   kmwcd = is_kmwcd ? path : (is_kmall ? find_companion(path) : path);
   if (ext == ".all" && kmwcd.empty())

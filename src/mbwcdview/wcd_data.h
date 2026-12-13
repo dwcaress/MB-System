@@ -25,7 +25,8 @@
  * Data layer of mbwcdview (no Qt): reads water column and survey data through
  * MBIO, keeps all water column pings of a file in memory and pairs a Kongsberg
  * *.kmall or *.all (navigation, attitude, bathymetry) with its *.kmwcd or *.wcd
- * (water column). Other files, such as Reson 7k *.s7k files, hold both.
+ * (water column), or an R2Sonic *.wc (water column) with its *.mb272, *.bath or *.r2sc.
+ * Other files, such as Reson 7k *.s7k files, hold both.
  *
  * Conventions as in MBIO: time_d seconds since 1970, depths positive down,
  * acrosstrack positive to starboard, angles in degrees.
@@ -176,12 +177,13 @@ struct SurveyPings {
 bool load_survey(const std::string &path, int format, SurveyPings &survey, std::string *message,
                  bool travel_times = false);
 
-/* MBIO format of a file name (0 if unknown); *.kmwcd gives 261, *.wcd 58, *.seg 160; PARASOUND
+/* MBIO format of a file name (0 if unknown); *.kmwcd gives 261, *.wcd 58, *.seg 160, an R2Sonic *.wc 271; PARASOUND
    *.ps3 files, which MBIO does not read, give 0 and are read by name */
 int get_format(const std::string &path);
 
 /* The *.kmwcd of a *.kmall, the *.wcd of a *.all or the reverse: same line number,
-   nearest file name time */
+   nearest file name time; the survey file (*.mb272, *.bath, *.r2sc) of an R2Sonic *.wc:
+   the latest name time at or before the *.wc's, within a day */
 std::string find_companion(const std::string &path, double max_offset_s = 600.0);
 
 /* a datalist: format MBF_DATALIST (-1) given, or a name MBIO takes for one (*.mb-1) */

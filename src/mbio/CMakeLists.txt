@@ -128,6 +128,8 @@ set(SRC
     mbr_oicmbari.c
     mbr_omghdcsj.c
     mbr_photgram.c
+    mbr_r2sonicp.c
+    mbr_r2sonicr.c
     mbr_reson7k3.c
     mbr_reson7kr.c
     mbr_samesurf.c
@@ -176,6 +178,7 @@ set(SRC
     mbsys_navnetcdf.c
     mbsys_netcdf.c
     mbsys_oic.c
+    mbsys_r2sonic.c
     mbsys_reson.c
     mbsys_reson7k.c
     mbsys_reson7k3.c

@@ -98,6 +98,9 @@ check_SCRIPTS += mbnavlab2fnv_test.py
 TESTS += mbnavlist_test.py
 check_SCRIPTS += mbnavlist_test.py
 
+TESTS += mbphins2fnv_test.py
+check_SCRIPTS += mbphins2fnv_test.py
+
 TESTS += mbpreprocess_test.py
 check_SCRIPTS += mbpreprocess_test.py
 
@@ -158,6 +161,9 @@ check_SCRIPTS += mbusbl2fnv_test.py
 
 TESTS += mbvoxelclean_test.py
 check_SCRIPTS += mbvoxelclean_test.py
+
+TESTS += r2sonic_format_test.py
+check_SCRIPTS += r2sonic_format_test.py
 
 ## HAVE_PYTHON
 # endif
