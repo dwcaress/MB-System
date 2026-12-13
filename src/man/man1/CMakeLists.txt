@@ -7,6 +7,8 @@ set(manpages
     mbauvloglist.1
     mbbackangle.1
     mbbackclass.1
+    mbbackara.1
+    mbbackpattern.1
     mbclean.1
     mbconfig.1
     mbcontour.1
@@ -34,6 +36,7 @@ set(manpages
     mbimagelist.1
     mbinfo.1
     mbnavlab2fnv.1
+    mbphins2fnv.1
     mblevitus.1
     mblist.1
     mbm_arc2grd.1

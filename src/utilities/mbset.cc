@@ -907,6 +907,14 @@ int main(int argc, char **argv) {
         found = true;
 				sscanf(pargv[i], "AMPCORRSYMMETRY:%d", &process.mbp_ampcorr_symmetry);
 			}
+			if (!found && strncmp(pargv[i], "AMPCORRREFERENCE", 16) == 0) {
+        found = true;
+				sscanf(pargv[i], "AMPCORRREFERENCE:%lf/%lf", &process.mbp_ampcorr_refmin, &process.mbp_ampcorr_refmax);
+				if (process.mbp_ampcorr_refmax <= process.mbp_ampcorr_refmin) {
+					process.mbp_ampcorr_refmin = 0.0;
+					process.mbp_ampcorr_refmax = 0.0;
+				}
+			}
 			if (!found && strncmp(pargv[i], "AMPCORRANGLE", 12) == 0) {
         found = true;
 				sscanf(pargv[i], "AMPCORRANGLE:%lf", &process.mbp_ampcorr_angle);
@@ -914,6 +922,11 @@ int main(int argc, char **argv) {
 			if (!found && strncmp(pargv[i], "AMPCORRSLOPE", 12) == 0) {
         found = true;
 				sscanf(pargv[i], "AMPCORRSLOPE:%d", &process.mbp_ampcorr_slope);
+			}
+			if (!found && strncmp(pargv[i], "AMPCORRTHEMEFILE", 16) == 0) {
+        found = true;
+				if (sscanf(pargv[i], "AMPCORRTHEMEFILE:%1023s", process.mbp_ampcorr_themefile) != 1)
+					process.mbp_ampcorr_themefile[0] = '\0';
 			}
 			if (!found && strncmp(pargv[i], "AMPSSCORRTOPOFILE", 17) == 0) {
         found = true;
@@ -927,6 +940,11 @@ int main(int argc, char **argv) {
 				if (!is_explicit && process.mbp_sscorr_mode == MBP_SSCORR_OFF) {
 					process.mbp_sscorrfile[0] = '\0';
 				}
+			}
+			if (!found && strncmp(pargv[i], "SSCORRTHEMEFILE", 15) == 0) {
+        found = true;
+				if (sscanf(pargv[i], "SSCORRTHEMEFILE:%1023s", process.mbp_sscorr_themefile) != 1)
+					process.mbp_sscorr_themefile[0] = '\0';
 			}
 			if (!found && strncmp(pargv[i], "SSCORRFILE", 10) == 0) {
         found = true;
@@ -943,6 +961,14 @@ int main(int argc, char **argv) {
         found = true;
 				sscanf(pargv[i], "SSCORRSYMMETRY:%d", &process.mbp_sscorr_symmetry);
 			}
+			if (!found && strncmp(pargv[i], "SSCORRREFERENCE", 15) == 0) {
+        found = true;
+				sscanf(pargv[i], "SSCORRREFERENCE:%lf/%lf", &process.mbp_sscorr_refmin, &process.mbp_sscorr_refmax);
+				if (process.mbp_sscorr_refmax <= process.mbp_sscorr_refmin) {
+					process.mbp_sscorr_refmin = 0.0;
+					process.mbp_sscorr_refmax = 0.0;
+				}
+			}
 			if (!found && strncmp(pargv[i], "SSCORRANGLE", 11) == 0) {
         found = true;
 				sscanf(pargv[i], "SSCORRANGLE:%lf", &process.mbp_sscorr_angle);
@@ -950,6 +976,47 @@ int main(int argc, char **argv) {
 			if (!found && strncmp(pargv[i], "SSCORRSLOPE", 11) == 0) {
         found = true;
 				sscanf(pargv[i], "SSCORRSLOPE:%d", &process.mbp_sscorr_slope);
+			}
+			/* backscatter level reduction */
+			if (!found && strncmp(pargv[i], "BSLEVELMODE", 11) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELMODE:%d", &process.mbp_bslevel_mode);
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELSLOPE", 12) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELSLOPE:%d", &process.mbp_bslevel_slope);
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELLAMBERT", 14) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELLAMBERT:%d", &process.mbp_bslevel_lambert);
+			}
+			/* BSLEVELABSORPTION is a prefix of BSLEVELABSORPTIONFILE: check the longer first */
+			if (!found && strncmp(pargv[i], "BSLEVELABSORPTIONFILE", 21) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELABSORPTIONFILE:%1023s", process.mbp_bslevel_absorptionfile);
+				if (!is_explicit) {
+					process.mbp_bslevel_absorption = MBP_BSLEVEL_ON;
+				}
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELABSORPTION", 17) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELABSORPTION:%d", &process.mbp_bslevel_absorption);
+			}
+			if (!found && strncmp(pargv[i], "BSPATTERNMODE", 13) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSPATTERNMODE:%d", &process.mbp_bspattern_mode);
+			}
+			if (!found && strncmp(pargv[i], "BSPATTERNFILE", 13) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSPATTERNFILE:%1023s", process.mbp_bspattern_file);
+				if (!is_explicit) {
+					process.mbp_bspattern_mode = MBP_BSPATTERN_ON;
+				}
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELBEAMWIDTH", 16) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELBEAMWIDTH:%lf/%lf", &process.mbp_bslevel_beamwidth_along,
+				       &process.mbp_bslevel_beamwidth_across);
 			}
 			/* sidescan recalculation */
 			if (!found && strncmp(pargv[i], "SSRECALCMODE", 12) == 0) {
@@ -1335,6 +1402,8 @@ int main(int argc, char **argv) {
 			if (process.mbp_ampcorr_mode == MBP_SSCORR_ON) {
 				fprintf(stderr, "  Amplitude vs grazing angle corrections applied to amplitudes.\n");
 				fprintf(stderr, "  Amplitude correction file:      %s m\n", process.mbp_ampcorrfile);
+				if (strlen(process.mbp_ampcorr_themefile) > 0)
+					fprintf(stderr, "  Theme correction file:          %s\n", process.mbp_ampcorr_themefile);
 				if (process.mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION)
 					fprintf(stderr, "  Amplitude correction by subtraction (dB scale)\n");
 				else
@@ -1344,6 +1413,9 @@ int main(int argc, char **argv) {
 				else
 					fprintf(stderr, "  AVGA tables allowed to be asymmetric\n");
 				fprintf(stderr, "  Reference grazing angle:       %f deg\n", process.mbp_ampcorr_angle);
+				if (process.mbp_ampcorr_refmax > process.mbp_ampcorr_refmin)
+					fprintf(stderr, "  Reference interval (used):     %f to %f deg\n", process.mbp_ampcorr_refmin,
+					        process.mbp_ampcorr_refmax);
 				if (process.mbp_ampcorr_slope == MBP_AMPCORR_IGNORESLOPE)
 					fprintf(stderr, "  Amplitude correction ignores seafloor slope\n");
 				else if (process.mbp_ampcorr_slope == MBP_AMPCORR_USESLOPE)
@@ -1360,6 +1432,8 @@ int main(int argc, char **argv) {
 			if (process.mbp_sscorr_mode == MBP_SSCORR_ON) {
 				fprintf(stderr, "  Amplitude vs grazing angle corrections applied to sidescan.\n");
 				fprintf(stderr, "  Sidescan correction file:      %s m\n", process.mbp_sscorrfile);
+				if (strlen(process.mbp_sscorr_themefile) > 0)
+					fprintf(stderr, "  Theme correction file:          %s\n", process.mbp_sscorr_themefile);
 				if (process.mbp_sscorr_type == MBP_SSCORR_SUBTRACTION)
 					fprintf(stderr, "  Sidescan correction by subtraction (dB scale)\n");
 				else
@@ -1369,6 +1443,9 @@ int main(int argc, char **argv) {
 				else
 					fprintf(stderr, "  AVGA tables allowed to be asymmetric\n");
 				fprintf(stderr, "  Reference grazing angle:       %f deg\n", process.mbp_sscorr_angle);
+				if (process.mbp_sscorr_refmax > process.mbp_sscorr_refmin)
+					fprintf(stderr, "  Reference interval (used):     %f to %f deg\n", process.mbp_sscorr_refmin,
+					        process.mbp_sscorr_refmax);
 				if (process.mbp_sscorr_slope == MBP_SSCORR_IGNORESLOPE)
 					fprintf(stderr, "  Sidescan correction ignores seafloor slope\n");
 				else if (process.mbp_ampcorr_slope == MBP_SSCORR_USESLOPE)
@@ -1380,6 +1457,24 @@ int main(int argc, char **argv) {
 			}
 			else
 				fprintf(stderr, "  Sidescan correction off.\n");
+
+			if (process.mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+				fprintf(stderr, "\nBackscatter Level Reduction:\n");
+				fprintf(stderr, "  Amplitude and sidescan reduced to backscattering strength.\n");
+				fprintf(stderr, "  Seafloor slope mode:       %d\n", process.mbp_bslevel_slope);
+				fprintf(stderr, "  Beamwidths along/across:   %f/%f degrees (0: from the data)\n",
+				        process.mbp_bslevel_beamwidth_along, process.mbp_bslevel_beamwidth_across);
+				fprintf(stderr, "  Sonar Lambert flattening removed: %s\n", process.mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+				if (process.mbp_bslevel_absorption == MBP_BSLEVEL_ON)
+					fprintf(stderr, "  Absorption from CTD cast:  %s\n", process.mbp_bslevel_absorptionfile);
+				else
+					fprintf(stderr, "  Absorption:                as logged by the sonar\n");
+			}
+
+			if (process.mbp_bspattern_mode == MBP_BSPATTERN_ON) {
+				fprintf(stderr, "\nBackscatter Beam Pattern Calibration:\n");
+				fprintf(stderr, "  Beam pattern table file:   %s\n", process.mbp_bspattern_file);
+			}
 
 			fprintf(stderr, "\nSidescan Recalculation:\n");
 			if (process.mbp_ssrecalc_mode == MBP_SSRECALC_ON)

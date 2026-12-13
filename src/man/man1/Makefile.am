@@ -26,6 +26,8 @@ man_MANS =  \
 	mbauvloglist.1 \
 	mbbackangle.1 \
 	mbbackclass.1 \
+	mbbackara.1 \
+	mbbackpattern.1 \
 	mbclean.1 \
 	mbconfig.1 \
 	mbcontour.1 \
@@ -90,6 +92,7 @@ man_MANS =  \
 	mbnavedit.1 \
 	mbnavlab2fnv.1 \
 	mbnavlist.1 \
+	mbphins2fnv.1 \
 	mbotps.1 \
 	mbpreprocess.1 \
 	mbprocess.1 \

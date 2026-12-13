@@ -25,7 +25,8 @@
  * MBWCDVIEW displays water column data, one swath at a time, read through MBIO.
  * Opening a Kongsberg *.kmwcd, *.kmall, *.wcd or *.all finds the other file of the line,
  * so the soundings, navigation and transducer depth of the *.kmall or *.all can be shown
- * with the water column of the *.kmwcd or *.wcd; Reson 7k *.s7k files hold both. The samples
+ * with the water column of the *.kmwcd or *.wcd (an R2Sonic *.wc finds its *.mb272, *.bath or
+ * *.r2sc); Reson 7k *.s7k files hold both. The samples
  * are ray traced through the logged sound velocity profile. Without a window, --dump prints
  * a summary of a line and --export writes an image of one swath.
  *
@@ -66,8 +67,9 @@ constexpr char program_name[] = "MBWCDVIEW";
 constexpr char help_message[] =
     "MBWCDVIEW displays water column data, one swath at a time, read through MBIO.\n"
     "Opening a Kongsberg *.kmwcd, *.kmall, *.wcd or *.all finds the other file of the survey\n"
-    "line, so that its soundings and navigation are shown with the water column; Reson 7k\n"
-    "*.s7k files hold both. A datalist opens its first file, and Previous/Next file go\n"
+    "line, so that its soundings and navigation are shown with the water column; an R2Sonic\n"
+    "*.wc finds its survey file (*.mb272, *.bath or *.r2sc); Reson 7k *.s7k files hold\n"
+    "both. A datalist opens its first file, and Previous/Next file go\n"
     "through the others.\n"
     "Single beam echosounder *.raw files (Simrad EK60, EK80, Kongsberg EA640, ...) have no\n"
     "swath view: the curtain shows the --channel, as Sv, received power, TS or a\n"

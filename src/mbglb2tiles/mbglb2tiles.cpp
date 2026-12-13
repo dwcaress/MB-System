@@ -410,11 +410,23 @@ int main(int argc, char **argv) {
     run.started_at = iso_utc_time(static_cast<double>(std::time(nullptr)));
     {
         const char *user = std::getenv("USER");
+#ifdef _WIN32
+        if (user == nullptr) {
+            user = std::getenv("USERNAME");
+        }
+#endif
         run.user = user != nullptr ? user : "";
+#ifdef _WIN32
+        // gethostname() needs Winsock started on Windows; the computer name is in the environment
+        if (const char *host = std::getenv("COMPUTERNAME")) {
+            run.host = host;
+        }
+#else
         char host[256] = "";
         if (gethostname(host, sizeof(host) - 1) == 0) {
             run.host = host;
         }
+#endif
         std::error_code ignored;
         run.working_directory = std::filesystem::current_path(ignored).string();
     }

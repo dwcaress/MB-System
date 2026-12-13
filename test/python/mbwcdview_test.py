@@ -18,7 +18,7 @@
 #    See README.md file for copying and redistribution conditions.
 #--------------------------------------------------------------------
 """mbwcdview (C++/Qt6) without a window: usage, --dump and --export on a synthetic
-*.kmall/*.kmwcd pair, *.wcd file and Reson 7k *.s7k file. Run only when built with
+*.kmall/*.kmwcd pair, *.wcd file, Reson 7k *.s7k file and R2Sonic *.wc file. Run only when built with
 -DbuildQt6Tools=ON."""
 
 import math
@@ -38,6 +38,7 @@ import synth_simrad_raw as SB  # noqa: E402
 import synth_s7k as R  # noqa: E402
 import synth_segy as G  # noqa: E402
 import synth_jsf as J  # noqa: E402
+import synth_r2sonic as R2  # noqa: E402
 
 
 def read_png(path):
@@ -871,6 +872,21 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertIn("fill value none", out)
     self.assertIn("ping number %d" % A.PINGS[2], out)
     self.assertIn("beams %d," % (A.nbeams_read(2) + 2), out)  # two empty beams mark the lost datagram
+
+  def test_dump_r2sonic(self):
+    """An R2Sonic *.wc file finds its survey file, the *.bath logged last before it (not the
+    later one), and its water column pings are matched to the survey pings by ping number."""
+    directory = os.path.join(self.tmp.name, "r2sonic")
+    os.makedirs(directory)
+    wc = R2.write_wc(directory)
+    bath = R2.write_bath(directory, R2.BATH_NAME, [R2.PING0 - 1, R2.PING0, R2.PING0 + 1])
+    R2.write_bath(directory, R2.LATER_BATH_NAME, [R2.PING0 + 50])
+    out = subprocess.run([self.program, "--dump", "-I", wc], capture_output=True, text=True, check=True).stdout
+    self.assertIn("survey file: %s\nwater column file: %s" % (os.path.abspath(bath), wc), out)
+    self.assertIn("survey pings 3,", out)
+    self.assertIn("water column pings 2, matched 2", out)
+    self.assertIn("ping number %d" % R2.PING0, out)
+    self.assertIn("beams %d," % R2.NBEAMS, out)
 
   def test_dump_s7k(self):
     """A *.s7k holds the survey pings and the water column; its soundings are the detections,

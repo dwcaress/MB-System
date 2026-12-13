@@ -34,6 +34,8 @@ set(executables
     mbauvloglist
     mbbackangle
     mbbackclass
+    mbbackara
+    mbbackpattern
     mbclean
     mbcopy
     mbctdlist
@@ -58,6 +60,7 @@ set(executables
     mbminirovnav
     mbmosaic
     mbnavlist
+    mbphins2fnv
     mbprocess
     mbrolltimelag
     mbroutetime

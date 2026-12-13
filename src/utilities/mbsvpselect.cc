@@ -526,6 +526,12 @@ void fill_struct_inf(inf *inf_hold, char *holder) {
 	inf_hold->flag = 0;
 	inf_hold->file_name = holder;
 
+	/* times are interpreted with mktime() and tm_isdst = 0 throughout, so
+	   that .inf and SVP times are converted the same way */
+	memset(&inf_hold->s_datum_time, 0, sizeof(struct tm));
+	memset(&inf_hold->e_datum_time, 0, sizeof(struct tm));
+	memset(&inf_hold->ave_datum_time, 0, sizeof(struct tm));
+
 	/* reading relative inf file */
 	FILE *fileName = fopen(inf_hold->file_name, "r");
 	if (fileName == nullptr) {
@@ -544,8 +550,12 @@ void fill_struct_inf(inf *inf_hold, char *holder) {
 	int mon;
 	int year;
 	double s_sec;
-	sscanf(buffer, "%*s %d %d %d %i:%i:%lf %*s %*s", &mon, &inf_hold->s_datum_time.tm_mday, &year,
-	       &inf_hold->s_datum_time.tm_hour, &inf_hold->s_datum_time.tm_min, &s_sec);
+	/* use %d, not %i: mbinfo zero-pads the fields and %i reads 08 and 09 as octal */
+	if (sscanf(buffer, "%*s %d %d %d %d:%d:%lf %*s %*s", &mon, &inf_hold->s_datum_time.tm_mday, &year,
+	       &inf_hold->s_datum_time.tm_hour, &inf_hold->s_datum_time.tm_min, &s_sec) != 6) {
+		printf("%s: could not parse the Start of Data time\n", inf_hold->file_name);
+		exit(1);
+	}
 	inf_hold->s_datum_time.tm_mon = mon - 1;
 	inf_hold->s_datum_time.tm_year = year - 1900;
 	s_sec = floor(s_sec);
@@ -570,8 +580,11 @@ void fill_struct_inf(inf *inf_hold, char *holder) {
 
 	fgets(buffer, sizeof buffer, fileName);
 
-	sscanf(buffer, "%*s %d %d %d %i:%i:%lf %*s %*s", &mon, &inf_hold->e_datum_time.tm_mday, &year,
-	       &inf_hold->e_datum_time.tm_hour, &inf_hold->e_datum_time.tm_min, &s_sec);
+	if (sscanf(buffer, "%*s %d %d %d %d:%d:%lf %*s %*s", &mon, &inf_hold->e_datum_time.tm_mday, &year,
+	       &inf_hold->e_datum_time.tm_hour, &inf_hold->e_datum_time.tm_min, &s_sec) != 6) {
+		printf("%s: could not parse the End of Data time\n", inf_hold->file_name);
+		exit(1);
+	}
 
 	inf_hold->e_datum_time.tm_mon = mon - 1;
 	inf_hold->e_datum_time.tm_year = year - 1900;
@@ -628,6 +641,7 @@ double convert_decimal(int deg, int min, int sec) {
 /* ------------------------------------------------------------------- */
 void fill_struct_svp(svp *svp_hold, char *holder) {
 	svp_hold->file_name = holder;
+	memset(&svp_hold->svp_datum_time, 0, sizeof(struct tm));
 
 	/* reading relative svp file */
 	FILE *fileName = fopen(svp_hold->file_name, "r");
@@ -660,9 +674,13 @@ void fill_struct_svp(svp *svp_hold, char *holder) {
 		ptr_mb2 = strstr(buffer, mb2_str);
 		if (ptr_caris != nullptr) {
 			printf("\n%s\n", buffer);
-			sscanf(buffer, "%*s %d-%d  %i:%i:%i %d:%d:%d %d:%d:%d", &year, &yearDay, &svp_hold->svp_datum_time.tm_hour,
+			/* %d, not %i: zero-padded 08 and 09 would be read as octal */
+			if (sscanf(buffer, "%*s %d-%d  %d:%d:%d %d:%d:%d %d:%d:%d", &year, &yearDay, &svp_hold->svp_datum_time.tm_hour,
 			       &svp_hold->svp_datum_time.tm_min, &svp_hold->svp_datum_time.tm_sec, &s_lat_deg, &s_lat_min, &s_lat_sec,
-			       &s_lon_deg, &s_lon_min, &s_lon_sec);
+			       &s_lon_deg, &s_lon_min, &s_lon_sec) < 5) {
+				printf("%s: could not parse the SVP time\n", svp_hold->file_name);
+				exit(1);
+			}
 			svp_hold->svp_datum_time.tm_year = year - 1900;
 			svp_hold->svp_datum_time.tm_yday = yearDay;
 			JulianToGregorian(year, yearDay, &svp_hold->svp_datum_time.tm_year, &svp_hold->svp_datum_time.tm_mon,

@@ -805,6 +805,25 @@ The following swath mapping sonar data formats are supported in this version of
                           EM304, EM124), bathymetry, amplitude, backscatter, variable beams,
                           binary datagrams, Kongsberg.
 
+    MBIO Data Format ID:  271
+    Format name:          MBF_R2SONICR
+    Informal Description: R2Sonic multibeam packets as logged
+    Attributes:           R2Sonic Sonic 2020, 2022, 2024, 2026,
+                          bathymetry and amplitude (BTH0 packets),
+                          water column (WCD0 packets, *.wc files),
+                          variable beams, binary, *.bath and *.r2sc
+                          files, no navigation or attitude (merge
+                          them with mbpreprocess), read only, R2Sonic.
+
+    MBIO Data Format ID:  272
+    Format name:          MBF_R2SONICP
+    Informal Description: R2Sonic multibeam processed by MB-System
+    Attributes:           R2Sonic Sonic 2020, 2022, 2024, 2026,
+                          bathymetry and amplitude, variable beams,
+                          binary, R2Sonic packets with MB-System
+                          packets holding the navigation, attitude
+                          and processed bathymetry, MB-System.
+
 The institutional acronyms used above have the following meanings:
  	L-DEO	Lamont-Doherty Earth Observatory
  	MBARI	Monterey Bay Aquarium Research Institute
@@ -3008,7 +3027,132 @@ is 0. The amplitudes are 20 log10 of the logged magnitudes, in dB relative to on
 magnitude count with the sonar's gain and TVG applied; 8 bit samples, logged as
 factor x log10(magnitude) with a factor of 40 unless the record gives one, are
 converted to the same scale. Phase samples are not returned.
+For R2Sonic data (format 271, *.wc files, which must be opened with format 271) a
+water column record holds one ping, assembled from its WCD0 packets (an H0 header,
+an A1 section of beam angles, and M1 or M2 sections of samples); as for formats 58
+and 59, \fBmb_get_all\fP returns \fBMB_FAILURE\fP with \fI*error\fP set to
+\fBMB_ERROR_OTHER\fP for these records, and \fBmb_pingnumber\fP gives the sonar's
+ping number, the same as that of the ping's BTH0 packet. The beam angles are those
+of the A1 section, relative to the receive array, minus the roll the sonar received
+(A1 more info[0], documented as reserved; the R2Sonic beams are steered to keep their
+angles from the vertical while the sonar rolls), the along track angle is the vertical
+transmit steering of the H0 header, \fIsample_interval\fP is the inverse of its
+sample rate, the sound speed is its sound speed, \fIswath\fP and \fIstart_sample\fP
+are 0, and there is no detection. The amplitudes are 20 log10 of the magnitudes, in dB
+relative to one magnitude count with the sonar's gain and TVG applied; samples whose
+sections are missing are 0 dB, and phase samples are not returned. Packets of a ping
+whose H0 header and A1 section are in an earlier file are skipped, and a ping that
+continues in the next file holds the samples read.
 This function is not implemented for all data formats.
+
+\---------------------------------------------------------
+.br
+int \fBmb_extract_radiometry\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*mbio_ptr\fP,
+ 		void \fI*store_ptr\fP,
+ 		int \fInbeams_alloc\fP,
+ 		int \fI*kind\fP,
+ 		int \fI*nbeams\fP,
+ 		int \fI*amp_state\fP,
+ 		int \fI*ss_state\fP,
+ 		double \fI*bs_normal\fP,
+ 		double \fI*bs_oblique\fP,
+ 		double \fI*crossover_angle\fP,
+ 		double \fI*range_normal\fP,
+ 		double \fI*calibration_offset\fP,
+ 		double \fI*soundspeed\fP,
+ 		int \fI*sector\fP,
+ 		double \fI*frequency\fP,
+ 		double \fI*pulse_length\fP,
+ 		double \fI*absorption\fP,
+ 		double \fI*source_level\fP,
+ 		double \fI*receive_sensitivity\fP,
+ 		double \fI*tvg\fP,
+ 		double \fI*ss_mean\fP,
+ 		double \fI*rx_angle\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_extract_radiometry\fP reports, for a survey data
+record, what the stored backscatter values already contain and the
+acquisition parameters they were made with, so that a program can correct
+them further without reading the raw records itself.
+\fI*amp_state\fP describes the beam amplitude and \fI*ss_state\fP the
+sidescan, as a combination of these bits (mb_status.h), each set when the
+correction is already applied to the stored values:
+\fBMB_RADIO_SOURCE_LEVEL\fP (source level, and the transmit beam pattern
+where the manufacturer includes it), \fBMB_RADIO_RX_SENSITIVITY\fP
+(receiver sensitivity and receive beam pattern), \fBMB_RADIO_RANGE_LOSS\fP
+(spreading and absorption), \fBMB_RADIO_AREA_FLAT\fP (insonified area for
+a flat seafloor), \fBMB_RADIO_ANGLE_MODEL\fP (the manufacturer's model of
+the angular response removed, such as Kongsberg's Lambert's law and normal
+incidence suppression), \fBMB_RADIO_CALIBRATION\fP (a manufacturer
+calibration offset or table), \fBMB_RADIO_AREA_TRUE\fP (insonified area of the
+actual seafloor, set by \fBmbprocess\fP when it reduces the values to
+backscattering strength), \fBMB_RADIO_UNKNOWN\fP (the format does not
+record what was applied) and \fBMB_RADIO_BEAM_PATTERN\fP (the residual beam
+pattern of a reference-area table subtracted, set by \fBmbprocess\fP; see
+\fBmbbackpattern\fP(1)). No bit set means a raw level.
+Per ping, \fI*bs_normal\fP and \fI*bs_oblique\fP (dB),
+\fI*crossover_angle\fP (degrees from vertical) and \fI*range_normal\fP (m)
+describe the manufacturer's angular response model, and
+\fI*calibration_offset\fP (dB) an offset applied to every value of the ping, and
+\fI*soundspeed\fP (m/s) is the sound speed at the transducer.
+Per beam, in the order of the amplitude array of \fBmb_extract\fP, the
+function returns \fIsector[i]\fP, the transmit sector (unique within the
+ping, -1 if unknown), \fIfrequency[i]\fP (Hz), \fIpulse_length[i]\fP (the
+effective pulse length where the format gives one, s), \fIabsorption[i]\fP
+(dB/km), \fIsource_level[i]\fP (dB re 1 uPa at 1 m),
+\fIreceive_sensitivity[i]\fP (dB) and \fItvg[i]\fP (dB), as used by the sonar,
+and \fIss_mean[i]\fP, the mean in dB of the beam's own sidescan (seabed image)
+samples where the format records them per beam (Kongsberg kmall), and
+\fIrx_angle[i]\fP, the beam pointing angle relative to the receive array
+(degrees).
+Values a format does not record are returned as NAN. The calling program
+passes per beam arrays of at least \fInbeams_alloc\fP values; if the record
+needs more, the function returns \fBMB_FAILURE\fP with \fI*error\fP set to
+\fBMB_ERROR_BAD_PARAMETER\fP and the needed \fI*nbeams\fP.
+For Kongsberg kmall data (format 261) the beam amplitude is the #MRZ
+reflectivity1_dB, which carries Kongsberg's traditional time varying gain
+(range loss, flat-seafloor area, Lambert's law and normal incidence
+suppression) only when the ping's lambertsLawApplied flag is set, and the range
+loss alone otherwise; #MRZ datagrams older than version 1 do not record the
+flag. The sidescan, built from the seabed image samples, always carries the
+traditional gain, given per beam in \fItvg[i]\fP. Source level includes the
+transmit beam pattern and any calibration file values (#FCF);
+\fI*calibration_offset\fP is the backscatter offset of the installation
+settings. Sectors of a ping's second swath are numbered after those of the
+first. Files written by \fBmbprocess\fP record the level states it set in
+MB-System's own #XMT datagram (version 2), and these replace the states of the
+#MRZ datagram.
+For Kongsberg third generation multibeam data (formats 58 and 59) the beam
+amplitude is the beam backscatter of the depth datagram, corrected for source
+level, receiver sensitivity, range loss and the flat-seafloor area, and the
+sidescan keeps Kongsberg's angular response model, whose BSN, BSO, crossover
+angle and range to normal incidence come from the seabed image datagram. Sector,
+frequency, signal length and absorption come from the raw range and angle
+datagram; the applied source level, receiver sensitivity and gain are not
+recorded.
+This function is not implemented for all data formats; it then returns
+\fBMB_FAILURE\fP with \fI*error\fP set to \fBMB_ERROR_BAD_SYSTEM\fP.
+
+\---------------------------------------------------------
+.br
+int \fBmb_insert_radiometry\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*mbio_ptr\fP,
+ 		void \fI*store_ptr\fP,
+ 		int \fIamp_state\fP,
+ 		int \fIss_state\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_insert_radiometry\fP records in the current survey record
+the level states (\fBMB_RADIO_*\fP bits) of the beam amplitude and sidescan
+after a program has changed the values, so that \fBmb_extract_radiometry\fP
+reports them when the written file is read again. A state of 0 means the values
+as recorded by the sonar. Implemented for Kongsberg kmall data (format 261);
+other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
+\fBMB_ERROR_BAD_SYSTEM\fP.
 
 \---------------------------------------------------------
 .br

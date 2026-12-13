@@ -690,7 +690,7 @@ void WaterColumnWidget::showStatus(const QString &message, int timeout_ms) { emi
 void WaterColumnWidget::openDialog() {
   const QString path = QFileDialog::getOpenFileName(
       this, "Open MBES/SBES/SBP data", "",
-      "Multibeam, single beam and sub-bottom files and datalists (*.kmwcd *.kmall *.wcd *.all *.s7k *.raw *.sgy *.segy "
+      "Multibeam, single beam and sub-bottom files and datalists (*.kmwcd *.kmall *.wcd *.all *.wc *.s7k *.raw *.sgy *.segy "
       "*.seg *.ps3 *.jsf *.mb-1);;"
       "Sub-bottom files (*.sgy *.segy *.seg *.ps3 *.jsf *.s7k);;Datalists (*.mb-1);;All files (*)");
   if (!path.isEmpty())
