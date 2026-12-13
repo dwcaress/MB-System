@@ -136,6 +136,10 @@ opened. These records are now rejected with a GSF error. Valid files decode exac
 before. The README now lists every change relative to the Leidos GSF 3.11 release so
 they can be carried forward to a later release.
 
+Format 89 (src/mbio/mbsys_reson7k3.c): the vessel speed from Navigation records was
+stored as the heading, so when mbpreprocess took heading from these records every
+ping's heading was replaced by the speed in km/h. Reported in issue #1722.
+
 The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision
 and review.
