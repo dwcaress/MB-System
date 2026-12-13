@@ -289,6 +289,12 @@ if(APPLE)
 	set(CMAKE_MACOSX_RPATH ON)
 endif()
 
+# Windows gives a program 1 MB of stack (Linux and macOS 8 MB); the main()
+# of some programs (mbfilter, mbauvloglist, mbnavadjustmerge) needs more
+if(MINGW)
+	set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--stack,8388608")
+endif()
+
 # Libraries
 if(buildGSF)
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DENABLE_GSF")

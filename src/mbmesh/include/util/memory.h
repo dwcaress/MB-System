@@ -5,13 +5,32 @@
 #include <sstream>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX // keep std::min and std::max usable after windows.h
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#else
 #include <sys/resource.h>
+#endif
 
 namespace mbmesh {
 
 // The largest amount of physical memory this process has had in use at one time, in bytes, or 0 if the system does
-// not say. getrusage() reports it in bytes on macOS and in kilobytes on Linux and the other systems.
+// not say. getrusage() reports it in bytes on macOS and in kilobytes on Linux and the other systems; Windows has no
+// getrusage() and reports the peak working set in bytes.
 [[nodiscard]] inline std::size_t peak_memory_bytes() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters;
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+        return 0;
+    }
+    return static_cast<std::size_t>(counters.PeakWorkingSetSize);
+#else
     struct rusage usage;
     if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss < 0) {
         return 0;
@@ -20,6 +39,7 @@ namespace mbmesh {
     return static_cast<std::size_t>(usage.ru_maxrss);
 #else
     return static_cast<std::size_t>(usage.ru_maxrss) * 1024;
+#endif
 #endif
 }
 

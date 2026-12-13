@@ -94,7 +94,8 @@ separate *.kmwcd files (water column only), for the third generation Kongsberg
 multibeams (EM 122, 302, 710, 712, 2040 ...; formats 58 and 59), in the separate
 *.wcd files or in the *.all files, and for the Reson and Teledyne 7k multibeams that
 log the Compressed Water Column record, such as the T20 and T50 series (format 89),
-in the *.s7k files. The original files are read; no preprocessing is needed. The
+in the *.s7k files, and for the R2Sonic multibeams (Sonic 2020, 2022, 2024, 2026;
+format 271), in the separate *.wc files. The original files are read; no preprocessing is needed. The
 formats 56 and 57 (for instance EM 3002) are not supported. Single beam
 echosounders are shown too: the *.raw files of the Simrad EK60, ES60, ES70, EK80
 and ES80 and of the Kongsberg EA640 and EA440 (format 177, see below).
@@ -120,6 +121,19 @@ and echo and the pitch, mount angles that differ between the arrays (from a plat
 file) and a sound speed correction by \fBmbpreprocess\fP, and soundings logged by
 Teledyne PDS include its mount angles. Where these matter the soundings lie off the
 seafloor echo (see \fBmbio\fP(3)).
+
+An R2Sonic *.wc file (water column only, WCD0 packets) finds its survey file in the
+same directory: of the *.mb272, *.bath and *.r2sc files whose names (YYYYMMDD_HHMMSS,
+the time of the first packet) are at or before the *.wc file's, the latest, at most a
+day earlier, as the sonar logs the bathymetry in longer files than the water column.
+Of files with the same name time a *.mb272 is taken first (one processed by
+\fBmbprocess\fP, *p.mb272, before the one written by \fBmbpreprocess\fP), then a *.bath,
+then a *.r2sc. The R2Sonic files hold no navigation, so a *.mb272 made by
+\fBmbpreprocess\fP with the vehicle's navigation and attitude supplies them. The water
+column pings are matched with the survey pings by ping number and time. The beam
+angles of the water column are turned to the vertical with the roll the sonar received
+(see \fBmbio\fP(3)). A ping continued in the next *.wc file shows the samples of its
+first file only; the rest, at the start of the next file, is skipped.
 
 A single beam echosounder *.raw file has no wedge view: the window shows the curtain
 alone, an echogram of one channel (frequency) at a time, chosen with \fBChannel\fP
@@ -224,7 +238,11 @@ In *.wcd and *.all data the amplitudes are the logged values minus the TVG
 offset C, and the lowest value is a valid level, weak samples clipped to it.
 In *.s7k data they are 20 log10 of the logged magnitudes, in dB relative to one
 magnitude count with the sonar's gain and TVG applied; the lowest value (a magnitude
-of 0 or 1) is a valid level.
+of 0 or 1) is a valid level. In R2Sonic *.wc data they are 20 log10 of the logged
+magnitudes in the same way, and samples whose packets are missing are 0 dB. The
+samples of R2Sonic water column are short (2 to 3 cm at 400 kHz), so the seafloor echo
+is a thin line; the default colour range runs from 0 dB, and a narrower one
+(\fB\-\-range\fP) shows the echoes better.
 
 The wedge view (called the fan view or swath view before) shows one swath of the water
 column across track and in depth. It is drawn at 1:1, the same metres per pixel
@@ -393,14 +411,14 @@ Christian dos Santos Ferreira
 .br
 The swath file to open. For Kongsberg data either the *.kmwcd or the *.kmall,
 or the *.wcd or the *.all, of a survey line; the other file is found as described above.
-For Reson 7k data the *.s7k file. A datalist opens its first file. The file name may
+For Reson 7k data the *.s7k file. For R2Sonic data the *.wc file. A datalist opens its first file. The file name may
 also be given as the last argument.
 .TP
 .B \-\-format\fP=\fIformat_id\fP {\fB\-F\fP\fIformat_id\fP}
 .br
 The MBIO format of the input file. By default it is taken from the file name;
-*.kmwcd files are read as format 261, *.wcd files as format 58 and *.s7k files
-as format 89.
+*.kmwcd files are read as format 261, *.wcd files as format 58, *.s7k files
+as format 89 and R2Sonic *.wc files (whose first packet is a WCD0 packet) as format 271.
 .TP
 .B \-\-ping\fP=\fIindex\fP {\fB\-P\fP\fIindex\fP}
 .br

@@ -84,9 +84,10 @@
 #define MB_SYS_RESON7K3 41
 #define MB_SYS_HISAS 42
 #define MB_SYS_SIMRADEK 43
+#define MB_SYS_R2SONIC 44
 
 /* Number of supported MBIO data formats */
-#define MB_FORMATS 89
+#define MB_FORMATS 91
 
 /* Data formats supported by MBIO */
 
@@ -564,6 +565,18 @@ Kongsberg fourth generation multibeam sonars (EM2040, EM712, EM304, EM124), \
 variable beams, bathymetry, amplitude, \
 binary. */
 
+#define MBF_R2SONICR 271
+/* R2Sonic multibeam packets as logged (*.bath, *.r2sc), \
+R2Sonic Sonic 2020, 2022, 2024, 2026, \
+variable beams, bathymetry, amplitude, \
+binary, no navigation or attitude, read only, R2Sonic. */
+
+#define MBF_R2SONICP 272
+/* R2Sonic multibeam packets with MB-System processing packets, \
+R2Sonic Sonic 2020, 2022, 2024, 2026, \
+variable beams, bathymetry, amplitude, navigation, attitude, \
+binary, MB-System. */
+
 /* format registration function prototypes */
 int mbr_register_sbsiomrg(int verbose, void *mbio_ptr, int *error);
 int mbr_register_sbsiocen(int verbose, void *mbio_ptr, int *error);
@@ -657,6 +670,8 @@ int mbr_register_3dwissl2(int verbose, void *mbio_ptr, int *error);
 int mbr_register_wasspenl(int verbose, void *mbio_ptr, int *error);
 int mbr_register_photgram(int verbose, void *mbio_ptr, int *error);
 int mbr_register_kemkmall(int verbose, void *mbio_ptr, int *error);
+int mbr_register_r2sonicr(int verbose, void *mbio_ptr, int *error);
+int mbr_register_r2sonicp(int verbose, void *mbio_ptr, int *error);
 int mbr_info_sbsiomrg(int verbose, int *system, int *beams_bath_max, int *beams_amp_max, int *pixels_ss_max, char *format_name,
                       char *system_name, char *format_description, int *numfile, int *filetype, bool *variable_beams,
                       bool *traveltime, bool *beam_flagging, int *platform_source, int *nav_source, int *sensordepth_source,
@@ -1118,6 +1133,16 @@ int mbr_info_photgram(int verbose, int *system, int *beams_bath_max, int *beams_
                       int *heading_source, int *attitude_source, int *svp_source, double *beamwidth_xtrack,
                       double *beamwidth_ltrack, int *error);
 int mbr_info_kemkmall(int verbose, int *system, int *beams_bath_max, int *beams_amp_max, int *pixels_ss_max, char *format_name,
+                      char *system_name, char *format_description, int *numfile, int *filetype, bool *variable_beams,
+                      bool *traveltime, bool *beam_flagging, int *platform_source, int *nav_source, int *sensordepth_source,
+                      int *heading_source, int *attitude_source, int *svp_source, double *beamwidth_xtrack,
+                      double *beamwidth_ltrack, int *error);
+int mbr_info_r2sonicr(int verbose, int *system, int *beams_bath_max, int *beams_amp_max, int *pixels_ss_max, char *format_name,
+                      char *system_name, char *format_description, int *numfile, int *filetype, bool *variable_beams,
+                      bool *traveltime, bool *beam_flagging, int *platform_source, int *nav_source, int *sensordepth_source,
+                      int *heading_source, int *attitude_source, int *svp_source, double *beamwidth_xtrack,
+                      double *beamwidth_ltrack, int *error);
+int mbr_info_r2sonicp(int verbose, int *system, int *beams_bath_max, int *beams_amp_max, int *pixels_ss_max, char *format_name,
                       char *system_name, char *format_description, int *numfile, int *filetype, bool *variable_beams,
                       bool *traveltime, bool *beam_flagging, int *platform_source, int *nav_source, int *sensordepth_source,
                       int *heading_source, int *attitude_source, int *svp_source, double *beamwidth_xtrack,

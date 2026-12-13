@@ -89,6 +89,7 @@ man_MANS =  \
 	mbnavedit.1 \
 	mbnavlab2fnv.1 \
 	mbnavlist.1 \
+	mbphins2fnv.1 \
 	mbotps.1 \
 	mbpreprocess.1 \
 	mbprocess.1 \
