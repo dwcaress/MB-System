@@ -123,6 +123,9 @@ struct mbvq_state {
 	int mouse_mode;
 	bool mouse_enabled[MBVQ_MOUSE_MODES];
 	const char *mouse_label[MBVQ_MOUSE_MODES];
+	/* what each mouse button does in the current mode, the label below the
+	   mouse modes (its lines separated by '\n') */
+	const char *mouse_help;
 };
 void mbvq_c_state(size_t instance, struct mbvq_state *state);
 /* a View menu item was chosen; value is the new state of a toggle */

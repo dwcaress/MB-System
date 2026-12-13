@@ -68,4 +68,6 @@ target_link_libraries(mbnavedit-qt PRIVATE mbnavedit-qt-ui)
 
 set_target_properties(mbnavedit-qt-core mbnavedit-qt-ui mbnavedit-qt PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
+mb_qt_app_icon(mbnavedit-qt mbnavedit-qt "Interactive navigation editor for swath sonar data")
+
 install(TARGETS mbnavedit-qt DESTINATION ${CMAKE_INSTALL_BINDIR})

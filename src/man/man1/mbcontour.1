@@ -17,7 +17,7 @@ Version 5.0
 \fB\-I\fIinfile\fP \fB\-K\fP \fB\-L\fIlonflip\fP
 \fB\-M\fIpingnumber_tick/pingnumber_annot/pingnumber_tick_len\fP
 \fB\-N\fInplot\fP \fB\-O\fP \fB\-P\fP \fB\-p\fIpings\fP
-\fB\-Q\fP \fB\-S\fIspeed \fB\-T\fItimegap\fP \fB\-U\fP \fB\-W\fP \fB\-X\fIx-shift\fP
+\fB\-Q\fP \fB\-S\fIspeed \fB\-T\fItimegap\fP \fB\-U\fP \fB\-W\fIpen\fP \fB\-X\fIx-shift\fP
 \fB\-Y\fIy-shift\fP \fB\-Z\fIalgorithm\fP
 \fB\-V \-H\fP]
 
@@ -398,9 +398,12 @@ the command string.
 Selects verbose mode, which will send progress reports to stderr [Default runs "silently"].
 .TP
 .B \-W
-Normally, \fBmbcontour\fP works with bathymetry values in meters.  If the
-\fB\-W\fP flag is given, then \fBmbcontour\fP will contour the bathymetry
-values in feet.
+\fIpen\fP
+.br
+Sets the pen attributes (width, color, style) used to draw the navigation
+track, its time ticks and its time annotations (see \fB\-D\fP), e.g. \fB\-W1p,red\fP.
+Pingnumber ticks, filename annotations and contours are not affected.
+[Default is a 1 point black line].
 .TP
 .B \-X \-Y
 Shift origin of plot by (\fIx-shift,y-shift\fP) inches  [Default is (1,1) for new plots, (0,0) for overlays].

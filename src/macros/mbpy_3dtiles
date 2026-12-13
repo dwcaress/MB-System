@@ -17,7 +17,7 @@
 #   of detail, and X3DOM and CesiumJS pages, including a survey page that offers all of it.
 #   The inputs of each subdirectory of the survey directory (multibeam and
 #   lidar) are a grid, ZTopo.grd, and a datalist, datalistp.mb-1. A subdirectory
-#   images with an imagelist, imagelist.mb-2, gives the posed image planes.
+#   images with an imagelist, imagelistc.mb-2 (with the corrections of the images) or imagelist.mb-2, gives the posed image planes, and with --surface-grid the surface that the mosaic of the images is draped over.
 #   Like the other macros it writes the shellscript and, with -X, runs it. The shellscript runs each command only if one of its outputs is missing or older than
 #   one of its inputs (modification times); --force makes everything again.
 #   See src/macros/python/mbpy_3dtiles_script.py for the commands.
@@ -67,17 +67,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
     g.add_argument("--lift", metavar="METERS", help="how far every tileset is lifted above the ellipsoid, so that GeoTileset refines it [enough to put the lowest point of the lowest grid of the survey 10 m above it, to a meter]")
     g.add_argument("--reference-subdir", default=script.DEFAULT_REFERENCE_SUBDIR, metavar="NAME", help="the subdirectory whose grid sets the GeoOrigin and the lift of the whole survey [multibeam]")
     g.add_argument("-L", "--lod", type=float, default=0.1, metavar="METERS", help="mbmesh: the smallest feature size [0.1]")
-    g.add_argument("--threads", type=int, default=8, metavar="N", help="mbmesh: chunks reconstructed at once [8]")
+    g.add_argument("--threads", type=int, default=8, metavar="N", help="mbmesh: chunks reconstructed at once, and mbphoto2tiles: tiles of the surface made at once [8]")
     g.add_argument("--no-label-chunks", action="store_true", help="mbmesh: do not draw the outline and the name of each chunk in the page")
     g.add_argument("--x3dom-url", default="./x3dom-full.js", metavar="URL", help="the X3DOM script of the pages of mbglb2tiles and of the survey; a GeoTileset needs a build that has it [./x3dom-full.js]. "
                    "It is relative to each page, so that every page needs to find it there")
     g.add_argument("--no-cesium-html", action="store_true", help="do not make the pages for CesiumJS (--cesium-html of each program)")
     g.add_argument("--cesium-url", metavar="URL", help="the directory of the CesiumJS build of the pages for CesiumJS [each program's default, release 1.114 from Cesium's web site]")
-    g.add_argument("--images-subdir", default="images", metavar="NAME", help="the subdirectory with the imagelist of stereo images, which mbphoto2tiles makes into a GLB and a tileset with the same GeoOrigin and lift [images]")
-    g.add_argument("--imagelist", default="imagelist.mb-2", metavar="NAME", help="the imagelist of the images subdirectory [imagelist.mb-2]")
+    g.add_argument("--images-subdir", default="images", metavar="NAME", help="the subdirectory with the imagelist of stereo images, which mbphoto2tiles makes into a GLB of posed image planes, with the same GeoOrigin [images]")
+    g.add_argument("--imagelist", default=None, metavar="NAME", help="the imagelist of the images subdirectory [imagelistc.mb-2, the imagelist with the corrections of the images, if there is one, else imagelist.mb-2]")
+    g.add_argument("--max-overlap", type=float, default=0.1, metavar="FRACTION", help="mbphoto2tiles: leave out an image whose plane overlaps the planes already kept by more than this fraction of its width, "
+                   "a number from 0 to 1; 1 leaves nothing out [0.1]. It sets which images make the image planes and the texture of the surface")
+    g.add_argument("--surface-grid", metavar="PATH", help="drape the mosaic of the images over this grid, a path relative to the survey directory, for example multibeam/ZTopo.grd, as a surface tileset, "
+                   "mosaic_on_<dir> of the images subdirectory, where <dir> is the first directory of PATH. mbphoto2tiles has one grid, so it also gives the distance of each image [no surface]")
+    g.add_argument("--surface-name", metavar="NAME", help="the name of the tileset of --surface-grid, a directory of the images subdirectory [mosaic_on_<dir>]")
+    g.add_argument("--photogrammetry-grid", action="store_true", help="experimental: grid the soundings of photogrammetry, the datalist of the photogrammetry subdirectory, with mbgrid, and make a GLB and a tileset of "
+                   "the grid. --surface-grid photogrammetry/ZTopo.grd then drapes the mosaic over it. The soundings have outliers that the mean takes along")
+    g.add_argument("--photogrammetry-subdir", default="photogrammetry", metavar="NAME", help="with --photogrammetry-grid: the subdirectory with the soundings as a datalist [photogrammetry]")
+    g.add_argument("--photogrammetry-datalist", default="datalist.mb-1", metavar="NAME", help="with --photogrammetry-grid: the datalist of the photogrammetry subdirectory [datalist.mb-1]")
+    g.add_argument("--photogrammetry-spacing", type=float, default=0.0625, metavar="METERS", help="with --photogrammetry-grid, mbgrid: the spacing of the grid [0.0625]")
     g.add_argument("--no-images", action="store_true", help="do not make the tileset and the GLB of the images")
     g.add_argument("--no-survey-page", action="store_true", help="do not make the survey page, mbmesh_survey.html")
     g.add_argument("--mbgrd2gltf-args", default="", metavar="ARGS", help="more options for each mbgrd2gltf, as one quoted string, with '=' after the option: --mbgrd2gltf-args='-E 2'")
+    g.add_argument("--mbgrid-args", default="", metavar="ARGS", help="with --photogrammetry-grid, more options for its mbgrid, which come after the macro's and so decide: --mbgrid-args='-F2'")
     g.add_argument("--mbmesh-args", default="", metavar="ARGS", help="more options for each mbmesh that reads a datalist")
     g.add_argument("--mbglb2tiles-args", default="", metavar="ARGS", help="more options for each mbglb2tiles")
     g.add_argument("--mbphoto2tiles-args", default="", metavar="ARGS", help="more options for mbphoto2tiles")
@@ -99,7 +110,9 @@ def main(argv=None) -> int:
         label_chunks=not args.no_label_chunks, x3dom_url=args.x3dom_url, survey_page=not args.no_survey_page,
         cesium_html=not args.no_cesium_html, cesium_url=args.cesium_url, force=args.force,
         extra_mbgrd2gltf=shlex.split(args.mbgrd2gltf_args), extra_mbmesh=shlex.split(args.mbmesh_args),
-        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args), extra_mbphoto2tiles=shlex.split(args.mbphoto2tiles_args), extra_survey_page=shlex.split(args.survey_page_args),
+        extra_mbglb2tiles=shlex.split(args.mbglb2tiles_args), extra_mbphoto2tiles=shlex.split(args.mbphoto2tiles_args), max_overlap=args.max_overlap, extra_mbgrid=shlex.split(args.mbgrid_args),
+        photogrammetry_subdirectory=args.photogrammetry_subdir if args.photogrammetry_grid else None, surface_grid=args.surface_grid, surface_name=args.surface_name, photogrammetry_datalist_name=args.photogrammetry_datalist,
+        photogrammetry_spacing=args.photogrammetry_spacing, extra_survey_page=shlex.split(args.survey_page_args),
         images_subdirectory=None if args.no_images else args.images_subdir, imagelist_name=args.imagelist,
         reference_subdirectory=args.reference_subdir)
 
@@ -130,7 +143,10 @@ def main(argv=None) -> int:
                 raise ValueError(f"invalid --lift {args.lift}: not a number of meters, zero or more")
         elif extent:
             # Every grid of the survey, not only the reference one: a deeper grid in another subdirectory must also clear the ellipsoid
-            extents = [extent] + [script.read_grid_extent(g) for g in (os.path.join(survey, d, options.grid_name) for d in subdirectories)
+            grids = [os.path.join(survey, d, options.grid_name) for d in subdirectories]
+            if options.photogrammetry_subdirectory:
+                grids.append(os.path.join(survey, options.photogrammetry_subdirectory, options.grid_name))   # when it is there already: one that mbgrid makes later is not seen
+            extents = [extent] + [script.read_grid_extent(g) for g in dict.fromkeys(grids)
                                   if os.path.isfile(g) and os.path.abspath(g) != os.path.abspath(reference)]
             options.lift_meters = script.lift_of(extents)
         else:

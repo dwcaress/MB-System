@@ -32,6 +32,7 @@ set(tests
     mbmosaic_test
     mbnavlab2fnv_test
     mbnavlist_test
+    mbphins2fnv_test
     mbpreprocess_test
     mbprocess_test
     mbrolltimelag_test
@@ -49,7 +50,8 @@ set(tests
     mbswath2las_test
     mbtime_test
     mbusbl2fnv_test
-    mbvoxelclean_test)
+    mbvoxelclean_test
+    r2sonic_format_test)
 
 foreach(test ${tests})
   add_test(NAME ${test} COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/${test}.py")

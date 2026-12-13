@@ -34,7 +34,8 @@ add_executable(mbwcdview_window_test mbwcdview_window_test.cc)
 
 set_target_properties(mbwcdview_window_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
-target_link_libraries(mbwcdview_window_test PRIVATE mbwcdview-ui)
+# mbrenderer for the test hooks of the start-up check
+target_link_libraries(mbwcdview_window_test PRIVATE mbwcdview-ui mbrenderer)
 
 add_executable(mbwcdview_embed_test mbwcdview_embed_test.cc)
 

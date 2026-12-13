@@ -80,4 +80,6 @@ add_executable(mbnavadjust-qt mbnavadjust-qt.cc)
 set_target_properties(mbnavadjust-qt PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbnavadjust-qt PRIVATE mbnavadjust-qt-ui)
 
+mb_qt_app_icon(mbnavadjust-qt mbnavadjust-qt "Interactive adjustment of the navigation of swath sonar surveys")
+
 install(TARGETS mbnavadjust-qt DESTINATION ${CMAKE_INSTALL_BINDIR})

@@ -146,6 +146,22 @@ struct mbprocess_theme_struct {
 };
 
 constexpr char program_name[] = "mbprocess";
+
+/* Input files locked by this run, one slot per processing thread. Most
+   failures end the program with exit(), from process_file() or from main();
+   unlock_files_at_exit() then removes the locks still set, so that the next
+   run does not skip these files as locked by another program. */
+static std::atomic<const char *> locked_files[MB_THREAD_MAX];
+
+static void unlock_files_at_exit() {
+  for (int i = 0; i < MB_THREAD_MAX; i++) {
+    const char *file = locked_files[i].exchange(nullptr);
+    if (file != nullptr) {
+      int error = MB_ERROR_NO_ERROR;
+      mb_pr_unlockswathfile(0, file, MBP_LOCK_PROCESS, program_name, &error);
+    }
+  }
+}
 constexpr char help_message[] =
     "mbprocess is a tool for processing swath sonar bathymetry data.\n"
     "This program performs a number of functions, including:\n"
@@ -6360,6 +6376,8 @@ int main(int argc, char **argv) {
 
   bool uselockfiles;
   status = mb_uselockfiles(verbose, &uselockfiles);
+  if (uselockfiles)
+    std::atexit(unlock_files_at_exit);
 
   /* set default input and output */
   bool mbp_ifile_specified = false;
@@ -6773,6 +6791,7 @@ int main(int argc, char **argv) {
             if (lock_status == MB_SUCCESS) {
               proceedprocess = true;
               locked = false;
+              locked_files[n_thread_set] = process->mbp_ifile;
             }
             else if (lock_error == MB_ERROR_FILE_LOCKED) {
               proceedprocess = false;
@@ -7076,6 +7095,7 @@ int main(int argc, char **argv) {
 
         // unlock the raw swath file
         if (uselockfiles) {
+          locked_files[ithread] = nullptr;
           thread_status[ithread] = mb_pr_unlockswathfile(verbose, processPars[ithread].mbp_ifile, MBP_LOCK_PROCESS,
                                 program_name, &thread_error[ithread]);
         }

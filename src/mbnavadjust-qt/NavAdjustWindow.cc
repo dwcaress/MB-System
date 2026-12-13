@@ -45,6 +45,8 @@
 #include "mbnaq_plots.h"
 #include "mbnaq_terminal.h"
 #include "mbnaq_widgets.h"
+#include "mbvq.h"
+#include "mbvq_window.h"
 
 namespace mbnaq {
 
@@ -118,6 +120,51 @@ NavAdjustWindow::NavAdjustWindow(ProjectController &controller, bool forceDark, 
   resizeDocks({projectDock}, {560}, Qt::Horizontal);
   resizeDocks({logDock, terminalDock}, {1, 1}, Qt::Horizontal);
   resizeDocks({logDock}, {180}, Qt::Vertical);
+
+  /* the map of View > Visualize Survey comes to this window */
+  mbvq::set_map_placement([this](mbvq::MapWidget *map) { placeMap(map); });
+}
+
+NavAdjustWindow::~NavAdjustWindow() {
+  /* mbview-qt removes the map, a host never deletes it: an open map is
+     dismissed, as with its Dismiss menu, before the dock goes with the window */
+  auto *map = mapDock_ != nullptr ? qobject_cast<mbvq::MapWidget *>(mapDock_->widget()) : nullptr;
+  if (map != nullptr && mbvq::map_widget(map->instance()) == map)
+    map->dismiss();
+  mbvq::set_map_placement(nullptr);
+}
+
+/* The map goes beside the crossing view, with its own menus in a bar inside
+   it. It closes with its Dismiss menu, which tells the program, so the dock
+   has no close button. The dock moves between the dock areas but does not
+   float: a QRhi view deleted after its dock was docked again while hidden,
+   before it painted again, can crash Qt 6 (found with the docks of
+   mbview-qt), and closing the project deletes this one. A drag takes the
+   dock out of the window only until the drop (the window test closes the
+   project during a drag and right after drops). */
+void NavAdjustWindow::placeMap(mbvq::MapWidget *map) {
+  map->setMenuBarShown(true);
+  const bool first = mapDock_ == nullptr;
+  if (first) {
+    mapDock_ = new QDockWidget("Map");
+    mapDock_->setObjectName("mapDock");
+    mapDock_->setFeatures(QDockWidget::DockWidgetMovable);
+    addDockWidget(Qt::RightDockWidgetArea, mapDock_);
+  }
+  mapDock_->setWindowTitle(map->title().trimmed());
+  connect(map, &mbvq::MapWidget::titleChanged, mapDock_,
+          [this](const QString &title) { mapDock_->setWindowTitle(title.trimmed()); });
+  connect(map, &mbvq::MapWidget::closed, mapDock_, [this](size_t) { mapDock_->hide(); });
+  mapDock_->setWidget(map);
+  const int editorWidth = editor_->width();
+  mapDock_->show();
+  /* the first map asks for half the editor's width, which Qt gives as far as
+     the minimum widths of the editor and the Project dock allow; a later one
+     comes back where the last one was, at its width (the window keeps both
+     for a hidden dock), so the docks beside it do not narrow with every map */
+  if (first)
+    resizeDocks({mapDock_}, {editorWidth / 2}, Qt::Horizontal);
+  mapDock_->raise();
 }
 
 QAction *NavAdjustWindow::addMenuAction(QMenu *menu, const char *name, const QString &label, const std::function<void()> &call) {

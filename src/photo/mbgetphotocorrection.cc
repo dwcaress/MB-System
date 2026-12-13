@@ -138,6 +138,7 @@ struct mbpm_process_struct {
     Mat corr_table_cr[2];
     Mat corr_table_cb[2];
     Mat corr_table_count[2];
+    Mat corr_table_pos[2][3];   // sums, then means, of pixel x, y and standoff in each bin
 };
 
 struct mbpm_control_struct {
@@ -888,7 +889,7 @@ void process_image(int verbose, struct mbpm_process_struct *process,
                     else {
                         rr = 0.5 * (control->corr_zmin + control->corr_zmax) / vz;
                         lon = process->camera_navlon + control->mtodeglon * vx * rr;
-                        lat = process->camera_navlat + control->mtodeglon * vy * rr;
+                        lat = process->camera_navlat + control->mtodeglat * vy * rr;
                         topo = -process->camera_sensordepth -  0.5 * (control->corr_zmin + control->corr_zmax);
                     }
                     zz = -process->camera_sensordepth - topo;
@@ -915,10 +916,13 @@ void process_image(int verbose, struct mbpm_process_struct *process,
                         jbin_y = MIN(MAX(jbin_y, 0), control->ncorr_y - 1);
                         int kbin_z = (int)((standoff + 0.5 * control->bin_dz - control->corr_zmin) / control->bin_dz);
                         kbin_z = MIN(MAX(kbin_z, 0), control->ncorr_z - 1);
-                        process->corr_table_y[process->image_camera].at<float>(ibin_x, jbin_y, kbin_z) += ycrcb_y;
-                        process->corr_table_cr[process->image_camera].at<float>(ibin_x, jbin_y, kbin_z) += ycrcb_cr;
-                        process->corr_table_cb[process->image_camera].at<float>(ibin_x, jbin_y, kbin_z) += ycrcb_cb;
+                        process->corr_table_y[process->image_camera].at<double>(ibin_x, jbin_y, kbin_z) += ycrcb_y;
+                        process->corr_table_cr[process->image_camera].at<double>(ibin_x, jbin_y, kbin_z) += ycrcb_cr;
+                        process->corr_table_cb[process->image_camera].at<double>(ibin_x, jbin_y, kbin_z) += ycrcb_cb;
                         process->corr_table_count[process->image_camera].at<int>(ibin_x, jbin_y, kbin_z) += 1;
+                        process->corr_table_pos[process->image_camera][0].at<double>(ibin_x, jbin_y, kbin_z) += i;
+                        process->corr_table_pos[process->image_camera][1].at<double>(ibin_x, jbin_y, kbin_z) += j;
+                        process->corr_table_pos[process->image_camera][2].at<double>(ibin_x, jbin_y, kbin_z) += standoff;
                     }
                 }
             }
@@ -926,6 +930,110 @@ void process_image(int verbose, struct mbpm_process_struct *process,
         imageUndistortYCrCb.release();
         imageUndistort.release();
 
+    }
+}
+/*--------------------------------------------------------------------*/
+/* Move the value of each occupied bin of one correction table (Y, Cr or Cb)
+ * from the mean position of the pixels averaged into the bin to the position
+ * of the bin's node (x = i * bin_dx, y = j * bin_dy, z = corr_zmin + k * bin_dz),
+ * using the gradient along each axis between the neighbouring occupied bins.
+ * The bins at the edges of the images and of the standoff range are half as
+ * wide as the others (narrower still if pixels are trimmed), so their means
+ * belong to positions inside the table rather than to the edge nodes. A value
+ * that would not remain positive is left at the bin mean. The bin means are
+ * read from a copy, so the result does not depend on the order of the bins. */
+void shift_correction_table_to_nodes(const struct mbpm_control_struct *control,
+                                     const Mat &table_count, const Mat *table_pos, Mat &table)
+{
+    const int ncorr[3] = {control->ncorr_x, control->ncorr_y, control->ncorr_z};
+    const double node_min[3] = {0.0, 0.0, control->corr_zmin};
+    const double bin_d[3] = {control->bin_dx, control->bin_dy, control->bin_dz};
+    const Mat table_mean = table.clone();
+
+    for (int i=0;i<ncorr[0];i++) {
+        for (int j=0;j<ncorr[1];j++) {
+            for (int k=0;k<ncorr[2];k++) {
+                if (table_count.at<int>(i, j, k) <= 0)
+                    continue;
+                const int node[3] = {i, j, k};
+                const double value_mean = table_mean.at<double>(node);
+                double value = value_mean;
+                for (int axis=0;axis<3;axis++) {
+                    /* use the occupied neighbours along this axis, or this bin and
+                        one occupied neighbour at the ends */
+                    int lo[3] = {i, j, k};
+                    int hi[3] = {i, j, k};
+                    lo[axis] = node[axis] - 1;
+                    hi[axis] = node[axis] + 1;
+                    if (lo[axis] < 0 || table_count.at<int>(lo) <= 0)
+                        lo[axis] = node[axis];
+                    if (hi[axis] >= ncorr[axis] || table_count.at<int>(hi) <= 0)
+                        hi[axis] = node[axis];
+                    if (lo[axis] == hi[axis])
+                        continue;
+                    const double dpos = table_pos[axis].at<double>(hi) - table_pos[axis].at<double>(lo);
+                    if (dpos > 0.0) {
+                        const double offset = node_min[axis] + node[axis] * bin_d[axis]
+                                                - table_pos[axis].at<double>(node);
+                        value += offset * (table_mean.at<double>(hi) - table_mean.at<double>(lo)) / dpos;
+                    }
+                }
+                table.at<double>(node) = (value > 0.0) ? value : value_mean;
+            }
+        }
+    }
+}
+/*--------------------------------------------------------------------*/
+/* Fill the empty nodes (Y == 0) of one camera's correction tables with the
+ * mean of their occupied neighbours, repeating until no more can be filled.
+ * If lateral is true the neighbours are the adjacent nodes at the same
+ * standoff, otherwise the nodes at the adjacent standoffs. Each pass reads a
+ * copy of the tables made before the pass, so values filled in a pass are not
+ * used until the next one and the result does not depend on the order in
+ * which the nodes are visited. */
+void fill_correction_table(const struct mbpm_control_struct *control, bool lateral,
+                           Mat &table_y, Mat &table_cr, Mat &table_cb)
+{
+    const int dij = lateral ? 1 : 0;
+    const int dk = lateral ? 0 : 1;
+    bool done = false;
+    while (!done) {
+        const Mat prev_y = table_y.clone();
+        const Mat prev_cr = table_cr.clone();
+        const Mat prev_cb = table_cb.clone();
+        int num_changes = 0;
+        for (int i=0;i<control->ncorr_x;i++) {
+            for (int j=0;j<control->ncorr_y;j++) {
+                for (int k=0;k<control->ncorr_z;k++) {
+                    if (prev_y.at<double>(i, j, k) == 0.0) {
+                        double sum_y = 0.0;
+                        double sum_cr = 0.0;
+                        double sum_cb = 0.0;
+                        int count = 0;
+                        for (int ii=MAX(0,i-dij);ii<=MIN(control->ncorr_x-1,i+dij);ii++) {
+                            for (int jj=MAX(0,j-dij);jj<=MIN(control->ncorr_y-1,j+dij);jj++) {
+                                for (int kk=MAX(0,k-dk);kk<=MIN(control->ncorr_z-1,k+dk);kk++) {
+                                    if (!(ii == i && jj == j && kk == k) && prev_y.at<double>(ii, jj, kk) > 0.0) {
+                                        sum_y += prev_y.at<double>(ii, jj, kk);
+                                        sum_cr += prev_cr.at<double>(ii, jj, kk);
+                                        sum_cb += prev_cb.at<double>(ii, jj, kk);
+                                        count++;
+                                    }
+                                }
+                            }
+                        }
+                        if (count > 0) {
+                            table_y.at<double>(i, j, k) = sum_y / count;
+                            table_cr.at<double>(i, j, k) = sum_cr / count;
+                            table_cb.at<double>(i, j, k) = sum_cb / count;
+                            num_changes++;
+                        }
+                    }
+                }
+            }
+        }
+        if (num_changes == 0)
+            done = true;
     }
 }
 /*--------------------------------------------------------------------*/
@@ -1201,10 +1309,12 @@ int main(int argc, char** argv)
             /* threads */
             else if (strcmp("threads", options[option_index].name) == 0)
                 {
-                sscanf (optarg,"%d", &numThreads);
+                int nthreads = 1;
+                sscanf (optarg,"%d", &nthreads);
+                numThreads = (nthreads > 1) ? (unsigned int)nthreads : 1;
+                numThreads = MIN(numThreads, MIN(numConcurrency, MB_THREAD_MAX));
                 if (numThreads < 1)
                     numThreads = 1;
-                numThreads = MIN(numThreads, MIN(numConcurrency, MB_THREAD_MAX));
                 }
 
             /*-------------------------------------------------------
@@ -1382,6 +1492,18 @@ int main(int argc, char** argv)
             errflg++;
         }
 
+    /* check the correction table dimensions and standoff range */
+    if (control.ncorr_x < 2 || control.ncorr_y < 2 || control.ncorr_z < 2) {
+        fprintf(stderr, "\nThe correction table dimensions must each be at least 2 (specified: %d %d %d)\n",
+                control.ncorr_x, control.ncorr_y, control.ncorr_z);
+        errflg++;
+    }
+    if (control.corr_zmax <= control.corr_zmin) {
+        fprintf(stderr, "\nThe correction table maximum standoff must be greater than the minimum standoff (specified: %f/%f)\n",
+                control.corr_zmin, control.corr_zmax);
+        errflg++;
+    }
+
     /* if error flagged then print it and exit */
     if (errflg)
         {
@@ -1486,14 +1608,17 @@ int main(int argc, char** argv)
 
     const int corr_table_dims[3] = {control.ncorr_x, control.ncorr_y, control.ncorr_z};
     for (int ithread = 0; ithread < numThreads; ithread++) {
-        processPars[ithread].corr_table_y[0] = Mat(3, corr_table_dims, CV_32FC(1), Scalar(0.0));
-        processPars[ithread].corr_table_cb[0] = Mat(3, corr_table_dims, CV_32FC(1), Scalar(0.0));
-        processPars[ithread].corr_table_cr[0] = Mat(3, corr_table_dims, CV_32FC(1), Scalar(0.0));
+        processPars[ithread].corr_table_y[0] = Mat(3, corr_table_dims, CV_64FC(1), Scalar(0.0));
+        processPars[ithread].corr_table_cb[0] = Mat(3, corr_table_dims, CV_64FC(1), Scalar(0.0));
+        processPars[ithread].corr_table_cr[0] = Mat(3, corr_table_dims, CV_64FC(1), Scalar(0.0));
         processPars[ithread].corr_table_count[0] = Mat(3, corr_table_dims, CV_32SC(1), Scalar(0));
-        processPars[ithread].corr_table_y[1] = Mat(3, corr_table_dims, CV_32FC(1), Scalar(0.0));
-        processPars[ithread].corr_table_cr[1] = Mat(3, corr_table_dims, CV_32FC(1), Scalar(0.0));
-        processPars[ithread].corr_table_cb[1] = Mat(3, corr_table_dims, CV_32FC(1), Scalar(0.0));
+        processPars[ithread].corr_table_y[1] = Mat(3, corr_table_dims, CV_64FC(1), Scalar(0.0));
+        processPars[ithread].corr_table_cr[1] = Mat(3, corr_table_dims, CV_64FC(1), Scalar(0.0));
+        processPars[ithread].corr_table_cb[1] = Mat(3, corr_table_dims, CV_64FC(1), Scalar(0.0));
         processPars[ithread].corr_table_count[1] = Mat(3, corr_table_dims, CV_32SC(1), Scalar(0));
+        for (int icamera = 0; icamera < 2; icamera++)
+            for (int axis = 0; axis < 3; axis++)
+                processPars[ithread].corr_table_pos[icamera][axis] = Mat(3, corr_table_dims, CV_64FC(1), Scalar(0.0));
     }
 
     /* loop over the list of input images
@@ -2103,8 +2228,8 @@ int main(int argc, char** argv)
                         control.corr_xmax = imageFirst.cols;
                         control.corr_ymin = 0;
                         control.corr_ymax = imageFirst.rows;
-                        control.bin_dx = imageFirst.cols / (control.ncorr_x - 1);
-                        control.bin_dy = imageFirst.rows / (control.ncorr_y - 1);
+                        control.bin_dx = (double)(imageFirst.cols - 1) / (control.ncorr_x - 1);
+                        control.bin_dy = (double)(imageFirst.rows - 1) / (control.ncorr_y - 1);
                         control.bin_dz = (control.corr_zmax - control.corr_zmin) / (control.ncorr_z - 1);
 
                         if (verbose > 0) {
@@ -2203,15 +2328,15 @@ int main(int argc, char** argv)
                 for (int j=0;j<control.ncorr_y;j++) {
                     for (int k=0;k<control.ncorr_z;k++) {
                         if (processPars[ithread].corr_table_count[0].at<int>(i, j, k) > 0) {
-                            processPars[0].corr_table_y[0].at<float>(i, j, k) += processPars[ithread].corr_table_y[0].at<float>(i, j, k);
-                            processPars[0].corr_table_cr[0].at<float>(i, j, k) += processPars[ithread].corr_table_cr[0].at<float>(i, j, k);
-                            processPars[0].corr_table_cb[0].at<float>(i, j, k) += processPars[ithread].corr_table_cb[0].at<float>(i, j, k);
+                            processPars[0].corr_table_y[0].at<double>(i, j, k) += processPars[ithread].corr_table_y[0].at<double>(i, j, k);
+                            processPars[0].corr_table_cr[0].at<double>(i, j, k) += processPars[ithread].corr_table_cr[0].at<double>(i, j, k);
+                            processPars[0].corr_table_cb[0].at<double>(i, j, k) += processPars[ithread].corr_table_cb[0].at<double>(i, j, k);
                             processPars[0].corr_table_count[0].at<int>(i, j, k) += processPars[ithread].corr_table_count[0].at<int>(i, j, k);
                         }
                         if (processPars[ithread].corr_table_count[1].at<int>(i, j, k) > 0) {
-                            processPars[0].corr_table_y[1].at<float>(i, j, k) += processPars[ithread].corr_table_y[1].at<float>(i, j, k);
-                            processPars[0].corr_table_cr[1].at<float>(i, j, k) += processPars[ithread].corr_table_cr[1].at<float>(i, j, k);
-                            processPars[0].corr_table_cb[1].at<float>(i, j, k) += processPars[ithread].corr_table_cb[1].at<float>(i, j, k);
+                            processPars[0].corr_table_y[1].at<double>(i, j, k) += processPars[ithread].corr_table_y[1].at<double>(i, j, k);
+                            processPars[0].corr_table_cr[1].at<double>(i, j, k) += processPars[ithread].corr_table_cr[1].at<double>(i, j, k);
+                            processPars[0].corr_table_cb[1].at<double>(i, j, k) += processPars[ithread].corr_table_cb[1].at<double>(i, j, k);
                             processPars[0].corr_table_count[1].at<int>(i, j, k) += processPars[ithread].corr_table_count[1].at<int>(i, j, k);
                         }
                     }
@@ -2225,6 +2350,12 @@ int main(int argc, char** argv)
         processPars[ithread].corr_table_cr[1].release();
         processPars[ithread].corr_table_cb[1].release();
         processPars[ithread].corr_table_count[1].release();
+        for (int icamera = 0; icamera < 2; icamera++) {
+            for (int axis = 0; axis < 3; axis++) {
+                processPars[0].corr_table_pos[icamera][axis] += processPars[ithread].corr_table_pos[icamera][axis];
+                processPars[ithread].corr_table_pos[icamera][axis].release();
+            }
+        }
         }
     }
 
@@ -2243,154 +2374,51 @@ int main(int argc, char** argv)
         for (int j=0;j<control.ncorr_y;j++) {
             for (int k=0;k<control.ncorr_z;k++) {
                 if (processPars[0].corr_table_count[0].at<int>(i, j, k) > count_min) {
-                    processPars[0].corr_table_y[0].at<float>(i, j, k) /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                    processPars[0].corr_table_cr[0].at<float>(i, j, k) /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                    processPars[0].corr_table_cb[0].at<float>(i, j, k) /= processPars[0].corr_table_count[0].at<int>(i, j, k);
+                    processPars[0].corr_table_y[0].at<double>(i, j, k) /= processPars[0].corr_table_count[0].at<int>(i, j, k);
+                    processPars[0].corr_table_cr[0].at<double>(i, j, k) /= processPars[0].corr_table_count[0].at<int>(i, j, k);
+                    processPars[0].corr_table_cb[0].at<double>(i, j, k) /= processPars[0].corr_table_count[0].at<int>(i, j, k);
+                    for (int axis = 0; axis < 3; axis++)
+                        processPars[0].corr_table_pos[0][axis].at<double>(i, j, k) /= processPars[0].corr_table_count[0].at<int>(i, j, k);
                 } else {
-                    processPars[0].corr_table_y[0].at<float>(i, j, k) = 0.0;
-                    processPars[0].corr_table_cr[0].at<float>(i, j, k) = 0.0;
-                    processPars[0].corr_table_cb[0].at<float>(i, j, k) = 0.0;
+                    processPars[0].corr_table_y[0].at<double>(i, j, k) = 0.0;
+                    processPars[0].corr_table_cr[0].at<double>(i, j, k) = 0.0;
+                    processPars[0].corr_table_cb[0].at<double>(i, j, k) = 0.0;
                     processPars[0].corr_table_count[0].at<int>(i, j, k) = 0;
                 }
                 if (processPars[0].corr_table_count[1].at<int>(i, j, k) > count_min) {
-                    processPars[0].corr_table_y[1].at<float>(i, j, k) /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                    processPars[0].corr_table_cr[1].at<float>(i, j, k) /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                    processPars[0].corr_table_cb[1].at<float>(i, j, k) /= processPars[0].corr_table_count[1].at<int>(i, j, k);
+                    processPars[0].corr_table_y[1].at<double>(i, j, k) /= processPars[0].corr_table_count[1].at<int>(i, j, k);
+                    processPars[0].corr_table_cr[1].at<double>(i, j, k) /= processPars[0].corr_table_count[1].at<int>(i, j, k);
+                    processPars[0].corr_table_cb[1].at<double>(i, j, k) /= processPars[0].corr_table_count[1].at<int>(i, j, k);
+                    for (int axis = 0; axis < 3; axis++)
+                        processPars[0].corr_table_pos[1][axis].at<double>(i, j, k) /= processPars[0].corr_table_count[1].at<int>(i, j, k);
                 } else {
-                    processPars[0].corr_table_y[1].at<float>(i, j, k) = 0.0;
-                    processPars[0].corr_table_cr[1].at<float>(i, j, k) = 0.0;
-                    processPars[0].corr_table_cb[1].at<float>(i, j, k) = 0.0;
+                    processPars[0].corr_table_y[1].at<double>(i, j, k) = 0.0;
+                    processPars[0].corr_table_cr[1].at<double>(i, j, k) = 0.0;
+                    processPars[0].corr_table_cb[1].at<double>(i, j, k) = 0.0;
                     processPars[0].corr_table_count[1].at<int>(i, j, k) = 0;
                 }
             }
         }
     }
 
+    /* move the value of each occupied bin from the mean position of its pixels
+        to the position of its node */
+    for (int icamera = 0; icamera < 2; icamera++) {
+        shift_correction_table_to_nodes(&control, processPars[0].corr_table_count[icamera],
+                                        processPars[0].corr_table_pos[icamera], processPars[0].corr_table_y[icamera]);
+        shift_correction_table_to_nodes(&control, processPars[0].corr_table_count[icamera],
+                                        processPars[0].corr_table_pos[icamera], processPars[0].corr_table_cr[icamera]);
+        shift_correction_table_to_nodes(&control, processPars[0].corr_table_count[icamera],
+                                        processPars[0].corr_table_pos[icamera], processPars[0].corr_table_cb[icamera]);
+    }
+
     /* extrapolate values over the unoccupied portions of the correction table
         first horizontally then vertically */
-    bool done = false;
-    while (!done) {
-        int num_changes = 0;
-        for (int k=0;k<control.ncorr_z;k++) {
-            for (int j=0;j<control.ncorr_y;j++) {
-                for (int i=0;i<control.ncorr_x;i++) {
-                    if (processPars[0].corr_table_y[0].at<float>(i, j, k) == 0.0) {
-                        processPars[0].corr_table_count[0].at<int>(i, j, k) = 0;
-                        for (int jj=MAX(0,j-1);jj<=MIN(control.ncorr_y-1,j+1);jj++) {
-                            for (int ii=MAX(0,i-1);ii<=MIN(control.ncorr_x-1,i+1);ii++) {
-                                if (!(ii == i && jj == j) && processPars[0].corr_table_y[0].at<float>(ii, jj, k) > 0.0) {
-                                    processPars[0].corr_table_y[0].at<float>(i, j, k)
-                                        += processPars[0].corr_table_y[0].at<float>(ii, jj, k);
-                                    processPars[0].corr_table_cr[0].at<float>(i, j, k)
-                                        += processPars[0].corr_table_cr[0].at<float>(ii, jj, k);
-                                    processPars[0].corr_table_cb[0].at<float>(i, j, k)
-                                        += processPars[0].corr_table_cb[0].at<float>(ii, jj, k);
-                                    processPars[0].corr_table_count[0].at<int>(i, j, k)++;
-                                    num_changes++;
-                                }
-                            }
-                        }
-                        if (processPars[0].corr_table_count[0].at<int>(i, j, k) > 0) {
-                            processPars[0].corr_table_y[0].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                            processPars[0].corr_table_cr[0].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                            processPars[0].corr_table_cb[0].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                            processPars[0].corr_table_count[0].at<int>(i, j, k) = 0;
-                        }
-                    }
-                    if (processPars[0].corr_table_y[1].at<float>(i, j, k) == 0.0) {
-                        processPars[0].corr_table_count[1].at<int>(i, j, k) = 0;
-                        for (int jj=MAX(0,j-1);jj<=MIN(control.ncorr_y-1,j+1);jj++) {
-                            for (int ii=MAX(0,i-1);ii<=MIN(control.ncorr_x-1,i+1);ii++) {
-                                if (!(ii == i && jj == j) && processPars[0].corr_table_y[1].at<float>(ii, jj, k) > 0.0) {
-                                    processPars[0].corr_table_y[1].at<float>(i, j, k)
-                                        += processPars[0].corr_table_y[1].at<float>(ii, jj, k);
-                                    processPars[0].corr_table_cr[1].at<float>(i, j, k)
-                                        += processPars[0].corr_table_cr[1].at<float>(ii, jj, k);
-                                    processPars[0].corr_table_cb[1].at<float>(i, j, k)
-                                        += processPars[0].corr_table_cb[1].at<float>(ii, jj, k);
-                                    processPars[0].corr_table_count[1].at<int>(i, j, k)++;
-                                    num_changes++;
-                                }
-                            }
-                        }
-                        if (processPars[0].corr_table_count[1].at<int>(i, j, k) > 0) {
-                            processPars[0].corr_table_y[1].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                            processPars[0].corr_table_cr[1].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                            processPars[0].corr_table_cb[1].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                            processPars[0].corr_table_count[1].at<int>(i, j, k) = 0;
-                        }
-                    }
-                }
-            }
-        }
-        if (num_changes == 0)
-            done = true;
-    }
-    done = false;
-    while (!done) {
-        int num_changes = 0;
-        for (int j=0;j<control.ncorr_y;j++) {
-            for (int i=0;i<control.ncorr_x;i++) {
-                for (int k=0;k<control.ncorr_z;k++) {
-                    if (processPars[0].corr_table_y[0].at<float>(i, j, k) == 0.0) {
-                        processPars[0].corr_table_count[0].at<int>(i, j, k) = 0;
-                        for (int kk=MAX(0,k-1);kk<=MIN(control.ncorr_z-1,k+1);kk++) {
-                            if (!(kk == k) && processPars[0].corr_table_y[0].at<float>(i, j, kk) > 0.0) {
-                                processPars[0].corr_table_y[0].at<float>(i, j, k)
-                                    += processPars[0].corr_table_y[0].at<float>(i, j, kk);
-                                processPars[0].corr_table_cr[0].at<float>(i, j, k)
-                                    += processPars[0].corr_table_cr[0].at<float>(i, j, kk);
-                                processPars[0].corr_table_cb[0].at<float>(i, j, k)
-                                    += processPars[0].corr_table_cb[0].at<float>(i, j, kk);
-                                processPars[0].corr_table_count[0].at<int>(i, j, k)++;
-                                num_changes++;
-                            }
-                        }
-                        if (processPars[0].corr_table_count[0].at<int>(i, j, k) > 0) {
-                            processPars[0].corr_table_y[0].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                            processPars[0].corr_table_cr[0].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                            processPars[0].corr_table_cb[0].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[0].at<int>(i, j, k);
-                            processPars[0].corr_table_count[0].at<int>(i, j, k) = 0;
-                        }
-                    }
-                    if (processPars[0].corr_table_y[1].at<float>(i, j, k) == 0.0) {
-                        processPars[0].corr_table_count[1].at<int>(i, j, k) = 0;
-                        for (int kk=MAX(0,k-1);kk<=MIN(control.ncorr_z-1,k+1);kk++) {
-                            if (!(kk == k) && processPars[0].corr_table_y[1].at<float>(i, j, kk) > 0.0) {
-                                processPars[0].corr_table_y[1].at<float>(i, j, k)
-                                    += processPars[0].corr_table_y[1].at<float>(i, j, kk);
-                                processPars[0].corr_table_cr[1].at<float>(i, j, k)
-                                    += processPars[0].corr_table_cr[1].at<float>(i, j, kk);
-                                processPars[0].corr_table_cb[1].at<float>(i, j, k)
-                                    += processPars[0].corr_table_cb[1].at<float>(i, j, kk);
-                                processPars[0].corr_table_count[1].at<int>(i, j, k)++;
-                                num_changes++;
-                            }
-                        }
-                        if (processPars[0].corr_table_count[1].at<int>(i, j, k) > 0) {
-                            processPars[0].corr_table_y[1].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                            processPars[0].corr_table_cr[1].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                            processPars[0].corr_table_cb[1].at<float>(i, j, k)
-                                /= processPars[0].corr_table_count[1].at<int>(i, j, k);
-                            processPars[0].corr_table_count[1].at<int>(i, j, k) = 0;
-                        }
-                    }
-                }
-            }
-        }
-        if (num_changes == 0)
-            done = true;
+    for (int icamera = 0; icamera < 2; icamera++) {
+        fill_correction_table(&control, true, processPars[0].corr_table_y[icamera],
+                              processPars[0].corr_table_cr[icamera], processPars[0].corr_table_cb[icamera]);
+        fill_correction_table(&control, false, processPars[0].corr_table_y[icamera],
+                              processPars[0].corr_table_cr[icamera], processPars[0].corr_table_cb[icamera]);
     }
 
     /* print out each correction table layer from lowest standoff to largest */
@@ -2399,15 +2427,15 @@ int main(int argc, char** argv)
       fprintf(stderr, "Camera 0 Correction: Standoff %.3f meters +/- %.3f\n", k * control.bin_dz + control.corr_zmin, 0.5 * control.bin_dz);
         for (int j=0;j<control.ncorr_y;j++) {
             for (int i=0;i<control.ncorr_x;i++) {
-                fprintf(stderr, "%5.1f ", processPars[0].corr_table_y[0].at<float>(i, j, k));
+                fprintf(stderr, "%5.1f ", processPars[0].corr_table_y[0].at<double>(i, j, k));
             }
             fprintf(stderr, "   ");
             for (int i=0;i<control.ncorr_x;i++) {
-                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cr[0].at<float>(i, j, k));
+                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cr[0].at<double>(i, j, k));
             }
             fprintf(stderr, "   ");
             for (int i=0;i<control.ncorr_x;i++) {
-                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cb[0].at<float>(i, j, k));
+                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cb[0].at<double>(i, j, k));
             }
             fprintf(stderr, "   ");
             for (int i=0;i<control.ncorr_x;i++) {
@@ -2422,15 +2450,15 @@ int main(int argc, char** argv)
       fprintf(stderr, "Camera 1 Correction: Standoff %.3f meters +/- %.3f\n", k * control.bin_dz + control.corr_zmin, 0.5 * control.bin_dz);
         for (int j=0;j<control.ncorr_y;j++) {
             for (int i=0;i<control.ncorr_x;i++) {
-                fprintf(stderr, "%5.1f ", processPars[0].corr_table_y[1].at<float>(i, j, k));
+                fprintf(stderr, "%5.1f ", processPars[0].corr_table_y[1].at<double>(i, j, k));
             }
             fprintf(stderr, "   ");
             for (int i=0;i<control.ncorr_x;i++) {
-                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cr[1].at<float>(i, j, k));
+                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cr[1].at<double>(i, j, k));
             }
             fprintf(stderr, "   ");
             for (int i=0;i<control.ncorr_x;i++) {
-                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cb[1].at<float>(i, j, k));
+                fprintf(stderr, "%5.1f ", processPars[0].corr_table_cb[1].at<double>(i, j, k));
             }
             fprintf(stderr, "   ");
             for (int i=0;i<control.ncorr_x;i++) {
@@ -2453,6 +2481,15 @@ int main(int argc, char** argv)
     corr_bounds.at<float>(2, 0) = control.corr_zmin;
     corr_bounds.at<float>(2, 1) = control.corr_zmax;
     corr_bounds.at<float>(2, 2) = control.bin_dz;
+
+    /* the tables are accumulated in double precision (float sums lose precision
+        when bins hold millions of pixels) but are written as float as before */
+    for (int icamera = 0; icamera < 2; icamera++) {
+        processPars[0].corr_table_y[icamera].convertTo(processPars[0].corr_table_y[icamera], CV_32F);
+        processPars[0].corr_table_cr[icamera].convertTo(processPars[0].corr_table_cr[icamera], CV_32F);
+        processPars[0].corr_table_cb[icamera].convertTo(processPars[0].corr_table_cb[icamera], CV_32F);
+    }
+
     fstorage = FileStorage(ImageCorrectionFile, FileStorage::WRITE);
     if( fstorage.isOpened() ) {
         fstorage << "ImageCorrectionVersion" << corr_version
@@ -2479,6 +2516,9 @@ int main(int argc, char** argv)
     processPars[0].corr_table_cr[1].release();
     processPars[0].corr_table_cb[1].release();
     processPars[0].corr_table_count[1].release();
+    for (int icamera = 0; icamera < 2; icamera++)
+        for (int axis = 0; axis < 3; axis++)
+            processPars[0].corr_table_pos[icamera][axis].release();
     corr_bounds.release();
 
     /* deallocate topography grid array if necessary */

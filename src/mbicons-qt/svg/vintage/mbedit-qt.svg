@@ -1,0 +1,73 @@
+<!-- MB-System application icon for mbedit-qt, vintage style (after the MB-System logo; Haxby colours). -->
+<!-- Source of icons/vintage/<size>x<size>/mbedit-qt.png, made by render_icons.sh. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>mbedit-qt</title>
+  <defs>
+    <clipPath id="clip"><rect x="24" y="24" width="208" height="208"/></clipPath>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" fill="#000000"/>
+  <rect x="19" y="19" width="218" height="218" fill="#7ce2fb"/>
+  <path d="M19,237 L19,19 L237,19 L232,24 L24,24 L24,232 Z" fill="#d8f7ff"/>
+  <path d="M237,19 L237,237 L19,237 L24,232 L232,232 L232,24 Z" fill="#2a8fb0"/>
+  <g clip-path="url(#clip)">
+    <polyline points="44.0,92.0 58.7,96.3 73.3,99.8 88.0,102.5 102.7,104.4 117.3,105.6 132.0,106.0 146.7,105.6 161.3,104.4 176.0,102.5 190.7,99.8 205.3,96.3 220.0,92.0" fill="none" stroke="#000000" stroke-width="2.5"/>
+    <rect x="40.5" y="88.5" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="55.2" y="92.8" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="69.8" y="96.3" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="84.5" y="99.0" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="99.2" y="100.9" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="113.8" y="102.1" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="128.5" y="102.5" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="143.2" y="102.1" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="157.8" y="100.9" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="172.5" y="99.0" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="187.2" y="96.3" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="201.8" y="92.8" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <rect x="216.5" y="88.5" width="7" height="7" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+    <polyline points="44.0,128.0 58.7,132.3 73.3,135.8 88.0,138.5 102.7,140.4 117.3,141.6 132.0,142.0 146.7,141.6 161.3,140.4 176.0,106.5 190.7,135.8 205.3,132.3 220.0,128.0" fill="none" stroke="#000000" stroke-width="2.5"/>
+    <rect x="40.5" y="124.5" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="55.2" y="128.8" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="69.8" y="132.3" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="84.5" y="135.0" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="99.2" y="136.9" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="113.8" y="138.1" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="128.5" y="138.5" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="143.2" y="138.1" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="157.8" y="136.9" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="187.2" y="132.3" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="201.8" y="128.8" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <rect x="216.5" y="124.5" width="7" height="7" fill="#daeb79" stroke="#000000" stroke-width="1.2"/>
+    <path d="M168.0,98.5 L184.0,114.5 M168.0,114.5 L184.0,98.5" stroke="#ff2020" stroke-width="5"/>
+    <path d="M168.0,98.5 L184.0,114.5 M168.0,114.5 L184.0,98.5" stroke="#000000" stroke-width="1.5"/>
+    <polyline points="44.0,164.0 58.7,168.3 73.3,171.8 88.0,174.5 102.7,176.4 117.3,177.6 132.0,178.0 146.7,177.6 161.3,176.4 176.0,174.5 190.7,171.8 205.3,168.3 220.0,164.0" fill="none" stroke="#000000" stroke-width="2.5"/>
+    <rect x="40.5" y="160.5" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="55.2" y="164.8" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="69.8" y="168.3" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="84.5" y="171.0" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="99.2" y="172.9" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="113.8" y="174.1" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="128.5" y="174.5" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="143.2" y="174.1" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="157.8" y="172.9" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="172.5" y="171.0" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="187.2" y="168.3" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="201.8" y="164.8" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <rect x="216.5" y="160.5" width="7" height="7" fill="#43becb" stroke="#000000" stroke-width="1.2"/>
+    <polyline points="44.0,200.0 58.7,204.3 73.3,207.8 88.0,210.5 102.7,212.4 117.3,213.6 132.0,214.0 146.7,213.6 161.3,212.4 176.0,210.5 190.7,207.8 205.3,204.3 220.0,200.0" fill="none" stroke="#000000" stroke-width="2.5"/>
+    <rect x="40.5" y="196.5" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="55.2" y="200.8" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="69.8" y="204.3" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="84.5" y="207.0" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="99.2" y="208.9" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="113.8" y="210.1" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="128.5" y="210.5" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="143.2" y="210.1" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="157.8" y="208.9" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="172.5" y="207.0" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="187.2" y="204.3" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="201.8" y="200.8" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+    <rect x="216.5" y="196.5" width="7" height="7" fill="#2539af" stroke="#000000" stroke-width="1.2"/>
+  </g>
+  <text x="30" y="66" font-family="Times New Roman, Times, serif" font-weight="bold"
+        font-style="italic" font-size="50" fill="#000000" letter-spacing="-2">MB</text>
+</svg>

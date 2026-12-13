@@ -561,6 +561,10 @@ int mbsys_simrad_survey_alloc(int verbose, void *mbio_ptr, void *store_ptr, int 
 			ping->ssraw[i] = 0;
 			ping->ssp[i] = 0;
 		}
+		for (int i = 0; i < MBSYS_SIMRAD_MAXPIXELS; i++) {
+			ping->ss[i] = 0;
+			ping->ssalongtrack[i] = 0;
+		}
 	}
 
 	if (verbose >= 2) {
@@ -1220,8 +1224,10 @@ int mbsys_simrad_beamangles(int verbose, void *store_ptr, bool *interleave,
 		/* get nbeams */
 		*nbeams = ping->beams_bath;
 
-		/* get angles */
+		/* get angles - no table if the sonar or operational mode is unknown
+		    (format 54, MBF_EM12DARW, does not record the operational mode) */
 		*interleave = false;
+		*angles_simrad = NULL;
 		if (store->sonar == MBSYS_SIMRAD_EM1000) {
 			if (ping->bath_mode == 1) {
 				*angles_simrad = angles_EM1000_ISO_ANG_60_2_MS_48_FAIS;
@@ -1362,7 +1368,8 @@ int mbsys_simrad_beamangles(int verbose, void *store_ptr, bool *interleave,
 	if (verbose >= 2 && *error == MB_ERROR_NO_ERROR) {
 		fprintf(stderr, "dbg2       interleave: %d\n", *interleave);
 		fprintf(stderr, "dbg2       nbeams:     %d\n", *nbeams);
-		for (int i = 0; i < *nbeams; i++) {
+		fprintf(stderr, "dbg2       angles_simrad: %p\n", (void *)*angles_simrad);
+		for (int i = 0; *angles_simrad != NULL && i < *nbeams; i++) {
 			fprintf(stderr, "dbg2       beam %d: angles_simrad:%f\n",
 			        i, (*angles_simrad)[i]);
 		}
@@ -1424,9 +1431,12 @@ int mbsys_simrad_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind,
 		else if (store->sonar == MBSYS_SIMRAD_EM1000)
 			*draft = store->em1000_td;
 
-		/* get travel times, angles */
+		/* get travel times, angles - no table if the sonar or operational
+		    mode is unknown (format 54, MBF_EM12DARW, does not record the
+		    operational mode), then the angles are derived from the depths
+		    and acrosstrack distances */
 		bool interleave = false;
-		double *angles_simrad;
+		double *angles_simrad = NULL;
 		if (store->sonar == MBSYS_SIMRAD_EM1000) {
 			if (ping->bath_mode == 1) {
 				angles_simrad = angles_EM1000_ISO_ANG_60_2_MS_48_FAIS;
@@ -1548,9 +1558,27 @@ int mbsys_simrad_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind,
 			ttscale = 0.0002;
 		}
 
+		/* depth and distance scales for angles derived from the geometry,
+		    as in mbsys_simrad_extract() */
+		double depthscale;
+		double dacrscale;
+		if (store->sonar == MBSYS_SIMRAD_EM1000) {
+			depthscale = 0.02;
+			dacrscale = 0.1;
+		} else if ((store->sonar == MBSYS_SIMRAD_EM12S || store->sonar == MBSYS_SIMRAD_EM12D) && ping->bath_res == 2) {
+			depthscale = 0.2;
+			dacrscale = 0.5;
+		} else if (store->sonar == MBSYS_SIMRAD_EM121) {
+			depthscale = 0.01 * ping->depth_res;
+			dacrscale = 0.01 * ping->across_res;
+		} else {
+			depthscale = 0.1;
+			dacrscale = 0.2;
+		}
+
 		/* if interleaved get center beam */
 		int istep = 0;
-		if (interleave) {
+		if (angles_simrad != NULL && interleave) {
 			if (ping->bath_mode == 12 && abs(ping->bath_acrosstrack[28]) < abs(ping->bath_acrosstrack[29]))
 				istep = 1;
 			else if (ping->bath_mode == 13 && abs(ping->bath_acrosstrack[31]) < abs(ping->bath_acrosstrack[30]))
@@ -1566,7 +1594,15 @@ int mbsys_simrad_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind,
 			ttimes[i] = ttscale * ping->tt[i];
 			const double alpha = 0.01 * ping->pitch;
 			double beta;
-			if (store->sonar == MBSYS_SIMRAD_EM1000 && ping->bath_mode == 13) {
+			if (angles_simrad == NULL) {
+				/* angle from vertical, positive to port as in the tables */
+				const double depth = depthscale * ping->bath[i] - *draft - heave_use;
+				const double acrosstrack = dacrscale * ping->bath_acrosstrack[i];
+				if (ping->bath[i] != 0 && depth > 0.0)
+					beta = 90.0 - RTD * atan2(acrosstrack, depth);
+				else
+					beta = 90.0;
+			} else if (store->sonar == MBSYS_SIMRAD_EM1000 && ping->bath_mode == 13) {
 				beta = 90.0 - angles_simrad[*nbeams - 1 - (2 * i + istep)];
 			} else if (store->sonar == MBSYS_SIMRAD_EM1000 && interleave) {
 				beta = 90.0 + angles_simrad[2 * i + istep];

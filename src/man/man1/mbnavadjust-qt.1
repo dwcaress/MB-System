@@ -1,4 +1,4 @@
-.TH mbnavadjust-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbnavadjust-qt 1 "6 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbnavadjust-qt\fP \- Interactive adjustment of the navigation of swath sonar surveys, using the bathymetry where the surveys overlap.
 
@@ -24,7 +24,9 @@ Version 5.0
 .br
 --export=prefix
 .br
---crossing=number]
+--crossing=number
+.br
+--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null]
 
 .SH DESCRIPTION
 \fBmbnavadjust-qt\fP is the Qt6 version of \fBmbnavadjust\fP. It reads and writes the same project files and runs
@@ -32,8 +34,9 @@ the same project code as \fBmbnavadjust\fP, so the two programs can be used on o
 The project is a *.nvh file with a directory *.dir beside it.
 
 The window holds the project status and the list of the project, the crossing being analyzed, the messages and,
-when it is shown, the model plot. These are docks that can be moved, or floated out of the window. The lists are
-tables: a click on a column header sorts the table.
+when they are shown, the model plot and the map of View > Visualize Survey. These are docks that can be moved, or
+floated out of the window; the map's dock moves between the dock areas of the window but does not float. The lists
+are tables: a click on a column header sorts the table.
 
 Clicking a section, crossing or tie in the list loads it in the crossing editor. A click on a survey, block, file or
 reference grid selects it. In the crossing editor the left mouse button drags the second section over the first, the
@@ -56,7 +59,9 @@ project or the window is closed. Closing does not ask: the edits are written.
 
 View > Visualize Survey, available once the project grids exist, opens a map of the project grid (or of the
 selected survey's grid in the Show Only Selected Survey view) with the navigation of every section and the ties, as in
-\fBmbnavadjust\fP. Picking a tie in the map, or two sections that have a crossing, loads that crossing in the crossing
+\fBmbnavadjust\fP. The map opens in a dock of the window, right of the crossing editor until the dock is moved, with
+the map's menus in a bar inside the dock; its Dismiss menu closes it, as does closing the project.
+Picking a tie in the map, or two sections that have a crossing, loads that crossing in the crossing
 editor; in the section lists one picked section loads that section. Picking two sections that have no crossing unloads
 the crossing editor and makes the map's Action > Add and open new crossing available, which adds that crossing and
 loads it.
@@ -104,6 +109,93 @@ With \-\-input: writes the plots as PNG files named after the prefix, without a 
 .TP
 .B \-\-crossing=\fInumber\fP
 With \-\-export: the crossing to show. The default is the first crossing.
+.TP
+.B \-\-renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy\-gl|null
+Chooses how the map is drawn, with the values of \fBMB_RENDERER\fP (see
+ENVIRONMENT), which it overrides. The value can also follow as the next
+argument (\fB\-\-renderer metal\fP); if the option is given more than once,
+the last one counts. An unknown or missing value is a usage error. The option
+has no short form and cannot be abbreviated, and it is looked for before the
+other options: a project, script or prefix whose name is \fB\-\-renderer\fP
+or begins with \fB\-\-renderer=\fP is given as \fB./\-\-renderer...\fP.
+Without a window (\fB\-\-dump\fP, \fB\-\-replay\fP, \fB\-\-export\fP) a valid
+value has no effect.
+
+.SH ENVIRONMENT
+.TP
+.B MB_RENDERER
+Chooses how the map of View > Visualize Survey is drawn, once when the
+program starts. The option \fB\-\-renderer\fP takes the same values and comes
+first: where it is given, \fBMB_RENDERER\fP is not read.
+\fBauto\fP draws with QRhi and the platform's graphics API (Metal on macOS,
+Direct3D 11 on Windows, OpenGL on Linux); \fBmetal\fP, \fBd3d11\fP,
+\fBd3d12\fP, \fBvulkan\fP and \fBopengl\fP draw with QRhi and that API
+where the platform has it, else with the platform's API; \fBlegacy-gl\fP
+draws with the legacy OpenGL drawing, the original OpenGL drawing code of
+\fBmbview\fP in an OpenGL 2.1 compatibility context; \fBnull\fP draws nothing
+(for tests). \fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On
+macOS QRhi cannot draw with OpenGL, whose context there lacks instancing: the
+map shows the message described below, so there \fBopengl\fP is only for
+tests.
+.IP
+Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
+not listed above, the program draws with QRhi on every platform; a
+program built with only one of the two draws with that one. A value it cannot
+follow gives one line on the stderr stream saying what it draws with instead.
+.IP
+Where the program is to draw with QRhi and the platform's graphics API
+(without \fB\-\-renderer\fP and \fBMB_RENDERER\fP where QRhi is the
+default, with \fBauto\fP, or with a value that gives the platform's API
+instead, as above), it checks before its window which QRhi graphics API can
+draw here, in this order: Metal on macOS; QRhi's OpenGL, then Vulkan on
+Linux; Direct3D 11, Direct3D 12, Direct3D 11 on a software adapter, then
+OpenGL on Windows. It draws with the first that works, and writes one line on
+the stderr stream where that is not the first one, or where it is a software
+renderer, which can be slow. QRhi's OpenGL does not report whether its driver
+is a software renderer, so no line says that it is one (for example Mesa's
+llvmpipe in a virtual machine). A named API (\fBmetal\fP, \fBd3d11\fP,
+\fBd3d12\fP, \fBvulkan\fP, \fBopengl\fP) is used as given, without
+this check. The check is made at every start with a window, whether or not
+the map is opened later.
+.IP
+Where no QRhi graphics API can draw but an OpenGL context can be made, and
+the program has the legacy OpenGL drawing, it writes one line and starts
+again with \fB\-\-renderer=legacy\-gl\fP; it never does so on Apple
+Silicon (on an Intel Mac built with the legacy OpenGL drawing it does so as
+on Linux, not tested). Where nothing can draw, it writes one line and ends
+with exit status 14 before its window: on Apple Silicon without Metal, where
+the legacy OpenGL drawing is not built, and where the OpenGL context that
+drawing needs cannot be made. Where the program cannot be started again, a
+second line gives the cause, and the exit status is 14 too.
+.IP
+The modes without a window (\fB\-\-dump\fP, \fB\-\-replay\fP and
+\fB\-\-export\fP) draw no map: they do not read \fBMB_RENDERER\fP and make
+no check.
+.IP
+With \fBQT_WIDGETS_RHI\fP set, Qt composes every window with its own choice
+of graphics API, and a view whose API differs cannot draw.
+.IP
+The legacy OpenGL drawing is built in two cases: with
+\fB\-DbuildQt6LegacyGL=ON\fP (the default except on macOS), and when QRhi is
+not built. QRhi needs \fB\-DbuildQt6Rhi=ON\fP (the default), Qt 6.8 or later,
+Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
+qt6-base-private-dev). Where QRhi cannot draw (for example in a virtual machine
+without Metal), the program starts again with the legacy OpenGL drawing or
+ends, as described above. A map that still cannot draw in a window that has a
+QRhi (with a named graphics API such as \fBopengl\fP on macOS, with
+\fBQT_WIDGETS_RHI\fP set, or after a failure in the shaders that the check
+cannot see) shows a message instead of the drawing. The map is in a dock of
+the program's window, so where that window cannot make its QRhi at all (for
+example with \fB\-\-renderer=metal\fP without Metal, or after a failure of the
+window's own surface that the check cannot see), the map cannot draw in it;
+what the window then shows is not tested. In each case one line goes to the
+stderr stream, which the program's window shows in its Terminal dock and
+writes to the standard output. Where the window has no QRhi for the map, or
+the map's graphics API differs with \fBQT_WIDGETS_RHI\fP set, the program
+also shows one message window over its window, once per run: it suggests
+quitting and starting the program again with \fB\-\-renderer=legacy\-gl\fP
+where the legacy OpenGL drawing is built, and otherwise says that this build
+has none.
 
 .SH SEE ALSO
 \fBmbnavadjust\fP(1), \fBmbnavadjustmerge\fP(1), \fBmbsystem\fP(1), \fBmbgrid\fP(1)

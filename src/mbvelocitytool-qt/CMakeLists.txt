@@ -69,4 +69,6 @@ target_link_libraries(mbvelocitytool-qt PRIVATE mbvelocitytool-qt-ui)
 set_target_properties(mbvelocitytool-qt-core mbvelocitytool-qt-ui mbvelocitytool-qt PROPERTIES CXX_STANDARD 17
                                                                                                CXX_STANDARD_REQUIRED ON)
 
+mb_qt_app_icon(mbvelocitytool-qt mbvelocitytool-qt "Interactive water sound velocity profile editor")
+
 install(TARGETS mbvelocitytool-qt DESTINATION ${CMAKE_INSTALL_BINDIR})

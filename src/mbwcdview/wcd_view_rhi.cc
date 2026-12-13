@@ -30,11 +30,38 @@
 #include <QPainter>
 #include <QResizeEvent>
 
+#include "mbvq.h"
 #include "wcd_swath_rhi.h"
 
 namespace wcd {
 
 namespace {
+
+/* the QRhiWidget API of the renderer's API (wcd_plot.h), as mbview-qt's QRhi views map it (mbvq_backend_rhi.cc) */
+QRhiWidget::Api widget_api(mbvq::RhiApi api) {
+  switch (api) {
+  case mbvq::RhiApi::OpenGL:
+    return QRhiWidget::Api::OpenGL;
+  case mbvq::RhiApi::Metal:
+    return QRhiWidget::Api::Metal;
+  case mbvq::RhiApi::Vulkan:
+    return QRhiWidget::Api::Vulkan;
+  case mbvq::RhiApi::Direct3D11:
+    return QRhiWidget::Api::Direct3D11;
+  case mbvq::RhiApi::Direct3D12:
+    return QRhiWidget::Api::Direct3D12;
+  case mbvq::RhiApi::Default:
+    break;
+  }
+  /* the platform's API, set explicitly: Metal on Apple, Direct3D 11 on Windows, OpenGL elsewhere */
+#if defined(__APPLE__)
+  return QRhiWidget::Api::Metal;
+#elif defined(_WIN32)
+  return QRhiWidget::Api::Direct3D11;
+#else
+  return QRhiWidget::Api::OpenGL;
+#endif
+}
 
 /* the axes, colour bar, soundings and bottom line, drawn with QPainter over the swath */
 class Overlay : public QWidget {
@@ -56,7 +83,10 @@ class Overlay : public QWidget {
 }  // namespace
 
 RhiSwathView::RhiSwathView(WcdPlot &plot, QWidget *parent)
-    : QRhiWidget(parent), plot_(plot), overlay_(new Overlay(plot, this)) {}
+    : QRhiWidget(parent), plot_(plot), overlay_(new Overlay(plot, this)) {
+  /* before the view is in a window: the API of the renderer's choice and check */
+  setApi(widget_api(rhi_api()));
+}
 
 RhiSwathView::~RhiSwathView() {
   /* Up to Qt 6.12.0 (QTBUG-151834), a view moved to another window by floating

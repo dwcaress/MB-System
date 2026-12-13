@@ -2278,7 +2278,7 @@ int mbr_em300raw_rd_bath(int verbose, FILE *mbfp, int swap, struct mbsys_simrad2
 	/* check for some other indicators of a broken record
 	    - these do happen!!!! */
 	if (status == MB_SUCCESS) {
-		if (ping->png_nbeams > 0 && ping->png_beam_num[0] > ping->png_nbeams_max) {
+		if (ping->png_nbeams > 0 && (ping->png_beam_num[0] < 1 || ping->png_beam_num[0] > ping->png_nbeams_max)) {
 			status = MB_FAILURE;
 			*error = MB_ERROR_UNINTELLIGIBLE;
 		}

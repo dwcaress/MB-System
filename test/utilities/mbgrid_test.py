@@ -35,6 +35,11 @@ class MbGridTest(unittest.TestCase):
   def setUp(self):
     self.cmd = '../../src/utilities/mbgrid'
     self.synthetic = os.path.abspath('mbcube_synthetic')
+    # mbgrid and mbclean run mbinfo, mblist and mbcopy by name (mb_check_info.c):
+    # use the built programs, not an installed MB-System
+    path = os.environ.get('PATH', '')
+    self.addCleanup(os.environ.__setitem__, 'PATH', path)
+    os.environ['PATH'] = os.path.abspath('../../src/utilities') + os.pathsep + path
 
   def testNoArgs(self):
     cmd = [self.cmd]
