@@ -990,6 +990,18 @@ int main(int argc, char **argv) {
         found = true;
 				sscanf(pargv[i], "BSLEVELLAMBERT:%d", &process.mbp_bslevel_lambert);
 			}
+			/* BSLEVELABSORPTION is a prefix of BSLEVELABSORPTIONFILE: check the longer first */
+			if (!found && strncmp(pargv[i], "BSLEVELABSORPTIONFILE", 21) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELABSORPTIONFILE:%1023s", process.mbp_bslevel_absorptionfile);
+				if (!is_explicit) {
+					process.mbp_bslevel_absorption = MBP_BSLEVEL_ON;
+				}
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELABSORPTION", 17) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELABSORPTION:%d", &process.mbp_bslevel_absorption);
+			}
 			if (!found && strncmp(pargv[i], "BSPATTERNMODE", 13) == 0) {
         found = true;
 				sscanf(pargv[i], "BSPATTERNMODE:%d", &process.mbp_bspattern_mode);
@@ -1453,6 +1465,10 @@ int main(int argc, char **argv) {
 				fprintf(stderr, "  Beamwidths along/across:   %f/%f degrees (0: from the data)\n",
 				        process.mbp_bslevel_beamwidth_along, process.mbp_bslevel_beamwidth_across);
 				fprintf(stderr, "  Sonar Lambert flattening removed: %s\n", process.mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+				if (process.mbp_bslevel_absorption == MBP_BSLEVEL_ON)
+					fprintf(stderr, "  Absorption from CTD cast:  %s\n", process.mbp_bslevel_absorptionfile);
+				else
+					fprintf(stderr, "  Absorption:                as logged by the sonar\n");
 			}
 
 			if (process.mbp_bspattern_mode == MBP_BSPATTERN_ON) {

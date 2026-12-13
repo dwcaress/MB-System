@@ -60,6 +60,7 @@ constexpr char usage_message[] =
     "\t--help {-H}\n"
     "\t--input=datalist {-Idatalist}\n"
     "\t--key=sector|angle {-Ksector|angle}\n"
+    "\t--local-keys=drop|keep {-Ldrop|keep}\n"
     "\t--min-count=count {-Ncount}\n"
     "\t--output=file {-Ofile}\n"
     "\t--verbose {-V}\n";
@@ -76,12 +77,15 @@ constexpr int MBBP_FIT_NBINS = 180;
 
 /* check tables made in pass 1: from the first and second half of the reference
    pings (a change of the seafloor or of the sonar within the reference data), and
-   from the odd and even pings (sampling noise) */
+   from alternate blocks of MBBP_PARITY_BLOCK pings (sampling noise; blocks rather
+   than single pings, so that both see every setting of sonars that alternate
+   settings from ping to ping) */
 #define MBBP_CHECK_FIRST 0
 #define MBBP_CHECK_SECOND 1
 #define MBBP_CHECK_ODD 2
 #define MBBP_CHECK_EVEN 3
 #define MBBP_CHECKS 4
+#define MBBP_PARITY_BLOCK 10
 
 /* one pass over the input files: pass 0 sums levels against incidence angle,
    pass 1 adds the residuals against the GSAB fit to the pattern table and to the
@@ -145,11 +149,11 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 			int *rad_sector = nullptr;
 			double *rad_frequency = nullptr, *rad_pulse_length = nullptr, *rad_absorption = nullptr,
 			       *rad_source_level = nullptr, *rad_receive_sensitivity = nullptr, *rad_tvg = nullptr,
-			       *rad_ss_mean = nullptr, *rad_rx_angle = nullptr;
+			       *rad_ss_mean = nullptr, *rad_rx_angle = nullptr, *rad_absorption_use = nullptr;
 			mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(char), (void **)&beamflag, error);
 			double **bath_arrays[] = {&bath, &bathacrosstrack, &bathalongtrack, &depths, &depthsmooth, &depthacrosstrack,
 			                          &rad_frequency, &rad_pulse_length, &rad_absorption, &rad_source_level,
-			                          &rad_receive_sensitivity, &rad_tvg, &rad_ss_mean, &rad_rx_angle};
+			                          &rad_receive_sensitivity, &rad_tvg, &rad_ss_mean, &rad_rx_angle, &rad_absorption_use};
 			for (double **array : bath_arrays)
 				if (*error == MB_ERROR_NO_ERROR)
 					mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)array, error);
@@ -196,6 +200,18 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 				fprintf(stderr, "Note: %s uses the swath bathymetry, not the topography grid, in mbbackpattern\n",
 				        swathfile);
 
+			/* absorption from a CTD cast in place of the logged one (BSLEVELABSORPTION) */
+			struct mb_pr_ctd_struct ctd;
+			memset(&ctd, 0, sizeof(struct mb_pr_ctd_struct));
+			const bool ctd_on = bslevel_on && process.mbp_bslevel_absorption == MBP_BSLEVEL_ON;
+			if (ctd_on && mb_pr_ctd_read(verbose, process.mbp_bslevel_absorptionfile, &ctd, error) != MB_SUCCESS) {
+				fprintf(stderr, "\nUnable to read the CTD cast <%s> (BSLEVELABSORPTIONFILE) of %s\n",
+				        process.mbp_bslevel_absorptionfile, swathfile);
+				mb_close(verbose, &mbio_ptr, error);
+				*error = MB_ERROR_OPEN_FAIL;
+				return (MB_FAILURE);
+			}
+
 			int kind;
 			int time_i[7];
 			double time_d, navlon, navlat, speed, heading, distance, altitude, sensordepth;
@@ -228,6 +244,7 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 					if (rad_error == MB_ERROR_BAD_SYSTEM) {
 						fprintf(stderr, "\nFormat %d does not give the transmit sectors and beam angles needed\n", format);
 						mb_close(verbose, &mbio_ptr, error);
+						mb_pr_ctd_free(verbose, &ctd, error);
 						return (MB_FAILURE);
 					}
 					continue;
@@ -243,7 +260,7 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 					continue;
 				const long iping = (*ping_index)++;
 				const int check_half = iping < npings_half ? MBBP_CHECK_FIRST : MBBP_CHECK_SECOND;
-				const int check_parity = iping % 2 == 1 ? MBBP_CHECK_ODD : MBBP_CHECK_EVEN;
+				const int check_parity = (iping / MBBP_PARITY_BLOCK) % 2 == 1 ? MBBP_CHECK_ODD : MBBP_CHECK_EVEN;
 
 				/* seafloor geometry */
 				int ndepths = 0;
@@ -283,10 +300,15 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 							beamwidth_along = data_ltrack;
 					}
 					int amp_state_new, ss_state_new, namp_reduced, nss_reduced;
+					if (ctd_on) {
+						int nreplaced = 0;
+						mb_pr_ctd_absorption_beams(verbose, &ctd, sensordepth, beams_bath, bath, rad_frequency, rad_absorption,
+						                           rad_absorption_use, &nreplaced, &rad_error);
+					}
 					mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
 					                    soundspeed > 0.0 ? soundspeed : 1500.0, process.mbp_bslevel_lambert == MBP_BSLEVEL_ON,
 					                    bs_normal, bs_oblique, crossover_angle, range_normal, amp_state, ss_state, beams_bath, beamflag, bathacrosstrack, bathalongtrack, amp,
-					                    rad_tvg, rad_absorption, rad_pulse_length, rad_rx_angle, rad_ss_mean, 0, nullptr,
+					                    rad_tvg, rad_absorption, ctd_on ? rad_absorption_use : nullptr, rad_pulse_length, rad_rx_angle, rad_ss_mean, 0, nullptr,
 					                    nullptr, nullptr, &amp_state_new, &ss_state_new, &namp_reduced, &nss_reduced,
 					                    &rad_error);
 				}
@@ -319,6 +341,7 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 				}
 			}
 			mb_close(verbose, &mbio_ptr, error);
+			mb_pr_ctd_free(verbose, &ctd, error);
 			*error = MB_ERROR_NO_ERROR;
 			if (verbose > 0 && pass == 0)
 				fprintf(stderr, "processing swath file: %s %d: %d records, %ld beams used\n", swathfile, format, nrecords,
@@ -356,12 +379,14 @@ int main(int argc, char **argv) {
 	double dangle = 1.0;
 	int min_count = 50;
 	int key_mode = MB_PR_BSPATTERN_KEY_SECTOR;
+	bool drop_local = true;
 
 	static struct option options[] = {{"angle-bin", required_argument, nullptr, 0},
 	                                  {"format", required_argument, nullptr, 0},
 	                                  {"help", no_argument, nullptr, 0},
 	                                  {"input", required_argument, nullptr, 0},
 	                                  {"key", required_argument, nullptr, 0},
+	                                  {"local-keys", required_argument, nullptr, 0},
 	                                  {"min-count", required_argument, nullptr, 0},
 	                                  {"output", required_argument, nullptr, 0},
 	                                  {"verbose", no_argument, nullptr, 0},
@@ -370,7 +395,7 @@ int main(int argc, char **argv) {
 	bool errflg = false;
 	int c;
 	int option_index;
-	while ((c = getopt_long(argc, argv, "D:d:F:f:HhI:i:K:k:N:n:O:o:Vv", options, &option_index)) != -1) {
+	while ((c = getopt_long(argc, argv, "D:d:F:f:HhI:i:K:k:L:l:N:n:O:o:Vv", options, &option_index)) != -1) {
 		const char *name = c == 0 ? options[option_index].name : nullptr;
 		if ((name != nullptr && strcmp(name, "angle-bin") == 0) || c == 'D' || c == 'd')
 			sscanf(optarg, "%lf", &dangle);
@@ -385,6 +410,14 @@ int main(int argc, char **argv) {
 				key_mode = MB_PR_BSPATTERN_KEY_SECTOR;
 			else if (strcmp(optarg, "angle") == 0)
 				key_mode = MB_PR_BSPATTERN_KEY_ANGLE;
+			else
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "local-keys") == 0) || c == 'L' || c == 'l') {
+			if (strcmp(optarg, "drop") == 0)
+				drop_local = true;
+			else if (strcmp(optarg, "keep") == 0)
+				drop_local = false;
 			else
 				errflg = true;
 		}
@@ -513,6 +546,41 @@ int main(int argc, char **argv) {
 	ping_index = 0;
 	mbbackpattern_pass(verbose, 1, read_file, format, fit_sum, fit_count, &pattern, bslevel_settings, &nbeams,
 	                   npings_state, check, npings_used / 2, &ping_index, &error);
+
+	/* local keys: nearly all their beams in one half of the reference pings, so that
+	   their table holds the seafloor where they were logged as well as the beam
+	   pattern; left out of the table unless --local-keys=keep (their pings then
+	   use the key of the same sector with the nearest pulse length) */
+	long nbeams_table = 0;
+	for (int k = 0; k < pattern.nkeys; k++)
+		for (int i = 0; i < pattern.nbins; i++)
+			nbeams_table += pattern.key[k].count[i];
+	for (int k = pattern.nkeys - 1; k >= 0; k--) {
+		double mean, mean_half;
+		const long n = mb_pr_bspattern_key_beams(&pattern, pattern.key[k].sector, pattern.key[k].frequency,
+		                                         pattern.key[k].pulse_length, &mean);
+		const long n1 = mb_pr_bspattern_key_beams(&check[MBBP_CHECK_FIRST], pattern.key[k].sector, pattern.key[k].frequency,
+		                                          pattern.key[k].pulse_length, &mean_half);
+		const long n2 = mb_pr_bspattern_key_beams(&check[MBBP_CHECK_SECOND], pattern.key[k].sector,
+		                                          pattern.key[k].frequency, pattern.key[k].pulse_length, &mean_half);
+		if (n <= 0 || n1 + n2 <= 0 || (double)MIN(n1, n2) >= MB_PR_BSPATTERN_LOCAL_SHARE * (n1 + n2))
+			continue;
+		if (pattern.nlocal == 0)
+			fprintf(stderr,
+			        "\nWarning: keys whose beams come from one part of the reference data (less than %.0f%% in one half\n"
+			        "of the pings); their table holds the seafloor where they were logged as well as the beam pattern%s:\n",
+			        100.0 * MB_PR_BSPATTERN_LOCAL_SHARE, drop_local ? ", so they are left out (mbprocess\n"
+			                      "corrects their pings with the key of the same sector with the nearest pulse length)" : "");
+		fprintf(stderr, "  sector %d, frequency %.1f kHz, pulse %.4f s: %ld beams (%.2f%% of the table), %.1f%% in the first half, "
+		                "mean residual %.2f dB\n",
+		        pattern.key[k].sector, 0.001 * pattern.key[k].frequency, pattern.key[k].pulse_length, n,
+		        nbeams_table > 0 ? 100.0 * n / nbeams_table : 0.0, 100.0 * n1 / (n1 + n2), mean);
+		pattern.nlocal++;
+		if (drop_local)
+			mb_pr_bspattern_remove_key(verbose, &pattern, k, &error);
+	}
+	if (!drop_local)
+		pattern.nlocal = 0;
 	mb_pr_bspattern_finish(verbose, &pattern, &error);
 
 	/* does the table change within the reference data? */
@@ -532,9 +600,9 @@ int main(int argc, char **argv) {
 	const double change = mb_pr_bspattern_change(&pattern);
 	if (verbose > 0) {
 		if (change >= 0.0)
-			fprintf(stderr, "Tables from the first and second half of the pings differ by %.2f dB rms (%d bins), from the "
-			                "odd and even pings by %.2f dB (%d bins): change %.2f dB\n",
-			        pattern.half_rms, nbins_half, pattern.parity_rms, nbins_parity, change);
+			fprintf(stderr, "Tables from the first and second half of the pings differ by %.2f dB rms (%d bins), from "
+			                "alternate blocks of %d pings by %.2f dB (%d bins): change %.2f dB\n",
+			        pattern.half_rms, nbins_half, MBBP_PARITY_BLOCK, pattern.parity_rms, nbins_parity, change);
 		else
 			fprintf(stderr, "Too few pings to compare tables from the two halves of the reference data\n");
 	}

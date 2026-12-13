@@ -982,11 +982,17 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   double *rad_tvg = nullptr;
   double *rad_ss_mean = nullptr;
   double *rad_rx_angle = nullptr;
+  double *rad_absorption_use = nullptr;
   int bslevel_namp_total = 0;
   int bslevel_nss_total = 0;
+  struct mb_pr_ctd_struct *ctd = nullptr;  /* CTD cast for the absorption (BSLEVELABSORPTION) */
+  int ctd_nbeams_total = 0;
+  int ctd_nping_logged = 0;
+  bool ctd_used = false;
   struct mb_pr_bspattern_struct *bspattern = nullptr;
   int bspattern_namp_total = 0;
   int bspattern_nss_total = 0;
+  int bspattern_namp_fallback_total = 0;
   int bspattern_nping_skipped = 0;
   int bspattern_sonar_calibration = MB_PR_BSPATTERN_SONARCAL_UNKNOWN;
   double slope;
@@ -1348,6 +1354,10 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
               process->mbp_bslevel_beamwidth_along, process->mbp_bslevel_beamwidth_across);
       fprintf(stderr, "  Sonar Lambert's law flattening removed: %s\n",
               process->mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+      if (process->mbp_bslevel_absorption == MBP_BSLEVEL_ON)
+        fprintf(stderr, "  Absorption from the CTD cast:   %s\n", process->mbp_bslevel_absorptionfile);
+      else
+        fprintf(stderr, "  Absorption:                     as logged by the sonar\n");
     }
 
     if (process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
@@ -3025,6 +3035,26 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   }
 
   /*--------------------------------------------
+    get the CTD cast for the absorption of the level reduction
+    --------------------------------------------*/
+  if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON && process->mbp_bslevel_absorption == MBP_BSLEVEL_ON) {
+    if (mb_mallocd(verbose, __FILE__, __LINE__, sizeof(struct mb_pr_ctd_struct), (void **)&ctd, error) != MB_SUCCESS) {
+      fprintf(stderr, "\nUnable to allocate memory for the CTD cast\n");
+      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+      exit(*error);
+    }
+    if (mb_pr_ctd_read(verbose, process->mbp_bslevel_absorptionfile, ctd, error) != MB_SUCCESS) {
+      fprintf(stderr, "\nUnable to read the CTD cast <%s> (BSLEVELABSORPTIONFILE)\n", process->mbp_bslevel_absorptionfile);
+      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+      exit(*error != MB_ERROR_NO_ERROR ? *error : MB_ERROR_BAD_FORMAT);
+    }
+    ctd_used = true;
+    if (verbose >= 1)
+      fprintf(stderr, "\n%d CTD samples (%.1f to %.1f m) read from %s\n", ctd->nsamples, ctd->depth[0],
+              ctd->depth[ctd->nsamples - 1], process->mbp_bslevel_absorptionfile);
+  }
+
+  /*--------------------------------------------
     get amplitude corrections
     --------------------------------------------*/
   nampcorrtable = 0;
@@ -3604,7 +3634,7 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (*error == MB_ERROR_NO_ERROR)
       *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(int), (void **)&rad_sector, error);
     double **rad_arrays[] = {&rad_frequency, &rad_pulse_length, &rad_absorption, &rad_source_level,
-                             &rad_receive_sensitivity, &rad_tvg, &rad_ss_mean, &rad_rx_angle};
+                             &rad_receive_sensitivity, &rad_tvg, &rad_ss_mean, &rad_rx_angle, &rad_absorption_use};
     for (double **rad_array : rad_arrays) {
       if (*error == MB_ERROR_NO_ERROR)
         *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)rad_array, error);
@@ -4419,6 +4449,11 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       strncpy(comment, "", MB_COMMENT_MAXLINE);
       snprintf(comment, sizeof(comment), "  Sonar Lambert's law flattening removed: %s",
                process->mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      if (process->mbp_bslevel_absorption == MBP_BSLEVEL_ON)
+        snprintf(comment, sizeof(comment), "  Absorption from the CTD cast:   %s", process->mbp_bslevel_absorptionfile);
+      else
+        snprintf(comment, sizeof(comment), "  Absorption:                     as logged by the sonar");
       *status = mb_put_comment(verbose, ombio_ptr, comment, error);
     }
     if (process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
@@ -5680,11 +5715,22 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
               beamwidth_along = data_ltrack;
           }
 
+          /* absorption from the CTD cast in place of the logged one */
+          if (ctd != nullptr) {
+            int nreplaced = 0;
+            mb_pr_ctd_absorption_beams(verbose, ctd, sensordepth, nbath, bath, rad_frequency, rad_absorption,
+                                       rad_absorption_use, &nreplaced, &rad_error);
+            ctd_nbeams_total += nreplaced;
+            if (nreplaced == 0)
+              ctd_nping_logged++;
+          }
+
           mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
                               soundspeed > 0.0 ? soundspeed : 1500.0,
                               process->mbp_bslevel_lambert == MBP_BSLEVEL_ON, bs_normal, bs_oblique, crossover_angle,
                               range_normal, amp_state, ss_state, nbath, beamflag,
-                              bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
+                              bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption,
+                              ctd != nullptr ? rad_absorption_use : nullptr, rad_pulse_length,
                               rad_rx_angle, rad_ss_mean, nss, ss, ssacrosstrack, ssalongtrack, &amp_state_new,
                               &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);
           bslevel_namp_total += namp_reduced;
@@ -5694,19 +5740,21 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
         /* subtract the residual beam pattern per transmit sector and beam angle */
         int namp_corrected = 0;
         int nss_corrected = 0;
+        int namp_fallback = 0;
         if (bspattern != nullptr && !mb_pr_bspattern_state_ok(bspattern, amp_state)) {
           bspattern_nping_skipped++;
         }
         else if (bspattern != nullptr) {
           mb_pr_bspattern_apply(verbose, bspattern, nbath, beamflag, bathacrosstrack, amp, rad_sector, rad_frequency,
                                 rad_pulse_length, rad_rx_angle, nss, ss, ssacrosstrack, &namp_corrected,
-                                &nss_corrected, &rad_error);
+                                &nss_corrected, &namp_fallback, &rad_error);
           if (namp_corrected > 0)
             amp_state_new |= MB_RADIO_BEAM_PATTERN;
           if (nss_corrected > 0)
             ss_state_new |= MB_RADIO_BEAM_PATTERN;
           bspattern_namp_total += namp_corrected;
           bspattern_nss_total += nss_corrected;
+          bspattern_namp_fallback_total += namp_fallback;
         }
 
         if (namp_reduced > 0 || nss_reduced > 0 || namp_corrected > 0 || nss_corrected > 0)
@@ -6310,6 +6358,12 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     mb_freed(verbose, __FILE__, __LINE__, (void **)&bspattern, error);
   }
 
+  /* deallocate the CTD cast */
+  if (ctd != nullptr) {
+    mb_pr_ctd_free(verbose, ctd, error);
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&ctd, error);
+  }
+
   /* deallocate arrays for beam edits */
   if (process->mbp_edit_mode == MBP_EDIT_ON) {
     mb_esf_close(verbose, &esf, error);
@@ -6341,10 +6395,23 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON)
       fprintf(stderr, "%d amplitude and %d sidescan values reduced to backscattering strength\n", bslevel_namp_total,
               bslevel_nss_total);
+    if (ctd_used)
+      fprintf(stderr, "%d beam absorptions taken from the CTD cast\n", ctd_nbeams_total);
     if (process->mbp_bspattern_mode == MBP_BSPATTERN_ON)
       fprintf(stderr, "%d amplitude and %d sidescan values corrected for the beam pattern\n", bspattern_namp_total,
               bspattern_nss_total);
   }
+  if (bspattern_namp_fallback_total > 0)
+    fprintf(stderr,
+            "\nNote: %d amplitude values have no key of their own in the beam pattern table (a sonar mode left out\n"
+            "by mbbackpattern or not in its reference data) and were corrected with the key of the same transmit\n"
+            "sector with the nearest pulse length and frequency\n",
+            bspattern_namp_fallback_total);
+  if (ctd_used && ctd_nping_logged > 0)
+    fprintf(stderr,
+            "\nWarning: %d pings kept the logged absorption: no beam had a logged absorption, a frequency and a\n"
+            "depth below the sonar (BSLEVELABSORPTION applies to formats that log their absorption)\n",
+            ctd_nping_logged);
   if (bspattern_nping_skipped > 0)
     fprintf(stderr,
             "\nWarning: beam pattern table not applied to %d pings, which were already corrected with a table or whose\n"

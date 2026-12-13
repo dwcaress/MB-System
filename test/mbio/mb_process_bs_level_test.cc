@@ -57,6 +57,7 @@ struct Ping {
   double pulse[kBeams] = {kPulse, kPulse, kPulse, kPulse, kPulse};
   double rx_angle[kBeams] = {0.0, 0.0, 0.0, 0.0, 0.0};
   double ss_mean[kBeams] = {-21.0, -19.0, -16.0, -20.0, -21.0};
+  const double *absorption_use = nullptr;  // absorption from a CTD cast (BSLEVELABSORPTION 1)
   static constexpr int kPixels = 3;
   double ss[kPixels] = {-22.0, MB_SIDESCAN_NULL, -23.0};
   double ssacrosstrack[kPixels] = {-145.0, 0.0, 78.0};
@@ -79,7 +80,7 @@ struct Ping {
     int error = MB_ERROR_NO_ERROR;
     return mb_pr_get_bs_levels(0, &geometry, kBeamwidth, kBeamwidth, kSoundspeed, lambert, bs_normal, bs_oblique,
                                crossover, range_normal, amp_state, ss_state,
-                               kBeams, beamflag, acrosstrack, alongtrack, amp, tvg, absorption, pulse, rx_angle,
+                               kBeams, beamflag, acrosstrack, alongtrack, amp, tvg, absorption, absorption_use, pulse, rx_angle,
                                ss_mean, kPixels, ss, ssacrosstrack, ssalongtrack, amp_state_new, ss_state_new, namp,
                                nss, &error);
   }
@@ -260,6 +261,119 @@ TEST(MbPrGetBsLevels, FlatSeafloorGainWithoutRecordedGain) {
   EXPECT_EQ(kKongsbergFlattened, amp_state);
 }
 
+// BSLEVELABSORPTION 1: the range loss takes the absorption of the CTD cast where it is
+// finite, so the level changes by 2 (alpha_ctd - alpha_logged) R / 1000; the logged
+// absorption still rebuilds the gain of a format that records none
+TEST(MbPrGetBsLevels, AbsorptionFromCtd) {
+  constexpr double kDelta = 12.0;  // dB/km
+  for (const bool recorded_gain : {true, false}) {
+    Ping logged;
+    if (!recorded_gain) {
+      for (int i = 0; i < Ping::kBeams; i++)
+        logged.tvg[i] = NAN;
+      logged.range_normal = kAltitude;
+    }
+    Ping ctd = logged;
+    const double use[Ping::kBeams] = {kAbsorption + kDelta, kAbsorption + kDelta, NAN, kAbsorption + kDelta,
+                                      kAbsorption + kDelta};
+    ctd.absorption_use = use;
+    int amp_state, ss_state, namp, nss;
+    logged.Reduce(false, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+    ctd.Reduce(false, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+    EXPECT_EQ(4, namp);
+    for (int i = 0; i < 4; i++) {
+      const double x = logged.acrosstrack[i];
+      const double range = sqrt(x * x + kAltitude * kAltitude);
+      const double change = std::isfinite(use[i]) ? 2.0 * kDelta * range / 1000.0 : 0.0;
+      EXPECT_NEAR(logged.amp[i] + change, ctd.amp[i], 1e-9) << i << " recorded gain " << recorded_gain;
+    }
+    // sidescan pixel 0 takes the absorption of beam 0, the nearest across track
+    const double x = logged.ssacrosstrack[0];
+    EXPECT_NEAR(logged.ss[0] + 2.0 * kDelta * sqrt(x * x + kAltitude * kAltitude) / 1000.0, ctd.ss[0], 1e-9);
+  }
+}
+
+// CTD cast: read in any depth order with comments, depth-mean absorption equal to the
+// mean of mb_absorption() over the depth interval, deepest sample held below the cast
+TEST(MbPrCtd, ReadAndAbsorption) {
+  const std::string file = testing::TempDir() + "mb_process_ctd_test.ctd";
+  FILE *fp = fopen(file.c_str(), "w");
+  ASSERT_NE(nullptr, fp);
+  fprintf(fp, "# depth temperature salinity\n500 6.0 34.9\n\n0 20.0 35.5\n  # down to 500 m\n100 12.0 35.2\n");
+  fclose(fp);
+  int error = MB_ERROR_NO_ERROR;
+  struct mb_pr_ctd_struct ctd;
+  ASSERT_EQ(MB_SUCCESS, mb_pr_ctd_read(0, file.c_str(), &ctd, &error));
+  ASSERT_EQ(3, ctd.nsamples);
+  EXPECT_DOUBLE_EQ(0.0, ctd.depth[0]);
+  EXPECT_DOUBLE_EQ(100.0, ctd.depth[1]);
+  EXPECT_DOUBLE_EQ(500.0, ctd.depth[2]);
+
+  auto alpha = [](double f_hz, double z) {
+    // the cast, linear in depth, the deepest sample held below it
+    double t, s;
+    if (z <= 100.0) {
+      t = 20.0 + (12.0 - 20.0) * z / 100.0;
+      s = 35.5 + (35.2 - 35.5) * z / 100.0;
+    }
+    else if (z <= 500.0) {
+      t = 12.0 + (6.0 - 12.0) * (z - 100.0) / 400.0;
+      s = 35.2 + (34.9 - 35.2) * (z - 100.0) / 400.0;
+    }
+    else {
+      t = 6.0;
+      s = 34.9;
+    }
+    double a;
+    int e = MB_ERROR_NO_ERROR;
+    mb_absorption(0, 0.001 * f_hz, t, s, z, 8.0, 0.0, &a, &e);
+    return a;
+  };
+  for (const double f : {30000.0, 200000.0}) {
+    for (const auto &interval : std::vector<std::pair<double, double>>{{5.0, 300.0}, {50.0, 800.0}, {0.0, 40.0}}) {
+      double sum = 0.0;
+      const int n = 20000;
+      for (int k = 0; k < n; k++)
+        sum += alpha(f, interval.first + (k + 0.5) * (interval.second - interval.first) / n);
+      double mean;
+      ASSERT_EQ(MB_SUCCESS, mb_pr_ctd_absorption(0, &ctd, f, interval.first, interval.second, &mean, &error));
+      EXPECT_NEAR(sum / n, mean, 1e-3 * mean) << f << " " << interval.first << "-" << interval.second;
+    }
+    double at;
+    ASSERT_EQ(MB_SUCCESS, mb_pr_ctd_absorption(0, &ctd, f, 250.0, 250.0, &at, &error));
+    EXPECT_NEAR(alpha(f, 250.0), at, 1e-9);
+  }
+  EXPECT_EQ(2, ctd.ntables);
+
+  // beams: only those with a logged absorption, a frequency and a depth below the sonar
+  const double bath[4] = {300.0, 300.0, 2.0, 300.0};
+  const double frequency[4] = {200000.0, NAN, 200000.0, 200000.0};
+  const double logged[4] = {50.0, 50.0, 50.0, NAN};
+  double use[4];
+  int nreplaced;
+  mb_pr_ctd_absorption_beams(0, &ctd, 5.0, 4, bath, frequency, logged, use, &nreplaced, &error);
+  EXPECT_EQ(1, nreplaced);
+  double expected;
+  mb_pr_ctd_absorption(0, &ctd, 200000.0, 5.0, 300.0, &expected, &error);
+  EXPECT_DOUBLE_EQ(expected, use[0]);
+  EXPECT_TRUE(std::isnan(use[1]));
+  EXPECT_TRUE(std::isnan(use[2]));
+  EXPECT_TRUE(std::isnan(use[3]));
+  mb_pr_ctd_free(0, &ctd, &error);
+  EXPECT_EQ(0, ctd.nsamples);
+
+  // a malformed line and a missing file are errors
+  fp = fopen(file.c_str(), "w");
+  ASSERT_NE(nullptr, fp);
+  fprintf(fp, "0 20.0 35.5\n100 twelve 35.2\n");
+  fclose(fp);
+  EXPECT_EQ(MB_FAILURE, mb_pr_ctd_read(0, file.c_str(), &ctd, &error));
+  EXPECT_EQ(MB_ERROR_BAD_FORMAT, error);
+  std::remove(file.c_str());
+  EXPECT_EQ(MB_FAILURE, mb_pr_ctd_read(0, file.c_str(), &ctd, &error));
+  EXPECT_EQ(MB_ERROR_OPEN_FAIL, error);
+}
+
 }  // namespace
 
 // Parameter file keywords of the angle-correction reference interval
@@ -309,5 +423,35 @@ TEST(MbPrParameterFile, CorrReferenceInterval) {
   ASSERT_EQ(MB_SUCCESS, mb_pr_update_corrreference(0, name.data(), true, true, 0.0, 0.0, &error));
   EXPECT_FALSE(par_has("AMPCORRREFERENCE"));
   EXPECT_FALSE(par_has("SSCORRREFERENCE"));
+  std::remove(par.c_str());
+}
+
+// Parameter file keywords BSLEVELABSORPTION and BSLEVELABSORPTIONFILE: written with the
+// level reduction when set and read back
+TEST(MbPrParameterFile, BsLevelAbsorption) {
+  const std::string swath = testing::TempDir() + "mb_process_absorption_test.mb261";
+  const std::string par = swath + ".par";
+  std::remove(par.c_str());
+  std::vector<char> name(swath.begin(), swath.end());
+  name.push_back('\0');
+  int error = MB_ERROR_NO_ERROR;
+  struct mb_process_struct process;
+  mb_pr_readpar(0, name.data(), false, &process, &error);
+  EXPECT_EQ(MBP_BSLEVEL_OFF, process.mbp_bslevel_absorption);
+  EXPECT_STREQ("", process.mbp_bslevel_absorptionfile);
+  process.mbp_bslevel_mode = MBP_BSLEVEL_ON;
+  process.mbp_bslevel_absorption = MBP_BSLEVEL_ON;
+  // the struct holds the full path (mb_pr_readpar and mbset make it so); the parameter
+  // file holds it relative to the swath file
+  const std::string cast = testing::TempDir() + "cast.ctd";
+  snprintf(process.mbp_bslevel_absorptionfile, sizeof(process.mbp_bslevel_absorptionfile), "%s", cast.c_str());
+  ASSERT_EQ(MB_SUCCESS, mb_pr_writepar(0, name.data(), &process, &error));
+  struct mb_process_struct back;
+  ASSERT_EQ(MB_SUCCESS, mb_pr_readpar(0, name.data(), false, &back, &error));
+  EXPECT_EQ(MBP_BSLEVEL_ON, back.mbp_bslevel_absorption);
+  char shortest[MB_PATH_MAXLINE];
+  snprintf(shortest, sizeof(shortest), "%s", cast.c_str());
+  mb_get_shortest_path(0, shortest, &error);
+  EXPECT_STREQ(shortest, back.mbp_bslevel_absorptionfile);
   std::remove(par.c_str());
 }

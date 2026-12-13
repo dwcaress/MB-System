@@ -101,6 +101,31 @@ class MbsetTest(unittest.TestCase):
       self.assertIn('BSPATTERNMODE 0\n', text)
       self.assertRegex(text, r'BSPATTERNFILE \S*survey\.bsp\n')
 
+  def testBackscatterAbsorptionKeywords(self):
+    # BSLEVELABSORPTION and BSLEVELABSORPTIONFILE are written with the level reduction
+    # only when set; the file name turns the mode on, and the mode can be turned off
+    # again without losing the file name.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    cmd = os.path.abspath(self.cmd)
+    with tempfile.TemporaryDirectory() as tmp:
+      swath = os.path.join(tmp, os.path.basename(src))
+      shutil.copy(src, swath)
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PBSLEVELMODE:1'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        self.assertNotIn('BSLEVELABSORPTION', par.read())
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PBSLEVELABSORPTIONFILE:cast.ctd'],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertIn('BSLEVELABSORPTION 1\n', text)
+      self.assertRegex(text, r'BSLEVELABSORPTIONFILE \S*cast\.ctd\n')
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PBSLEVELABSORPTION:0'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertIn('BSLEVELABSORPTION 0\n', text)
+      self.assertRegex(text, r'BSLEVELABSORPTIONFILE \S*cast\.ctd\n')
+
   def testThemeCorrectionKeywords(self):
     # AMPCORRTHEMEFILE and SSCORRTHEMEFILE go into the parameter file only when set,
     # and each is read back as written.

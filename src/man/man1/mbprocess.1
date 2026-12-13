@@ -702,6 +702,22 @@ The \fBmbprocess\fP commands found in parameter files are:
              peak would leave part of it at nadir
           1: on, for backscattering strength and the
              angular response (mbbackangle --response)
+   BSLEVELABSORPTION mode
+        sets the absorption of the range loss [0]
+          0: as logged by the sonar
+          1: from the CTD cast of BSLEVELABSORPTIONFILE
+             (Francois and Garrison, pH 8), averaged
+             from the sonar down to each beam's depth;
+             for formats that log their absorption
+             (Kongsberg kmall and .all: 261, 58, 59);
+             the logged absorption still rebuilds a
+             gain the data do not record
+   BSLEVELABSORPTIONFILE filename
+        sets the CTD cast: a text file of lines
+        "depth temperature salinity" (m, deg C, psu),
+        '#' comment lines; the shallowest and deepest
+        samples are held above and below the cast;
+        also turns BSLEVELABSORPTION on
 
  BACKSCATTER BEAM PATTERN CALIBRATION:
    BSPATTERNMODE boolean
@@ -711,7 +727,12 @@ The \fBmbprocess\fP commands found in parameter files are:
         grazing angle tables; pings whose sonar
         calibration differs from that of the table's
         reference data, or that were already
-        corrected, are left unchanged [0]
+        corrected, are left unchanged; a beam whose
+        key (transmit sector, frequency, pulse
+        length) is not in the table uses the key of
+        the same sector with the nearest pulse
+        length and frequency, and beams of a sector
+        without keys are left unchanged [0]
           0: off
           1: on
    BSPATTERNFILE filename
