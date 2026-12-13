@@ -286,6 +286,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	process->mbp_ampcorr_slope = MBP_AMPCORR_IGNORESLOPE;
 	process->mbp_ampcorr_refmin = 0.0;
 	process->mbp_ampcorr_refmax = 0.0;
+	process->mbp_ampcorr_themefile[0] = '\0';
 
 	/* sidescan correction */
 	process->mbp_sscorr_mode = MBP_SSCORR_OFF;
@@ -295,6 +296,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	process->mbp_sscorr_slope = MBP_SSCORR_IGNORESLOPE;
 	process->mbp_sscorr_refmin = 0.0;
 	process->mbp_sscorr_refmax = 0.0;
+	process->mbp_sscorr_themefile[0] = '\0';
 
 	/* amplitude and sidescan correction */
 	process->mbp_ampsscorr_topofile[0] = '\0';
@@ -762,6 +764,9 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 				else if (strncmp(buffer, "AMPCORRREFERENCE", 16) == 0) {
 					sscanf(buffer, "%s %lf/%lf", dummy, &process->mbp_ampcorr_refmin, &process->mbp_ampcorr_refmax);
 				}
+				else if (strncmp(buffer, "AMPCORRTHEMEFILE", 16) == 0) {
+					sscanf(buffer, "%1023s %1023s", dummy, process->mbp_ampcorr_themefile);
+				}
 
 				/* sidescan correction */
 				else if (strncmp(buffer, "SSCORRMODE", 10) == 0) {
@@ -787,6 +792,9 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 				}
 				else if (strncmp(buffer, "SSCORRREFERENCE", 15) == 0) {
 					sscanf(buffer, "%s %lf/%lf", dummy, &process->mbp_sscorr_refmin, &process->mbp_sscorr_refmax);
+				}
+				else if (strncmp(buffer, "SSCORRTHEMEFILE", 15) == 0) {
+					sscanf(buffer, "%1023s %1023s", dummy, process->mbp_sscorr_themefile);
 				}
 
 				/* amplitude/sidescan topography correction */
@@ -1090,6 +1098,16 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 			strcpy(process->mbp_ampsscorr_topofile, dummy);
 		}
 
+		/* reset theme correction files */
+		if ((lastslash = strrchr(process->mbp_ampcorr_themefile, '/')) != NULL && strlen(lastslash) > 1) {
+			strcpy(dummy, &(lastslash[1]));
+			strcpy(process->mbp_ampcorr_themefile, dummy);
+		}
+		if ((lastslash = strrchr(process->mbp_sscorr_themefile, '/')) != NULL && strlen(lastslash) > 1) {
+			strcpy(dummy, &(lastslash[1]));
+			strcpy(process->mbp_sscorr_themefile, dummy);
+		}
+
 		/* reset bspattern file */
 		if ((lastslash = strrchr(process->mbp_bspattern_file, '/')) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
@@ -1187,6 +1205,22 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 		strcat(process->mbp_sscorrfile, dummy);
 	}
 
+	/* reset theme correction files */
+	if (len > 1 && strlen(process->mbp_ampcorr_themefile) > 1 && process->mbp_ampcorr_themefile[0] != '/' &&
+	    process->mbp_ampcorr_themefile[1] != ':') {
+		strcpy(dummy, process->mbp_ampcorr_themefile);
+		strncpy(process->mbp_ampcorr_themefile, process->mbp_ifile, len);
+		process->mbp_ampcorr_themefile[len] = '\0';
+		strcat(process->mbp_ampcorr_themefile, dummy);
+	}
+	if (len > 1 && strlen(process->mbp_sscorr_themefile) > 1 && process->mbp_sscorr_themefile[0] != '/' &&
+	    process->mbp_sscorr_themefile[1] != ':') {
+		strcpy(dummy, process->mbp_sscorr_themefile);
+		strncpy(process->mbp_sscorr_themefile, process->mbp_ifile, len);
+		process->mbp_sscorr_themefile[len] = '\0';
+		strcat(process->mbp_sscorr_themefile, dummy);
+	}
+
 	/* reset mbp_ampsscorr_topo file */
 	if (len > 1 && strlen(process->mbp_ampsscorr_topofile) > 1 && process->mbp_ampsscorr_topofile[0] != '/' &&
 	    process->mbp_ampsscorr_topofile[1] != ':') {
@@ -1217,6 +1251,8 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	mb_get_shortest_path(verbose, process->mbp_ampcorrfile, error);
 	mb_get_shortest_path(verbose, process->mbp_sscorrfile, error);
 	mb_get_shortest_path(verbose, process->mbp_ampsscorr_topofile, error);
+	mb_get_shortest_path(verbose, process->mbp_ampcorr_themefile, error);
+	mb_get_shortest_path(verbose, process->mbp_sscorr_themefile, error);
 	mb_get_shortest_path(verbose, process->mbp_bspattern_file, error);
 
 	/* update bathymetry recalculation mode */
@@ -1727,6 +1763,11 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		fprintf(fp, "AMPCORRSLOPE %d\n", process->mbp_ampcorr_slope);
 		if (process->mbp_ampcorr_refmax > process->mbp_ampcorr_refmin)
 			fprintf(fp, "AMPCORRREFERENCE %f/%f\n", process->mbp_ampcorr_refmin, process->mbp_ampcorr_refmax);
+		if (strlen(process->mbp_ampcorr_themefile) > 0) {
+			strcpy(relative_path, process->mbp_ampcorr_themefile);
+			status = mb_get_relative_path(verbose, relative_path, pwd, error);
+			fprintf(fp, "AMPCORRTHEMEFILE %s\n", relative_path);
+		}
 
 		/* sidescan correction */
 		fprintf(fp, "##\n## Sidescan Correction:\n");
@@ -1740,6 +1781,11 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		fprintf(fp, "SSCORRSLOPE %d\n", process->mbp_sscorr_slope);
 		if (process->mbp_sscorr_refmax > process->mbp_sscorr_refmin)
 			fprintf(fp, "SSCORRREFERENCE %f/%f\n", process->mbp_sscorr_refmin, process->mbp_sscorr_refmax);
+		if (strlen(process->mbp_sscorr_themefile) > 0) {
+			strcpy(relative_path, process->mbp_sscorr_themefile);
+			status = mb_get_relative_path(verbose, relative_path, pwd, error);
+			fprintf(fp, "SSCORRTHEMEFILE %s\n", relative_path);
+		}
 
 		/* amplitude/sidescan topography correction */
 		strcpy(relative_path, process->mbp_ampsscorr_topofile);
@@ -1947,6 +1993,8 @@ int mb_pr_compare(int verbose, struct mb_process_struct *process1,
 	if (process1->mbp_sscorr_refmin != process2->mbp_sscorr_refmin) (*num_difference)++;
 	if (process1->mbp_sscorr_refmax != process2->mbp_sscorr_refmax) (*num_difference)++;
 	if (strncmp(process1->mbp_ampsscorr_topofile, process2->mbp_ampsscorr_topofile, MBP_FILENAMESIZE) != 0) (*num_difference)++;
+	if (strncmp(process1->mbp_ampcorr_themefile, process2->mbp_ampcorr_themefile, MBP_FILENAMESIZE) != 0) (*num_difference)++;
+	if (strncmp(process1->mbp_sscorr_themefile, process2->mbp_sscorr_themefile, MBP_FILENAMESIZE) != 0) (*num_difference)++;
 	if (process1->mbp_bslevel_mode != process2->mbp_bslevel_mode) (*num_difference)++;
 	if (process1->mbp_bslevel_slope != process2->mbp_bslevel_slope) (*num_difference)++;
 	if (process1->mbp_bslevel_beamwidth_along != process2->mbp_bslevel_beamwidth_along) (*num_difference)++;
@@ -4991,13 +5039,16 @@ static void mb_pr_bs_geometry(int verbose, const struct mb_pr_bs_geometry_struct
 /* The sonar's angle model to be removed from a value: Lambert's law flattening
    with the vertical range at nadir range_nadir (0: not removed), and the
    normal incidence correction from bs_normal to bs_oblique up to the crossover
-   angle at range range_normal / cos(crossover_angle) (crossover_angle 0: not removed). */
+   angle at range range_normal / cos(crossover_angle) (crossover_angle 0: not removed).
+   With sign -1 the same terms are put back instead, for values whose gain already
+   removed the model while it is to be kept. */
 struct mb_pr_angle_model {
 	double range_nadir;
 	double bs_normal;
 	double bs_oblique;
 	double crossover_angle;
 	double range_normal;
+	double sign;
 };
 /*--------------------------------------------------------------------*/
 /* Reduce one beam or pixel value carrying the sonar gain tvg to backscattering
@@ -5041,7 +5092,7 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
 	         10.0 * log10(area);
 	/* the sonar's Lambert's law flattening, 20 log10(RI / R) with RI the vertical range at nadir */
 	if (model->range_nadir > 0.0)
-		*value += 20.0 * log10(MIN(model->range_nadir / range, 1.0));
+		*value += model->sign * 20.0 * log10(MIN(model->range_nadir / range, 1.0));
 	/* the sonar's normal incidence correction: Kongsberg lowers the level from BSN at
 	   the range to normal incidence Rn to BSO at the crossover range Rc = Rn / cos(crossover),
 	   linearly in angle near nadir; it is added back as
@@ -5053,7 +5104,7 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
 		const double range_flat = sqrt(acrosstrack * acrosstrack + model->range_normal * model->range_normal);
 		if (range_flat < range_crossover) {
 			const double fraction = (range_flat - model->range_normal) / (range_crossover - model->range_normal);
-			*value += (model->bs_normal - model->bs_oblique) * (1.0 - sqrt(fraction));
+			*value += model->sign * (model->bs_normal - model->bs_oblique) * (1.0 - sqrt(fraction));
 		}
 	}
 	return true;
@@ -5085,9 +5136,16 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
    Rc = Rn / cos(crossover) and Rf the range over a flat seafloor at Rn below the
    sonar at the value's acrosstrack distance. Without them only Lambert's law is
    removed.
-   In Kongsberg kmall data the per beam gain TVG_dB is documented to contain it,
-   but in the data examined it holds only the normal incidence part of the model
-   while the samples are flattened by Lambert's law. Values that cannot be
+   The model is in the recorded gain itself when the beam amplitude's own state
+   has MB_RADIO_ANGLE_MODEL and a gain is recorded (tvg finite): Kongsberg kmall
+   with lambertsLawApplied 1, where TVG_dB holds Lambert's law and the normal
+   incidence correction (Kongsberg EMdgmFormat Rev J; EM712, EM2040, EM304 data,
+   December 2026), for the beam amplitudes and the sidescan samples alike.
+   Removing that gain removes the model, so it is not removed again; when
+   remove_lambert is not set, the same terms are put back, so that the values
+   keep the sonar's flattening as those of pings without it in the gain do. With
+   lambertsLawApplied 0 TVG_dB holds neither Lambert's law nor the area, and the
+   seabed image samples (and ss_mean) carry the flattening on top. Values that cannot be
    reduced are left as they are and not counted; values whose state already has
    MB_RADIO_AREA_TRUE are not reduced again. The new
    states keep the source level, receiver sensitivity and calibration bits and
@@ -5128,9 +5186,15 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 	const bool amp_has_gain = (amp_state & gain_flat) == gain_flat && !(amp_state & MB_RADIO_AREA_TRUE);
 	const bool ss_has_gain = (ss_state & gain_flat) == gain_flat && !(ss_state & MB_RADIO_AREA_TRUE);
 
+	/* the sonar's angle model is in the recorded gain (see above) */
+	bool gain_has_model = false;
+	if ((amp_state & MB_RADIO_ANGLE_MODEL) && amp_has_gain)
+		for (int i = 0; i < nbeams && !gain_has_model; i++)
+			gain_has_model = isfinite(tvg[i]);
+
 	/* vertical range at nadir for the removal of the sonar's Lambert's law flattening */
 	double range_nadir = 0.0;
-	if (remove_lambert) {
+	if (remove_lambert || gain_has_model) {
 		double depth_nadir = 0.0;
 		double slope_nadir = 0.0;
 		int nadir_error = MB_ERROR_NO_ERROR;
@@ -5142,18 +5206,23 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 		if (range_nadir <= 0.0)
 			range_nadir = geometry->altitude;
 	}
-	struct mb_pr_angle_model model = {0.0, 0.0, 0.0, 0.0, 0.0};
-	if (remove_lambert && range_nadir > 0.0) {
-		model.range_nadir = range_nadir;
+	/* the model terms: removed (sign 1) from values carrying the model, or put back
+	   (sign -1) into values whose gain removed it while it is to be kept */
+	struct mb_pr_angle_model terms = {0.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+	if ((remove_lambert || gain_has_model) && range_nadir > 0.0) {
+		terms.range_nadir = range_nadir;
 		if (isfinite(bs_normal) && isfinite(bs_oblique) && isfinite(crossover_angle) && crossover_angle > 0.0 &&
 		    crossover_angle < 90.0) {
-			model.bs_normal = bs_normal;
-			model.bs_oblique = bs_oblique;
-			model.crossover_angle = crossover_angle;
-			model.range_normal = (isfinite(range_normal) && range_normal > 0.0) ? range_normal : range_nadir;
+			terms.bs_normal = bs_normal;
+			terms.bs_oblique = bs_oblique;
+			terms.crossover_angle = crossover_angle;
+			terms.range_normal = (isfinite(range_normal) && range_normal > 0.0) ? range_normal : range_nadir;
 		}
 	}
-	const struct mb_pr_angle_model no_model = {0.0, 0.0, 0.0, 0.0, 0.0};
+	const struct mb_pr_angle_model no_model = {0.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+	const struct mb_pr_angle_model model = remove_lambert ? terms : no_model;
+	struct mb_pr_angle_model restore_model = terms;
+	restore_model.sign = -1.0;
 
 	/* range to normal incidence of the sonar's flat seafloor law, for formats
 	   that record no gain per beam (see mb_pr_bs_level_one()) */
@@ -5161,6 +5230,9 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 	const struct mb_pr_angle_model *amp_model =
 	    (amp_has_gain ? (amp_state & MB_RADIO_ANGLE_MODEL) : (ss_state & MB_RADIO_ANGLE_MODEL)) ? &model : &no_model;
 	const struct mb_pr_angle_model *ss_model = (ss_state & MB_RADIO_ANGLE_MODEL) ? &model : &no_model;
+	/* values whose recorded gain holds the model: nothing to remove, or the model put back
+	   (the flat-seafloor law of formats without a gain never holds it) */
+	const struct mb_pr_angle_model *gain_model = remove_lambert ? &no_model : &restore_model;
 
 
 	/* beam amplitudes */
@@ -5171,7 +5243,7 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			double value = amp_has_gain ? amp[i] : ss_mean[i];
 			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[i], range_flat,
 			                       absorption[i], pulse_length[i], rx_angle[i], bathacrosstrack[i], bathalongtrack[i],
-			                       amp_model, &value)) {
+			                       gain_has_model && isfinite(tvg[i]) ? gain_model : amp_model, &value)) {
 				amp[i] = value;
 				(*namp_reduced)++;
 			}
@@ -5201,7 +5273,8 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			double value = ss[j];
 			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[inearest],
 			                       range_flat, absorption[inearest], pulse_length[inearest], rx_angle[inearest],
-			                       ssacrosstrack[j], ssalongtrack[j], ss_model, &value)) {
+			                       ssacrosstrack[j], ssalongtrack[j],
+			                       gain_has_model && isfinite(tvg[inearest]) ? gain_model : ss_model, &value)) {
 				ss[j] = value;
 				(*nss_reduced)++;
 			}

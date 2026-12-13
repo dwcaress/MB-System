@@ -544,6 +544,17 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
         from min to max on both sides instead of its
         value at the reference angle; written only when
         set [not set]
+   AMPCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the amplitude
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the AMPCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the AMPCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    AMPCORRSLOPE mode
         sets amplitude correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -577,6 +588,17 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
         from min to max on both sides instead of its
         value at the reference angle; written only when
         set [not set]
+   SSCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the sidescan
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the SSCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the SSCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    SSCORRSLOPE mode
         sets sidescan correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -619,7 +641,11 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
         removes the sonar's Lambert's law flattening from
         values carrying its angle model [0]; with the
         sonar's BSN, BSO and crossover angle (Kongsberg)
-        its normal incidence correction is removed too
+        its normal incidence correction is removed too.
+        Kongsberg kmall pings with lambertsLawApplied
+        record the model in their gain (TVG_dB), whose
+        removal takes it out; with 0 it is put back, so
+        both kinds of ping keep the flattening
           0: off, for imagery: angle tables then flatten
              what is left, while restoring the specular
              peak would leave part of it at nadir

@@ -33,6 +33,7 @@ set(executables
     mbareaclean
     mbauvloglist
     mbbackangle
+    mbbackara
     mbbackpattern
     mbclean
     mbcopy

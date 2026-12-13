@@ -923,6 +923,11 @@ int main(int argc, char **argv) {
         found = true;
 				sscanf(pargv[i], "AMPCORRSLOPE:%d", &process.mbp_ampcorr_slope);
 			}
+			if (!found && strncmp(pargv[i], "AMPCORRTHEMEFILE", 16) == 0) {
+        found = true;
+				if (sscanf(pargv[i], "AMPCORRTHEMEFILE:%1023s", process.mbp_ampcorr_themefile) != 1)
+					process.mbp_ampcorr_themefile[0] = '\0';
+			}
 			if (!found && strncmp(pargv[i], "AMPSSCORRTOPOFILE", 17) == 0) {
         found = true;
 				sscanf(pargv[i], "AMPSSCORRTOPOFILE:%1023s", process.mbp_ampsscorr_topofile);
@@ -935,6 +940,11 @@ int main(int argc, char **argv) {
 				if (!is_explicit && process.mbp_sscorr_mode == MBP_SSCORR_OFF) {
 					process.mbp_sscorrfile[0] = '\0';
 				}
+			}
+			if (!found && strncmp(pargv[i], "SSCORRTHEMEFILE", 15) == 0) {
+        found = true;
+				if (sscanf(pargv[i], "SSCORRTHEMEFILE:%1023s", process.mbp_sscorr_themefile) != 1)
+					process.mbp_sscorr_themefile[0] = '\0';
 			}
 			if (!found && strncmp(pargv[i], "SSCORRFILE", 10) == 0) {
         found = true;
@@ -1380,6 +1390,8 @@ int main(int argc, char **argv) {
 			if (process.mbp_ampcorr_mode == MBP_SSCORR_ON) {
 				fprintf(stderr, "  Amplitude vs grazing angle corrections applied to amplitudes.\n");
 				fprintf(stderr, "  Amplitude correction file:      %s m\n", process.mbp_ampcorrfile);
+				if (strlen(process.mbp_ampcorr_themefile) > 0)
+					fprintf(stderr, "  Theme correction file:          %s\n", process.mbp_ampcorr_themefile);
 				if (process.mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION)
 					fprintf(stderr, "  Amplitude correction by subtraction (dB scale)\n");
 				else
@@ -1408,6 +1420,8 @@ int main(int argc, char **argv) {
 			if (process.mbp_sscorr_mode == MBP_SSCORR_ON) {
 				fprintf(stderr, "  Amplitude vs grazing angle corrections applied to sidescan.\n");
 				fprintf(stderr, "  Sidescan correction file:      %s m\n", process.mbp_sscorrfile);
+				if (strlen(process.mbp_sscorr_themefile) > 0)
+					fprintf(stderr, "  Theme correction file:          %s\n", process.mbp_sscorr_themefile);
 				if (process.mbp_sscorr_type == MBP_SSCORR_SUBTRACTION)
 					fprintf(stderr, "  Sidescan correction by subtraction (dB scale)\n");
 				else

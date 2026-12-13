@@ -3922,7 +3922,11 @@ static int mbsys_kmbes_radiometry_nsoundings(const struct mbsys_kmbes_mrz *mrz) 
      pingInfo.lambertsLawApplied is set; otherwise reflectivity1_dB carries the
      range law only (no area term; checked against reflectivity2_dB on EM124 and
      EM304 data, December 2026)
-   - the seabed image samples (sidescan) always carry the traditional TVG (TVG_dB)
+   - the seabed image samples (sidescan) carry the gain TVG_dB and are flattened by
+     Lambert's law in every file examined; TVG_dB itself holds Lambert's law and the
+     normal incidence correction only when lambertsLawApplied is set (fits against
+     the flat-seafloor law on EM712, EM2040, EM304 and EM124 data, December 2026),
+     which mb_pr_get_bs_levels() takes into account
    - SL (sourceLevelApplied_dB) includes the transmit beam pattern and
      BScalibration_dB; M (receiverSensitivityApplied_dB) the receive beam pattern
    - #MRZ versions before 1 do not record lambertsLawApplied

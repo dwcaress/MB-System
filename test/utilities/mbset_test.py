@@ -101,6 +101,31 @@ class MbsetTest(unittest.TestCase):
       self.assertIn('BSPATTERNMODE 0\n', text)
       self.assertRegex(text, r'BSPATTERNFILE \S*survey\.bsp\n')
 
+  def testThemeCorrectionKeywords(self):
+    # AMPCORRTHEMEFILE and SSCORRTHEMEFILE go into the parameter file only when set,
+    # and each is read back as written.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    cmd = os.path.abspath(self.cmd)
+    with tempfile.TemporaryDirectory() as tmp:
+      swath = os.path.join(tmp, os.path.basename(src))
+      shutil.copy(src, swath)
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PAMPCORRANGLE:45'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        self.assertNotIn('THEMEFILE', par.read())
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PAMPCORRTHEMEFILE:themes.btc'],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertRegex(text, r'AMPCORRTHEMEFILE \S*themes\.btc\n')
+      self.assertNotIn('SSCORRTHEMEFILE', text)
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PSSCORRTHEMEFILE:other.btc'],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertRegex(text, r'AMPCORRTHEMEFILE \S*themes\.btc\n')
+      self.assertRegex(text, r'SSCORRTHEMEFILE \S*other\.btc\n')
+
   # TODO(schwehr): Add tests of actual usage.
 
 

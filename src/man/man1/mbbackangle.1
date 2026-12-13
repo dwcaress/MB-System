@@ -33,6 +33,10 @@ Version 5.0
 .br
 --response=file {-Ofile}
 .br
+--response-only
+.br
+--remove-lambert
+.br
 --pings-average=pings {-Ppings}
 .br
 --slope-correction {-Q}
@@ -270,6 +274,20 @@ the same as those of the correction tables (\fB\-P\fP), so the angles
 and the values are exactly those the tables are made from. One file
 is written for the whole input; each window names its swath file.
 .TP
+.B \-\-response\-only
+With \fB\-\-response\fP: writes only the angular response. No correction
+tables, grids or plots are made, and parameter files are not changed.
+.TP
+.B \-\-remove\-lambert
+With \fB\-\-response\-only\fP: removes the sonar's Lambert's law flattening
+in the backscatter level reduction of this run (as BSLEVELLAMBERT 1 would, see
+\fBmbprocess\fP(1)), whatever the parameter files say. This gives the
+backscattering strength against incidence angle that \fBmbbackara\fP(1)
+needs while the imagery chain keeps Lambert's law. Files whose level reduction
+is off are not affected (a warning names them). Not allowed without
+\fB\-\-response\-only\fP, so that correction tables are never made from values
+\fBmbprocess\fP does not produce.
+.TP
 .B \-\-slope\-correction \-Q
 By default, \fBmbbackangle\fP does not use seafloor slopes in
 calculating the grazing angles for each amplitude beam and sidescan
@@ -356,7 +374,11 @@ without this information
 .br
 # bspattern: BSPATTERNMODE and BSPATTERNFILE of the parameter file
 .br
-(the last two are not given for the window "total"). Then one line per
+# side: for each side of the swath (port, starboard) with values, the mean
+longitude, latitude, depth (m) and across-track distance (m, positive to
+starboard) of its values, and their number (file format 1.1)
+.br
+(the last three are not given for the window "total"). Then one line per
 angle bin with values: the angle at the bin centre (degrees, negative
 to port), the number of values, the mean of the linear intensities
 10^(value/10) given in dB, the mean of the values in dB, and their
@@ -530,7 +552,8 @@ in mbari_1998_988_msn.mb57.sga looks like:
  	#
 
 .SH SEE ALSO
-\fBmbsystem\fP(1), \fBmbprocess\fP(1), \fBmbset\fP(1), \fBmbfilter\fP(1)
+\fBmbsystem\fP(1), \fBmbprocess\fP(1), \fBmbset\fP(1), \fBmbfilter\fP(1),
+\fBmbbackara\fP(1), \fBmbbackpattern\fP(1)
 
 .SH BUGS
 None worth bragging about.

@@ -95,7 +95,8 @@ constexpr char help_message[] =
 constexpr char usage_message_old[] =
     "mbbackangle -Ifile "
     "[-Akind -Bmode[/beamwidth/depression] -Fformat -Ggridmode/angle/min/max/n_columns/n_rows "
-    "-Emin/max -Mmode -Nnangles/angle_max -Oresponsefile -Ppings -Q -Rrefangle -S -Ttopogridfile -Zaltitude -V -H]";
+    "-Emin/max -Mmode -Nnangles/angle_max -Oresponsefile -Ppings -Q -Rrefangle -S -Ttopogridfile -Zaltitude -V -H "
+    "--response-only --remove-lambert]";
 constexpr char usage_message[] =
     "mbbackangle\n"
     "\t--altitude=altitude {-Zaltitude}\n"
@@ -111,7 +112,9 @@ constexpr char usage_message[] =
     "\t--pings-average=pings {-Ppings}\n"
     "\t--reference-angle=refangle {-Rrefangle}\n"
     "\t--reference-interval=min/max {-Emin/max}\n"
+    "\t--remove-lambert\n"
     "\t--response=file {-Ofile}\n"
+    "\t--response-only\n"
     "\t--skip-existing {-S}\n"
     "\t--slope-correction {-Q}\n"
     "\t--symmetric-correction {-C}\n"
@@ -345,6 +348,11 @@ struct mbba_response_sums {
 	double *sum_db;  /* sum of the values (dB) */
 	double *sum_db2; /* sum of their squares */
 	double *sum_lin; /* sum of the linear intensities 10^(value / 10) */
+	int side_count[2];     /* values on the port [0] and starboard [1] side */
+	double side_lon[2];    /* sums of their longitudes, */
+	double side_lat[2];    /* latitudes, */
+	double side_depth[2];  /* depths (m) */
+	double side_xtrack[2]; /* and across-track distances (m) */
 };
 struct mbba_response_window {
 	int npings;
@@ -397,6 +405,17 @@ static void mbba_response_add(struct mbba_response_sums *sums, int j, double val
 	sums->sum_db[j] += value;
 	sums->sum_db2[j] += value * value;
 	sums->sum_lin[j] += pow(10.0, 0.1 * value);
+}
+
+/* position of a value on its side of the swath (negative angles to port) */
+static void mbba_response_side(struct mbba_response_sums *sums, double angle, double lon, double lat, double depth,
+                               double xtrack) {
+	const int k = angle < 0.0 ? 0 : 1;
+	sums->side_count[k]++;
+	sums->side_lon[k] += lon;
+	sums->side_lat[k] += lat;
+	sums->side_depth[k] += depth;
+	sums->side_xtrack[k] += xtrack;
 }
 
 static void mbba_response_ping(struct mbba_response_window *window, double time_d, double navlon, double navlat,
@@ -485,6 +504,12 @@ static void mbba_response_write(FILE *fp, int data_index, const char *label, con
 			fprintf(fp, "# bspattern: %d %s\n", process->mbp_bspattern_mode,
 			        process->mbp_bspattern_file[0] != '\0' ? process->mbp_bspattern_file : "none");
 		}
+		for (int k = 0; k < 2; k++)
+			if (sums->side_count[k] > 0) {
+				const double n = sums->side_count[k];
+				fprintf(fp, "# side: %s %.8f %.8f %.2f %.2f %d\n", k == 0 ? "port" : "starboard", sums->side_lon[k] / n,
+				        sums->side_lat[k] / n, sums->side_depth[k] / n, sums->side_xtrack[k] / n, sums->side_count[k]);
+			}
 		for (int j = 0; j < sums->nangles; j++)
 			if (sums->count[j] > 0) {
 				const double mean = sums->sum_db[j] / sums->count[j];
@@ -499,6 +524,13 @@ static void mbba_response_write(FILE *fp, int data_index, const char *label, con
 		sums->sum_db[j] = 0.0;
 		sums->sum_db2[j] = 0.0;
 		sums->sum_lin[j] = 0.0;
+	}
+	for (int k = 0; k < 2; k++) {
+		sums->side_count[k] = 0;
+		sums->side_lon[k] = 0.0;
+		sums->side_lat[k] = 0.0;
+		sums->side_depth[k] = 0.0;
+		sums->side_xtrack[k] = 0.0;
 	}
 }
 
@@ -567,6 +599,8 @@ int main(int argc, char **argv) {
 	double altitude_default = 0.0;
 	bool skip_existing = false;
 	mb_path response_file = "";
+	bool response_only = false;
+	bool remove_lambert = false;
 	bool average_linear = false; /* table values from the mean of the linear intensities */
 	bool average_error = false;
 	bool ref_interval_set = false; /* reference interval for the parameter files */
@@ -589,7 +623,9 @@ int main(int argc, char **argv) {
 		                                  {"angle-bins", required_argument, nullptr, 0},
 		                                  {"average", required_argument, nullptr, 0},
 		                                  {"pings-average", required_argument, nullptr, 0},
+		                                  {"remove-lambert", no_argument, nullptr, 0},
 		                                  {"response", required_argument, nullptr, 0},
+		                                  {"response-only", no_argument, nullptr, 0},
 		                                  {"slope-correction", no_argument, nullptr, 0},
 		                                  {"reference-angle", required_argument, nullptr, 0},
 		                                  {"reference-interval", required_argument, nullptr, 0},
@@ -707,6 +743,12 @@ int main(int argc, char **argv) {
 				}
 				else if (strcmp("response", options[option_index].name) == 0) {
 					sscanf(optarg, "%1023s", response_file);  // MB_PATH_MAXLINE - 1
+				}
+				else if (strcmp("response-only", options[option_index].name) == 0) {
+					response_only = true;
+				}
+				else if (strcmp("remove-lambert", options[option_index].name) == 0) {
+					remove_lambert = true;
 				}
 				else if (strcmp("topography-grid", options[option_index].name) == 0) {
 					sscanf(optarg, "%1023s", grid.file);  // MB_PATH_MAXLINE - 1
@@ -1139,6 +1181,25 @@ int main(int argc, char **argv) {
 		exit(error);
 	}
 
+	/* response only: no tables, grids or parameter file changes */
+	if (response_only && response_file[0] == '\0') {
+		fprintf(stderr, "\nOption --response-only needs --response=file\n");
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_USAGE);
+	}
+	if (remove_lambert && !response_only) {
+		fprintf(stderr, "\nOption --remove-lambert is allowed only with --response-only, so that correction\n");
+		fprintf(stderr, "tables are never made from values that mbprocess does not produce\n");
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_USAGE);
+	}
+	if (response_only) {
+		gridamp = false;
+		gridss = false;
+		skip_existing = false;
+		dump = false;
+	}
+
 	/* check grid modes */
 	if (gridamp && !amplitude_on)
 		gridamp = false;
@@ -1273,7 +1334,7 @@ int main(int argc, char **argv) {
 		mb_user_host_date(verbose, user, host, date, &error);
 		fprintf(rfp, "## Backscatter angular response generated by program %s\n", program_name);
 		fprintf(rfp, "## MB-system Version %s\n", MB_VERSION);
-		fprintf(rfp, "## Angular response file format: 1.0\n");
+		fprintf(rfp, "## Angular response file format: 1.1\n");
 		fprintf(rfp, "## Run by user <%s> on cpu <%s> at <%s>\n", user, host, date);
 		fprintf(rfp, "## Input:                  %s\n", read_file);
 		fprintf(rfp, "## Pings per window:       %d\n", pings_avg);
@@ -1284,10 +1345,16 @@ int main(int argc, char **argv) {
 		fprintf(rfp, "## mean time, position (lon lat), heading, depth (m), across-track seafloor slope\n");
 		fprintf(rfp, "## (mean and sd, degrees, positive deeper to starboard), the level state of the values\n");
 		fprintf(rfp, "## (MB_RADIO_* bits) and, from the parameter file, BSLEVELMODE BSLEVELSLOPE\n");
-		fprintf(rfp, "## BSLEVELLAMBERT and BSPATTERNMODE BSPATTERNFILE. Then one line per angle bin:\n");
+		fprintf(rfp, "## BSLEVELLAMBERT and BSPATTERNMODE BSPATTERNFILE, and for each side of the swath\n");
+		fprintf(rfp, "## (\"# side:\", port or starboard) the mean longitude, latitude, depth (m) and\n");
+		fprintf(rfp, "## across-track distance (m) of its values and their number. Then one line per angle bin:\n");
 		fprintf(rfp, "##   angle (deg, negative to port)  count  mean of the linear intensities (dB)\n");
 		fprintf(rfp, "##   mean (dB)  standard deviation (dB)\n");
 		fprintf(rfp, "## The last window, \"total\", holds all data.\n");
+		if (response_only)
+			fprintf(rfp, "## Response only: no correction tables made, parameter files unchanged\n");
+		if (remove_lambert)
+			fprintf(rfp, "## Lambert's law flattening removed for this run (--remove-lambert)\n");
 	}
 
 	/* initialize grids */
@@ -1553,6 +1620,12 @@ int main(int argc, char **argv) {
 			bs_pattern_on = false;
 			int bs_error = MB_ERROR_NO_ERROR;
 			const bool bs_par = mb_pr_readpar(verbose, swathfile, false, &bs_process, &bs_error) == MB_SUCCESS;
+			if (remove_lambert && bs_par) {
+				if (bs_process.mbp_bslevel_mode != MBP_BSLEVEL_ON)
+					fprintf(stderr, "Warning: --remove-lambert has no effect on %s: backscatter level reduction is off\n",
+					        swathfile);
+				bs_process.mbp_bslevel_lambert = MBP_BSLEVEL_ON;
+			}
 
 			/* sidescan recalculation requested in the parameter file: mbprocess corrects
 			   the recalculated sidescan, so the table is made from it too */
@@ -1652,7 +1725,7 @@ int main(int argc, char **argv) {
 				atfp = stdout;
 				stfp = stdout;
 			}
-			else if (error == MB_ERROR_NO_ERROR) {
+			else if (error == MB_ERROR_NO_ERROR && !response_only) {
 				if (amplitude_on) {
 					snprintf(amptablefile, sizeof(amptablefile), "%s.aga", swathfile);
 					if ((atfp = fopen(amptablefile, "w")) == nullptr) {
@@ -1681,7 +1754,7 @@ int main(int argc, char **argv) {
 	  		status = mb_user_host_date(verbose, user, host, date, &error);
 
 				/* set comments in table files */
-				if (amplitude_on) {
+				if (amplitude_on && !response_only) {
 					fprintf(atfp, "## Amplitude correction table files generated by program %s\n", program_name);
 					fprintf(atfp, "## MB-system Version %s\n", MB_VERSION);
 					fprintf(atfp, "## Table file format: 1.0.0\n");
@@ -1699,7 +1772,7 @@ int main(int argc, char **argv) {
 						fprintf(atfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
 				}
 
-				if (sidescan_on) {
+				if (sidescan_on && !response_only) {
 					fprintf(stfp, "## Sidescan correction table files generated by program %s\n", program_name);
 					fprintf(stfp, "## MB-system Version %s\n", MB_VERSION);
 					fprintf(stfp, "## Table file format: 1.0.0\n");
@@ -1848,7 +1921,10 @@ int main(int argc, char **argv) {
 					/* linear averaging only of values in dB */
 					linear_amp = average_linear && amp_corr_type != MBP_AMPCORR_DIVISION;
 					linear_ss = average_linear && ss_corr_type != MBP_SSCORR_DIVISION;
-					if (beammode == MBBACKANGLE_BEAMPATTERN_EMPIRICAL) {
+					if (response_only) {
+						/* no tables */
+					}
+					else if (beammode == MBBACKANGLE_BEAMPATTERN_EMPIRICAL) {
 						if (amplitude_on) {
 							output_table(verbose, atfp, ntable, navg, time_d_avg, nangles, angle_max, dangle, symmetry, nmeanamp,
 							             meanamp, sigmaamp, linear_amp ? linamp : nullptr, &error);
@@ -2023,6 +2099,13 @@ int main(int argc, char **argv) {
 											                         : amp[i];
 											mbba_response_add(&response_amp, j, value);
 											mbba_response_add(&response_amp_tot, j, value);
+											if (std::isfinite(value))
+												mbba_response_side(&response_amp, angle,
+												                   navlon + headingy * mtodeglon * bathacrosstrack[i] +
+												                       headingx * mtodeglon * bathalongtrack[i],
+												                   navlat - headingx * mtodeglat * bathacrosstrack[i] +
+												                       headingy * mtodeglat * bathalongtrack[i],
+												                   bathy, bathacrosstrack[i]);
 										}
 										meanamp[j] += amp[i];
 										sigmaamp[j] += amp[i] * amp[i];
@@ -2122,6 +2205,13 @@ int main(int argc, char **argv) {
 											                         : ss[i];
 											mbba_response_add(&response_ss, j, value);
 											mbba_response_add(&response_ss_tot, j, value);
+											if (std::isfinite(value))
+												mbba_response_side(&response_ss, angle,
+												                   navlon + headingy * mtodeglon * ssacrosstrack[i] +
+												                       headingx * mtodeglon * ssalongtrack[i],
+												                   navlat - headingx * mtodeglat * ssacrosstrack[i] +
+												                       headingy * mtodeglat * ssalongtrack[i],
+												                   bathy, ssacrosstrack[i]);
 										}
 										meanss[j] += ss[i];
 										sigmass[j] += ss[i] * ss[i];
@@ -2165,9 +2255,9 @@ int main(int argc, char **argv) {
 			if (esf.edit != nullptr || esf.esffp != nullptr)
 				mb_esf_close(verbose, &esf, &error);
 
-			if (!dump && amplitude_on)
+			if (!dump && !response_only && amplitude_on)
 				fclose(atfp);
-			if (!dump && sidescan_on)
+			if (!dump && !response_only && sidescan_on)
 				fclose(stfp);
 			ntabletot += ntable;
 			if (amplitude_on && amp_corr_type == MBP_AMPCORR_DIVISION)
@@ -2263,17 +2353,17 @@ int main(int argc, char **argv) {
 			}
 
 			/* set amplitude correction in parameter file */
-			if (amplitude_on) {
+			if (amplitude_on && !response_only) {
 				status &= mb_pr_update_ampcorr(verbose, swathfile, true, amptablefile, amp_corr_type, corr_symmetry, ref_angle,
 				                              amp_corr_slope, grid.file, &error);
 	    	}
 
 			/* set the reference interval in parameter file */
-			if (ref_interval_set && (amplitude_on || sidescan_on))
+			if (ref_interval_set && !response_only && (amplitude_on || sidescan_on))
 				status &= mb_pr_update_corrreference(verbose, swathfile, amplitude_on, sidescan_on, ref_min, ref_max, &error);
 
 			/* set sidescan correction in parameter file */
-			if (sidescan_on) {
+			if (sidescan_on && !response_only) {
 				status &= mb_pr_update_sscorr(verbose, swathfile, true, sstablefile, ss_corr_type, corr_symmetry, ref_angle,
 				                             ss_corr_slope, grid.file, &error);
 	    	}
@@ -2281,11 +2371,15 @@ int main(int argc, char **argv) {
 			/* output information */
 			if (error == MB_ERROR_NO_ERROR && verbose > 0) {
 				fprintf(stderr, "%d records processed\n", nrec);
-				if (amplitude_on) {
+				if (amplitude_on && response_only)
+					fprintf(stderr, "%d amplitude data processed\n", namp);
+				if (sidescan_on && response_only)
+					fprintf(stderr, "%d sidescan data processed\n", nss);
+				if (amplitude_on && !response_only) {
 					fprintf(stderr, "%d amplitude data processed\n", namp);
 					fprintf(stderr, "%d tables written to %s\n", ntable, amptablefile);
 				}
-				if (sidescan_on) {
+				if (sidescan_on && !response_only) {
 					fprintf(stderr, "%d sidescan data processed\n", nss);
 					fprintf(stderr, "%d tables written to %s\n", ntable, sstablefile);
 				}
@@ -2314,7 +2408,7 @@ int main(int argc, char **argv) {
 	/* write out total tables */
 	time_d_totavg /= ntotavg;
 	altitude_totavg /= ntotavg;
-	if (!dump && amplitude_on) {
+	if (!dump && !response_only && amplitude_on) {
 		snprintf(amptablefile, sizeof(amptablefile), "%s_tot.aga", read_file);
 		if ((atfp = fopen(amptablefile, "w")) == nullptr) {
 			error = MB_ERROR_OPEN_FAIL;
@@ -2349,7 +2443,7 @@ int main(int argc, char **argv) {
     }
 		fclose(atfp);
 	}
-	if (!dump && sidescan_on) {
+	if (!dump && !response_only && sidescan_on) {
 		snprintf(sstablefile, sizeof(sstablefile), "%s_tot.sga", read_file);
 		if ((stfp = fopen(sstablefile, "w")) == nullptr) {
 			error = MB_ERROR_OPEN_FAIL;

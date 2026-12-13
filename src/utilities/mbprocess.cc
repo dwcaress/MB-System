@@ -46,17 +46,20 @@
  */
 
 #include <algorithm>
-#include <atomic>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <getopt.h>
+#include <list>
+#include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "mb_aux.h"
 #include "mb_define.h"
@@ -118,6 +121,28 @@ struct mbprocess_grid_struct {
   double dx;
   double dy;
   float *data;
+};
+
+/* theme correction (AMPCORRTHEMEFILE, SSCORRTHEMEFILE; files written by mbbackara --correction):
+   the angle table of each acoustic theme for one data kind, and the grids of the theme and
+   of the blend weight (confidence) of each cell; read once in the main thread and shared,
+   read-only, by the processing threads */
+struct mbprocess_theme_struct {
+  std::string file;                        /* theme correction file */
+  std::string data;                        /* "beam amplitude" or "sidescan" */
+  int nthemes = 0;
+  std::vector<std::vector<double>> angle;  /* per theme (index theme - 1), degrees, port negative */
+  std::vector<std::vector<double>> value;  /* table values, units of the data (dB) */
+  int n_columns = 0;
+  int n_rows = 0;
+  double xmin = 0.0;
+  double ymin = 0.0;
+  double dx = 0.0;
+  double dy = 0.0;
+  float nodata_theme = 0.0f;
+  float nodata_confidence = 0.0f;
+  float *theme = nullptr;
+  float *confidence = nullptr;
 };
 
 constexpr char program_name[] = "mbprocess";
@@ -488,8 +513,268 @@ int mbprocess_save_edit(int verbose, FILE *esffp, double time_d, int beam, int a
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* The grid check of a theme correction file (format 1.1): a 64-bit FNV-1a hash of the grid
+   size and of each cell's theme (0 without one) and confidence (in millionths, -1 without
+   one). mbbackara.cc writes the same value (mbba_grid_check): keep the two identical. */
+uint64_t mbprocess_theme_grid_check(int n_columns, int n_rows, const float *theme, const float *confidence) {
+  uint64_t hash = 14695981039346656037ULL;
+  auto add = [&hash](int64_t v) {
+    for (int b = 0; b < 8; b++) {
+      hash ^= (uint64_t)((v >> (8 * b)) & 0xff);
+      hash *= 1099511628211ULL;
+    }
+  };
+  add(n_columns);
+  add(n_rows);
+  const size_t ncells = (size_t)n_columns * n_rows;
+  for (size_t k = 0; k < ncells; k++) {
+    const float t = theme[k];
+    const float c = confidence[k];
+    add(std::isfinite(t) && t > -1.0e6f ? (int64_t)lround(t) : 0);
+    add(std::isfinite(c) && c > -1.0e6f ? (int64_t)lround(1.0e6 * c) : -1);
+  }
+  return (hash);
+}
+/*--------------------------------------------------------------------*/
+/* Reads the tables of one data kind ("beam amplitude" or "sidescan") and the two grids
+   of a theme correction file written by mbbackara --correction. */
+int mbprocess_read_theme(int verbose, const char *file, const char *data, struct mbprocess_theme_struct *theme,
+                         int *error) {
+  theme->file = file;
+  theme->data = data;
+  FILE *fp = fopen(file, "r");
+  if (fp == nullptr) {
+    fprintf(stderr, "\nUnable to open theme correction file <%s> for reading\n", file);
+    *error = MB_ERROR_OPEN_FAIL;
+    return (MB_FAILURE);
+  }
+  char line[MB_PATH_MAXLINE];
+  mb_path theme_grid = "";
+  mb_path confidence_grid = "";
+  bool format_seen = false;
+  double format_version = 0.0;
+  bool check_seen = false;
+  uint64_t grid_check = 0;
+  int itheme = 0;
+  bool in_table = false;
+  while (fgets(line, sizeof(line), fp) != nullptr) {
+    if (strncmp(line, "## Theme correction file format:", 32) == 0)
+      format_seen = sscanf(line + 32, "%lf", &format_version) == 1;
+    else if (strncmp(line, "##", 2) == 0)
+      continue;
+    else if (strncmp(line, "# themes:", 9) == 0) {
+      if (sscanf(line + 9, "%d", &theme->nthemes) == 1 && theme->nthemes > 0 && theme->nthemes <= 1000) {
+        theme->angle.assign(theme->nthemes, std::vector<double>());
+        theme->value.assign(theme->nthemes, std::vector<double>());
+      }
+      else
+        theme->nthemes = 0;
+    }
+    else if (strncmp(line, "# theme grid:", 13) == 0)
+      sscanf(line + 13, "%1023s", theme_grid);
+    else if (strncmp(line, "# confidence grid:", 18) == 0)
+      sscanf(line + 18, "%1023s", confidence_grid);
+    else if (strncmp(line, "# grid check:", 13) == 0) {
+      char *end = nullptr;
+      grid_check = strtoull(line + 13, &end, 16);
+      check_seen = end != line + 13;
+    }
+    else if (strncmp(line, "# theme:", 8) == 0) {
+      if (sscanf(line + 8, "%d", &itheme) != 1)
+        itheme = 0;
+      in_table = false;
+    }
+    else if (strncmp(line, "# data:", 7) == 0) {
+      char kind[64] = "";
+      sscanf(line + 7, " %63[^\n]", kind);
+      in_table = itheme >= 1 && itheme <= theme->nthemes && strcmp(kind, data) == 0;
+      if (in_table) {
+        theme->angle[itheme - 1].clear();
+        theme->value[itheme - 1].clear();
+      }
+    }
+    else if (line[0] == '#')
+      continue;
+    else if (in_table) {
+      double angle, value;
+      if (sscanf(line, "%lf %lf", &angle, &value) == 2) {
+        theme->angle[itheme - 1].push_back(angle);
+        theme->value[itheme - 1].push_back(value);
+      }
+    }
+  }
+  fclose(fp);
+  int ntables = 0;
+  for (int t = 0; t < theme->nthemes; t++)
+    if (!theme->value[t].empty())
+      ntables++;
+  if (!format_seen || theme->nthemes == 0 || strlen(theme_grid) == 0 || strlen(confidence_grid) == 0 ||
+      (format_version >= 1.1 && !check_seen)) {
+    fprintf(stderr, "\nTheme correction file <%s> lacks its format line, theme count, grid names or grid check\n", file);
+    *error = MB_ERROR_BAD_FORMAT;
+    return (MB_FAILURE);
+  }
+  if (ntables == 0) {
+    fprintf(stderr, "\nTheme correction file <%s> holds no %s tables\n", file, data);
+    *error = MB_ERROR_BAD_DATA;
+    return (MB_FAILURE);
+  }
+
+  /* the grids, relative to the theme correction file */
+  std::string dir = file;
+  const size_t slash = dir.find_last_of("/\\");
+  dir = slash == std::string::npos ? std::string("") : dir.substr(0, slash + 1);
+  mb_path path[2];
+  const char *names[2] = {theme_grid, confidence_grid};
+  for (int k = 0; k < 2; k++) {
+    if (names[k][0] == '/' || (strlen(names[k]) > 1 && names[k][1] == ':'))
+      snprintf(path[k], sizeof(path[k]), "%s", names[k]);
+    else
+      snprintf(path[k], sizeof(path[k]), "%s%s", dir.c_str(), names[k]);
+  }
+  int projection_mode[2], nxy[2], n_columns[2], n_rows[2];
+  mb_path projection_id[2];
+  float nodata[2];
+  double min[2], max[2], xmin[2], xmax[2], ymin[2], ymax[2], dx[2], dy[2];
+  float *grid[2] = {nullptr, nullptr};
+  for (int k = 0; k < 2; k++) {
+    if (mb_read_gmt_grd(verbose, path[k], &projection_mode[k], projection_id[k], &nodata[k], &nxy[k], &n_columns[k],
+                        &n_rows[k], &min[k], &max[k], &xmin[k], &xmax[k], &ymin[k], &ymax[k], &dx[k], &dy[k], &grid[k],
+                        nullptr, nullptr, error) != MB_SUCCESS) {
+      fprintf(stderr, "\nUnable to read grid <%s> of theme correction file <%s>\n", path[k], file);
+      if (k == 1)
+        mb_freed(verbose, __FILE__, __LINE__, (void **)&grid[0], error);
+      *error = MB_ERROR_OPEN_FAIL;
+      return (MB_FAILURE);
+    }
+  }
+  if (n_columns[0] != n_columns[1] || n_rows[0] != n_rows[1] || fabs(xmin[0] - xmin[1]) > 1.0e-9 ||
+      fabs(ymin[0] - ymin[1]) > 1.0e-9 || fabs(dx[0] - dx[1]) > 1.0e-12 || fabs(dy[0] - dy[1]) > 1.0e-12 ||
+      n_columns[0] < 1 || n_rows[0] < 1 || dx[0] <= 0.0 || dy[0] <= 0.0) {
+    fprintf(stderr, "\nThe theme and confidence grids of theme correction file <%s> do not match\n", file);
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&grid[0], error);
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&grid[1], error);
+    *error = MB_ERROR_BAD_DATA;
+    return (MB_FAILURE);
+  }
+  /* the grids must be the ones the file was written with (format 1.1 on) */
+  if (check_seen) {
+    const uint64_t check = mbprocess_theme_grid_check(n_columns[0], n_rows[0], grid[0], grid[1]);
+    if (check != grid_check) {
+      fprintf(stderr, "\nThe grids <%s> and <%s> are not the ones theme correction file <%s> was written with\n"
+              "(grid check %016" PRIx64 ", file %016" PRIx64 "): run mbbackara --correction again\n",
+              path[0], path[1], file, check, grid_check);
+      mb_freed(verbose, __FILE__, __LINE__, (void **)&grid[0], error);
+      mb_freed(verbose, __FILE__, __LINE__, (void **)&grid[1], error);
+      *error = MB_ERROR_BAD_DATA;
+      return (MB_FAILURE);
+    }
+  }
+  else
+    fprintf(stderr, "\nWarning: theme correction file <%s> (format %.1f) has no grid check\n", file, format_version);
+  theme->n_columns = n_columns[0];
+  theme->n_rows = n_rows[0];
+  theme->xmin = xmin[0];
+  theme->ymin = ymin[0];
+  theme->dx = dx[0];
+  theme->dy = dy[0];
+  theme->nodata_theme = nodata[0];
+  theme->nodata_confidence = nodata[1];
+  theme->theme = grid[0];
+  theme->confidence = grid[1];
+  if (verbose >= 1)
+    fprintf(stderr, "\nTheme correction file %s: %d %s tables of %d themes, grid %d x %d\n", file, ntables, data,
+            theme->nthemes, theme->n_columns, theme->n_rows);
+  *error = MB_ERROR_NO_ERROR;
+  return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+/* The theme (1 to nthemes) and blend weight (0 to 1) at a position, from the nearest
+   grid cell; false outside the grid, in a cell without a theme, or for a theme without
+   a table. */
+bool mbprocess_theme_at(const struct mbprocess_theme_struct *theme, double lon, double lat, int *itheme, double *weight) {
+  const double xcentre = theme->xmin + 0.5 * (theme->n_columns - 1) * theme->dx;
+  while (lon - xcentre > 180.0)
+    lon -= 360.0;
+  while (lon - xcentre < -180.0)
+    lon += 360.0;
+  const long ix = lround((lon - theme->xmin) / theme->dx);
+  const long jy = lround((lat - theme->ymin) / theme->dy);
+  if (ix < 0 || ix >= theme->n_columns || jy < 0 || jy >= theme->n_rows)
+    return (false);
+  const size_t k = (size_t)ix * theme->n_rows + jy;
+  const float t = theme->theme[k];
+  const float w = theme->confidence[k];
+  if (!std::isfinite(t) || !std::isfinite(w) || t == theme->nodata_theme || w == theme->nodata_confidence)
+    return (false);
+  const long it = lround(t);
+  if (it < 1 || it > theme->nthemes || theme->value[it - 1].empty())
+    return (false);
+  *itheme = (int)it;
+  *weight = std::min(std::max((double)w, 0.0), 1.0);
+  return (*weight > 0.0);
+}
+/*--------------------------------------------------------------------*/
+/* The value of a theme's table at an angle, the mean of both sides if the tables are
+   to be symmetric (AMPCORRSYMMETRY, SSCORRSYMMETRY). */
+double mbprocess_theme_value(int verbose, const struct mbprocess_theme_struct *theme, int itheme, double angle,
+                             bool symmetric) {
+  const std::vector<double> &a = theme->angle[itheme - 1];
+  const std::vector<double> &v = theme->value[itheme - 1];
+  int error = MB_ERROR_NO_ERROR;
+  double port = 0.0, stbd = 0.0;
+  if (!symmetric) {
+    get_anglecorr(verbose, (int)a.size(), const_cast<double *>(a.data()), const_cast<double *>(v.data()), angle, &stbd,
+                  &error);
+    return (stbd);
+  }
+  get_anglecorr(verbose, (int)a.size(), const_cast<double *>(a.data()), const_cast<double *>(v.data()), -fabs(angle), &port,
+                &error);
+  get_anglecorr(verbose, (int)a.size(), const_cast<double *>(a.data()), const_cast<double *>(v.data()), fabs(angle), &stbd,
+                &error);
+  return (0.5 * (port + stbd));
+}
+/*--------------------------------------------------------------------*/
+/* The references of the theme tables, as get_reference() gives that of the AVG table. */
+void mbprocess_theme_references(int verbose, const struct mbprocess_theme_struct *theme, double angle, double refmin,
+                                double refmax, std::vector<double> &reference) {
+  reference.assign(theme->nthemes, 0.0);
+  int error = MB_ERROR_NO_ERROR;
+  for (int t = 0; t < theme->nthemes; t++)
+    if (!theme->value[t].empty())
+      get_reference(verbose, (int)theme->angle[t].size(), const_cast<double *>(theme->angle[t].data()),
+                    const_cast<double *>(theme->value[t].data()), angle, refmin, refmax, &reference[t], &error);
+}
+/*--------------------------------------------------------------------*/
+/* Corrects one value for the angle: with the AVG table of the parameter file (correction
+   at the angle, reference), blended at a position with a theme with the theme's table:
+     subtraction:  value - [w (theme(angle) - theme_ref) + (1 - w) (correction - reference)]
+     division:     value / [w theme(angle) / theme_ref + (1 - w) correction / reference]
+   Without a theme file, or where the position has no theme, the correction is exactly
+   the one without themes. */
+double mbprocess_correct_angle(int verbose, const struct mbprocess_theme_struct *theme,
+                               const std::vector<double> &theme_reference, bool symmetric, bool subtraction,
+                               double value, double angle, double correction, double reference, double lon, double lat,
+                               long *ntheme, double *weight_sum) {
+  int itheme = 0;
+  double w = 0.0;
+  if (theme == nullptr || !mbprocess_theme_at(theme, lon, lat, &itheme, &w)) {
+    if (subtraction)
+      return (value - correction + reference);
+    return (value / correction * reference);
+  }
+  (*ntheme)++;
+  *weight_sum += w;
+  const double tvalue = mbprocess_theme_value(verbose, theme, itheme, angle, symmetric);
+  const double tref = theme_reference[itheme - 1];
+  if (subtraction)
+    return (value - (w * (tvalue - tref) + (1.0 - w) * (correction - reference)));
+  return (value / (w * tvalue / tref + (1.0 - w) * correction / reference));
+}
+/*--------------------------------------------------------------------*/
 void process_file(int verbose, int thread_id, struct mb_process_struct *process,
-                  struct mbprocess_grid_struct *grid, int *status, int *error)
+                  struct mbprocess_grid_struct *grid, const struct mbprocess_theme_struct *amptheme,
+                  const struct mbprocess_theme_struct *sstheme, int *status, int *error)
 {
 
   /* MBIO read and write control parameters */
@@ -672,6 +957,13 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   int nampcorrangle = 0;
   struct mbprocess_sscorr_struct *ampcorrtable = nullptr;
   struct mbprocess_sscorr_struct ampcorrtableuse;
+
+  /* theme correction: the references of the theme tables, the counts of values corrected
+     with a theme and the sums of their weights */
+  std::vector<double> amptheme_reference, sstheme_reference;
+  long amptheme_count = 0, sstheme_count = 0, amp_count = 0, ss_count = 0;
+  double amptheme_weight = 0.0, sstheme_weight = 0.0;
+  double sample_lon = 0.0, sample_lat = 0.0;
   int ndepths;
   double *depths = nullptr;
   double *depthsmooth = nullptr;
@@ -1020,6 +1312,8 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (process->mbp_ampcorr_mode == MBP_AMPCORR_ON) {
       fprintf(stderr, "  Amplitude vs grazing angle corrections applied to amplitudes.\n");
       fprintf(stderr, "  Amplitude correction file:      %s m\n", process->mbp_ampcorrfile);
+      if (strlen(process->mbp_ampcorr_themefile) > 0)
+        fprintf(stderr, "  Theme correction file:          %s\n", process->mbp_ampcorr_themefile);
       if (process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION)
         fprintf(stderr, "  Amplitude correction by subtraction (dB scale)\n");
       else
@@ -1065,6 +1359,8 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (process->mbp_sscorr_mode == MBP_SSCORR_ON) {
       fprintf(stderr, "  Amplitude vs grazing angle corrections applied to sidescan.\n");
       fprintf(stderr, "  Sidescan correction file:      %s\n", process->mbp_sscorrfile);
+      if (strlen(process->mbp_sscorr_themefile) > 0)
+        fprintf(stderr, "  Theme correction file:          %s\n", process->mbp_sscorr_themefile);
       if (process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION)
         fprintf(stderr, "  Sidescan correction by subtraction (dB scale)\n");
       else
@@ -2852,6 +3148,11 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (verbose >= 1) {
       fprintf(stderr, "\n%d amplitude correction tables with %d angles read\n", nampcorrtable, nampcorrangle);
     }
+
+    /* references of the theme tables */
+    if (amptheme != nullptr)
+      mbprocess_theme_references(verbose, amptheme, process->mbp_ampcorr_angle, process->mbp_ampcorr_refmin,
+                                 process->mbp_ampcorr_refmax, amptheme_reference);
   }
 
   /*--------------------------------------------
@@ -2978,6 +3279,11 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (verbose >= 1) {
       fprintf(stderr, "\n%d sidescan correction tables with %d angles read\n", nsscorrtable, nsscorrangle);
     }
+
+    /* references of the theme tables */
+    if (sstheme != nullptr)
+      mbprocess_theme_references(verbose, sstheme, process->mbp_sscorr_angle, process->mbp_sscorr_refmin,
+                                 process->mbp_sscorr_refmax, sstheme_reference);
   }
 
   /*--------------------------------------------
@@ -4033,6 +4339,10 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       strncpy(comment, "", MB_COMMENT_MAXLINE);
       snprintf(comment, sizeof(comment), "  Amplitude correction file:      %s m", process->mbp_ampcorrfile);
       *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      if (strlen(process->mbp_ampcorr_themefile) > 0) {
+        snprintf(comment, sizeof(comment), "  Theme correction file:          %.900s", process->mbp_ampcorr_themefile);
+        *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      }
       if (process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION) {
         strncpy(comment, "", MB_COMMENT_MAXLINE);
         snprintf(comment, sizeof(comment), "  Amplitude correction by subtraction (dB scale)");
@@ -4127,6 +4437,10 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       strncpy(comment, "", MB_COMMENT_MAXLINE);
       snprintf(comment, sizeof(comment), "  Sidescan correction file:      %s m", process->mbp_sscorrfile);
       *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      if (strlen(process->mbp_sscorr_themefile) > 0) {
+        snprintf(comment, sizeof(comment), "  Theme correction file:          %.900s", process->mbp_sscorr_themefile);
+        *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      }
       if (process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION) {
         strncpy(comment, "", MB_COMMENT_MAXLINE);
         snprintf(comment, sizeof(comment), "  Sidescan correction by subtraction (dB scale)");
@@ -5411,6 +5725,12 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
                                                         process->mbp_ampcorr_slope == MBP_AMPCORR_USESLOPE)) ||
         (process->mbp_sscorr_mode == MBP_SSCORR_ON &&
          (process->mbp_sscorr_slope == MBP_SSCORR_IGNORESLOPE || process->mbp_sscorr_slope == MBP_SSCORR_USESLOPE))) {
+      /* distance scaling and heading vector for the positions of the theme correction */
+      if (amptheme != nullptr || sstheme != nullptr) {
+        mb_coor_scale(verbose, navlat, &mtodeglon, &mtodeglat);
+        headingx = sin(heading * DTR);
+        headingy = cos(heading * DTR);
+      }
       /* get seafloor slopes if needed for amplitude or sidescan correction */
       if (*error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA &&
           ((process->mbp_ampcorr_mode == MBP_AMPCORR_ON && nampcorrtable > 0 && nampcorrangle > 0) ||
@@ -5460,10 +5780,16 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
                                           &incidence_along, &slope_across, &range, &incidence_error);
               *status = get_anglecorr(verbose, ampcorrtableuse.nangle, ampcorrtableuse.angle,
                                      ampcorrtableuse.amplitude, angle, &correction, error);
-              if (process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION)
-                amp[i] = amp[i] - correction + reference_amp;
-              else
-                amp[i] = amp[i] / correction * reference_amp;
+              if (amptheme != nullptr) {
+                sample_lon = navlon + headingy * mtodeglon * bathacrosstrack[i] + headingx * mtodeglon * bathalongtrack[i];
+                sample_lat = navlat - headingx * mtodeglat * bathacrosstrack[i] + headingy * mtodeglat * bathalongtrack[i];
+              }
+              amp[i] = mbprocess_correct_angle(verbose, amptheme, amptheme_reference,
+                                               process->mbp_ampcorr_symmetry == MBP_AMPCORR_SYMMETRIC,
+                                               process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION, amp[i], angle,
+                                               correction, reference_amp, sample_lon, sample_lat, &amptheme_count,
+                                               &amptheme_weight);
+              amp_count++;
             }
           }
         }
@@ -5510,12 +5836,16 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
                                           &incidence_along, &slope_across, &range, &incidence_error);
               *status = get_anglecorr(verbose, sscorrtableuse.nangle, sscorrtableuse.angle,
                                      sscorrtableuse.amplitude, angle, &correction, error);
-              if (process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION) {
-                ss[i] = ss[i] - correction + reference_amp;
+              if (sstheme != nullptr) {
+                sample_lon = navlon + headingy * mtodeglon * ssacrosstrack[i] + headingx * mtodeglon * ssalongtrack[i];
+                sample_lat = navlat - headingx * mtodeglat * ssacrosstrack[i] + headingy * mtodeglat * ssalongtrack[i];
               }
-              else {
-                ss[i] = ss[i] / correction * reference_amp;
-              }
+              ss[i] = mbprocess_correct_angle(verbose, sstheme, sstheme_reference,
+                                              process->mbp_sscorr_symmetry == MBP_SSCORR_SYMMETRIC,
+                                              process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION, ss[i], angle,
+                                              correction, reference_amp, sample_lon, sample_lat, &sstheme_count,
+                                              &sstheme_weight);
+              ss_count++;
             }
           }
         }
@@ -5567,12 +5897,16 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
             /* apply correction */
             *status = get_anglecorr(verbose, ampcorrtableuse.nangle, ampcorrtableuse.angle,
                                    ampcorrtableuse.amplitude, angle, &correction, error);
-            if (process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION) {
-              amp[i] = amp[i] - correction + reference_amp;
+            if (amptheme != nullptr) {
+              sample_lon = navlon + headingy * mtodeglon * bathacrosstrack[i] + headingx * mtodeglon * bathalongtrack[i];
+              sample_lat = navlat - headingx * mtodeglat * bathacrosstrack[i] + headingy * mtodeglat * bathalongtrack[i];
             }
-            else {
-              amp[i] = amp[i] / correction * reference_amp;
-            }
+            amp[i] = mbprocess_correct_angle(verbose, amptheme, amptheme_reference,
+                                             process->mbp_ampcorr_symmetry == MBP_AMPCORR_SYMMETRIC,
+                                             process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION, amp[i], angle,
+                                             correction, reference_amp, sample_lon, sample_lat, &amptheme_count,
+                                             &amptheme_weight);
+            amp_count++;
           }
         }
       }
@@ -5615,12 +5949,16 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
             /* apply correction */
             *status = get_anglecorr(verbose, sscorrtableuse.nangle, sscorrtableuse.angle,
                                    sscorrtableuse.amplitude, angle, &correction, error);
-            if (process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION) {
-              ss[i] = ss[i] - correction + reference_amp;
+            if (sstheme != nullptr) {
+              sample_lon = navlon + headingy * mtodeglon * ssacrosstrack[i] + headingx * mtodeglon * ssalongtrack[i];
+              sample_lat = navlat - headingx * mtodeglat * ssacrosstrack[i] + headingy * mtodeglat * ssalongtrack[i];
             }
-            else {
-              ss[i] = ss[i] / correction * reference_amp;
-            }
+            ss[i] = mbprocess_correct_angle(verbose, sstheme, sstheme_reference,
+                                            process->mbp_sscorr_symmetry == MBP_SSCORR_SYMMETRIC,
+                                            process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION, ss[i], angle,
+                                            correction, reference_amp, sample_lon, sample_lat, &sstheme_count,
+                                            &sstheme_weight);
+            ss_count++;
           }
         }
       }
@@ -5885,6 +6223,14 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   if (resf_fp != nullptr) {
     fclose(resf_fp);
   }
+
+  /* report the theme correction */
+  if (amptheme != nullptr)
+    fprintf(stderr, "Theme correction of %s: %ld of %ld beam amplitude values at a theme, mean weight %.3f\n",
+            process->mbp_ifile, amptheme_count, amp_count, amptheme_count > 0 ? amptheme_weight / amptheme_count : 0.0);
+  if (sstheme != nullptr)
+    fprintf(stderr, "Theme correction of %s: %ld of %ld sidescan values at a theme, mean weight %.3f\n",
+            process->mbp_ifile, sstheme_count, ss_count, sstheme_count > 0 ? sstheme_weight / sstheme_count : 0.0);
 
   /* deallocate arrays for amplitude correction tables */
   if (nampcorrtable > 0) {
@@ -6289,6 +6635,9 @@ int main(int argc, char **argv) {
 
   /* topography grids for backscatter correction */
   struct mbprocess_grid_struct grids[MB_PR_TOPOGRID_NUM_MAX];
+
+  /* theme correction files read so far, per file and data kind (kept until the end) */
+  std::list<struct mbprocess_theme_struct> themes;
   bool grids_read[MB_PR_TOPOGRID_NUM_MAX];
   memset(grids_read, 0, sizeof(bool) * MB_PR_TOPOGRID_NUM_MAX);
   unsigned int grids_countSinceUsed[MB_PR_TOPOGRID_NUM_MAX];
@@ -6686,12 +7035,46 @@ int main(int argc, char **argv) {
         }
       }
 
+      // if needed read the theme correction files (here, not in the processing threads,
+      // which then share them read-only)
+      const struct mbprocess_theme_struct *theme_use[2] = {nullptr, nullptr};
+      const bool theme_on[2] = {process->mbp_ampcorr_mode == MBP_AMPCORR_ON && strlen(process->mbp_ampcorr_themefile) > 0,
+                                process->mbp_sscorr_mode == MBP_SSCORR_ON && strlen(process->mbp_sscorr_themefile) > 0};
+      const char *theme_file[2] = {process->mbp_ampcorr_themefile, process->mbp_sscorr_themefile};
+      const char *theme_data[2] = {"beam amplitude", "sidescan"};
+      for (int k = 0; k < 2; k++) {
+        if (!theme_on[k])
+          continue;
+        for (const struct mbprocess_theme_struct &t : themes)
+          if (t.file == theme_file[k] && t.data == theme_data[k])
+            theme_use[k] = &t;
+        if (theme_use[k] == nullptr) {
+          themes.push_back(mbprocess_theme_struct());
+          if (mbprocess_read_theme(verbose, theme_file[k], theme_data[k], &themes.back(), &error) != MB_SUCCESS) {
+            // let the files already started finish, and unlock them and this one, before stopping
+            for (unsigned int ithread = 0; ithread < n_thread_set; ithread++) {
+              mbprocessThreads[ithread].join();
+              if (uselockfiles)
+                mb_pr_unlockswathfile(verbose, processPars[ithread].mbp_ifile, MBP_LOCK_PROCESS, program_name,
+                                      &thread_error[ithread]);
+            }
+            if (uselockfiles) {
+              int unlock_error = MB_ERROR_NO_ERROR;
+              mb_pr_unlockswathfile(verbose, process->mbp_ifile, MBP_LOCK_PROCESS, program_name, &unlock_error);
+            }
+            fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+            exit(error);
+          }
+          theme_use[k] = &themes.back();
+        }
+      }
+
       // Start next processing thread
       thread_status[n_thread_set] = MB_SUCCESS;
       thread_error[n_thread_set] = MB_ERROR_NO_ERROR;
       mbprocessThreads[n_thread_set]
-          = std::thread(process_file, verbose, n_thread_set, &processPars[n_thread_set], grid_use,
-                        &thread_status[n_thread_set], &thread_error[n_thread_set]);
+          = std::thread(process_file, verbose, n_thread_set, &processPars[n_thread_set], grid_use, theme_use[0],
+                        theme_use[1], &thread_status[n_thread_set], &thread_error[n_thread_set]);
       n_thread_set++;
 
     } /* end starting processing thread */
@@ -6731,6 +7114,13 @@ int main(int argc, char **argv) {
       grids_countSinceUsed[i] = 0;
     }
   }
+
+  /* release the theme correction grids */
+  for (struct mbprocess_theme_struct &t : themes) {
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&t.theme, &error);
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&t.confidence, &error);
+  }
+  themes.clear();
 
   if (read_datalist)
     mb_datalist_close(verbose, &datalist, &error);

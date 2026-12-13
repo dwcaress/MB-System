@@ -445,7 +445,8 @@
  *   BSLEVELLAMBERT boolean         # sets removal of the sonar's Lambert's law flattening from
  *                                  # values carrying the sonar's angle model, by adding
  *                                  # 20 log10(RI / R) (RI vertical range at nadir, R slant range) [0]
- *                                  #   0: off (Kongsberg kmall: TVG_dB taken to contain it); for
+ *                                  #   0: off (kmall pings with lambertsLawApplied hold it in
+ *                                  #      TVG_dB: it is put back after the gain is removed); for
  *                                  #      imagery, where angle tables flatten what is left
  *                                  #   1: on, for backscattering strength and the angular response
  *
@@ -993,6 +994,7 @@ struct mb_process_struct {
   int mbp_ampcorr_slope;
   double mbp_ampcorr_refmin;  /* reference interval (deg, both sides); used instead of */
   double mbp_ampcorr_refmax;  /* mbp_ampcorr_angle when refmax > refmin (AMPCORRREFERENCE) */
+  char mbp_ampcorr_themefile[MBP_FILENAMESIZE]; /* theme correction file (AMPCORRTHEMEFILE, mbbackara) */
 
   /* sidescan correction */
   int mbp_sscorr_mode;
@@ -1003,6 +1005,7 @@ struct mb_process_struct {
   int mbp_sscorr_slope;
   double mbp_sscorr_refmin;   /* reference interval (deg, both sides); used instead of */
   double mbp_sscorr_refmax;   /* mbp_sscorr_angle when refmax > refmin (SSCORRREFERENCE) */
+  char mbp_sscorr_themefile[MBP_FILENAMESIZE];  /* theme correction file (SSCORRTHEMEFILE, mbbackara) */
 
   /* amplitude and sidescan correction */
   char mbp_ampsscorr_topofile[MBP_FILENAMESIZE];
