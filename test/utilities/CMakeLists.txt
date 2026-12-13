@@ -5,6 +5,7 @@ set(tests
     mbareaclean_test
     mbauvloglist_test
     mbbackangle_test
+    mbbackclass_test
     mbbackara_test
     mbbackpattern_test
     mbclean_test
