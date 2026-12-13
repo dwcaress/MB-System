@@ -140,6 +140,13 @@ Format 89 (src/mbio/mbsys_reson7k3.c): the vessel speed from Navigation records 
 stored as the heading, so when mbpreprocess took heading from these records every
 ping's heading was replaced by the speed in km/h. Reported in issue #1722.
 
+Program mbsvpselect (src/utilities/mbsvpselect.cc): hours and minutes of 08 and 09 in
+the times of .inf files and CARIS sound velocity profiles were read as invalid octal
+numbers, so lines starting or ending at those times got wrong times and could be
+assigned the wrong sound velocity profile. Reported in issue #1721. The program now
+stops with an error if a time cannot be read, and .inf and profile times are converted
+consistently regardless of daylight saving time.
+
 The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision
 and review.
