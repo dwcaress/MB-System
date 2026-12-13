@@ -427,6 +427,27 @@
  * AMPLITUDE/SIDESCAN TOPOGRAPHY CORRECTION:
  *    AMPSSCORRTOPOFILE filename    # sets amplitude/sidescan correction topography grid file path
  *
+ * BACKSCATTER LEVEL REDUCTION (written only when BSLEVELMODE is 1):
+ *   BSLEVELMODE boolean            # sets reduction of the amplitude and sidescan to backscattering
+ *                                  # strength with the insonified area of the actual seafloor,
+ *                                  # before any amplitude and sidescan correction [0]
+ *                                  #   0: off
+ *                                  #   1: on (formats recording the sonar gain per beam,
+ *                                  #      see mb_extract_radiometry(); Kongsberg kmall)
+ *   BSLEVELSLOPE mode              # sets the seafloor used for incidence angles and area [0]
+ *                                  #   0: flat seafloor at the swath depth
+ *                                  #   1: across track slope from the swath
+ *                                  #   2: topography grid (AMPSSCORRTOPOFILE), slope ignored
+ *                                  #   3: slopes from the topography grid
+ *   BSLEVELBEAMWIDTH along/across  # sets the transmit (along track) and receive (across
+ *                                  # track) beamwidths in degrees; 0 takes them from the data
+ *                                  # [0.0/0.0]
+ *   BSLEVELLAMBERT boolean         # sets removal of the sonar's Lambert's law flattening from
+ *                                  # values carrying the sonar's angle model, by adding
+ *                                  # 20 log10(RI / R) (RI vertical range at nadir, R slant range) [1]
+ *                                  #   0: off (Kongsberg kmall: TVG_dB taken to contain it)
+ *                                  #   1: on
+ *
  * SIDESCAN RECALCULATION:
  *   SSRECALCMODE  boolean          # sets recalculation of sidescan for Simrad multibeam data
  *                                  #   0: sidescan recalculation off
@@ -670,6 +691,8 @@
 #define MBP_SSCORR_USESLOPE 1
 #define MBP_SSCORR_USETOPO 2
 #define MBP_SSCORR_USETOPOSLOPE 3
+#define MBP_BSLEVEL_OFF 0
+#define MBP_BSLEVEL_ON 1
 #define MBP_SSRECALC_OFF 0
 #define MBP_SSRECALC_ON 1
 #define MBP_CORRECTION_UNKNOWN -1
@@ -969,6 +992,13 @@ struct mb_process_struct {
   /* amplitude and sidescan correction */
   char mbp_ampsscorr_topofile[MBP_FILENAMESIZE];
 
+  /* backscatter level reduction */
+  int mbp_bslevel_mode;
+  int mbp_bslevel_slope;
+  double mbp_bslevel_beamwidth_along;
+  double mbp_bslevel_beamwidth_across;
+  int mbp_bslevel_lambert;
+
   /* sidescan recalculation */
   int mbp_ssrecalc_mode;
   double mbp_ssrecalc_pixelsize;
@@ -1190,6 +1220,36 @@ int mb_pr_get_incidence_grid(int verbose, double acrosstrack, double alongtrack,
                              const float *data, bool use_slope, double *incidence, double *incidence_across,
                              double *incidence_along, double *depth, bool *depth_found, double *slope_across,
                              double *slope_along, double *range, int *error);
+/* seafloor geometry of one ping for mb_pr_get_bs_levels() */
+struct mb_pr_bs_geometry_struct {
+  int slope_mode;               /* MBP_AMPCORR_IGNORESLOPE, _USESLOPE, _USETOPO or _USETOPOSLOPE */
+  double sensordepth;           /* sonar depth (m) */
+  double altitude;              /* sonar altitude (m), used where neither the swath nor the grid gives a depth */
+  int ndepths;                  /* swath profile from mb_pr_set_bathyslope() */
+  double *depths;
+  double *depthacrosstrack;
+  int nslopes;
+  double *slopes;
+  double *slopeacrosstrack;
+  double navlon;                /* sonar position and heading, for the topography grid */
+  double navlat;
+  double heading;
+  int grid_n_columns;           /* topography grid (positive up, degrees), NULL data if none */
+  int grid_n_rows;
+  double grid_xmin;
+  double grid_ymin;
+  double grid_dx;
+  double grid_dy;
+  float grid_nodatavalue;
+  const float *grid_data;
+};
+int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
+                        double beamwidth_across, double soundspeed, bool remove_lambert, int amp_state, int ss_state, int nbeams,
+                        const char *beamflag, const double *bathacrosstrack, const double *bathalongtrack, double *amp,
+                        const double *tvg, const double *absorption, const double *pulse_length, const double *rx_angle,
+                        const double *ss_mean, int npixels, double *ss, const double *ssacrosstrack,
+                        const double *ssalongtrack, int *amp_state_new, int *ss_state_new, int *namp_reduced,
+                        int *nss_reduced, int *error);
 int mb_pr_get_insonified_area(int verbose, double range, double incidence_across, double incidence_along,
                               double beamwidth_along, double beamwidth_across, double pulse_length, double soundspeed,
                               double *area, int *regime, int *error);

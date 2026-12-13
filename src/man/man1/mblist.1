@@ -184,8 +184,10 @@ time (s since 1970), beam number, beam flag, acrosstrack distance (m),
 amplitude, amplitude level state, sidescan level state, transmit sector,
 frequency (Hz), pulse length (s), absorption (dB/km), source level applied (dB),
 receiver sensitivity applied (dB), gain applied (dB), BSN (dB), BSO (dB),
-crossover angle (degrees), calibration offset (dB) and range to normal
-incidence (m). The level states are sums of 1 (source level), 2 (receiver
+crossover angle (degrees), calibration offset (dB), range to normal
+incidence (m), the mean of the beam's own sidescan (seabed image) samples (dB),
+the beam pointing angle relative to the receive array (degrees) and the sound
+speed at the transducer (m/s). The level states are sums of 1 (source level), 2 (receiver
 sensitivity), 4 (range loss), 8 (flat-seafloor area), 16 (the manufacturer's
 angle model), 32 (calibration) and 128 (unknown), each counted when the
 correction is already applied (see \fBmb_extract_radiometry\fP in

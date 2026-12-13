@@ -577,6 +577,33 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
         Sets topography grid used for correcting amplitude
         and sidescan
 
+ BACKSCATTER LEVEL REDUCTION (written to the parameter file only when on):
+   BSLEVELMODE boolean
+        reduces the amplitude and sidescan to backscattering
+        strength with the insonified area of the actual
+        seafloor, before any amplitude or sidescan correction,
+        for formats recording the sonar gain per beam
+        (Kongsberg kmall) [0]
+          0: off
+          1: on
+   BSLEVELSLOPE mode
+        sets the seafloor used for incidence angles and
+        insonified area [0]
+          0: flat seafloor at the swath depth
+          1: across track slope from the swath
+          2: topography grid (AMPSSCORRTOPOFILE),
+             slope ignored
+          3: slopes from the topography grid
+   BSLEVELBEAMWIDTH along/across
+        sets the transmit (along track) and receive (across
+        track) beamwidths (deg); 0 takes them from the
+        data [0.0/0.0]
+   BSLEVELLAMBERT boolean
+        removes the sonar's Lambert's law flattening from
+        values carrying its angle model [1]
+          0: off
+          1: on
+
  SIDESCAN RECALCULATION:
    SSRECALCMODE  boolean
         sets recalculation of sidescan for

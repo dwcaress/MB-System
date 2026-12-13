@@ -295,6 +295,13 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	/* amplitude and sidescan correction */
 	process->mbp_ampsscorr_topofile[0] = '\0';
 
+	/* backscatter level reduction */
+	process->mbp_bslevel_mode = MBP_BSLEVEL_OFF;
+	process->mbp_bslevel_slope = MBP_AMPCORR_IGNORESLOPE;
+	process->mbp_bslevel_beamwidth_along = 0.0;
+	process->mbp_bslevel_beamwidth_across = 0.0;
+	process->mbp_bslevel_lambert = MBP_BSLEVEL_ON;
+
 	/* sidescan recalculation */
 	process->mbp_ssrecalc_mode = MBP_SSRECALC_OFF;
 	process->mbp_ssrecalc_pixelsize = 0.0;
@@ -771,6 +778,21 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 				/* amplitude/sidescan topography correction */
 				else if (strncmp(buffer, "AMPSSCORRTOPOFILE", 17) == 0) {
 					sscanf(buffer, "%s %s", dummy, process->mbp_ampsscorr_topofile);
+				}
+
+				/* backscatter level reduction */
+				else if (strncmp(buffer, "BSLEVELMODE", 11) == 0) {
+					sscanf(buffer, "%s %d", dummy, &process->mbp_bslevel_mode);
+				}
+				else if (strncmp(buffer, "BSLEVELSLOPE", 12) == 0) {
+					sscanf(buffer, "%s %d", dummy, &process->mbp_bslevel_slope);
+				}
+				else if (strncmp(buffer, "BSLEVELLAMBERT", 14) == 0) {
+					sscanf(buffer, "%s %d", dummy, &process->mbp_bslevel_lambert);
+				}
+				else if (strncmp(buffer, "BSLEVELBEAMWIDTH", 16) == 0) {
+					sscanf(buffer, "%s %lf/%lf", dummy, &process->mbp_bslevel_beamwidth_along,
+					       &process->mbp_bslevel_beamwidth_across);
 				}
 
 				/* sidescan recalculation */
@@ -1266,6 +1288,11 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 		fprintf(stderr, "dbg2       mbp_sscorr_symmetry:    %d\n", process->mbp_sscorr_symmetry);
 		fprintf(stderr, "dbg2       mbp_sscorr_angle:       %f\n", process->mbp_sscorr_angle);
 		fprintf(stderr, "dbg2       mbp_sscorr_slope:       %d\n", process->mbp_sscorr_slope);
+		fprintf(stderr, "dbg2       mbp_bslevel_mode:       %d\n", process->mbp_bslevel_mode);
+		fprintf(stderr, "dbg2       mbp_bslevel_slope:      %d\n", process->mbp_bslevel_slope);
+		fprintf(stderr, "dbg2       mbp_bslevel_beamwidth:  %f/%f\n", process->mbp_bslevel_beamwidth_along,
+		        process->mbp_bslevel_beamwidth_across);
+		fprintf(stderr, "dbg2       mbp_bslevel_lambert:    %d\n", process->mbp_bslevel_lambert);
 		fprintf(stderr, "dbg2       mbp_ampsscorr_topofile: %s\n", process->mbp_ampsscorr_topofile);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_mode:      %d\n", process->mbp_ssrecalc_mode);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_pixelsize: %f\n", process->mbp_ssrecalc_pixelsize);
@@ -1405,6 +1432,11 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		fprintf(stderr, "dbg2       mbp_sscorr_symmetry:    %d\n", process->mbp_sscorr_symmetry);
 		fprintf(stderr, "dbg2       mbp_sscorr_angle:       %f\n", process->mbp_sscorr_angle);
 		fprintf(stderr, "dbg2       mbp_sscorr_slope:       %d\n", process->mbp_sscorr_slope);
+		fprintf(stderr, "dbg2       mbp_bslevel_mode:       %d\n", process->mbp_bslevel_mode);
+		fprintf(stderr, "dbg2       mbp_bslevel_slope:      %d\n", process->mbp_bslevel_slope);
+		fprintf(stderr, "dbg2       mbp_bslevel_beamwidth:  %f/%f\n", process->mbp_bslevel_beamwidth_along,
+		        process->mbp_bslevel_beamwidth_across);
+		fprintf(stderr, "dbg2       mbp_bslevel_lambert:    %d\n", process->mbp_bslevel_lambert);
 		fprintf(stderr, "dbg2       mbp_ampsscorr_topofile: %s\n", process->mbp_ampsscorr_topofile);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_mode:      %d\n", process->mbp_ssrecalc_mode);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_pixelsize: %f\n", process->mbp_ssrecalc_pixelsize);
@@ -1666,6 +1698,17 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		status = mb_get_relative_path(verbose, relative_path, pwd, error);
 		fprintf(fp, "AMPSSCORRTOPOFILE %s\n", relative_path);
 
+		/* backscatter level reduction - written only when used, so that other
+		   parameter files stay as they were */
+		if (process->mbp_bslevel_mode != MBP_BSLEVEL_OFF) {
+			fprintf(fp, "##\n## Backscatter Level Reduction:\n");
+			fprintf(fp, "BSLEVELMODE %d\n", process->mbp_bslevel_mode);
+			fprintf(fp, "BSLEVELSLOPE %d\n", process->mbp_bslevel_slope);
+			fprintf(fp, "BSLEVELBEAMWIDTH %f/%f\n", process->mbp_bslevel_beamwidth_along,
+			        process->mbp_bslevel_beamwidth_across);
+			fprintf(fp, "BSLEVELLAMBERT %d\n", process->mbp_bslevel_lambert);
+		}
+
 		/* sidescan recalculation */
 		fprintf(fp, "##\n## Sidescan Recalculation:\n");
 		fprintf(fp, "SSRECALCMODE %d\n", process->mbp_ssrecalc_mode);
@@ -1843,6 +1886,11 @@ int mb_pr_compare(int verbose, struct mb_process_struct *process1,
 	if (process1->mbp_sscorr_angle != process2->mbp_sscorr_angle) (*num_difference)++;
 	if (process1->mbp_sscorr_slope != process2->mbp_sscorr_slope) (*num_difference)++;
 	if (strncmp(process1->mbp_ampsscorr_topofile, process2->mbp_ampsscorr_topofile, MBP_FILENAMESIZE) != 0) (*num_difference)++;
+	if (process1->mbp_bslevel_mode != process2->mbp_bslevel_mode) (*num_difference)++;
+	if (process1->mbp_bslevel_slope != process2->mbp_bslevel_slope) (*num_difference)++;
+	if (process1->mbp_bslevel_beamwidth_along != process2->mbp_bslevel_beamwidth_along) (*num_difference)++;
+	if (process1->mbp_bslevel_beamwidth_across != process2->mbp_bslevel_beamwidth_across) (*num_difference)++;
+	if (process1->mbp_bslevel_lambert != process2->mbp_bslevel_lambert) (*num_difference)++;
 	if (process1->mbp_ssrecalc_mode != process2->mbp_ssrecalc_mode) (*num_difference)++;
 	if (process1->mbp_ssrecalc_pixelsize != process2->mbp_ssrecalc_pixelsize) (*num_difference)++;
 	if (process1->mbp_ssrecalc_swathwidth != process2->mbp_ssrecalc_swathwidth) (*num_difference)++;
@@ -4781,6 +4829,217 @@ int mb_pr_get_insonified_area(int verbose, double range, double incidence_across
 		fprintf(stderr, "dbg2  Return values:\n");
 		fprintf(stderr, "dbg2       area:             %f\n", *area);
 		fprintf(stderr, "dbg2       regime:           %d\n", *regime);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:           %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Seafloor geometry of one beam or pixel for mb_pr_get_bs_levels(): the
+   incidence angles, slant range and depth from the topography grid when the
+   slope mode asks for it and the grid covers the footprint, else from the swath
+   profile, else for a flat seafloor at the sonar altitude. */
+static void mb_pr_bs_geometry(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double acrosstrack,
+                              double alongtrack, double *incidence_across, double *incidence_along, double *range) {
+	int error = MB_ERROR_NO_ERROR;
+	double incidence, depth, slope_across, slope_along;
+	bool depth_found = false;
+	const bool use_grid = geometry->grid_data != NULL &&
+	                      (geometry->slope_mode == MBP_AMPCORR_USETOPO || geometry->slope_mode == MBP_AMPCORR_USETOPOSLOPE);
+	if (use_grid) {
+		double mtodeglon, mtodeglat;
+		mb_coor_scale(verbose, geometry->navlat, &mtodeglon, &mtodeglat);
+		if (mb_pr_get_incidence_grid(verbose, acrosstrack, alongtrack, geometry->sensordepth, geometry->navlon, geometry->navlat,
+		                             mtodeglon, mtodeglat, sin(DTR * geometry->heading), cos(DTR * geometry->heading),
+		                             geometry->grid_n_columns, geometry->grid_n_rows, geometry->grid_xmin,
+		                             geometry->grid_ymin, geometry->grid_dx, geometry->grid_dy, geometry->grid_nodatavalue,
+		                             geometry->grid_data, geometry->slope_mode == MBP_AMPCORR_USETOPOSLOPE, &incidence,
+		                             incidence_across, incidence_along, &depth, &depth_found, &slope_across, &slope_along,
+		                             range, &error) == MB_SUCCESS)
+			return;
+	}
+	double slope = 0.0;
+	depth = 0.0;
+	if (geometry->ndepths > 1 &&
+	    mb_pr_get_bathyslope(verbose, geometry->ndepths, geometry->depths, geometry->depthacrosstrack, geometry->nslopes,
+	                         geometry->slopes, geometry->slopeacrosstrack, acrosstrack, &depth, &slope, &error) != MB_SUCCESS) {
+		depth = 0.0;
+		slope = 0.0;
+	}
+	if (depth - geometry->sensordepth <= 0.0) {
+		depth = geometry->altitude + geometry->sensordepth;
+		slope = 0.0;
+	}
+	mb_pr_get_incidence_profile(verbose, acrosstrack, alongtrack, depth - geometry->sensordepth, slope,
+	                            geometry->slope_mode != MBP_AMPCORR_IGNORESLOPE, incidence_across, incidence_along,
+	                            &slope_across, range, &error);
+}
+/*--------------------------------------------------------------------*/
+/* Reduce one beam or pixel value carrying the sonar gain tvg to backscattering
+   strength for mb_pr_get_bs_levels(); returns false (value unchanged) when the
+   value, gain or geometry does not allow it. */
+static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
+                               double beamwidth_across, double soundspeed, double tvg, double absorption,
+                               double pulse_length, double rx_angle, double acrosstrack, double alongtrack,
+                               double range_nadir, double *value) {
+	if (!isfinite(*value) || !isfinite(tvg))
+		return false;
+	double incidence_across, incidence_along, range;
+	mb_pr_bs_geometry(verbose, geometry, acrosstrack, alongtrack, &incidence_across, &incidence_along, &range);
+	if (!(range > 0.0))
+		return false;
+	double across = beamwidth_across;
+	if (isfinite(rx_angle) && fabs(rx_angle) < 85.0)
+		across = beamwidth_across / cos(DTR * rx_angle);
+	double area;
+	int regime;
+	int error = MB_ERROR_NO_ERROR;
+	if (mb_pr_get_insonified_area(verbose, range, incidence_across, incidence_along, beamwidth_along, across,
+	                              isfinite(pulse_length) ? pulse_length : 0.0, soundspeed, &area, &regime,
+	                              &error) != MB_SUCCESS || !(area > 0.0))
+		return false;
+	*value = *value - tvg + 40.0 * log10(range) + (isfinite(absorption) ? 2.0 * absorption * range / 1000.0 : 0.0) -
+	         10.0 * log10(area);
+	/* the sonar's Lambert's law flattening, 20 log10(RI / R) with RI the vertical range at nadir */
+	if (range_nadir > 0.0)
+		*value += 20.0 * log10(MIN(range_nadir / range, 1.0));
+	return true;
+}
+/*--------------------------------------------------------------------*/
+/* Reduce the stored backscatter of one ping to backscattering strength with the
+   insonified area of the actual seafloor. The stored values carry a sonar gain
+   that includes its own range loss and flat-seafloor area (MB_RADIO_RANGE_LOSS
+   and MB_RADIO_AREA_FLAT set in the level state from mb_extract_radiometry())
+   and given per beam in tvg (dB). Removing it leaves the received level with
+   source level and receiver sensitivity applied; the function then applies its
+   own range loss and the insonified area from mb_pr_get_insonified_area():
+     level = value - tvg + 40 log10(R) + 2 absorption R / 1000 - 10 log10(A)
+   with R the slant range (m), absorption in dB/km and A in m^2, from the
+   incidence angles of the seafloor geometry (mb_pr_bs_geometry()). The receive
+   beamwidth is widened by 1/cos of the beam's angle to the receive array.
+   Beam amplitudes whose state lacks the flat-seafloor gain (Kongsberg kmall with
+   lambertsLawApplied 0) are taken from the mean of the beam's sidescan samples
+   (ss_mean) instead, which carry the gain. Sidescan pixels take tvg,
+   absorption, pulse length and receive angle from the beam nearest across track.
+   When remove_lambert is set, values whose state has MB_RADIO_ANGLE_MODEL also
+   lose the sonar's Lambert's law flattening: 20 log10(RI / R) is added, RI being
+   the vertical range at nadir as the sonar uses it (Kongsberg EM technical note).
+   In Kongsberg kmall data the per beam gain TVG_dB is documented to contain it,
+   but in the data examined it holds only the normal incidence part of the model
+   while the samples are flattened by Lambert's law. Values that cannot be
+   reduced are left as they are and not counted; values whose state already has
+   MB_RADIO_AREA_TRUE are not reduced again. The new
+   states keep the source level, receiver sensitivity and calibration bits and
+   set MB_RADIO_RANGE_LOSS and MB_RADIO_AREA_TRUE. */
+int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
+                        double beamwidth_across, double soundspeed, bool remove_lambert, int amp_state, int ss_state, int nbeams,
+                        const char *beamflag, const double *bathacrosstrack, const double *bathalongtrack, double *amp,
+                        const double *tvg, const double *absorption, const double *pulse_length, const double *rx_angle,
+                        const double *ss_mean, int npixels, double *ss, const double *ssacrosstrack,
+                        const double *ssalongtrack, int *amp_state_new, int *ss_state_new, int *namp_reduced,
+                        int *nss_reduced, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+		fprintf(stderr, "dbg2       slope_mode:       %d\n", geometry->slope_mode);
+		fprintf(stderr, "dbg2       sensordepth:      %f\n", geometry->sensordepth);
+		fprintf(stderr, "dbg2       altitude:         %f\n", geometry->altitude);
+		fprintf(stderr, "dbg2       beamwidth_along:  %f\n", beamwidth_along);
+		fprintf(stderr, "dbg2       beamwidth_across: %f\n", beamwidth_across);
+		fprintf(stderr, "dbg2       soundspeed:       %f\n", soundspeed);
+		fprintf(stderr, "dbg2       remove_lambert:   %d\n", remove_lambert);
+		fprintf(stderr, "dbg2       amp_state:        0x%x\n", amp_state);
+		fprintf(stderr, "dbg2       ss_state:         0x%x\n", ss_state);
+		fprintf(stderr, "dbg2       nbeams:           %d\n", nbeams);
+		fprintf(stderr, "dbg2       npixels:          %d\n", npixels);
+	}
+
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+	*namp_reduced = 0;
+	*nss_reduced = 0;
+	*amp_state_new = amp_state;
+	*ss_state_new = ss_state;
+	const int keep = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_CALIBRATION;
+	const int gain_flat = MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_FLAT;
+	const bool amp_has_gain = (amp_state & gain_flat) == gain_flat && !(amp_state & MB_RADIO_AREA_TRUE);
+	const bool ss_has_gain = (ss_state & gain_flat) == gain_flat && !(ss_state & MB_RADIO_AREA_TRUE);
+
+	/* vertical range at nadir for the removal of the sonar's Lambert's law flattening */
+	double range_nadir = 0.0;
+	if (remove_lambert) {
+		double depth_nadir = 0.0;
+		double slope_nadir = 0.0;
+		int nadir_error = MB_ERROR_NO_ERROR;
+		if (geometry->ndepths > 1 &&
+		    mb_pr_get_bathyslope(verbose, geometry->ndepths, geometry->depths, geometry->depthacrosstrack, geometry->nslopes,
+		                         geometry->slopes, geometry->slopeacrosstrack, 0.0, &depth_nadir, &slope_nadir,
+		                         &nadir_error) == MB_SUCCESS)
+			range_nadir = depth_nadir - geometry->sensordepth;
+		if (range_nadir <= 0.0)
+			range_nadir = geometry->altitude;
+	}
+	const double amp_range_nadir = (amp_has_gain ? (amp_state & MB_RADIO_ANGLE_MODEL) : (ss_state & MB_RADIO_ANGLE_MODEL)) ? range_nadir : 0.0;
+	const double ss_range_nadir = (ss_state & MB_RADIO_ANGLE_MODEL) ? range_nadir : 0.0;
+
+
+	/* beam amplitudes */
+	if (beamwidth_along > 0.0 && beamwidth_across > 0.0 && (amp_has_gain || ss_has_gain)) {
+		for (int i = 0; i < nbeams; i++) {
+			if (!mb_beam_ok(beamflag[i]))
+				continue;
+			double value = amp_has_gain ? amp[i] : ss_mean[i];
+			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[i], absorption[i],
+			                       pulse_length[i], rx_angle[i], bathacrosstrack[i], bathalongtrack[i], amp_range_nadir,
+			                       &value)) {
+				amp[i] = value;
+				(*namp_reduced)++;
+			}
+		}
+		if (*namp_reduced > 0)
+			*amp_state_new = (amp_state & keep) | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE;
+	}
+
+	/* sidescan pixels: gain and acquisition values of the beam nearest across track */
+	if (beamwidth_along > 0.0 && beamwidth_across > 0.0 && ss_has_gain && nbeams > 0) {
+		for (int j = 0; j < npixels; j++) {
+			if (ss[j] <= MB_SIDESCAN_NULL)
+				continue;
+			int inearest = -1;
+			double dmin = 0.0;
+			for (int i = 0; i < nbeams; i++) {
+				if (mb_beam_ok(beamflag[i]) && isfinite(tvg[i])) {
+					const double d = fabs(bathacrosstrack[i] - ssacrosstrack[j]);
+					if (inearest < 0 || d < dmin) {
+						inearest = i;
+						dmin = d;
+					}
+				}
+			}
+			if (inearest < 0)
+				continue;
+			double value = ss[j];
+			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[inearest],
+			                       absorption[inearest], pulse_length[inearest], rx_angle[inearest], ssacrosstrack[j],
+			                       ssalongtrack[j], ss_range_nadir, &value)) {
+				ss[j] = value;
+				(*nss_reduced)++;
+			}
+		}
+		if (*nss_reduced > 0)
+			*ss_state_new = (ss_state & keep) | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       amp_state_new:    0x%x\n", *amp_state_new);
+		fprintf(stderr, "dbg2       ss_state_new:     0x%x\n", *ss_state_new);
+		fprintf(stderr, "dbg2       namp_reduced:     %d\n", *namp_reduced);
+		fprintf(stderr, "dbg2       nss_reduced:      %d\n", *nss_reduced);
 		fprintf(stderr, "dbg2       error:            %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:           %d\n", status);

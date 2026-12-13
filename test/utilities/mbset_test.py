@@ -7,7 +7,9 @@
 """Tests for mbset command line app."""
 
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -44,6 +46,31 @@ class MbsetTest(unittest.TestCase):
     self.assertIn('usage:', output)
     self.assertIn('-PPARAMETER:value', output)
     # No dbg2 info printed.
+
+  def testBackscatterLevelKeywords(self):
+    # The BSLEVEL keywords go into the parameter file only when the reduction is on,
+    # so parameter files of everyone else stay as they were.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    cmd = os.path.abspath(self.cmd)
+    with tempfile.TemporaryDirectory() as tmp:
+      swath = os.path.join(tmp, os.path.basename(src))
+      shutil.copy(src, swath)
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PAMPCORRANGLE:45'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertIn('AMPCORRANGLE 45.000000', text)
+      self.assertNotIn('BSLEVEL', text)
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PBSLEVELMODE:1', '-PBSLEVELSLOPE:3',
+                               '-PBSLEVELBEAMWIDTH:1.5/2.0', '-PBSLEVELLAMBERT:0'],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertIn('BSLEVELMODE 1\n', text)
+      self.assertIn('BSLEVELSLOPE 3\n', text)
+      self.assertIn('BSLEVELBEAMWIDTH 1.500000/2.000000\n', text)
+      self.assertIn('BSLEVELLAMBERT 0\n', text)
+      self.assertIn('AMPCORRANGLE 45.000000', text)
 
   # TODO(schwehr): Add tests of actual usage.
 

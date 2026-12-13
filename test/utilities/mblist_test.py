@@ -101,17 +101,19 @@ class MblistTest(unittest.TestCase):
       self.assertTrue(raised, arg)
 
   def testDumpModeRadiometry(self):
-    # Dump mode 6 prints one line of 19 columns per beam: time, beam, beamflag,
+    # Dump mode 6 prints one line of 22 columns per beam: time, beam, beamflag,
     # acrosstrack, amplitude, amplitude and sidescan level states, sector,
     # frequency, pulse length, absorption, source level, receiver sensitivity,
-    # gain, BSN, BSO, crossover angle, calibration offset, range to normal incidence.
+    # gain, BSN, BSO, crossover angle, calibration offset, range to normal
+    # incidence, the mean of the beam's sidescan samples, the beam angle
+    # relative to the receive array and the sound speed at the transducer.
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                        'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
     output = subprocess.check_output([self.cmd, '-I' + src, '-D6']).decode()
     lines = output.splitlines()
     self.assertEqual(2 * 432, len(lines))
     for line in lines:
-      self.assertEqual(19, len(line.split('\t')))
+      self.assertEqual(22, len(line.split('\t')))
     first = lines[0].split('\t')
     self.assertEqual('0', first[1])
     self.assertEqual('15', first[5])  # source level, receiver sensitivity, range loss, area

@@ -3914,8 +3914,9 @@ static int mbsys_kmbes_radiometry_nsoundings(const struct mbsys_kmbes_mrz *mrz) 
 int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind,
                                    int *nbeams, int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique,
                                    double *crossover_angle, double *range_normal, double *calibration_offset,
-                                   int *sector, double *frequency, double *pulse_length, double *absorption,
-                                   double *source_level, double *receive_sensitivity, double *tvg, int *error) {
+                                   double *soundspeed, int *sector, double *frequency, double *pulse_length,
+                                   double *absorption, double *source_level, double *receive_sensitivity, double *tvg,
+                                   double *ss_mean, double *rx_angle, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
     fprintf(stderr, "dbg2  Input arguments:\n");
@@ -3970,12 +3971,19 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
       else
         *amp_state = common;
 
+      /* states set by MB-System processing (#XMT version 2) replace those of the sonar */
+      if (store->xmt[0].xmtPingInfo.bsAmpState != 0)
+        *amp_state = store->xmt[0].xmtPingInfo.bsAmpState;
+      if (store->xmt[0].xmtPingInfo.bsSsState != 0)
+        *ss_state = store->xmt[0].xmtPingInfo.bsSsState;
+
       /* Kongsberg angular response model of the ping */
       *bs_normal = mrz0->rxInfo.BSnormal_dB;
       *bs_oblique = mrz0->rxInfo.BSoblique_dB;
       *crossover_angle = NAN;  /* runtime parameter, not in #MRZ */
       *range_normal = NAN;
       *calibration_offset = mrz0->header.dgmVersion >= 1 ? mrz0->pingInfo.bsCorrectionOffset_dB : NAN;
+      *soundspeed = mrz0->pingInfo.soundSpeedAtTxDepth_mPerSec;
 
       /* per beam values */
       int ibeam = 0;
@@ -3983,6 +3991,7 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
       for (int imrz = 0; imrz < n_mrz; imrz++) {
         const struct mbsys_kmbes_mrz *mrz = &store->mrz[imrz];
         const int nsectors = MIN(mrz->pingInfo.numTxSectors, MBSYS_KMBES_MAX_NUM_TX_PULSES);
+        int nsamples = 0;
         for (int i = 0; i < mbsys_kmbes_radiometry_nsoundings(mrz); i++) {
           const struct mbsys_kmbes_mrz_sounding *sounding = &mrz->sounding[i];
           int isector = -1;
@@ -4006,6 +4015,21 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
           source_level[ibeam] = sounding->sourceLevelApplied_dB;
           receive_sensitivity[ibeam] = sounding->receiverSensitivityApplied_dB;
           tvg[ibeam] = sounding->TVG_dB;
+          rx_angle[ibeam] = sounding->beamAngleReRx_deg;
+
+          /* mean of the sounding's seabed image samples (0.1 dB), in dB as Kongsberg
+             averages them for reflectivity1_dB; the samples of all soundings are stored
+             in sequence, usable or not */
+          double sum = 0.0;
+          int nsum = 0;
+          for (int k = nsamples; k < nsamples + sounding->SInumSamples && k < MBSYS_KMBES_MAX_SIDESCAN_SAMP; k++) {
+            if (mrz->SIsample_desidB[k] > -32767) {
+              sum += 0.1 * mrz->SIsample_desidB[k];
+              nsum++;
+            }
+          }
+          ss_mean[ibeam] = nsum > 0 ? sum / nsum : NAN;
+          nsamples += sounding->SInumSamples;
           ibeam++;
         }
         sector_base += mrz->pingInfo.numTxSectors;
@@ -4036,8 +4060,8 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
     fprintf(stderr, "dbg2       calibration_offset: %f\n", *calibration_offset);
     for (int i = 0; i < *nbeams; i++)
       fprintf(stderr, "dbg2       beam:%d sector:%d frequency:%f pulse_length:%g absorption:%f source_level:%f "
-              "receive_sensitivity:%f tvg:%f\n", i, sector[i], frequency[i], pulse_length[i], absorption[i],
-              source_level[i], receive_sensitivity[i], tvg[i]);
+              "receive_sensitivity:%f tvg:%f ss_mean:%f rx_angle:%f\n", i, sector[i], frequency[i], pulse_length[i],
+              absorption[i], source_level[i], receive_sensitivity[i], tvg[i], ss_mean[i], rx_angle[i]);
   }
   if (verbose >= 2) {
     fprintf(stderr, "dbg2       error:              %d\n", *error);
@@ -4046,6 +4070,46 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
   }
 
   /* return status */
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Record the backscatter level states set by MB-System processing in the #XMT
+   datagrams of the ping (version 2 fields; 0 = as recorded by the sonar). */
+int mbsys_kmbes_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       amp_state:      0x%x\n", amp_state);
+    fprintf(stderr, "dbg2       ss_state:       0x%x\n", ss_state);
+  }
+
+  struct mbsys_kmbes_struct *store = (struct mbsys_kmbes_struct *)store_ptr;
+
+  int status = MB_SUCCESS;
+  if (store->kind == MB_DATA_DATA) {
+    const int n_mrz = MIN(store->n_mrz_read, MBSYS_KMBES_MAX_NUM_MRZ_DGMS);
+    for (int imrz = 0; imrz < n_mrz; imrz++) {
+      store->xmt[imrz].xmtPingInfo.bsAmpState = (mb_u_char)(amp_state & 0xff);
+      store->xmt[imrz].xmtPingInfo.bsSsState = (mb_u_char)(ss_state & 0xff);
+    }
+    *error = MB_ERROR_NO_ERROR;
+  }
+  else {
+    status = MB_FAILURE;
+    *error = MB_ERROR_OTHER;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:          %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:         %d\n", status);
+  }
+
   return (status);
 }
 /*--------------------------------------------------------------------*/

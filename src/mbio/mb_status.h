@@ -395,6 +395,8 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
     - ANGLE_MODEL: the manufacturer's model of the angular response removed
       (e.g. Kongsberg Lambert's law and normal incidence suppression)
     - CALIBRATION: a manufacturer calibration offset or table
+    - AREA_TRUE: insonified area computed for the actual seafloor (incidence
+      angles from the swath slope or a topography grid, mbprocess BSLEVELMODE)
     - UNKNOWN: the format does not record what was applied */
 #define MB_RADIO_SOURCE_LEVEL 0x01
 #define MB_RADIO_RX_SENSITIVITY 0x02
@@ -402,6 +404,7 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
 #define MB_RADIO_AREA_FLAT 0x08
 #define MB_RADIO_ANGLE_MODEL 0x10
 #define MB_RADIO_CALIBRATION 0x20
+#define MB_RADIO_AREA_TRUE 0x40
 #define MB_RADIO_UNKNOWN 0x80
 
 /* MBIO unknown time flag:

@@ -110,6 +110,7 @@ static void mbinfo_bs_state_string(int state, char *string, size_t size) {
                {MB_RADIO_AREA_FLAT, "flat-seafloor area"},
                {MB_RADIO_ANGLE_MODEL, "angle model"},
                {MB_RADIO_CALIBRATION, "calibration"},
+               {MB_RADIO_AREA_TRUE, "true-seafloor area"},
                {MB_RADIO_UNKNOWN, "unknown"}};
   string[0] = '\0';
   for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); i++) {
@@ -676,6 +677,8 @@ int main(int argc, char **argv) {
   double *bs_source_level = nullptr;
   double *bs_receive_sensitivity = nullptr;
   double *bs_tvg = nullptr;
+  double *bs_ss_mean = nullptr;
+  double *bs_rx_angle = nullptr;
   int bs_pings = 0;
   int bs_pings_unavailable = 0;
   int bs_nstates = 0;
@@ -1040,14 +1043,15 @@ int main(int argc, char **argv) {
               int bs_nbeams = 0;
               int amp_state = MB_RADIO_UNKNOWN;
               int ss_state = MB_RADIO_UNKNOWN;
-              double bsn = NAN, bso = NAN, crossover = NAN, range_normal = NAN, calibration = NAN;
+              double bsn = NAN, bso = NAN, crossover = NAN, range_normal = NAN, calibration = NAN, soundspeed = NAN;
               int bs_error = MB_ERROR_NO_ERROR;
               int bs_status = MB_FAILURE;
               for (int attempt = 0; attempt < 2; attempt++) {
                 bs_status = mb_extract_radiometry(verbose, mbio_ptr, bs_store_ptr, bs_nalloc, &bs_kind, &bs_nbeams,
                                                   &amp_state, &ss_state, &bsn, &bso, &crossover, &range_normal,
-                                                  &calibration, bs_sector, bs_frequency, bs_pulse_length, bs_absorption,
-                                                  bs_source_level, bs_receive_sensitivity, bs_tvg, &bs_error);
+                                                  &calibration, &soundspeed, bs_sector, bs_frequency, bs_pulse_length, bs_absorption,
+                                                  bs_source_level, bs_receive_sensitivity, bs_tvg, bs_ss_mean,
+                                                  bs_rx_angle, &bs_error);
                 if (bs_status == MB_SUCCESS || bs_error != MB_ERROR_BAD_PARAMETER || bs_nbeams <= bs_nalloc)
                   break;
                 /* enlarge the per beam arrays and try again */
@@ -1059,7 +1063,9 @@ int main(int argc, char **argv) {
                     && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_absorption, &alloc_error) == MB_SUCCESS
                     && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_source_level, &alloc_error) == MB_SUCCESS
                     && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_receive_sensitivity, &alloc_error) == MB_SUCCESS
-                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_tvg, &alloc_error) == MB_SUCCESS)
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_tvg, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_ss_mean, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_rx_angle, &alloc_error) == MB_SUCCESS)
                   bs_nalloc = bs_nbeams;
                 else
                   break;
@@ -2976,6 +2982,8 @@ int main(int argc, char **argv) {
   mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_source_level, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_receive_sensitivity, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_tvg, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_ss_mean, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_rx_angle, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&bathvartot, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&nbathvartot, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&ampmeantot, &error);

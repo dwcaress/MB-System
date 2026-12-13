@@ -652,6 +652,19 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   int nslopes;
   double *slopes = nullptr;
   double *slopeacrosstrack = nullptr;
+
+  /* backscatter level reduction (BSLEVELMODE) */
+  int *rad_sector = nullptr;
+  double *rad_frequency = nullptr;
+  double *rad_pulse_length = nullptr;
+  double *rad_absorption = nullptr;
+  double *rad_source_level = nullptr;
+  double *rad_receive_sensitivity = nullptr;
+  double *rad_tvg = nullptr;
+  double *rad_ss_mean = nullptr;
+  double *rad_rx_angle = nullptr;
+  int bslevel_namp_total = 0;
+  int bslevel_nss_total = 0;
   double slope;
   double bathy;
   double altitude_use;
@@ -998,6 +1011,16 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     else
       fprintf(stderr, "  Amplitude correction off.\n");
 
+    if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+      fprintf(stderr, "\nBackscatter Level Reduction:\n");
+      fprintf(stderr, "  Amplitude and sidescan reduced to backscattering strength with true insonified area.\n");
+      fprintf(stderr, "  Seafloor slope mode:            %d\n", process->mbp_bslevel_slope);
+      fprintf(stderr, "  Beamwidths along/across:        %f/%f deg (0: from the data)\n",
+              process->mbp_bslevel_beamwidth_along, process->mbp_bslevel_beamwidth_across);
+      fprintf(stderr, "  Sonar Lambert's law flattening removed: %s\n",
+              process->mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+    }
+
     fprintf(stderr, "\nSidescan Corrections:\n");
     if (process->mbp_sscorr_mode == MBP_SSCORR_ON) {
       fprintf(stderr, "  Amplitude vs grazing angle corrections applied to sidescan.\n");
@@ -1074,7 +1097,9 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   if ((process->mbp_ampcorr_mode == MBP_AMPCORR_ON &&
        (process->mbp_ampcorr_slope == MBP_AMPCORR_USETOPO || process->mbp_ampcorr_slope == MBP_AMPCORR_USETOPOSLOPE)) ||
       (process->mbp_sscorr_mode == MBP_SSCORR_ON &&
-       (process->mbp_sscorr_slope == MBP_SSCORR_USETOPO || process->mbp_sscorr_slope == MBP_SSCORR_USETOPOSLOPE))) {
+       (process->mbp_sscorr_slope == MBP_SSCORR_USETOPO || process->mbp_sscorr_slope == MBP_SSCORR_USETOPOSLOPE)) ||
+      (process->mbp_bslevel_mode == MBP_BSLEVEL_ON &&
+       (process->mbp_bslevel_slope == MBP_AMPCORR_USETOPO || process->mbp_bslevel_slope == MBP_AMPCORR_USETOPOSLOPE))) {
     if (grid->data != nullptr) {
       if (grid->xmax > 180.0) {
         lonflip = 1;
@@ -3182,7 +3207,7 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   /* allocate memory for amplitude and sidescan correction arrays */
   /*  */
   if (process->mbp_sscorr_mode == MBP_SSCORR_ON || process->mbp_ampcorr_mode == MBP_AMPCORR_ON ||
-      process->mbp_static_mode == MBP_STATIC_ANGLE_ON) {
+      process->mbp_static_mode == MBP_STATIC_ANGLE_ON || process->mbp_bslevel_mode == MBP_BSLEVEL_ON) {
     if (*error == MB_ERROR_NO_ERROR)
       *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&depths, error);
     if (*error == MB_ERROR_NO_ERROR)
@@ -3197,6 +3222,16 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (*error == MB_ERROR_NO_ERROR)
       *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double),
                                  (void **)&slopeacrosstrack, error);
+  }
+  if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+    if (*error == MB_ERROR_NO_ERROR)
+      *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(int), (void **)&rad_sector, error);
+    double **rad_arrays[] = {&rad_frequency, &rad_pulse_length, &rad_absorption, &rad_source_level,
+                             &rad_receive_sensitivity, &rad_tvg, &rad_ss_mean, &rad_rx_angle};
+    for (double **rad_array : rad_arrays) {
+      if (*error == MB_ERROR_NO_ERROR)
+        *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)rad_array, error);
+    }
   }
 
   // TODO(schwehr): What if there was an error in the register process?
@@ -3981,6 +4016,25 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       *status = mb_put_comment(verbose, ombio_ptr, comment, error);
     }
 
+    if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+      strncpy(comment, "", MB_COMMENT_MAXLINE);
+      snprintf(comment, sizeof(comment), "Backscatter Level Reduction:");
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      strncpy(comment, "", MB_COMMENT_MAXLINE);
+      snprintf(comment, sizeof(comment), "  Amplitude and sidescan reduced to backscattering strength.");
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      strncpy(comment, "", MB_COMMENT_MAXLINE);
+      snprintf(comment, sizeof(comment), "  Seafloor slope mode:            %d", process->mbp_bslevel_slope);
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      strncpy(comment, "", MB_COMMENT_MAXLINE);
+      snprintf(comment, sizeof(comment), "  Beamwidths along/across:        %f/%f deg", process->mbp_bslevel_beamwidth_along,
+               process->mbp_bslevel_beamwidth_across);
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      strncpy(comment, "", MB_COMMENT_MAXLINE);
+      snprintf(comment, sizeof(comment), "  Sonar Lambert's law flattening removed: %s",
+               process->mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+    }
     strncpy(comment, "", MB_COMMENT_MAXLINE);
     snprintf(comment, sizeof(comment), "Sidescan Corrections:");
     *status = mb_put_comment(verbose, ombio_ptr, comment, error);
@@ -5158,6 +5212,86 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     }
 
     /*--------------------------------------------
+      reduce amplitude and sidescan to backscattering strength
+      with the insonified area of the actual seafloor
+      --------------------------------------------*/
+    if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON && *error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+      int rad_kind = MB_DATA_NONE;
+      int rad_nbeams = 0;
+      int amp_state = MB_RADIO_UNKNOWN;
+      int ss_state = MB_RADIO_UNKNOWN;
+      double bs_normal, bs_oblique, crossover_angle, range_normal, calibration_offset;
+      double soundspeed = NAN;
+      int rad_error = MB_ERROR_NO_ERROR;
+      const int rad_nbeams_alloc = static_cast<struct mb_io_struct *>(imbio_ptr)->beams_bath_alloc;
+      if (mb_extract_radiometry(verbose, imbio_ptr, store_ptr, rad_nbeams_alloc, &rad_kind, &rad_nbeams, &amp_state,
+                                &ss_state, &bs_normal, &bs_oblique, &crossover_angle, &range_normal,
+                                &calibration_offset, &soundspeed, rad_sector, rad_frequency, rad_pulse_length,
+                                rad_absorption, rad_source_level, rad_receive_sensitivity, rad_tvg, rad_ss_mean,
+                                rad_rx_angle, &rad_error) == MB_SUCCESS &&
+          rad_nbeams == nbath) {
+        /* seafloor geometry of the ping */
+        int ndepths_bs = 0;
+        int nslopes_bs = 0;
+        mb_pr_set_bathyslope(verbose, nsmooth, nbath, beamflag, bath, bathacrosstrack, &ndepths_bs, depths,
+                             depthacrosstrack, &nslopes_bs, slopes, slopeacrosstrack, depthsmooth, &rad_error);
+        struct mb_pr_bs_geometry_struct geometry;
+        memset(&geometry, 0, sizeof(geometry));
+        geometry.slope_mode = process->mbp_bslevel_slope;
+        geometry.sensordepth = sensordepth;
+        geometry.altitude = altitude > 0.0 ? altitude : altitude_default;
+        geometry.ndepths = ndepths_bs;
+        geometry.depths = depths;
+        geometry.depthacrosstrack = depthacrosstrack;
+        geometry.nslopes = nslopes_bs;
+        geometry.slopes = slopes;
+        geometry.slopeacrosstrack = slopeacrosstrack;
+        geometry.navlon = navlon;
+        geometry.navlat = navlat;
+        geometry.heading = heading;
+        if (grid != nullptr && grid->data != nullptr) {
+          geometry.grid_n_columns = grid->n_columns;
+          geometry.grid_n_rows = grid->n_rows;
+          geometry.grid_xmin = grid->xmin;
+          geometry.grid_ymin = grid->ymin;
+          geometry.grid_dx = grid->dx;
+          geometry.grid_dy = grid->dy;
+          geometry.grid_nodatavalue = grid->nodatavalue;
+          geometry.grid_data = grid->data;
+        }
+
+        /* beamwidths: from the parameter file, else from the data */
+        double beamwidth_across = process->mbp_bslevel_beamwidth_across;
+        double beamwidth_along = process->mbp_bslevel_beamwidth_along;
+        if (beamwidth_across <= 0.0 || beamwidth_along <= 0.0) {
+          double data_xtrack = 0.0;
+          double data_ltrack = 0.0;
+          mb_beamwidths(verbose, imbio_ptr, &data_xtrack, &data_ltrack, &rad_error);
+          if (beamwidth_across <= 0.0)
+            beamwidth_across = data_xtrack;
+          if (beamwidth_along <= 0.0)
+            beamwidth_along = data_ltrack;
+        }
+
+        int amp_state_new = amp_state;
+        int ss_state_new = ss_state;
+        int namp_reduced = 0;
+        int nss_reduced = 0;
+        mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
+                            soundspeed > 0.0 ? soundspeed : 1500.0,
+                            process->mbp_bslevel_lambert == MBP_BSLEVEL_ON, amp_state, ss_state, nbath, beamflag,
+                            bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
+                            rad_rx_angle, rad_ss_mean, nss, ss, ssacrosstrack, ssalongtrack, &amp_state_new,
+                            &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);
+        bslevel_namp_total += namp_reduced;
+        bslevel_nss_total += nss_reduced;
+        if (namp_reduced > 0 || nss_reduced > 0)
+          mb_insert_radiometry(verbose, imbio_ptr, store_ptr, namp_reduced > 0 ? amp_state_new : 0,
+                               nss_reduced > 0 ? ss_state_new : 0, &rad_error);
+      }
+    }
+
+    /*--------------------------------------------
       apply grazing angle corrections to amplitude and sidescan
       --------------------------------------------*/
 
@@ -5753,6 +5887,9 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     fprintf(stderr, "%d output nav records\n", onav);
     fprintf(stderr, "%d output comment records\n", ocomment);
     fprintf(stderr, "%d output other records\n", oother);
+    if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON)
+      fprintf(stderr, "%d amplitude and %d sidescan values reduced to backscattering strength\n", bslevel_namp_total,
+              bslevel_nss_total);
   }
 
 }
@@ -6339,7 +6476,9 @@ int main(int argc, char **argv) {
       if ((process->mbp_ampcorr_mode == MBP_AMPCORR_ON &&
            (process->mbp_ampcorr_slope == MBP_AMPCORR_USETOPO || process->mbp_ampcorr_slope == MBP_AMPCORR_USETOPOSLOPE)) ||
           (process->mbp_sscorr_mode == MBP_SSCORR_ON &&
-           (process->mbp_sscorr_slope == MBP_SSCORR_USETOPO || process->mbp_sscorr_slope == MBP_SSCORR_USETOPOSLOPE))) {
+           (process->mbp_sscorr_slope == MBP_SSCORR_USETOPO || process->mbp_sscorr_slope == MBP_SSCORR_USETOPOSLOPE)) ||
+          (process->mbp_bslevel_mode == MBP_BSLEVEL_ON &&
+           (process->mbp_bslevel_slope == MBP_AMPCORR_USETOPO || process->mbp_bslevel_slope == MBP_AMPCORR_USETOPOSLOPE))) {
 
         // Check if this grid has already been read
         bool found = false;

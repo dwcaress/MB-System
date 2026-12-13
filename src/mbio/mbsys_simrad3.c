@@ -4426,9 +4426,9 @@ int mbsys_simrad3_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int n
    the applied source level, receiver sensitivity and gain are not recorded. */
 int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
                                      int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
-                                     double *range_normal, double *calibration_offset, int *sector, double *frequency,
-                                     double *pulse_length, double *absorption, double *source_level, double *receive_sensitivity,
-                                     double *tvg, int *error) {
+                                     double *range_normal, double *calibration_offset, double *soundspeed, int *sector,
+                                     double *frequency, double *pulse_length, double *absorption, double *source_level,
+                                     double *receive_sensitivity, double *tvg, double *ss_mean, double *rx_angle, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
@@ -4480,6 +4480,7 @@ int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_pt
 				*range_normal = NAN;
 			}
 			*calibration_offset = NAN;
+			*soundspeed = 0.1 * ping->png_ssv;
 
 			/* per beam values from the raw range and angle datagram */
 			const int ntx = MIN(ping->png_raw_ntx, MBSYS_SIMRAD3_MAXTX);
@@ -4500,6 +4501,8 @@ int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_pt
 				source_level[i] = NAN;
 				receive_sensitivity[i] = NAN;
 				tvg[i] = NAN;
+				ss_mean[i] = NAN;
+				rx_angle[i] = (ping->png_raw_read && i < ping->png_raw_nbeams) ? 0.01 * ping->png_raw_rxpointangle[i] : NAN;
 			}
 			*error = MB_ERROR_NO_ERROR;
 		}

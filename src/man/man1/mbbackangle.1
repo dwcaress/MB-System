@@ -75,6 +75,12 @@ of the pings used to generate that table. The swath file's
 \fBmbprocess\fP parameter file is also modified (or created if necessary)
 so that sidescan or amplitude correction is enabled.
 
+If a swath file's parameter file asks \fBmbprocess\fP to reduce the
+amplitude and sidescan to backscattering strength (BSLEVELMODE 1, see
+\fBmbprocess\fP), \fBmbbackangle\fP applies the same reduction, with the
+same seafloor, beamwidths and Lambert setting, before it builds the tables,
+so that the tables describe the values they will correct.
+
 The correction tables are read and interpolated according to ping time
 by \fBmbprocess\fP. The correction value for each amplitude or sidescan
 sample is also interpolated using the samples apparent grazing angle.

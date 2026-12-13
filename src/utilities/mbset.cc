@@ -951,6 +951,24 @@ int main(int argc, char **argv) {
         found = true;
 				sscanf(pargv[i], "SSCORRSLOPE:%d", &process.mbp_sscorr_slope);
 			}
+			/* backscatter level reduction */
+			if (!found && strncmp(pargv[i], "BSLEVELMODE", 11) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELMODE:%d", &process.mbp_bslevel_mode);
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELSLOPE", 12) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELSLOPE:%d", &process.mbp_bslevel_slope);
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELLAMBERT", 14) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELLAMBERT:%d", &process.mbp_bslevel_lambert);
+			}
+			if (!found && strncmp(pargv[i], "BSLEVELBEAMWIDTH", 16) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSLEVELBEAMWIDTH:%lf/%lf", &process.mbp_bslevel_beamwidth_along,
+				       &process.mbp_bslevel_beamwidth_across);
+			}
 			/* sidescan recalculation */
 			if (!found && strncmp(pargv[i], "SSRECALCMODE", 12) == 0) {
         found = true;
@@ -1380,6 +1398,15 @@ int main(int argc, char **argv) {
 			}
 			else
 				fprintf(stderr, "  Sidescan correction off.\n");
+
+			if (process.mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+				fprintf(stderr, "\nBackscatter Level Reduction:\n");
+				fprintf(stderr, "  Amplitude and sidescan reduced to backscattering strength.\n");
+				fprintf(stderr, "  Seafloor slope mode:       %d\n", process.mbp_bslevel_slope);
+				fprintf(stderr, "  Beamwidths along/across:   %f/%f degrees (0: from the data)\n",
+				        process.mbp_bslevel_beamwidth_along, process.mbp_bslevel_beamwidth_across);
+				fprintf(stderr, "  Sonar Lambert flattening removed: %s\n", process.mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+			}
 
 			fprintf(stderr, "\nSidescan Recalculation:\n");
 			if (process.mbp_ssrecalc_mode == MBP_SSRECALC_ON)

@@ -1,0 +1,137 @@
+// See README file for copying and redistribution conditions.
+
+// Tests of the backscatter level reduction of mb_process.c (mb_pr_get_bs_levels)
+// on a synthetic ping over a flat seafloor, against the closed formulas.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#include "mbio/mb_define.h"
+#include "mbio/mb_process.h"
+#include "mbio/mb_status.h"
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+namespace {
+
+constexpr double kDegToRad = M_PI / 180.0;
+constexpr double kAltitude = 100.0;
+constexpr double kAbsorption = 40.0;  // dB/km
+constexpr double kPulse = 0.0005;     // s
+constexpr double kSoundspeed = 1500.0;
+constexpr double kBeamwidth = 1.0;    // degrees, along and across
+
+// expected backscattering strength of a value with the sonar gain tvg at acrosstrack x
+// over a flat seafloor kAltitude below the sonar
+double Expected(double value, double tvg, double x, bool lambert) {
+  const double range = sqrt(x * x + kAltitude * kAltitude);
+  const double incidence = atan(x / kAltitude);
+  const double area_beam = kDegToRad * kDegToRad * range * range / cos(incidence);
+  const double area_pulse = fabs(sin(incidence)) > 0.0
+                                ? kSoundspeed * kPulse * kDegToRad * range / (2.0 * fabs(sin(incidence)))
+                                : area_beam;
+  double level = value - tvg + 40.0 * log10(range) + 2.0 * kAbsorption * range / 1000.0 -
+                 10.0 * log10(std::min(area_beam, area_pulse));
+  if (lambert)
+    level += 20.0 * log10(kAltitude / range);
+  return level;
+}
+
+struct Ping {
+  static constexpr int kBeams = 5;
+  char beamflag[kBeams] = {MB_FLAG_NONE, MB_FLAG_NONE, MB_FLAG_NONE, MB_FLAG_NONE, MB_FLAG_NULL};
+  double acrosstrack[kBeams] = {-150.0, -50.0, 0.0, 80.0, 120.0};
+  double alongtrack[kBeams] = {0.0, 0.0, 0.0, 0.0, 0.0};
+  double amp[kBeams] = {-20.0, -18.0, -15.0, -19.0, -20.0};
+  double tvg[kBeams] = {60.0, 55.0, 50.0, 57.0, 58.0};
+  double absorption[kBeams] = {kAbsorption, kAbsorption, kAbsorption, kAbsorption, kAbsorption};
+  double pulse[kBeams] = {kPulse, kPulse, kPulse, kPulse, kPulse};
+  double rx_angle[kBeams] = {0.0, 0.0, 0.0, 0.0, 0.0};
+  double ss_mean[kBeams] = {-21.0, -19.0, -16.0, -20.0, -21.0};
+  static constexpr int kPixels = 3;
+  double ss[kPixels] = {-22.0, MB_SIDESCAN_NULL, -23.0};
+  double ssacrosstrack[kPixels] = {-145.0, 0.0, 78.0};
+  double ssalongtrack[kPixels] = {0.0, 0.0, 0.0};
+  struct mb_pr_bs_geometry_struct geometry;
+
+  Ping() {
+    memset(&geometry, 0, sizeof(geometry));
+    geometry.slope_mode = MBP_AMPCORR_IGNORESLOPE;
+    geometry.sensordepth = 0.0;
+    geometry.altitude = kAltitude;  // no swath profile: flat seafloor at the altitude
+  }
+
+  int Reduce(bool lambert, int amp_state, int ss_state, int *amp_state_new, int *ss_state_new, int *namp,
+             int *nss) {
+    int error = MB_ERROR_NO_ERROR;
+    return mb_pr_get_bs_levels(0, &geometry, kBeamwidth, kBeamwidth, kSoundspeed, lambert, amp_state, ss_state,
+                               kBeams, beamflag, acrosstrack, alongtrack, amp, tvg, absorption, pulse, rx_angle,
+                               ss_mean, kPixels, ss, ssacrosstrack, ssalongtrack, amp_state_new, ss_state_new, namp,
+                               nss, &error);
+  }
+};
+
+constexpr int kKongsbergFlattened = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_RANGE_LOSS |
+                                    MB_RADIO_AREA_FLAT | MB_RADIO_ANGLE_MODEL;
+constexpr int kKongsbergRangeOnly = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_RANGE_LOSS;
+constexpr int kReduced = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE;
+
+TEST(MbPrGetBsLevels, GainInAmplitude) {
+  Ping ping;
+  int amp_state, ss_state, namp, nss;
+  EXPECT_EQ(MB_SUCCESS, ping.Reduce(true, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss));
+  EXPECT_EQ(4, namp);  // the null beam is left alone
+  EXPECT_EQ(2, nss);   // the null pixel is left alone
+  EXPECT_EQ(kReduced, amp_state);
+  EXPECT_EQ(kReduced, ss_state);
+  const Ping original;
+  for (int i = 0; i < 4; i++)
+    EXPECT_NEAR(Expected(original.amp[i], original.tvg[i], original.acrosstrack[i], true), ping.amp[i], 1e-9) << i;
+  EXPECT_DOUBLE_EQ(original.amp[4], ping.amp[4]);
+  // pixels take the gain of the beam nearest across track
+  EXPECT_NEAR(Expected(original.ss[0], original.tvg[0], original.ssacrosstrack[0], true), ping.ss[0], 1e-9);
+  EXPECT_DOUBLE_EQ(MB_SIDESCAN_NULL, ping.ss[1]);
+  EXPECT_NEAR(Expected(original.ss[2], original.tvg[3], original.ssacrosstrack[2], true), ping.ss[2], 1e-9);
+}
+
+TEST(MbPrGetBsLevels, LambertKept) {
+  Ping ping;
+  int amp_state, ss_state, namp, nss;
+  ping.Reduce(false, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+  const Ping original;
+  for (int i = 0; i < 4; i++)
+    EXPECT_NEAR(Expected(original.amp[i], original.tvg[i], original.acrosstrack[i], false), ping.amp[i], 1e-9) << i;
+}
+
+TEST(MbPrGetBsLevels, AmplitudeFromSidescanMean) {
+  // amplitude without the gain (Kongsberg lambertsLawApplied 0): taken from the beam's sidescan mean
+  Ping ping;
+  int amp_state, ss_state, namp, nss;
+  ping.Reduce(true, kKongsbergRangeOnly, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+  EXPECT_EQ(4, namp);
+  EXPECT_EQ(kReduced, amp_state);
+  const Ping original;
+  for (int i = 0; i < 4; i++)
+    EXPECT_NEAR(Expected(original.ss_mean[i], original.tvg[i], original.acrosstrack[i], true), ping.amp[i], 1e-9) << i;
+}
+
+TEST(MbPrGetBsLevels, NotReducedTwiceOrWithoutGain) {
+  Ping ping;
+  int amp_state, ss_state, namp, nss;
+  ping.Reduce(true, kReduced, kReduced, &amp_state, &ss_state, &namp, &nss);
+  EXPECT_EQ(0, namp);
+  EXPECT_EQ(0, nss);
+  EXPECT_EQ(kReduced, amp_state);
+  const Ping original;
+  for (int i = 0; i < Ping::kBeams; i++)
+    EXPECT_DOUBLE_EQ(original.amp[i], ping.amp[i]);
+  // a raw level without a recorded gain cannot be reduced
+  ping.Reduce(true, 0, 0, &amp_state, &ss_state, &namp, &nss);
+  EXPECT_EQ(0, namp);
+  EXPECT_EQ(0, nss);
+  EXPECT_EQ(0, amp_state);
+}
+
+}  // namespace

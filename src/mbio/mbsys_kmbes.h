@@ -209,7 +209,8 @@
 #define MBSYS_KMBES_CPO_VAR_OFFSET 72
 #define MBSYS_KMBES_IIP_VAR_OFFSET 30
 #define MBSYS_KMBES_IOP_VAR_OFFSET 30
-#define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH 68
+#define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH 72
+#define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH_V1 68
 #define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH_V0 60
 #define MBSYS_KMBES_XMT_SOUNDING_DATALENGTH 24
 
@@ -1577,6 +1578,14 @@ struct mbsys_kmbes_xmt_ping_info {
                                             reference point from the vessel reference point, in the surface
                                             coordinate system. This is the alongtrack position of the transmit
                                             array, which sets the alongtrack position of the soundings. */
+    /* Fields below were added in version 2 of the #XMT datagram. Older datagrams have
+       numBytesInfoData == 60 or 68 and do not contain them - they are read as zero. */
+    mb_u_char bsAmpState;                /* Backscatter level state of the beam amplitude (reflectivity1_dB) as
+                                            set by MB-System processing (MB_RADIO_* bits, mb_status.h);
+                                            0 = as recorded by the sonar (state from the #MRZ datagram). */
+    mb_u_char bsSsState;                 /* Backscatter level state of the sidescan (#XMS) as set by MB-System
+                                            processing; 0 = as made from the seabed image samples. */
+    unsigned short padding1;             /* Byte alignment. */
 };
 
 struct mbsys_kmbes_xmt_sounding {
@@ -1608,7 +1617,7 @@ struct mbsys_kmbes_xmt {
     struct mbsys_kmbes_xmt_sounding xmtSounding[MBSYS_KMBES_MAX_NUM_BEAMS+MBSYS_KMBES_MAX_EXTRA_DET];
 };
 
- #define MBSYS_KMBES_XMT_VERSION 1
+ #define MBSYS_KMBES_XMT_VERSION 2
 
 /************************************
 
@@ -1944,8 +1953,10 @@ int mbsys_kmbes_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbe
 int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind,
                                    int *nbeams, int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique,
                                    double *crossover_angle, double *range_normal, double *calibration_offset,
-                                   int *sector, double *frequency, double *pulse_length, double *absorption,
-                                   double *source_level, double *receive_sensitivity, double *tvg, int *error);
+                                   double *soundspeed, int *sector, double *frequency, double *pulse_length,
+                                   double *absorption, double *source_level, double *receive_sensitivity, double *tvg,
+                                   double *ss_mean, double *rx_angle, int *error);
+int mbsys_kmbes_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error);
 int mbsys_kmbes_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error);
 int mbsys_kmbes_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error);

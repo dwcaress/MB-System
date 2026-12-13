@@ -3061,6 +3061,7 @@ int \fBmb_extract_radiometry\fP(
  		double \fI*crossover_angle\fP,
  		double \fI*range_normal\fP,
  		double \fI*calibration_offset\fP,
+ 		double \fI*soundspeed\fP,
  		int \fI*sector\fP,
  		double \fI*frequency\fP,
  		double \fI*pulse_length\fP,
@@ -3068,6 +3069,8 @@ int \fBmb_extract_radiometry\fP(
  		double \fI*source_level\fP,
  		double \fI*receive_sensitivity\fP,
  		double \fI*tvg\fP,
+ 		double \fI*ss_mean\fP,
+ 		double \fI*rx_angle\fP,
  		int \fI*error\fP);
 
 The function \fBmb_extract_radiometry\fP reports, for a survey data
@@ -3084,18 +3087,25 @@ where the manufacturer includes it), \fBMB_RADIO_RX_SENSITIVITY\fP
 a flat seafloor), \fBMB_RADIO_ANGLE_MODEL\fP (the manufacturer's model of
 the angular response removed, such as Kongsberg's Lambert's law and normal
 incidence suppression), \fBMB_RADIO_CALIBRATION\fP (a manufacturer
-calibration offset or table) and \fBMB_RADIO_UNKNOWN\fP (the format does not
+calibration offset or table), \fBMB_RADIO_AREA_TRUE\fP (insonified area of the
+actual seafloor, set by \fBmbprocess\fP when it reduces the values to
+backscattering strength) and \fBMB_RADIO_UNKNOWN\fP (the format does not
 record what was applied). No bit set means a raw level.
 Per ping, \fI*bs_normal\fP and \fI*bs_oblique\fP (dB),
 \fI*crossover_angle\fP (degrees from vertical) and \fI*range_normal\fP (m)
 describe the manufacturer's angular response model, and
-\fI*calibration_offset\fP (dB) an offset applied to every value of the ping.
+\fI*calibration_offset\fP (dB) an offset applied to every value of the ping, and
+\fI*soundspeed\fP (m/s) is the sound speed at the transducer.
 Per beam, in the order of the amplitude array of \fBmb_extract\fP, the
 function returns \fIsector[i]\fP, the transmit sector (unique within the
 ping, -1 if unknown), \fIfrequency[i]\fP (Hz), \fIpulse_length[i]\fP (the
 effective pulse length where the format gives one, s), \fIabsorption[i]\fP
 (dB/km), \fIsource_level[i]\fP (dB re 1 uPa at 1 m),
-\fIreceive_sensitivity[i]\fP (dB) and \fItvg[i]\fP (dB), as used by the sonar.
+\fIreceive_sensitivity[i]\fP (dB) and \fItvg[i]\fP (dB), as used by the sonar,
+and \fIss_mean[i]\fP, the mean in dB of the beam's own sidescan (seabed image)
+samples where the format records them per beam (Kongsberg kmall), and
+\fIrx_angle[i]\fP, the beam pointing angle relative to the receive array
+(degrees).
 Values a format does not record are returned as NAN. The calling program
 passes per beam arrays of at least \fInbeams_alloc\fP values; if the record
 needs more, the function returns \fBMB_FAILURE\fP with \fI*error\fP set to
@@ -3110,7 +3120,9 @@ traditional gain, given per beam in \fItvg[i]\fP. Source level includes the
 transmit beam pattern and any calibration file values (#FCF);
 \fI*calibration_offset\fP is the backscatter offset of the installation
 settings. Sectors of a ping's second swath are numbered after those of the
-first.
+first. Files written by \fBmbprocess\fP record the level states it set in
+MB-System's own #XMT datagram (version 2), and these replace the states of the
+#MRZ datagram.
 For Kongsberg third generation multibeam data (formats 58 and 59) the beam
 amplitude is the beam backscatter of the depth datagram, corrected for source
 level, receiver sensitivity, range loss and the flat-seafloor area, and the
@@ -3121,6 +3133,24 @@ datagram; the applied source level, receiver sensitivity and gain are not
 recorded.
 This function is not implemented for all data formats; it then returns
 \fBMB_FAILURE\fP with \fI*error\fP set to \fBMB_ERROR_BAD_SYSTEM\fP.
+
+\---------------------------------------------------------
+.br
+int \fBmb_insert_radiometry\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*mbio_ptr\fP,
+ 		void \fI*store_ptr\fP,
+ 		int \fIamp_state\fP,
+ 		int \fIss_state\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_insert_radiometry\fP records in the current survey record
+the level states (\fBMB_RADIO_*\fP bits) of the beam amplitude and sidescan
+after a program has changed the values, so that \fBmb_extract_radiometry\fP
+reports them when the written file is read again. A state of 0 means the values
+as recorded by the sonar. Implemented for Kongsberg kmall data (format 261);
+other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
+\fBMB_ERROR_BAD_SYSTEM\fP.
 
 \---------------------------------------------------------
 .br
