@@ -2039,7 +2039,8 @@ int main(int argc, char **argv) {
 								namp++;
 								if (corr_topogrid) {
 									/* incidence angle on the topography grid (mb_pr_get_incidence_grid()),
-									   else the flat seafloor angle at the grid depth or the altitude */
+									   else the flat seafloor angle at the grid depth, else at the beam's own depth
+									   (as mbprocess), else at the altitude */
 									bool depth_found = false;
 									double incidence_across, incidence_along, slope_across, slope_along, range;
 									int incidence_error = MB_ERROR_NO_ERROR;
@@ -2048,7 +2049,10 @@ int main(int argc, char **argv) {
 									                             grid.ymin, grid.dx, grid.dy, grid.nodatavalue, grid.data, corr_slope, &angle,
 									                             &incidence_across, &incidence_along, &bathy, &depth_found, &slope_across,
 									                             &slope_along, &range, &incidence_error) != MB_SUCCESS) {
-										if (!depth_found) {
+										if (!depth_found && beams_bath == beams_amp && bath[i] > sensordepth) {
+											bathy = bath[i];
+										}
+										else if (!depth_found) {
 											if (altitude > 0.0)
 												bathy = altitude + sensordepth;
 											else
@@ -2172,7 +2176,7 @@ int main(int argc, char **argv) {
 										if (altitude > 0.0)
 											bathy = altitude + sensordepth;
 										else
-											bathy = altitude_default;
+											bathy = altitude_default + sensordepth;
 										slope = 0.0;
 										status = MB_SUCCESS;
 										error = MB_ERROR_NO_ERROR;
@@ -2187,7 +2191,7 @@ int main(int argc, char **argv) {
 									if (altitude > 0.0)
 										bathy = altitude + sensordepth;
 									else
-										bathy = altitude_default;
+										bathy = altitude_default + sensordepth;
 									slope = 0.0;
 									altitude_use = bathy - sensordepth;
 									double incidence_along, slope_across, range;
