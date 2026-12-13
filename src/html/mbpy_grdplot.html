@@ -87,7 +87,7 @@ Version 5.0
 [<B>--text</B><I>lon/lat/size/angle/font/justify/text</I>]
 <BR>
 
-[<B>--nav-file</B><I>datalist</I>]
+[<B>--nav-file</B><I>datalist</I>[<I>:pen=pen</I>][<I>:format=fmt</I>]]
 [<B>--nav-format</B><I>fmt</I>]
 [<B>--nav-ticks</B><I>spec</I>]
 [<B>--ping-ticks</B><I>tick/annot/len</I>]
@@ -178,6 +178,10 @@ input grid's basename with its extension removed.
 <DD>
 Output format passed to <B>gmt figure</B>: <B>pdf</B>, <B>png</B>,
 <B>ps</B>, <B>jpg</B>, <B>tif</B>, <B>eps</B>, ... Default <B>pdf</B>.
+Because GMT modern mode does not crop <B>ps</B> output (it is written on a
+letter-size page, clipping larger plots), <B>ps</B> is made as <B>eps</B>,
+which is cropped to the plot and is also valid PostScript, and saved as
+<I>root</I><B>.ps</B>.
 <DT><B>--title </B><I>text</I>
 
 <DD>
@@ -368,15 +372,20 @@ Repeatable.
 <DD>
 Place a text label (<B>gmt text</B>), e.g.
 <B>-122.2/36.6/12/0/1/LB/Monterey Bay</B>. Repeatable.
-<DT><B>--nav-file </B><I>datalist</I>
+<DT><B>--nav-file </B><I>datalist</I>[<I>:pen=pen</I>][<I>:format=fmt</I>]
 
 <DD>
 MB-System swath datalist to plot navigation from, via MB-System's own
-<B>gmt mbcontour</B> GMT supplement module.
+<B>gmt mbcontour</B> GMT supplement module. Repeatable: each datalist
+is plotted separately, so each can be given its own pen and format, e.g.
+<B>cruise1.mb-1:pen=1p,red</B>. A datalist without <B>:pen=</B> or
+<B>:format=</B> uses <B>--nav-pen</B> and <B>--nav-format</B>.
+<B>--nav-ticks</B> and <B>--ping-ticks</B> apply to all of them.
 <DT><B>--nav-format </B><I>fmt</I>
 
 <DD>
-Datalist format code. Default: auto-detected via <B>mbformat</B>.
+Default datalist format code. Default: auto-detected via <B>mbformat</B>
+for each datalist.
 <DT><B>--nav-ticks </B><I>spec</I>
 
 <DD>
@@ -390,7 +399,8 @@ Ping-number annotation spec along the navigation track, e.g.
 <DT><B>--nav-pen </B><I>pen</I>
 
 <DD>
-Pen for the navigation track line.
+Default pen (width, color, style) for the navigation track lines, their time
+ticks and time annotations, e.g. <B>1p,red</B> [Default is a 1 point black line].
 <DT><B>--gmt-default </B><I>param/value</I>
 
 <DD>
@@ -428,6 +438,22 @@ This produces <B>topoplot.sh</B> (the generated GMT modern-mode
 shellscript), <B>topoplot.cpt</B> (the color palette), and, because
 <B>--execute</B> was given, runs the script immediately to produce
 <B>topoplot.png</B>.
+<P>
+To show the tracks of two cruises in different colors, give
+<B>--nav-file</B> once for each:
+<P>
+<BR>
+
+<BR>&nbsp;mbpy_grdplot&nbsp;-I&nbsp;topo.grd&nbsp;-O&nbsp;topotracks&nbsp;--color-mode&nbsp;2&nbsp;\
+<BR>
+
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;--nav-file&nbsp;&quot;cruise1.mb-1:pen=1p,red&quot;&nbsp;\
+<BR>
+
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;--nav-file&nbsp;&quot;cruise2.mb-1:pen=1p,blue&quot;&nbsp;\
+<BR>
+
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;--format&nbsp;png&nbsp;--execute
 <P>
 A plain color-fill map with a 100-meter contour overlay, written to a
 script for later inspection/execution rather than run immediately:

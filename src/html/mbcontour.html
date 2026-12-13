@@ -38,7 +38,7 @@ Version 5.0
 <B>-I</B><I>infile</I> <B>-K</B> <B>-L</B><I>lonflip</I>
 <B>-M</B><I>pingnumber_tick/pingnumber_annot/pingnumber_tick_len</I>
 <B>-N</B><I>nplot</I> <B>-O</B> <B>-P</B> <B>-p</B><I>pings</I>
-<B>-Q</B> <B>-S</B><I>speed </I><B>-T</B><I>timegap</I> <B>-U</B> <B>-W</B> <B>-X</B><I>x-shift</I>
+<B>-Q</B> <B>-S</B><I>speed </I><B>-T</B><I>timegap</I> <B>-U</B> <B>-W</B><I>pen</I> <B>-X</B><I>x-shift</I>
 <B>-Y</B><I>y-shift</I> <B>-Z</B><I>algorithm</I>
 <B>-V -H</B>]
 <P>
@@ -508,9 +508,13 @@ Selects verbose mode, which will send progress reports to stderr [Default runs &
 <DT><B>-W</B>
 
 <DD>
-Normally, <B>mbcontour</B> works with bathymetry values in meters.  If the
-<B>-W</B> flag is given, then <B>mbcontour</B> will contour the bathymetry
-values in feet.
+<I>pen</I>
+<BR>
+
+Sets the pen attributes (width, color, style) used to draw the navigation
+track, its time ticks and its time annotations (see <B>-D</B>), e.g. <B>-W1p,red</B>.
+Pingnumber ticks, filename annotations and contours are not affected.
+[Default is a 1 point black line].
 <DT><B>-X -Y</B>
 
 <DD>

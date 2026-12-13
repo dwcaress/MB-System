@@ -192,6 +192,10 @@ with its extension removed.
 <DD>
 Output format passed to <B>gmt figure</B>: <B>pdf</B>, <B>png</B>,
 <B>ps</B>, <B>jpg</B>, <B>tif</B>, <B>eps</B>, ... Default <B>pdf</B>.
+Because GMT modern mode does not crop <B>ps</B> output (it is written on a
+letter-size page, clipping larger plots), <B>ps</B> is made as <B>eps</B>,
+which is cropped to the plot and is also valid PostScript, and saved as
+<I>root</I><B>.ps</B>.
 <DT><B>--title </B><I>text</I>
 
 <DD>

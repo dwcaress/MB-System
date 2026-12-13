@@ -1,0 +1,312 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbgrdviz-qt</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbgrdviz-qt</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  30 November 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbgrdviz-qt</B> - Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbgrdviz-qt</B>
+<BR>
+
+[--grid-file=grdfile {-Igrdfile}
+<BR>
+
+--help {-H}
+<BR>
+
+--overlay-file=grdfile {-Jgrdfile}
+<BR>
+
+--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null
+<BR>
+
+--test {-T}
+<BR>
+
+--verbose {-V}]
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<B>mbgrdviz-qt</B> is a Qt6 port of <B>mbgrdviz</B>. The two programs share
+their program logic and the <B>mbview</B> drawing code, so they open the same
+grids, overlays, sites, routes, navigation, swath data, vectors, polylines,
+polygons, points and shapefiles, and they write the same site, route, survey,
+profile and GIS files. A file saved by one program can be opened by the other.
+<P>
+The windows, menus, mouse modes and keys are those of <B>mbgrdviz</B>; see
+<B><A HREF="mbgrdviz.html">mbgrdviz</A></B>(1) for the interactive controls, the mouse and keyboard
+actions and the file formats. The maps and profiles are drawn with QRhi
+(Metal on macOS, Direct3D 11 on Windows, OpenGL on Linux) or with the legacy
+OpenGL drawing, the original OpenGL drawing code of <B>mbview</B> in an OpenGL
+2.1 compatibility context: QRhi is the default where the program is built
+with it, and the legacy OpenGL drawing where it is not. Where QRhi cannot
+draw at the start, a program built with both can start again with the
+legacy OpenGL drawing, except on Apple Silicon (see ENVIRONMENT). The
+windows can be resized.
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H2>MB-SYSTEM AUTHORSHIP</H2>
+
+David W. Caress
+<BR>
+
+<BR>&nbsp;&nbsp;Monterey&nbsp;Bay&nbsp;Aquarium&nbsp;Research&nbsp;Institute
+<BR>
+
+Dale N. Chayes
+<BR>
+
+<BR>&nbsp;&nbsp;Center&nbsp;for&nbsp;Coastal&nbsp;and&nbsp;Ocean&nbsp;Mapping
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;New&nbsp;Hampshire
+<BR>
+
+Christian dos Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM&nbsp;-&nbsp;Center&nbsp;for&nbsp;Marine&nbsp;Environmental&nbsp;Sciences
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;Bremen
+<P>
+<A NAME="lbAG">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>--grid-file=grdfile -Igrdfile</B>
+
+<DD>
+Sets a GMT grid file to be read and displayed at startup.
+<DT><B>--help -H</B>
+
+<DD>
+Prints a description of the program and its options, then exits.
+<DT><B>--overlay-file=grdfile -Jgrdfile</B>
+
+<DD>
+Sets a GMT grid file to be read and displayed as an overlay at startup.
+This option has no effect unless <B>--grid-file</B> also sets a primary grid.
+<DT><B>--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null</B>
+
+<DD>
+Chooses how the maps and profiles are drawn, with the values of
+<B>MB_RENDERER</B> (see ENVIRONMENT), which it overrides. The value can also
+follow as the next argument (<B>--renderer metal</B>); if the option is
+given more than once, the last one counts. An unknown or missing value is a
+usage error. The option has no short form and cannot be abbreviated, and it
+is looked for before the other options: a grid file whose name is
+<B>--renderer</B> or begins with <B>--renderer=</B> is given as
+<B>./--renderer...</B>.
+<DT><B>--test -T</B>
+
+<DD>
+Calculates and displays a test grid at startup, so that the program can be
+tried without a grid file.
+<DT><B>--verbose -V</B>
+
+<DD>
+Prints the program version and more information about its work to the
+stderr stream. Give it twice for debugging output.
+<P>
+</DL>
+<A NAME="lbAH">&nbsp;</A>
+<H2>ENVIRONMENT</H2>
+
+<DL COMPACT>
+<DT><B>MB_RENDERER</B>
+
+<DD>
+Chooses how the maps and profiles are drawn, once when the program starts.
+The option <B>--renderer</B> takes the same values and comes first: where it
+is given, <B>MB_RENDERER</B> is not read.
+<B>auto</B> draws with QRhi and the platform's graphics API (Metal on macOS,
+Direct3D 11 on Windows, OpenGL on Linux); <B>metal</B>, <B>d3d11</B>,
+<B>d3d12</B>, <B>vulkan</B> and <B>opengl</B> draw with QRhi and that API
+where the platform has it, else with the platform's API; <B>legacy-gl</B>
+draws with the legacy OpenGL drawing; <B>null</B> draws nothing (for tests).
+<B>opengl</B> is QRhi's OpenGL, not the legacy OpenGL drawing. On macOS QRhi
+cannot draw with OpenGL, whose context there lacks instancing: the views show
+the message described below, so there <B>opengl</B> is only for tests.
+<DT><DD>
+Without <B>--renderer</B>, and with <B>MB_RENDERER</B> unset or set to a value
+not listed above, the program draws with QRhi on every platform; a
+program built with only one of the two draws with that one. A value it cannot
+follow gives one line on the stderr stream saying what it draws with instead.
+<DT><DD>
+Where the program is to draw with QRhi and the platform's graphics API
+(without <B>--renderer</B> and <B>MB_RENDERER</B> where QRhi is the
+default, with <B>auto</B>, or with a value that gives the platform's API
+instead, as above), it checks before its first window which QRhi graphics
+API can draw here, in this order: Metal on macOS; QRhi's OpenGL, then Vulkan
+on Linux; Direct3D 11, Direct3D 12, Direct3D 11 on a software adapter, then
+OpenGL on Windows. It draws with the first that works, and writes one line on
+the stderr stream where that is not the first one, or where it is a software
+renderer, which can be slow. QRhi's OpenGL does not report whether its driver
+is a software renderer, so no line says that it is one (for example Mesa's
+llvmpipe in a virtual machine). A named API (<B>metal</B>, <B>d3d11</B>,
+<B>d3d12</B>, <B>vulkan</B>, <B>opengl</B>) is used as given, without
+this check.
+<DT><DD>
+Where no QRhi graphics API can draw but an OpenGL context can be made, and
+the program has the legacy OpenGL drawing, it writes one line and starts
+again with <B>--renderer=legacy-gl</B>; it never does so on Apple
+Silicon (on an Intel Mac built with the legacy OpenGL drawing it does so as
+on Linux, not tested). Where nothing can draw, it writes one line and ends
+with exit status 14 before any window: on Apple Silicon without Metal, where
+the legacy OpenGL drawing is not built, and where the OpenGL context that
+drawing needs cannot be made. Where the program cannot be started again, a
+second line gives the cause, and the exit status is 14 too.
+<DT><DD>
+With <B>QT_WIDGETS_RHI</B> set, Qt composes every window with its own choice
+of graphics API, and a view whose API differs cannot draw.
+<DT><DD>
+The legacy OpenGL drawing is built in two cases: with
+<B>-DbuildQt6LegacyGL=ON</B> (the default except on macOS), and when QRhi is
+not built. QRhi needs <B>-DbuildQt6Rhi=ON</B> (the default), Qt 6.8 or later,
+Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
+qt6-base-private-dev). Where QRhi cannot draw (for example in a virtual machine
+without Metal), the program starts again with the legacy OpenGL drawing or
+ends, as described above. A view that still cannot draw in a window that
+has a QRhi (with a named graphics API such as <B>opengl</B> on macOS, with
+<B>QT_WIDGETS_RHI</B> set, or after a failure in the shaders that the check
+cannot see) shows a message instead of the drawing; a window that cannot make
+its QRhi at all (for example with <B>--renderer=metal</B> without Metal, or
+after a failure of the window's own surface that the check cannot see) stays
+empty. In each case one line goes to the stderr stream. Where a window has no
+QRhi for its views (a window that stays empty, or a view whose graphics API
+differs with <B>QT_WIDGETS_RHI</B> set), the program also shows one message
+window over its startup window (the window titled MBgrdviz, see
+<B><A HREF="mbgrdviz.html">mbgrdviz</A></B>(1)), once per run: it suggests quitting and starting the
+program again with <B>--renderer=legacy-gl</B> where the legacy OpenGL
+drawing is built, and otherwise says that this build has none.
+<P>
+</DL>
+<A NAME="lbAI">&nbsp;</A>
+<H2>MOUSE BUTTONS ON LAPTOPS</H2>
+
+Where a trackpad has no middle or right button, the left button (a click or a
+tap) pressed with Shift acts as the middle button and pressed with Control as
+the right button, on macOS, Linux and Windows; on macOS Control is the Command
+key. The button chosen at the press holds until the release, so the key can be
+let go during a drag. The real middle and right buttons and the platform's own
+right click (a two-finger click or tap, or Control-click on macOS) work as
+well. This applies to the map windows.
+<P>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>OTHER PROGRAMS</H2>
+
+The Action menu items &quot;Open Selected Nav in MBedit&quot;, &quot;Open Selected Nav in
+MBeditviz&quot; and &quot;Open Selected Nav in MBvelocitytool&quot; start the Qt6 versions
+<B>mbedit-qt</B>, <B>mbeditviz-qt</B> and <B>mbvelocitytool-qt</B> with the
+swath files of the selected navigation. &quot;Open Selected Nav in MBnavedit&quot;
+starts <B>mbnavedit</B>. A program is looked for in the directory
+of <B>mbgrdviz-qt</B>, then on the PATH; if a Qt6 version is not found, the
+Motif program is started instead. Where <B>mbgrdviz-qt</B> was started with
+<B>--renderer</B>, a program it starts gets the option's value as
+<B>MB_RENDERER</B>, which <B>mbeditviz-qt</B> follows and the other programs
+ignore; after a start again with <B>--renderer=legacy-gl</B> (see
+ENVIRONMENT) that value is <B>legacy-gl</B>.
+<P>
+<A NAME="lbAK">&nbsp;</A>
+<H2>DIFFERENCES FROM MBGRDVIZ</H2>
+
+The realtime display is not implemented in <B>mbgrdviz</B> either: its Start,
+Stop, Pause, Resume and Test controls do nothing there. <B>mbgrdviz-qt</B>
+disables them. The Realtime Setup window records the navigation source.
+<P>
+The Mouse menu works as the mouse mode buttons: choosing a site, route or
+navigation mode switches on that overlay and redraws the map at once. The
+Mouse menu of <B>mbgrdviz</B> switches the overlay on without redrawing.
+<P>
+Pressing Full when the map is already drawn at full resolution shows
+&quot;Already at full resolution&quot; in the status line.
+<P>
+Messages name the program <B>mbgrdviz-qt</B>; the files it writes say &quot;Output
+by Program MBgrdviz&quot;, as those of <B>mbgrdviz</B> do.
+<P>
+Where the maps are drawn with QRhi (see ENVIRONMENT), the grid is drawn with
+the detail the zoom calls for. It is drawn coarser only in three cases: for a
+few frames while a large part of it is sent to the graphics card (for example
+when the grid is opened or recoloured), when the maps would need more than the
+graphics memory set aside for them, and while a mouse button is held and the
+full detail would draw too slowly. The Resolution dialog of the Controls
+menu stays as in <B>mbgrdviz</B> but does not set that detail: its two
+dimensions set only the contours shown until the full resolution contours are
+made, shortly after the map stops changing, and its two decimations the
+navigation in those frames and in the frames that fall back to a lower
+resolution while a mouse button is held. A change in it recolours and redraws
+the whole map, as in <B>mbgrdviz</B>.
+<P>
+<A NAME="lbAL">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbgrdviz.html">mbgrdviz</A></B>(1), <B><A HREF="mbedit-qt.html">mbedit-qt</A></B>(1),
+<B><A HREF="mbvelocitytool-qt.html">mbvelocitytool-qt</A></B>(1), <B><A HREF="mbeditviz-qt.html">mbeditviz-qt</A></B>(1), <B><A HREF="mbnavedit.html">mbnavedit</A></B>(1)
+<P>
+<A NAME="lbAM">&nbsp;</A>
+<H2>BUGS</H2>
+
+Tested on macOS; on Linux (Ubuntu under X11) only in automated tests with
+software rendering, not with a graphics card or under Wayland; not yet run on
+Windows, where QRhi, first with Direct3D 11, is the default.
+Where the OpenGL context that can be made
+is too old for the legacy OpenGL drawing too (for example with indirect
+OpenGL over a remote X11 connection), the start again with
+<B>--renderer=legacy-gl</B> gives windows that cannot show the drawing
+(inferred, not tested); where no OpenGL context can be made, the program ends
+with exit status 14 instead.
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAF">MB-SYSTEM AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAG">OPTIONS</A><DD>
+<DT><A HREF="#lbAH">ENVIRONMENT</A><DD>
+<DT><A HREF="#lbAI">MOUSE BUTTONS ON LAPTOPS</A><DD>
+<DT><A HREF="#lbAJ">OTHER PROGRAMS</A><DD>
+<DT><A HREF="#lbAK">DIFFERENCES FROM MBGRDVIZ</A><DD>
+<DT><A HREF="#lbAL">SEE ALSO</A><DD>
+<DT><A HREF="#lbAM">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 30 November 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

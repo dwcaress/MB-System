@@ -522,7 +522,7 @@ The following swath mapping sonar data formats are supported in this version of
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Informal&nbsp;Description:&nbsp;Reson&nbsp;7K&nbsp;multibeam&nbsp;vendor&nbsp;format
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Attributes:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Reson&nbsp;7K&nbsp;series&nbsp;multibeam&nbsp;sonars,
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bathymetry,&nbsp;amplitude,&nbsp;three&nbsp;channels&nbsp;sidescan,&nbsp;and&nbsp;subbottom
-<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;up&nbsp;to&nbsp;254&nbsp;beams,&nbsp;variable&nbsp;pixels,&nbsp;binary,&nbsp;Reson.
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;up&nbsp;to&nbsp;2048&nbsp;beams,&nbsp;variable&nbsp;pixels,&nbsp;binary,&nbsp;Reson.
 <P>
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;MBIO&nbsp;Data&nbsp;Format&nbsp;ID:&nbsp;&nbsp;91
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Format&nbsp;name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MBF_BCHRTUNB
@@ -716,6 +716,15 @@ The following swath mapping sonar data formats are supported in this version of
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Informal&nbsp;Description:&nbsp;SOI&nbsp;ROV&nbsp;navigation&nbsp;format(s)
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Attributes:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;SOI&nbsp;navigation,&nbsp;ascii,&nbsp;Schmidt&nbsp;Ocean&nbsp;Institute
 <P>
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;MBIO&nbsp;Data&nbsp;Format&nbsp;ID:&nbsp;&nbsp;177
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Format&nbsp;name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MBF_SIMEKRAW
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Informal&nbsp;Description:&nbsp;Simrad/Kongsberg&nbsp;single&nbsp;beam&nbsp;echosounder&nbsp;*.raw
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Attributes:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Simrad&nbsp;EK60,&nbsp;ES60,&nbsp;ES70,&nbsp;EK80,&nbsp;ES80&nbsp;and
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Kongsberg&nbsp;EA640,&nbsp;EA440&nbsp;echosounders,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;water&nbsp;column&nbsp;of&nbsp;one&nbsp;beam&nbsp;per&nbsp;channel,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bottom&nbsp;depth&nbsp;per&nbsp;channel,&nbsp;binary&nbsp;datagrams,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;single&nbsp;files,&nbsp;read&nbsp;only,&nbsp;Kongsberg.
+<P>
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;MBIO&nbsp;Data&nbsp;Format&nbsp;ID:&nbsp;&nbsp;181
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Format&nbsp;name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MBF_SAMESURF
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Informal&nbsp;Description:&nbsp;SAM&nbsp;Electronics&nbsp;SURF&nbsp;format.
@@ -766,6 +775,16 @@ The following swath mapping sonar data formats are supported in this version of
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;xtf&nbsp;variant,&nbsp;single&nbsp;files,
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;low&nbsp;frequency&nbsp;sidescan&nbsp;returned&nbsp;as
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;survey&nbsp;data,&nbsp;Benthos.
+<P>
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;MBIO&nbsp;Data&nbsp;Format&nbsp;ID:&nbsp;&nbsp;212
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Format&nbsp;name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MBF_HISASALL
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Informal&nbsp;Description:&nbsp;Kongsberg&nbsp;HISAS&nbsp;sidescan&nbsp;in&nbsp;*.all&nbsp;files
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Attributes:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Kongsberg&nbsp;HISAS&nbsp;synthetic&nbsp;aperture&nbsp;sonar,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sidescan,&nbsp;variable&nbsp;pixels,&nbsp;binary&nbsp;datagrams,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;single&nbsp;files,&nbsp;raw&nbsp;per-side&nbsp;files&nbsp;use&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;navigation&nbsp;of&nbsp;the&nbsp;HISAS-N-&nbsp;file,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;vehicle&nbsp;positions&nbsp;(no&nbsp;lever&nbsp;arm),
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;read&nbsp;only,&nbsp;Kongsberg.
 <P>
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;MBIO&nbsp;Data&nbsp;Format&nbsp;ID:&nbsp;&nbsp;221
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Format&nbsp;name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MBF_SWPLSSXI
@@ -824,6 +843,25 @@ The following swath mapping sonar data formats are supported in this version of
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;Attributes:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Kongsberg&nbsp;fourth&nbsp;generation&nbsp;multibeam&nbsp;sonars&nbsp;(EM2040,&nbsp;EM712,
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;EM304,&nbsp;EM124),&nbsp;bathymetry,&nbsp;amplitude,&nbsp;backscatter,&nbsp;variable&nbsp;beams,
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;binary&nbsp;datagrams,&nbsp;Kongsberg.
+<P>
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;MBIO&nbsp;Data&nbsp;Format&nbsp;ID:&nbsp;&nbsp;271
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Format&nbsp;name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MBF_R2SONICR
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Informal&nbsp;Description:&nbsp;R2Sonic&nbsp;multibeam&nbsp;packets&nbsp;as&nbsp;logged
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Attributes:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;R2Sonic&nbsp;Sonic&nbsp;2020,&nbsp;2022,&nbsp;2024,&nbsp;2026,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bathymetry&nbsp;and&nbsp;amplitude&nbsp;(BTH0&nbsp;packets),
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;water&nbsp;column&nbsp;(WCD0&nbsp;packets,&nbsp;*.wc&nbsp;files),
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;variable&nbsp;beams,&nbsp;binary,&nbsp;*.bath&nbsp;and&nbsp;*.r2sc
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;files,&nbsp;no&nbsp;navigation&nbsp;or&nbsp;attitude&nbsp;(merge
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;them&nbsp;with&nbsp;mbpreprocess),&nbsp;read&nbsp;only,&nbsp;R2Sonic.
+<P>
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;MBIO&nbsp;Data&nbsp;Format&nbsp;ID:&nbsp;&nbsp;272
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Format&nbsp;name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MBF_R2SONICP
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Informal&nbsp;Description:&nbsp;R2Sonic&nbsp;multibeam&nbsp;processed&nbsp;by&nbsp;MB-System
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;Attributes:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;R2Sonic&nbsp;Sonic&nbsp;2020,&nbsp;2022,&nbsp;2024,&nbsp;2026,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bathymetry&nbsp;and&nbsp;amplitude,&nbsp;variable&nbsp;beams,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;binary,&nbsp;R2Sonic&nbsp;packets&nbsp;with&nbsp;MB-System
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;packets&nbsp;holding&nbsp;the&nbsp;navigation,&nbsp;attitude
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;and&nbsp;processed&nbsp;bathymetry,&nbsp;MB-System.
 <P>
 The institutional acronyms used above have the following meanings:
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>L-DEO<TT>&nbsp;&nbsp;&nbsp;</TT>Lamont-Doherty&nbsp;Earth&nbsp;Observatory<BR>
@@ -3062,7 +3100,166 @@ formats <B>mb_get_all</B> returns <B>MB_FAILURE</B> with <I>*error</I> set to
 without an error do not copy them; test <I>kind</I> for <B>MB_DATA_WATER_COLUMN</B>
 before calling <B>mb_extract_wc</B>. <B>mb_pingnumber</B> gives the ping number of
 the water column record.
+For Reson and Teledyne 7k data (format 89, *.s7k files and their processed
+*.mb89 copies) the water column is the ping's Compressed Water Column record
+(7042), read with the ping, so <B>mb_extract_wc</B> applies to <B>MB_DATA_DATA</B>
+records. The beam angles are those of the Beam Geometry record (7004), taken as
+relative to the sonar whatever the roll compensation flag of the Sonar Settings
+record (7000) says, and turned to the vertical with the roll at transmit that the
+bathymetry calculation stored with the detections. The along track angle is the
+transmit steering of the Raw Detection record (7027); for pings whose detections are
+a Segmented Raw Detection record (7047) it is the steering of the segment in which the
+beam's detection was made (that of the 7000 record for a beam without a detection).
+The soundings MB-System calculates turn each detection
+with the roll at the arrival of its echo and include the pitch. So the water column
+angles match them across track only while the platform does not roll between
+transmit and echo (a roll rate of r degrees per second turns a beam whose echo
+returns after t seconds by r times t degrees), and without transmit steering the
+water column detections lie deeper than the soundings, by the soundings' depth
+below the sonar times (1/cos(pitch) - 1).
+Nor do the angles follow mount angles that differ between the two arrays or a
+reversed array (from a platform file), a sound speed correction by
+<B>mbpreprocess</B> (which changes the 7000 sound speed and the detection angles,
+not the 7004 angles), or the mount angles that Teledyne PDS includes in the
+soundings it logs. The detection is that of the beam's primary detection in the Raw
+Detection record (7027) or the Segmented Raw Detection record (7047, converted from
+the sample rate of its segment), the sound speed that of the last Sonar Settings record
+(7000) read, as for the soundings (1500 m/s if it gives none),
+<I>sample_interval</I> that of the 7042 record (after any downsampling; without it
+the sonar's sample rate of the ping, from its 7000, 7027 or 7047 record, divided by
+the downsampling divisor) and <I>swath</I>
+is 0. The amplitudes are 20 log10 of the logged magnitudes, in dB relative to one
+magnitude count with the sonar's gain and TVG applied; 8 bit samples, logged as
+factor x log10(magnitude) with a factor of 40 unless the record gives one, are
+converted to the same scale. Phase samples are not returned.
+For R2Sonic data (format 271, *.wc files, which must be opened with format 271) a
+water column record holds one ping, assembled from its WCD0 packets (an H0 header,
+an A1 section of beam angles, and M1 or M2 sections of samples); as for formats 58
+and 59, <B>mb_get_all</B> returns <B>MB_FAILURE</B> with <I>*error</I> set to
+<B>MB_ERROR_OTHER</B> for these records, and <B>mb_pingnumber</B> gives the sonar's
+ping number, the same as that of the ping's BTH0 packet. The beam angles are those
+of the A1 section, relative to the receive array, minus the roll the sonar received
+(A1 more info[0], documented as reserved; the R2Sonic beams are steered to keep their
+angles from the vertical while the sonar rolls), the along track angle is the vertical
+transmit steering of the H0 header, <I>sample_interval</I> is the inverse of its
+sample rate, the sound speed is its sound speed, <I>swath</I> and <I>start_sample</I>
+are 0, and there is no detection. The amplitudes are 20 log10 of the magnitudes, in dB
+relative to one magnitude count with the sonar's gain and TVG applied; samples whose
+sections are missing are 0 dB, and phase samples are not returned. Packets of a ping
+whose H0 header and A1 section are in an earlier file are skipped, and a ping that
+continues in the next file holds the samples read.
 This function is not implemented for all data formats.
+<P>
+---------------------------------------------------------
+<BR>
+
+int <B>mb_extract_radiometry</B>(
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>verbose</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>void&nbsp;<I>*mbio_ptr</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>void&nbsp;<I>*store_ptr</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>nbeams_alloc</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>*kind</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>*nbeams</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>*amp_state</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>*ss_state</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*bs_normal</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*bs_oblique</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*crossover_angle</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*range_normal</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*calibration_offset</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*soundspeed</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>*sector</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*frequency</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*pulse_length</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*absorption</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*source_level</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*receive_sensitivity</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*tvg</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*ss_mean</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>double&nbsp;<I>*rx_angle</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>*error</I>);<BR>
+<P>
+The function <B>mb_extract_radiometry</B> reports, for a survey data
+record, what the stored backscatter values already contain and the
+acquisition parameters they were made with, so that a program can correct
+them further without reading the raw records itself.
+<I>*amp_state</I> describes the beam amplitude and <I>*ss_state</I> the
+sidescan, as a combination of these bits (mb_status.h), each set when the
+correction is already applied to the stored values:
+<B>MB_RADIO_SOURCE_LEVEL</B> (source level, and the transmit beam pattern
+where the manufacturer includes it), <B>MB_RADIO_RX_SENSITIVITY</B>
+(receiver sensitivity and receive beam pattern), <B>MB_RADIO_RANGE_LOSS</B>
+(spreading and absorption), <B>MB_RADIO_AREA_FLAT</B> (insonified area for
+a flat seafloor), <B>MB_RADIO_ANGLE_MODEL</B> (the manufacturer's model of
+the angular response removed, such as Kongsberg's Lambert's law and normal
+incidence suppression), <B>MB_RADIO_CALIBRATION</B> (a manufacturer
+calibration offset or table), <B>MB_RADIO_AREA_TRUE</B> (insonified area of the
+actual seafloor, set by <B>mbprocess</B> when it reduces the values to
+backscattering strength), <B>MB_RADIO_UNKNOWN</B> (the format does not
+record what was applied) and <B>MB_RADIO_BEAM_PATTERN</B> (the residual beam
+pattern of a reference-area table subtracted, set by <B>mbprocess</B>; see
+<B><A HREF="mbbackpattern.html">mbbackpattern</A></B>(1)). No bit set means a raw level.
+Per ping, <I>*bs_normal</I> and <I>*bs_oblique</I> (dB),
+<I>*crossover_angle</I> (degrees from vertical) and <I>*range_normal</I> (m)
+describe the manufacturer's angular response model, and
+<I>*calibration_offset</I> (dB) an offset applied to every value of the ping, and
+<I>*soundspeed</I> (m/s) is the sound speed at the transducer.
+Per beam, in the order of the amplitude array of <B>mb_extract</B>, the
+function returns <I>sector[i]</I>, the transmit sector (unique within the
+ping, -1 if unknown), <I>frequency[i]</I> (Hz), <I>pulse_length[i]</I> (the
+effective pulse length where the format gives one, s), <I>absorption[i]</I>
+(dB/km), <I>source_level[i]</I> (dB re 1 uPa at 1 m),
+<I>receive_sensitivity[i]</I> (dB) and <I>tvg[i]</I> (dB), as used by the sonar,
+and <I>ss_mean[i]</I>, the mean in dB of the beam's own sidescan (seabed image)
+samples where the format records them per beam (Kongsberg kmall), and
+<I>rx_angle[i]</I>, the beam pointing angle relative to the receive array
+(degrees).
+Values a format does not record are returned as NAN. The calling program
+passes per beam arrays of at least <I>nbeams_alloc</I> values; if the record
+needs more, the function returns <B>MB_FAILURE</B> with <I>*error</I> set to
+<B>MB_ERROR_BAD_PARAMETER</B> and the needed <I>*nbeams</I>.
+For Kongsberg kmall data (format 261) the beam amplitude is the #MRZ
+reflectivity1_dB, which carries Kongsberg's traditional time varying gain
+(range loss, flat-seafloor area, Lambert's law and normal incidence
+suppression) only when the ping's lambertsLawApplied flag is set, and the range
+loss alone otherwise; #MRZ datagrams older than version 1 do not record the
+flag. The sidescan, built from the seabed image samples, always carries the
+traditional gain, given per beam in <I>tvg[i]</I>. Source level includes the
+transmit beam pattern and any calibration file values (#FCF);
+<I>*calibration_offset</I> is the backscatter offset of the installation
+settings. Sectors of a ping's second swath are numbered after those of the
+first. Files written by <B>mbprocess</B> record the level states it set in
+MB-System's own #XMT datagram (version 2), and these replace the states of the
+#MRZ datagram.
+For Kongsberg third generation multibeam data (formats 58 and 59) the beam
+amplitude is the beam backscatter of the depth datagram, corrected for source
+level, receiver sensitivity, range loss and the flat-seafloor area, and the
+sidescan keeps Kongsberg's angular response model, whose BSN, BSO, crossover
+angle and range to normal incidence come from the seabed image datagram. Sector,
+frequency, signal length and absorption come from the raw range and angle
+datagram; the applied source level, receiver sensitivity and gain are not
+recorded.
+This function is not implemented for all data formats; it then returns
+<B>MB_FAILURE</B> with <I>*error</I> set to <B>MB_ERROR_BAD_SYSTEM</B>.
+<P>
+---------------------------------------------------------
+<BR>
+
+int <B>mb_insert_radiometry</B>(
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>verbose</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>void&nbsp;<I>*mbio_ptr</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>void&nbsp;<I>*store_ptr</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>amp_state</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>ss_state</I>,<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>int&nbsp;<I>*error</I>);<BR>
+<P>
+The function <B>mb_insert_radiometry</B> records in the current survey record
+the level states (<B>MB_RADIO_*</B> bits) of the beam amplitude and sidescan
+after a program has changed the values, so that <B>mb_extract_radiometry</B>
+reports them when the written file is read again. A state of 0 means the values
+as recorded by the sonar. Implemented for Kongsberg kmall data (format 261);
+other formats return <B>MB_FAILURE</B> with <I>*error</I> set to
+<B>MB_ERROR_BAD_SYSTEM</B>.
 <P>
 ---------------------------------------------------------
 <BR>
@@ -5273,6 +5470,12 @@ to by <I>mbio_ptr</I> to match new maximum numbers of bathymetry
 beams <I>nbath</I>, amplitude beams <I>namp</I>, and sidescan pixels
 <I>nss</I>. It is called internally as necessary while reading data
 whose numbers of beams or pixels can vary from ping to ping.
+If an allocation fails, the function returns <B>MB_FAILURE</B> with
+<I>*error</I> set to <B>MB_ERROR_MEMORY_FAIL</B> and keeps the previous
+dimensions. Every array stays allocated, at least at its previous size
+and with its contents (an array enlarged before the failure keeps its
+new allocation), so that the descriptor can still be used and
+<B>mb_close</B> frees the arrays as usual.
 <P>
 ---------------------------------------------------------
 <BR>

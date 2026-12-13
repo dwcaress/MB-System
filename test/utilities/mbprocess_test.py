@@ -7,7 +7,9 @@
 """Tests for mbprocess command line app."""
 
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -47,6 +49,25 @@ class MbprocessTest(unittest.TestCase):
     self.assertIn('usage:', output)
     self.assertIn('-S', output)
     # No dbg2 info.
+
+  def testThemeCorrectionFileMissing(self):
+    # A theme correction file (AMPCORRTHEMEFILE) that cannot be read stops mbprocess
+    # before any file is processed, rather than correcting without the themes.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    cmd = os.path.abspath(self.cmd)
+    mbset = os.path.join(os.path.dirname(cmd), 'mbset')
+    with tempfile.TemporaryDirectory() as tmp:
+      swath = os.path.join(tmp, os.path.basename(src))
+      shutil.copy(src, swath)
+      subprocess.check_output([mbset, '-I' + swath, '-F58', '-PAMPCORRFILE:table.aga',
+                               '-PAMPCORRTHEMEFILE:missing.btc'], stderr=subprocess.STDOUT, cwd=tmp)
+      result = subprocess.run([cmd, '-I' + swath, '-F58'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              cwd=tmp)
+      self.assertNotEqual(0, result.returncode)
+      self.assertIn('Unable to open theme correction file', result.stdout.decode('utf-8', 'replace'))
+      self.assertEqual([], [f for f in os.listdir(tmp) if f.startswith('0008') and f.endswith('p.mb58')])
+      self.assertFalse(os.path.exists(swath + '.lck'))
 
   # TODO(schwehr): Add tests of actual usage.
 

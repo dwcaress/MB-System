@@ -44,6 +44,9 @@ set(HTML
     mbauvloglist.html
     mbauvnavusbl.html
     mbbackangle.html
+    mbbackara.html
+    mbbackclass.html
+    mbbackpattern.html
     mbclean.html
     mbconfig.html
     mbcontour.html
@@ -118,6 +121,7 @@ set(HTML
     mbneptune2esf.html
     mbotps.html
     mbotpsold.html
+    mbphins2fnv.html
     mbpreprocess.html
     mbprocess.html
     mbpy_3dtiles.html
@@ -138,6 +142,8 @@ set(HTML
     mbset.html
     mbsslayout.html
     mbstripnan.html
+    mbsvpbest.html
+    mbsvpextract.html
     mbsvplist.html
     mbsvpselect.html
     mbswath.html
@@ -163,6 +169,9 @@ set(PDF
     mbauvloglist.pdf
     mbauvnavusbl.pdf
     mbbackangle.pdf
+    mbbackara.pdf
+    mbbackclass.pdf
+    mbbackpattern.pdf
     mbclean.pdf
     mbconfig.pdf
     mbcontour.pdf
@@ -237,6 +246,7 @@ set(PDF
     mbneptune2esf.pdf
     mbotps.pdf
     mbotpsold.pdf
+    mbphins2fnv.pdf
     mbpreprocess.pdf
     mbprocess.pdf
     mbpy_3dtiles.pdf
@@ -257,6 +267,8 @@ set(PDF
     mbset.pdf
     mbsslayout.pdf
     mbstripnan.pdf
+    mbsvpbest.pdf
+    mbsvpextract.pdf
     mbsvplist.pdf
     mbsvpselect.pdf
     mbswath.pdf
@@ -284,12 +296,14 @@ if(buildOpenCV)
       mbgetphotocorrection.html
       mbimagecorrect.html
       mbm_makeimagelist.html
+      mbphoto2tiles.html
       mbphotogrammetry.html
       mbphotomosaic.html)
   list(APPEND PDF
       mbgetphotocorrection.pdf
       mbimagecorrect.pdf
       mbm_makeimagelist.pdf
+      mbphoto2tiles.pdf
       mbphotogrammetry.pdf
       mbphotomosaic.pdf)
 endif()
@@ -297,10 +311,18 @@ endif()
 if(buildQt6Tools)
   list(APPEND HTML
       mbedit-qt.html
+      mbeditviz-qt.html
+      mbgrdviz-qt.html
+      mbnavadjust-qt.html
+      mbnavedit-qt.html
       mbvelocitytool-qt.html
       mbwcdview.html)
   list(APPEND PDF
       mbedit-qt.pdf
+      mbeditviz-qt.pdf
+      mbgrdviz-qt.pdf
+      mbnavadjust-qt.pdf
+      mbnavedit-qt.pdf
       mbvelocitytool-qt.pdf
       mbwcdview.pdf)
 endif()

@@ -505,7 +505,9 @@ struct mbsys_simrad3_ping_struct {
 	int png_nbeams;        /* maximum number of beams possible */
 	int png_nbeams_valid;  /* number of valid beams */
 	float png_sample_rate; /* sampling rate (Hz) */
-	int png_spare;         /* spare */
+	int png_spare;         /* scanning info (bits 0-7, XYZ 88); in format 59 also the backscatter level
+	                          states set by MB-System processing: amplitude bits 8-19, sidescan bits 20-31
+	                          (MB_RADIO_* bits, 0 = not set; see mbsys_simrad3_insert_radiometry()) */
 	float png_depth[MBSYS_SIMRAD3_MAXBEAMS];
 	/* depths relative to sonar (m)
 		The beam data are given re the transmit
@@ -1621,6 +1623,12 @@ int mbsys_simrad3_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int n
                              int time_i[7], double *time_d, int *nbeams, int *nsamples_max, int *swath, double *angle_across,
                              double *angle_along, double *sample_interval, double *soundspeed, int *start_sample, int *nsamples,
                              double *detect_sample, float *amplitude, int *error);
+int mbsys_simrad3_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error);
+int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                                     int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                                     double *range_normal, double *calibration_offset, double *soundspeed, int *sector,
+                                     double *frequency, double *pulse_length, double *absorption, double *source_level,
+                                     double *receive_sensitivity, double *tvg, double *ss_mean, double *rx_angle, int *error);
 int mbsys_simrad3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error);
 int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error);

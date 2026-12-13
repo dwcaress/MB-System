@@ -547,7 +547,15 @@ value are:
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;field&nbsp;0:&nbsp;time&nbsp;in&nbsp;decimal&nbsp;epoch&nbsp;seconds&nbsp;(seconds&nbsp;since&nbsp;1970)
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;field&nbsp;1:&nbsp;latitude&nbsp;in&nbsp;decimal&nbsp;degrees&nbsp;(positive&nbsp;north)
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;field&nbsp;2:&nbsp;longitude&nbsp;in&nbsp;decimal&nbsp;degrees&nbsp;(positive&nbsp;east)
-<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Speed&nbsp;is&nbsp;not&nbsp;stored&nbsp;in&nbsp;this&nbsp;format&nbsp;and&nbsp;is&nbsp;set&nbsp;to&nbsp;zero.
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Speed&nbsp;is&nbsp;computed&nbsp;from&nbsp;the&nbsp;north&nbsp;and&nbsp;east&nbsp;velocities&nbsp;in&nbsp;fields&nbsp;7&nbsp;and&nbsp;8
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(m/s).
+<BR>
+
+<BR>&nbsp;&nbsp;&nbsp;13:&nbsp;Kongsberg&nbsp;kmall&nbsp;file&nbsp;with&nbsp;#SKM&nbsp;(sensor&nbsp;KM&nbsp;binary)&nbsp;records,&nbsp;for
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;example&nbsp;the&nbsp;NavLab&nbsp;and&nbsp;real-time&nbsp;navigation&nbsp;files&nbsp;written&nbsp;with&nbsp;Kongsberg
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;AUV&nbsp;data.&nbsp;Time,&nbsp;latitude&nbsp;and&nbsp;longitude&nbsp;are&nbsp;taken&nbsp;from&nbsp;each&nbsp;sample,&nbsp;and&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;speed&nbsp;from&nbsp;the&nbsp;north&nbsp;and&nbsp;east&nbsp;velocities.&nbsp;Records&nbsp;that&nbsp;end&nbsp;with&nbsp;a
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;length&nbsp;of&nbsp;0&nbsp;instead&nbsp;of&nbsp;the&nbsp;repeated&nbsp;datagram&nbsp;length&nbsp;are&nbsp;accepted.
 <DT><B>--nav-async</B>=<I>record_kind</I>
 
 <DD>
@@ -585,6 +593,20 @@ longitude and latitude logged in the MRZ datagrams, which are the position of th
 reference point rather than of the sonar; the navigation reported by <B>MB-System</B> is the position
 of the sonar reference point derived from it. Reading kmall data without <B>mbpreprocess</B>
 leaves the logged MRZ navigation, heading, and sensor depth unchanged.
+<BR>
+
+For Teledyne Reson 7k data (format 89), each of <B>--nav-async</B>, <B>--sensordepth-async</B>,
+<B>--heading-async</B> and <B>--attitude-async</B> that is not specified is chosen from the
+records found in the data, in the order of priority used by the format 89 reader itself:
+position from Navigation records (1015, MB_DATA_NAV), else Position records (1003,
+MB_DATA_NAV1); sensor depth from Navigation records, else Depth records (1008,
+MB_DATA_SENSORDEPTH); heading from Navigation records, else Attitude records (1016,
+MB_DATA_ATTITUDE), else Heading records (1013, MB_DATA_HEADING), else Custom Attitude
+records (1004, MB_DATA_ATTITUDE2); roll, pitch and heave from Attitude records, else Roll
+Pitch Heave records (1012, MB_DATA_ATTITUDE1), else Custom Attitude records. Values from
+two record types are never mixed. As when a source is specified explicitly, the bathymetry
+is then recalculated with the merged data. A warning is printed if none of these records is
+found for a value.
 <DT><B>--nav-sensor=</B><I>SENSORID</I>
 
 <DD>
@@ -920,8 +942,9 @@ value are:
 <BR>&nbsp;&nbsp;&nbsp;12:&nbsp;Kongsberg&nbsp;Navlab&nbsp;smoothed&nbsp;navigation&nbsp;binary&nbsp;file&nbsp;(typically&nbsp;named
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;navlab_smooth.bin).&nbsp;Records&nbsp;consist&nbsp;of&nbsp;21&nbsp;IEEE&nbsp;754&nbsp;double-precision
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;floating-point&nbsp;values&nbsp;in&nbsp;little-endian&nbsp;byte&nbsp;order&nbsp;with&nbsp;no&nbsp;file&nbsp;header.
-<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Roll&nbsp;is&nbsp;taken&nbsp;from&nbsp;field&nbsp;7&nbsp;(degrees,&nbsp;positive&nbsp;starboard&nbsp;up)&nbsp;and&nbsp;pitch
-<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;from&nbsp;field&nbsp;8&nbsp;(degrees,&nbsp;positive&nbsp;bow&nbsp;up).&nbsp;Heave&nbsp;is&nbsp;not&nbsp;available&nbsp;in&nbsp;this
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Roll&nbsp;is&nbsp;taken&nbsp;from&nbsp;field&nbsp;4&nbsp;(degrees,&nbsp;same&nbsp;values&nbsp;and&nbsp;sign&nbsp;as&nbsp;the&nbsp;roll
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;of&nbsp;the&nbsp;Kongsberg&nbsp;kmall&nbsp;attitude&nbsp;written&nbsp;with&nbsp;the&nbsp;same&nbsp;data)&nbsp;and&nbsp;pitch
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;from&nbsp;field&nbsp;5&nbsp;(degrees,&nbsp;positive&nbsp;bow&nbsp;up).&nbsp;Heave&nbsp;is&nbsp;not&nbsp;available&nbsp;in&nbsp;this
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;format&nbsp;and&nbsp;is&nbsp;set&nbsp;to&nbsp;zero.&nbsp;Field&nbsp;0&nbsp;provides&nbsp;the&nbsp;time&nbsp;in&nbsp;decimal&nbsp;epoch
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;seconds&nbsp;(seconds&nbsp;since&nbsp;1970).
 <DT><B>--attitude-async=</B><I>RECORDTYPE</I>

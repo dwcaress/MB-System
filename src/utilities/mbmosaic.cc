@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <getopt.h>
+#include <sys/stat.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -44,6 +45,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <limits>
+#include <map>
+#include <string>
+#include <vector>
 
 #include "mb_aux.h"
 #include "mb_define.h"
@@ -161,6 +165,7 @@ constexpr char usage_message_old[] =
 constexpr char usage_message[] =
     "mbmosaic\n"
     "\t--altitude-default=bathdef {-Zbathdef}\n"
+    "\t--average=db|linear {-Kdb|linear}\n"
     "\t--border=border {-Bborder}\n"
     "\t--bounds=west/east/south/north {-Rwest/east/south/north}\n"
     "\t--bounds=factor {-Rfactor}\n"
@@ -1056,6 +1061,241 @@ int mbmosaic_get_sspriorities(int verbose, int priority_mode, int n_priority_ang
 	return (status);
 }
 
+
+/*--------------------------------------------------------------------*/
+/* backscatter mosaic information (<root>.bsinfo): the level state of the
+   amplitude or sidescan values and the processing that made them, for each
+   file that contributes to the mosaic, and a summary of the mixture */
+struct mbmosaic_bsinfo {
+	FILE *fp = nullptr;
+	int pass = 0;                    /* gridding pass that records the files */
+	int nping = 0;                   /* data pings sampled in the current file */
+	std::vector<int> states;         /* distinct level states in the current file */
+	std::map<std::string, int> state_count;
+	std::map<std::string, int> settings_count;
+	std::map<std::string, int> level_count;
+	int nfiles = 0;
+	std::vector<int> sector;
+	std::vector<double> values[9];
+};
+constexpr int MBMOSAIC_BSINFO_PINGS = 10; /* data pings sampled per file */
+
+static void mbmosaic_bs_state_string(int state, char *string, size_t size) {
+	const struct {
+		int bit;
+		const char *name;
+	} terms[] = {{MB_RADIO_SOURCE_LEVEL, "source level"},
+	             {MB_RADIO_RX_SENSITIVITY, "receiver sensitivity"},
+	             {MB_RADIO_RANGE_LOSS, "range loss"},
+	             {MB_RADIO_AREA_FLAT, "flat-seafloor area"},
+	             {MB_RADIO_ANGLE_MODEL, "angle model"},
+	             {MB_RADIO_CALIBRATION, "calibration"},
+	             {MB_RADIO_AREA_TRUE, "true-seafloor area"},
+	             {MB_RADIO_UNKNOWN, "unknown"},
+	             {MB_RADIO_BEAM_PATTERN, "beam pattern table"}};
+	string[0] = '\0';
+	for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); i++) {
+		if (state & terms[i].bit) {
+			const size_t len = strlen(string);
+			snprintf(&string[len], size - len, "%s%s", len > 0 ? ", " : "", terms[i].name);
+		}
+	}
+	if (string[0] == '\0')
+		snprintf(string, size, "none");
+}
+
+/* the processing level (Schimel et al. 2018) of a level state, with the angle
+   correction of mbprocess applied (correction != 0) or not */
+static std::string mbmosaic_bs_level(int state, int correction) {
+	if (state & MB_RADIO_UNKNOWN)
+		return correction != 0 ? "unknown, angle table applied" : "unknown";
+	std::string level = "BL0";
+	if ((state & MB_RADIO_RANGE_LOSS) && (state & (MB_RADIO_AREA_FLAT | MB_RADIO_AREA_TRUE))) {
+		level = "BL2";
+		if ((state & MB_RADIO_SOURCE_LEVEL) && (state & MB_RADIO_RX_SENSITIVITY))
+			level = "BL3";
+	}
+	if (level != "BL0" && (correction != 0 || (state & MB_RADIO_ANGLE_MODEL)))
+		level = "BL4";
+	else if (correction != 0)
+		level += ", angle table applied";
+	if (level != "BL0" && level != "BL2" && !(state & MB_RADIO_CALIBRATION))
+		level += " uncalibrated";
+	return level;
+}
+
+/* sample the level state of one data ping */
+static void mbmosaic_bsinfo_ping(int verbose, struct mbmosaic_bsinfo *bs, int datatype, void *mbio_ptr, void *store_ptr) {
+	if (bs->fp == nullptr || bs->nping >= MBMOSAIC_BSINFO_PINGS)
+		return;
+	bs->nping++;
+	const int nalloc = static_cast<struct mb_io_struct *>(mbio_ptr)->beams_bath_alloc;
+	if (nalloc <= 0)
+		return;
+	if (static_cast<int>(bs->sector.size()) < nalloc) {
+		bs->sector.resize(nalloc);
+		for (std::vector<double> &v : bs->values)
+			v.resize(nalloc);
+	}
+	int kind = MB_DATA_NONE;
+	int nbeams = 0;
+	int amp_state = MB_RADIO_UNKNOWN;
+	int ss_state = MB_RADIO_UNKNOWN;
+	double bs_normal, bs_oblique, crossover_angle, range_normal, calibration_offset, soundspeed;
+	int error = MB_ERROR_NO_ERROR;
+	int state = MB_RADIO_UNKNOWN;
+	if (mb_extract_radiometry(verbose, mbio_ptr, store_ptr, nalloc, &kind, &nbeams, &amp_state, &ss_state, &bs_normal,
+	                          &bs_oblique, &crossover_angle, &range_normal, &calibration_offset, &soundspeed, bs->sector.data(),
+	                          bs->values[0].data(), bs->values[1].data(), bs->values[2].data(), bs->values[3].data(),
+	                          bs->values[4].data(), bs->values[5].data(), bs->values[6].data(), bs->values[7].data(),
+	                          &error) == MB_SUCCESS)
+		state = datatype == MBMOSAIC_DATA_SIDESCAN ? ss_state : amp_state;
+	if (std::find(bs->states.begin(), bs->states.end(), state) == bs->states.end())
+		bs->states.push_back(state);
+}
+
+/* the averaging line of a correction table ("## Averaging: ...", written by mbbackangle) */
+static void mbmosaic_table_averaging(const char *swathfile, const char *table, char *string, size_t size) {
+	snprintf(string, size, "db");
+	if (table == nullptr || table[0] == '\0') {
+		snprintf(string, size, "no table");
+		return;
+	}
+	mb_path tablepath = "";
+	if (table[0] == '/')
+		snprintf(tablepath, sizeof(tablepath), "%s", table);
+	else {
+		const char *slash = strrchr(swathfile, '/');
+		if (slash != nullptr)
+			snprintf(tablepath, sizeof(tablepath), "%.*s/%s", static_cast<int>(slash - swathfile), swathfile, table);
+		else
+			snprintf(tablepath, sizeof(tablepath), "%s", table);
+	}
+	FILE *tfp = fopen(tablepath, "r");
+	if (tfp == nullptr) {
+		snprintf(string, size, "table not found");
+		return;
+	}
+	char line[MB_PATH_MAXLINE];
+	for (int i = 0; i < 100 && fgets(line, sizeof(line), tfp) != nullptr && line[0] == '#'; i++) {
+		if (strncmp(line, "## Averaging:", 13) == 0) {
+			const char *value = &line[13];
+			while (*value == ' ')
+				value++;
+			snprintf(string, size, "%s", value);
+			const size_t len = strlen(string);
+			if (len > 0 && string[len - 1] == '\n')
+				string[len - 1] = '\0';
+			break;
+		}
+	}
+	fclose(tfp);
+}
+
+/* write the section of one contributing file and count its state and settings */
+static void mbmosaic_bsinfo_file(int verbose, struct mbmosaic_bsinfo *bs, int datatype, int pstatus, const char *path,
+                                 const char *file) {
+	if (bs->fp == nullptr)
+		return;
+	bs->nfiles++;
+	fprintf(bs->fp, "\nfile: %s\n", file);
+	if (pstatus == MB_PROCESSED_USE)
+		fprintf(bs->fp, "  processed from: %s\n", path);
+
+	/* level states */
+	char text[MB_PATH_MAXLINE];
+	std::string states;
+	for (size_t i = 0; i < bs->states.size(); i++) {
+		mbmosaic_bs_state_string(bs->states[i], text, sizeof(text));
+		char one[MB_PATH_MAXLINE + 16];
+		snprintf(one, sizeof(one), "%s0x%03x (%s)", i > 0 ? "; " : "", bs->states[i], text);
+		states += one;
+	}
+	if (states.empty())
+		states = "no data pings sampled";
+	fprintf(bs->fp, "  level state: %s%s\n", states.c_str(), bs->states.size() > 1 ? " [varies]" : "");
+	bs->state_count[states]++;
+
+	/* processing keywords of the parameter file */
+	struct mb_process_struct process;
+	int error = MB_ERROR_NO_ERROR;
+	char path_par[MB_PATH_MAXLINE];
+	snprintf(path_par, sizeof(path_par), "%s", path);
+	char parfile[MB_PATH_MAXLINE + 8];
+	snprintf(parfile, sizeof(parfile), "%s.par", path_par);
+	struct stat file_status;
+	if (stat(parfile, &file_status) != 0) {
+		/* a processed file listed directly (<root>p.mbXX): use the parameter file of
+		   the file it was processed from (<root>.mbXX) */
+		const char *suffix = strrchr(path, '.');
+		if (suffix != nullptr && suffix > path && *(suffix - 1) == 'p' && strncmp(suffix, ".mb", 3) == 0) {
+			snprintf(path_par, sizeof(path_par), "%.*s%s", static_cast<int>(suffix - path - 1), path, suffix);
+			snprintf(parfile, sizeof(parfile), "%s.par", path_par);
+		}
+	}
+	std::string settings;
+	int correction = 0;
+	if (stat(parfile, &file_status) == 0 && mb_pr_readpar(verbose, path_par, false, &process, &error) == MB_SUCCESS) {
+		if (strcmp(path_par, path) != 0)
+			fprintf(bs->fp, "  parameter file of: %s\n", path_par);
+		char line[4 * MB_PATH_MAXLINE];
+		snprintf(line, sizeof(line), "BSLEVELMODE %d BSLEVELSLOPE %d BSLEVELLAMBERT %d; BSPATTERNMODE %d BSPATTERNFILE %s",
+		         process.mbp_bslevel_mode, process.mbp_bslevel_slope, process.mbp_bslevel_lambert,
+		         process.mbp_bspattern_mode, process.mbp_bspattern_mode != 0 ? process.mbp_bspattern_file : "-");
+		settings = line;
+		fprintf(bs->fp, "  level reduction: %s\n", line);
+		const bool sidescan = datatype == MBMOSAIC_DATA_SIDESCAN;
+		const int mode = sidescan ? process.mbp_sscorr_mode : process.mbp_ampcorr_mode;
+		correction = mode;
+		const char *table = sidescan ? process.mbp_sscorrfile : process.mbp_ampcorrfile;
+		const double refmin = sidescan ? process.mbp_sscorr_refmin : process.mbp_ampcorr_refmin;
+		const double refmax = sidescan ? process.mbp_sscorr_refmax : process.mbp_ampcorr_refmax;
+		char reference[64];
+		if (refmax > refmin)
+			snprintf(reference, sizeof(reference), "%sCORRREFERENCE %g/%g", sidescan ? "SS" : "AMP", refmin, refmax);
+		else
+			snprintf(reference, sizeof(reference), "%sCORRANGLE %g", sidescan ? "SS" : "AMP",
+			         sidescan ? process.mbp_sscorr_angle : process.mbp_ampcorr_angle);
+		char averaging[MB_PATH_MAXLINE];
+		if (mode != 0)
+			mbmosaic_table_averaging(path_par, table, averaging, sizeof(averaging));
+		else
+			snprintf(averaging, sizeof(averaging), "-");
+		snprintf(line, sizeof(line), "%sCORRMODE %d %sCORRTYPE %d %sCORRSLOPE %d %s; table averaging: %s",
+		         sidescan ? "SS" : "AMP", mode, sidescan ? "SS" : "AMP",
+		         sidescan ? process.mbp_sscorr_type : process.mbp_ampcorr_type, sidescan ? "SS" : "AMP",
+		         sidescan ? process.mbp_sscorr_slope : process.mbp_ampcorr_slope, reference, averaging);
+		fprintf(bs->fp, "  angle correction: %s\n", line);
+		settings += "; ";
+		settings += line;
+		if (sidescan) {
+			snprintf(line, sizeof(line), "SSRECALCMODE %d", process.mbp_ssrecalc_mode);
+			fprintf(bs->fp, "  sidescan recalculation: %s\n", line);
+			settings += "; ";
+			settings += line;
+		}
+	}
+	else {
+		settings = "no parameter file";
+		fprintf(bs->fp, "  parameter file: none\n");
+	}
+	bs->settings_count[settings]++;
+
+	/* processing level */
+	std::string level;
+	for (size_t i = 0; i < bs->states.size(); i++) {
+		const std::string one = mbmosaic_bs_level(bs->states[i], correction);
+		if (i == 0)
+			level = one;
+		else if (one != level)
+			level = "mixed";
+	}
+	if (level.empty())
+		level = "unknown";
+	fprintf(bs->fp, "  processing level: %s\n", level.c_str());
+	bs->level_count[level]++;
+}
+
 /*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
@@ -1107,6 +1347,7 @@ int main(int argc, char **argv) {
 	double priority_azimuth = 0.0;
 	double priority_azimuth_factor = 1.0;
 	double scale = 1.0;
+	bool average_linear = false; /* Gaussian mean of the linear intensities 10^(value/10) */
 	double extend = 0.0;
 	priority_table_t priority_source = MBMOSAIC_PRIORITYTABLE_FILE;
 	char pfile[MB_PATH_MAXLINE] = "";
@@ -1122,6 +1363,7 @@ int main(int argc, char **argv) {
 		static struct option options[] = {{"verbose", no_argument, nullptr, 0},
 		                                  {"help", no_argument, nullptr, 0},
 		                                  {"altitude-default", required_argument, nullptr, 0},
+		                                  {"average", required_argument, nullptr, 0},
 		                                  {"border", required_argument, nullptr, 0},
 		                                  {"bounds", required_argument, nullptr, 0},
 		                                  {"data-type", required_argument, nullptr, 0},
@@ -1149,7 +1391,7 @@ int main(int argc, char **argv) {
 		bool help = false;
 		int c;
 		int option_index;
-		while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:E:e:F:f:G:g:HhI:i:J:j:L:l:MmNnO:o:P:p:R:r:S:s:T:t:U:u:VvW:w:X:x:Y:y:Z:z:", options, &option_index)) !=
+		while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:E:e:F:f:G:g:HhI:i:J:j:K:k:L:l:MmNnO:o:P:p:R:r:S:s:T:t:U:u:VvW:w:X:x:Y:y:Z:z:", options, &option_index)) !=
 		       -1)
 		{
 			switch (c) {
@@ -1374,6 +1616,16 @@ int main(int argc, char **argv) {
 				else if (strcmp("altitude-default", options[option_index].name) == 0) {
 					sscanf(optarg, "%lf", &altitude_default);
 				}
+				else if (strcmp("average", options[option_index].name) == 0) {
+					if (strcmp(optarg, "linear") == 0)
+						average_linear = true;
+					else if (strcmp(optarg, "db") == 0)
+						average_linear = false;
+					else {
+						fprintf(stderr, "\nInvalid argument to --average: %s (db or linear)\n", optarg);
+						errflg = true;
+					}
+				}
 
 				break;
 
@@ -1477,6 +1729,17 @@ int main(int argc, char **argv) {
 			case 'j':
 				sscanf(optarg, "%1023s", projection_pars);
 				projection_pars_f = true;
+				break;
+			case 'K':
+			case 'k':
+				if (strcmp(optarg, "linear") == 0)
+					average_linear = true;
+				else if (strcmp(optarg, "db") == 0)
+					average_linear = false;
+				else {
+					fprintf(stderr, "\nInvalid argument to -K: %s (db or linear)\n", optarg);
+					errflg = true;
+				}
 				break;
 			case 'L':
 			case 'l':
@@ -1698,6 +1961,7 @@ int main(int argc, char **argv) {
 			if (gridkind == MBMOSAIC_GMTGRD)
 				fprintf(outfp, "dbg2       gmt grid format id:   %s\n", gridkindstring);
 			fprintf(outfp, "dbg2       scale:                %f\n", scale);
+			fprintf(outfp, "dbg2       average_linear:       %d\n", average_linear);
 			fprintf(outfp, "dbg2       border:               %f\n", border);
 			fprintf(outfp, "dbg2       extend:               %f\n", extend);
 			fprintf(outfp, "dbg2       tension:              %f\n", tension);
@@ -2282,6 +2546,8 @@ int main(int argc, char **argv) {
 		else if (grid_mode == MBMOSAIC_AVERAGE) {
 			fprintf(outfp, "  Average of highest weighted pixels\n");
 			fprintf(outfp, "  Pixel weighting range: %f\n", priority_range);
+			if (average_linear && (datatype == MBMOSAIC_DATA_AMPLITUDE || datatype == MBMOSAIC_DATA_SIDESCAN))
+				fprintf(outfp, "  Averaging: mean of the linear intensities 10^(value/10), given in dB\n");
 		}
 		if (priority_mode == MBMOSAIC_PRIORITY_NONE)
 			fprintf(outfp, "  All pixels weighted evenly\n");
@@ -2382,6 +2648,13 @@ int main(int argc, char **argv) {
 		status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(int), (void **)&num, &error);
 	double *sigma = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&sigma, &error);
+	/* with linear averaging grid holds the weighted sum of the intensities and
+	   griddb that of the dB values, from which the standard deviation (in dB) follows */
+	const bool linear = average_linear && grid_mode == MBMOSAIC_AVERAGE &&
+	                    (datatype == MBMOSAIC_DATA_AMPLITUDE || datatype == MBMOSAIC_DATA_SIDESCAN);
+	double *griddb = nullptr;
+	if (linear)
+		status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&griddb, &error);
 	float *output = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, xdim * ydim * sizeof(float), (void **)&output, &error);
 
@@ -2473,6 +2746,44 @@ int main(int argc, char **argv) {
 	double table_range[MB7K2SS_NUM_ANGLES];
 
 	bool file_in_bounds = false;
+
+	/* backscatter mosaic information, recorded in the pass that makes the final grid */
+	struct mbmosaic_bsinfo bsinfo;
+	if (datatype == MBMOSAIC_DATA_AMPLITUDE || datatype == MBMOSAIC_DATA_SIDESCAN) {
+		mb_path bsinfofile = "";
+		snprintf(bsinfofile, sizeof(bsinfofile), "%s.%s.bsinfo", fileroot,
+		         gridkind == MBMOSAIC_ASCII || gridkind == MBMOSAIC_ARCASCII ? "asc" : (gridkind == MBMOSAIC_OLDGRD ? "grd1" : "grd"));
+		bsinfo.fp = fopen(bsinfofile, "w");
+		if (bsinfo.fp == nullptr)
+			fprintf(outfp, "\nUnable to open backscatter mosaic information file <%s>\n", bsinfofile);
+		else {
+			bsinfo.pass = grid_mode == MBMOSAIC_AVERAGE ? 2 : 1;
+			fprintf(bsinfo.fp, "# Backscatter mosaic information written by program %s\n", program_name);
+			fprintf(bsinfo.fp, "# MB-system Version %s\n", MB_VERSION);
+			fprintf(bsinfo.fp, "mosaic: %s\n", fileroot);
+			fprintf(bsinfo.fp, "data: %s%s, values as stored\n",
+			        datatype == MBMOSAIC_DATA_SIDESCAN ? "sidescan" : "beam amplitude", usefiltered ? " (filtered)" : "");
+			if (grid_mode == MBMOSAIC_AVERAGE)
+				fprintf(bsinfo.fp, "cell value: Gaussian weighted mean (-F%g, priority weight %d, scale %g), averaging %s\n",
+				        priority_range, weight_priorities, scale,
+				        average_linear ? "linear (mean of 10^(value/10), in dB)" : "db (mean of the dB values)");
+			else
+				fprintf(bsinfo.fp, "cell value: single highest priority value\n");
+			if (priority_mode == MBMOSAIC_PRIORITY_NONE)
+				fprintf(bsinfo.fp, "priority: none\n");
+			if (priority_mode & MBMOSAIC_PRIORITY_ANGLE) {
+				if (priority_source == MBMOSAIC_PRIORITYTABLE_FILE)
+					fprintf(bsinfo.fp, "priority: flat-bottom angle table file %s\n", pfile);
+				else
+					fprintf(bsinfo.fp, "priority: flat-bottom angle table -Y%d\n", priority_source);
+			}
+			if (priority_mode & MBMOSAIC_PRIORITY_AZIMUTH)
+				fprintf(bsinfo.fp, "priority: look azimuth %g, factor %g\n", priority_azimuth, priority_azimuth_factor);
+			if (priority_mode & MBMOSAIC_PRIORITY_HEADING)
+				fprintf(bsinfo.fp, "priority: heading %g, factor %g\n", priority_azimuth, priority_azimuth_factor);
+			fprintf(bsinfo.fp, "level state: sampled from the first %d data pings of each file\n", MBMOSAIC_BSINFO_PINGS);
+		}
+	}
 
 	/***** do first pass gridding *****/
 	if (grid_mode == MBMOSAIC_SINGLE_BEST || priority_mode != MBMOSAIC_PRIORITY_NONE) {
@@ -2661,6 +2972,8 @@ int main(int argc, char **argv) {
 						}
 
 						if (status == MB_SUCCESS && kind == MB_DATA_DATA) {
+							if (bsinfo.pass == 1)
+								mbmosaic_bsinfo_ping(verbose, &bsinfo, datatype, mbio_ptr, store_ptr);
 							/* get attitude using mb_extract_nav(), but do not overwrite the navigation that 
 								may derive from an alternative navigation source */
 							double tnavlon, tnavlat, tspeed, theading;
@@ -2961,6 +3274,10 @@ int main(int argc, char **argv) {
 						}
 					}
 					mb_close(verbose, &mbio_ptr, &error);
+					if (bsinfo.pass == 1 && ndatafile > 0)
+						mbmosaic_bsinfo_file(verbose, &bsinfo, datatype, pstatus, path, file);
+					bsinfo.nping = 0;
+					bsinfo.states.clear();
 					status = MB_SUCCESS;
 					error = MB_ERROR_NO_ERROR;
 				}
@@ -3036,6 +3353,8 @@ int main(int argc, char **argv) {
 				grid[kgrid] = 0.0;
 				cnt[kgrid] = 0;
 				sigma[kgrid] = 0.0;
+				if (linear)
+					griddb[kgrid] = 0.0;
 			}
 
 		/* read in data */
@@ -3220,6 +3539,8 @@ int main(int argc, char **argv) {
 						}
 
 						if (status == MB_SUCCESS && kind == MB_DATA_DATA) {
+							if (bsinfo.pass == 2)
+								mbmosaic_bsinfo_ping(verbose, &bsinfo, datatype, mbio_ptr, store_ptr);
 							/* get attitude using mb_extract_nav(), but do not overwrite the navigation that 
 								may derive from an alternative navigation source */
 							double tnavlon, tnavlat, tspeed, theading;
@@ -3336,7 +3657,12 @@ int main(int argc, char **argv) {
 														norm_weight *= priorities[ib] * priorities[ib];
 													norm[kgrid] += norm_weight;
 													if (datatype == MBMOSAIC_DATA_AMPLITUDE) {
-														grid[kgrid] += norm_weight * amp[ib];
+														if (linear) {
+															grid[kgrid] += norm_weight * pow(10.0, 0.1 * amp[ib]);
+															griddb[kgrid] += norm_weight * amp[ib];
+														}
+														else
+															grid[kgrid] += norm_weight * amp[ib];
 														sigma[kgrid] += norm_weight * amp[ib] * amp[ib];
 													}
 													else if (datatype == MBMOSAIC_DATA_FLAT_GRAZING) {
@@ -3524,7 +3850,12 @@ int main(int argc, char **argv) {
 														norm_weight *= priorities[ib];
 													else if (weight_priorities == 2)
 														norm_weight *= priorities[ib] * priorities[ib];
-													grid[kgrid] += norm_weight * ss[ib];
+													if (linear) {
+														grid[kgrid] += norm_weight * pow(10.0, 0.1 * ss[ib]);
+														griddb[kgrid] += norm_weight * ss[ib];
+													}
+													else
+														grid[kgrid] += norm_weight * ss[ib];
 													norm[kgrid] += norm_weight;
 													sigma[kgrid] += norm_weight * ss[ib] * ss[ib];
 													cnt[kgrid]++;
@@ -3537,6 +3868,10 @@ int main(int argc, char **argv) {
 						}
 					}
 					mb_close(verbose, &mbio_ptr, &error);
+					if (bsinfo.pass == 2 && ndatafile > 0)
+						mbmosaic_bsinfo_file(verbose, &bsinfo, datatype, pstatus, path, file);
+					bsinfo.nping = 0;
+					bsinfo.states.clear();
 					status = MB_SUCCESS;
 					error = MB_ERROR_NO_ERROR;
 				}
@@ -3603,8 +3938,15 @@ int main(int argc, char **argv) {
 				const int kgrid = i * gydim + j;
 				if (cnt[kgrid] > 0) {
 					nbinset++;
-					grid[kgrid] = grid[kgrid] / norm[kgrid];
-					sigma[kgrid] = sqrt(fabs(sigma[kgrid] / norm[kgrid] - grid[kgrid] * grid[kgrid]));
+					if (linear) {
+						const double mean_db = griddb[kgrid] / norm[kgrid];
+						sigma[kgrid] = sqrt(fabs(sigma[kgrid] / norm[kgrid] - mean_db * mean_db));
+						grid[kgrid] = grid[kgrid] > 0.0 ? 10.0 * log10(grid[kgrid] / norm[kgrid]) : mean_db;
+					}
+					else {
+						grid[kgrid] = grid[kgrid] / norm[kgrid];
+						sigma[kgrid] = sqrt(fabs(sigma[kgrid] / norm[kgrid] - grid[kgrid] * grid[kgrid]));
+					}
 				}
 				else {
 					grid[kgrid] = clipvalue;
@@ -3995,6 +4337,19 @@ int main(int argc, char **argv) {
 		strcpy(sdlabel, "Sidescan Standard Deviation (m)");
 		strcpy(title, "Sidescan Grid");
 	}
+
+	/* a backscatter mosaic of a known processing level says so in its title */
+	if (bsinfo.fp != nullptr && !bsinfo.level_count.empty()) {
+		std::string level = bsinfo.level_count.size() == 1 ? bsinfo.level_count.begin()->first : "mixed levels";
+		if (level.compare(0, 7, "unknown") != 0) {
+			const size_t space = level.find(' ');
+			if (space != std::string::npos && level != "mixed levels")
+				level = level.substr(0, space);
+			snprintf(title, sizeof(title), "%s %s, %s (dB)", datatype == MBMOSAIC_DATA_SIDESCAN ? "Sidescan backscatter" : "Backscatter",
+			         level.c_str(), grid_mode != MBMOSAIC_AVERAGE ? "highest priority value" : (average_linear ? "linear mean" : "dB mean"));
+		}
+		fprintf(bsinfo.fp, "grid title: %s\n", title);
+	}
 	else if (datatype == MBMOSAIC_DATA_FLAT_GRAZING) {
 		strcpy(zlabel, "Degrees");
 		strcpy(nlabel, "Number of Bottom Data Points");
@@ -4164,7 +4519,25 @@ int main(int argc, char **argv) {
 	mb_freed(verbose, __FILE__, __LINE__, (void **)&cnt, &error);
 	if (clip != 0)
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&num, &error);
+	/* summary of the backscatter mosaic information */
+	if (bsinfo.fp != nullptr) {
+		fprintf(bsinfo.fp, "\nsummary: %d files\n", bsinfo.nfiles);
+		fprintf(bsinfo.fp, "level states:%s\n", bsinfo.state_count.size() > 1 ? " MIXED" : "");
+		for (const auto &entry : bsinfo.state_count)
+			fprintf(bsinfo.fp, "  %d files: %s\n", entry.second, entry.first.c_str());
+		fprintf(bsinfo.fp, "processing levels:%s\n", bsinfo.level_count.size() > 1 ? " MIXED" : "");
+		for (const auto &entry : bsinfo.level_count)
+			fprintf(bsinfo.fp, "  %d files: %s\n", entry.second, entry.first.c_str());
+		fprintf(bsinfo.fp, "processing:%s\n", bsinfo.settings_count.size() > 1 ? " MIXED" : "");
+		for (const auto &entry : bsinfo.settings_count)
+			fprintf(bsinfo.fp, "  %d files: %s\n", entry.second, entry.first.c_str());
+		fclose(bsinfo.fp);
+		bsinfo.fp = nullptr;
+	}
+
 	mb_freed(verbose, __FILE__, __LINE__, (void **)&sigma, &error);
+	if (griddb != nullptr)
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&griddb, &error);
 	mb_freed(verbose, __FILE__, __LINE__, (void **)&output, &error);
 	if (priority_source == MBMOSAIC_PRIORITYTABLE_FILE && n_priority_angle > 0) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&priority_angle_angle, &error);

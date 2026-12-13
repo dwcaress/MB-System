@@ -1,9 +1,13 @@
 set(tests
+    kmall_backscatter_test
     mb7k2jstar_test
     mbabsorption_test
     mbareaclean_test
     mbauvloglist_test
     mbbackangle_test
+    mbbackclass_test
+    mbbackara_test
+    mbbackpattern_test
     mbclean_test
     mbconfig_test
     mbcopy_test

@@ -1,0 +1,289 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbsvpextract</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbsvpextract</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  4 November 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbsvpextract</B> - Extract World Ocean Atlas sound velocity profiles at the
+sites of a site file or the waypoints of a route file.
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbsvpextract</B>
+<BR>
+
+--input=file {-Ifile} (or --sites=file or --route=file)
+<BR>
+
+--svpfolder=directory {-Sdirectory}
+<BR>
+
+--outputfolder=directory {-Odirectory}
+<BR>
+
+--woa-version=18|23
+<BR>
+
+--period=period {-Pperiod}
+<BR>
+
+--resolution=01|04 {-R01|04}
+<BR>
+
+--formula=chen|leroy|both
+<BR>
+
+--strict-nearest
+<BR>
+
+--overwrite
+<BR>
+
+--help {-H}
+<BR>
+
+--verbose {-V}
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<B>mbsvpextract</B> writes annual sound velocity profiles (SVPs) from a World Ocean
+Atlas sound speed grid for positions chosen by the user. It does not need swath
+data, so it can prepare profiles for earlier cruises and for planned surveys. A profile
+is a climatological candidate, not a forecast or a measurement of the water
+column at that position. <B><A HREF="mbsvpbest.html">mbsvpbest</A></B>(1) can compare candidates on swath data.
+<P>
+<B>Positions</B>
+
+<BR>
+
+The positions come from an MB-System site file (.ste), with one profile for each site, or
+from a route file (.rte), with one profile for each waypoint. These files are
+described in <B><A HREF="mbgrdviz.html">mbgrdviz</A></B>(1). A waypoint is a numeric line with a comment starting with
+&quot;## WAYPOINT&quot;, such as &quot;## WAYPOINT&quot; or &quot;## WAYPOINT STARTLINE&quot;. Numeric lines without
+this comment only give the topography between waypoints and are not used, and a
+file with no such lines is an error. Only the position is read, and the topography
+in the file plays no part. A file with several routes gives waypoints for each of them.
+<P>
+<B>Sound speed grids</B>
+
+<BR>
+
+The program requires at least one of the sound speed datasets posted at
+<A HREF="https://zenodo.org/communities/mb-system_woa_svp_datasets/">https://zenodo.org/communities/mb-system_woa_svp_datasets/</A>
+<BR>
+
+You name the grid to use with <B>--woa-version</B>, <B>--period</B> and
+<B>--resolution</B>; none of them has a default, because the datasets installed differ
+from one user to another. The grid is the annual file
+woaYY_PERIOD_svp00_RR.nc in the directory given with <B>--svpfolder</B>. It must contain
+the variable v_an_chen, v_an_leroy or both, as needed for <B>--formula</B>, on the
+dimensions depth, lat and lon.
+<P>
+<B>Grid cell</B>
+
+<BR>
+
+Each position takes the profile of the nearest grid cell that can be completed
+to 11000 m, among the 16 nearest cells, or only the nearest with
+<B>--strict-nearest</B>. Using another cell than the nearest gives a warning. All wanted
+formulas must complete in the same cell. A position outside a cropped grid fails. One cell can serve
+several positions; each still gets its own file.
+<P>
+<B>Completion to 11000 m</B>
+
+<BR>
+
+Invalid samples are removed, and a profile must start within 1 m of the surface. A profile
+that stops short continues through nearby deeper cells of the same grid, stepping to
+deeper ones until none lies within 8 degrees. The shape of the neighbour is used, with an offset
+at the join that fades with depth so that nothing jumps. A neighbour that differs by more than 10 m/s
+at the join is refused, because it likely holds another water mass, such as across a sill. Below that,
+only pressure changes the speed: potential temperature and salinity are held at their values in the
+last sample, assuming a salinity of 35 to find the temperature. Full depth CTD casts from hadal
+trenches support this (Kolbusz and Jamieson, 2024). A tail is a processing estimate, not an observation.
+<P>
+<B>Files</B>
+
+<BR>
+
+Profiles are named after the site, or after the route and waypoint number counted from zero
+such as Route_1_WP000.svp, using safe characters only. With <B>--formula=both</B>
+the names end in _chen and _leroy. The first comment gives the formula, period and
+position name, and a comment starting with # MBSVPEXTRACT_LOCATION gives the requested position,
+the position of the grid cell, whether a deeper neighbour was used and the depth where the pressure-only
+tail starts. A position that fails is recorded and the next one
+goes on. Each run also writes a new summary, mbsvpextract-DATE-TIME.json, updated after each
+position.
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H2>MB-SYSTEM AUTHORSHIP</H2>
+
+David W. Caress
+<BR>
+
+<BR>&nbsp;&nbsp;Monterey&nbsp;Bay&nbsp;Aquarium&nbsp;Research&nbsp;Institute
+<BR>
+
+Dale N. Chayes
+<BR>
+
+<BR>&nbsp;&nbsp;Center&nbsp;for&nbsp;Coastal&nbsp;and&nbsp;Ocean&nbsp;Mapping
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;New&nbsp;Hampshire
+<BR>
+
+Christian dos Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM&nbsp;-&nbsp;Center&nbsp;for&nbsp;Marine&nbsp;Environmental&nbsp;Sciences
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;Bremen
+<A NAME="lbAG">&nbsp;</A>
+<H2>AUTHORSHIP OF THIS PROGRAM</H2>
+
+Christian dos Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM,&nbsp;University&nbsp;of&nbsp;Bremen
+<P>
+<A NAME="lbAH">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>--formula=chen|leroy|both</B>
+
+<DD>
+Sound speed formula of the profiles: Chen and Millero, Leroy, or one file for each.
+Default: chen.
+<DT><B>--help {-H}</B>
+
+<DD>
+Print a short description and the usage, and exit.
+<DT><B>--input=</B><I>file</I> {-I<I>file</I>}
+
+<DD>
+Site or route file, told apart by its header line and then by its suffix.
+<B>--sites</B> and <B>--route</B> give the same file and state the type. Required.
+<DT><B>--outputfolder=</B><I>directory</I> {-O<I>directory</I>}
+
+<DD>
+Directory of the output, made if necessary. Required.
+<DT><B>--overwrite</B>
+
+<DD>
+Replace existing profile files. Without it, a position whose file exists fails.
+<DT><B>--period=</B><I>period</I> {-P<I>period</I>}
+
+<DD>
+Climatological period of the grid, such as decav, A5B7 or B5C2. Required.
+<DT><B>--resolution=01|04 {-R01|04}</B>
+
+<DD>
+Grid resolution: 01 is 1 degree, 04 is 0.25 degree. Required.
+<DT><B>--route=</B><I>file</I>
+
+<DD>
+Route file. See <B>--input</B>.
+<DT><B>--sites=</B><I>file</I>
+
+<DD>
+Site file. See <B>--input</B>.
+<DT><B>--strict-nearest</B>
+
+<DD>
+Use only the nearest grid cell.
+<DT><B>--svpfolder=</B><I>directory</I> {-S<I>directory</I>}
+
+<DD>
+Directory of the sound speed grids. Required.
+<DT><B>--verbose {-V}</B>
+
+<DD>
+Print the version. Repeat for debugging output.
+<DT><B>--woa-version=18|23</B>
+
+<DD>
+World Ocean Atlas edition of the grid. Required.
+<P>
+</DL>
+<A NAME="lbAI">&nbsp;</A>
+<H2>EXIT STATUS</H2>
+
+0 on success, 1 if any position or the run failed, 9 for wrong usage and 130 after an
+interrupt.
+<P>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>EXAMPLES</H2>
+
+Extract WOA23 decav profiles at 1 degree for the sites of a file:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbsvpextract -I sites.ste -S woa_data --woa-version=23 -P decav -R 01 -O profiles<BR>
+<P>
+Extract WOA18 A5B7 profiles at 0.25 degree for the waypoints of a route, with both formulas:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbsvpextract -I route.rte -S woa_data --woa-version=18 -P A5B7 -R 04 --formula=both -O profiles<BR>
+<P>
+<A NAME="lbAK">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbgrdviz.html">mbgrdviz</A></B>(1), <B><A HREF="mblevitus.html">mblevitus</A></B>(1), <B><A HREF="mbprocess.html">mbprocess</A></B>(1), <B><A HREF="mbsvpbest.html">mbsvpbest</A></B>(1),
+<B><A HREF="mbsvplist.html">mbsvplist</A></B>(1), <B><A HREF="mbsystem.html">mbsystem</A></B>(1)
+<P>
+<A NAME="lbAL">&nbsp;</A>
+<H2>BUGS</H2>
+
+Only annual profiles are available.
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAF">MB-SYSTEM AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAG">AUTHORSHIP OF THIS PROGRAM</A><DD>
+<DT><A HREF="#lbAH">OPTIONS</A><DD>
+<DT><A HREF="#lbAI">EXIT STATUS</A><DD>
+<DT><A HREF="#lbAJ">EXAMPLES</A><DD>
+<DT><A HREF="#lbAK">SEE ALSO</A><DD>
+<DT><A HREF="#lbAL">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 4 November 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

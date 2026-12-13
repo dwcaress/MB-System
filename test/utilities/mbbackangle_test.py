@@ -36,6 +36,29 @@ class MbbackangleTest(unittest.TestCase):
     self.assertIn('Version', output)
     self.assertIn('reads a swath sonar data file', output)
     self.assertIn('tables containing the average amplitude', output)
+    self.assertIn('--response=file {-Ofile}', output)
+    self.assertIn('--average=db|linear {-Mdb|linear}', output)
+    self.assertIn('--reference-interval=min/max {-Emin/max}', output)
+    self.assertIn('--response-only', output)
+    self.assertIn('--remove-lambert', output)
+
+  def testRemoveLambertNeedsResponseOnly(self):
+    raised = False
+    try:
+      subprocess.check_output([self.cmd, '--remove-lambert'], stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as e:
+      raised = True
+      self.assertIn(b'--remove-lambert is allowed only with --response-only', e.output)
+    self.assertTrue(raised)
+
+  def testResponseOnlyNeedsResponse(self):
+    raised = False
+    try:
+      subprocess.check_output([self.cmd, '--response-only'], stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as e:
+      raised = True
+      self.assertIn(b'--response-only needs --response=file', e.output)
+    self.assertTrue(raised)
 
   def testHelpVerbose2(self):
     cmd = [self.cmd, '-h', '-V', '-V']

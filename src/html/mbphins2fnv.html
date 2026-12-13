@@ -1,0 +1,290 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbphins2fnv</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbphins2fnv</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  8 December 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbphins2fnv</B> - converts iXblue PHINS binary navigation and attitude
+frames to an MB-System fast navigation (fnv) text file.
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbphins2fnv</B> <B>--input</B>=<I>file</I> [<B>--output</B>=<I>file</I>]
+[<B>--date</B>=<I>yyyymmdd</I>] [<B>--verbose</B>] [<B>--help</B>]
+<BR>
+
+<B>mbphins2fnv</B> <B>-I</B><I>file</I> [<B>-O</B><I>file</I>] [<B>-D</B><I>yyyymmdd</I>]
+[<B>-V</B>] [<B>-H</B>]
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<B>mbphins2fnv</B> converts a file of binary navigation and attitude frames
+output by an iXblue PHINS inertial navigation system (typically logged at
+100 Hz to files named <I>yyyymmdd_hhmmss.ph</I>) into an MB-System fast
+navigation (fnv) ASCII text file. Every valid frame is written; the time
+series is not decimated.
+<P>
+The fnv file holds position, heading, speed, sensor depth, roll, pitch and
+heave, and can be merged into swath data with <B>mbpreprocess</B> as
+navigation, heading, sensor depth and attitude, all with merge file format 9
+(see the EXAMPLES). Swath data formats that hold no navigation or attitude
+of their own, such as data logged directly from a sonar head, are
+processed this way.
+<P>
+Each PHINS frame is 84 bytes long. It starts with <B>$</B> and ends with
+<B>#</B>, and its values are big-endian:
+<P>
+<PRE>
+  byte  0      '$'
+  byte  1      spare
+  byte  2      day (BCD; zero in the files seen, not used)
+  bytes 3-5    hours, minutes, seconds of the day (BCD)
+  bytes 6-8    fraction of the second, six BCD digits
+  bytes 9-12   INS interface status (u32, not used)
+  bytes 13-16  INS algorithm status (u32, not used)
+  bytes 17-28  heading, roll, pitch (f32, radians)
+  bytes 29-36  latitude, longitude (s32; 2^31 = 90 and 180 degrees)
+  bytes 37-40  altitude (f32, m, positive up)
+  bytes 41-52  north, west and vertical speed (f32, m/s)
+  bytes 53-56  heave (f32, m, positive up)
+  bytes 57-80  standard deviations (f32, not used)
+  bytes 81-82  CRC-16/X-25 of bytes 1-80, low byte first
+  byte  83     '#'
+</PRE>
+
+<P>
+A frame is used only if both delimiters and the CRC are correct and its
+time is valid. Bytes outside valid frames (for example a damaged frame)
+are skipped until the next valid frame, and the number of bytes skipped is
+reported.
+<P>
+The frames hold only the time of day. The date is taken from the first
+<I>yyyymmdd</I> group of digits in the input file name (for example
+20231008_101620.ph), or from the <B>--date</B> option. When the file name
+also holds the time <I>hhmmss</I> after the date, the first frame is placed
+on the day before or after the named date if its time of day differs from
+the named time by more than twelve hours, so that a file started just
+before or after midnight gets the right date. A day is added whenever the
+time of day wraps past midnight within the file.
+<P>
+The output is in time order. Frames logged slightly out of order (up to one
+second) are moved into place. A frame whose time stamp is more than 0.02 s
+later than both of its neighbours in the file is dropped, because its stamp
+is wrong while its values fit its place in the file; so is a frame with the
+same time stamp as the one before. The numbers of frames dropped are
+reported.
+<P>
+The values are converted to the MB-System conventions:
+<P>
+<PRE>
+  longitude, latitude  decimal degrees
+  heading              degrees, 0-360, clockwise from north
+  speed                km/hr, from the north and west speeds
+  sensordepth          m, positive down: the negated PHINS altitude
+  roll                 degrees, positive starboard up: the negated
+                       PHINS roll (positive port side up)
+  pitch                degrees, positive bow up: the negated
+                       PHINS pitch (positive bow down)
+  heave                m, positive up, as recorded
+</PRE>
+
+<P>
+Position and sensor depth are those of the PHINS reference point. The
+offsets between the PHINS and the sonar are applied by <B>mbpreprocess</B>
+from a platform file.
+<P>
+The PHINS heave is a filtered vertical motion. On a submerged vehicle the
+sensor depth already holds the vertical motion, so the heave should not be
+applied as well; use the <B>mbpreprocess</B> option <B>--attitude-zero-heave</B>
+in that case.
+<P>
+The fnv file is a tab-separated text file. The first two lines are
+comments beginning with <B>##</B>. Each following line holds:
+<P>
+<PRE>
+  yyyy mm dd hh mm ss.ssssss
+  epoch_seconds
+  longitude (deg)
+  latitude (deg)
+  heading (deg)
+  speed (km/hr)
+  sensordepth (m)
+  roll (deg)
+  pitch (deg)
+  heave (m)
+</PRE>
+
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H2>MB-SYSTEM AUTHORSHIP</H2>
+
+David W. Caress
+<BR>
+
+<BR>&nbsp;&nbsp;Monterey&nbsp;Bay&nbsp;Aquarium&nbsp;Research&nbsp;Institute
+<BR>
+
+Dale N. Chayes
+<BR>
+
+<BR>&nbsp;&nbsp;Center&nbsp;for&nbsp;Coastal&nbsp;and&nbsp;Ocean&nbsp;Mapping
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;New&nbsp;Hampshire
+<BR>
+
+Christian dos Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM,&nbsp;University&nbsp;of&nbsp;Bremen
+<P>
+<A NAME="lbAG">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>-H</B>
+
+<DD>
+<DT><B>--help</B>
+
+<DD>
+Prints the program name, a short description and the usage, then exits.
+<DT><B>-I </B><I>file</I>
+
+<DD>
+<DT><B>--input=</B><I>file</I>
+
+<DD>
+Sets the PHINS binary file to read. This option is required.
+<DT><B>-O </B><I>file</I>
+
+<DD>
+<DT><B>--output=</B><I>file</I>
+
+<DD>
+Sets the fnv file to write. By default the output is the input file name
+with <I>.fnv</I> appended.
+<DT><B>-D </B><I>yyyymmdd</I>
+
+<DD>
+<DT><B>--date=</B><I>yyyymmdd</I>
+
+<DD>
+Sets the date of the start of the file, instead of taking it from the file
+name. Characters other than digits are ignored, so 2023/10/08 and
+2023-10-08 are also accepted. This option is required when the file name
+holds no date.
+<DT><B>-V</B>
+
+<DD>
+<DT><B>--verbose</B>
+
+<DD>
+Prints the file names, the date used, and at the end the numbers of valid
+frames, reordered frames, records written and gaps longer than 0.1 s, and
+the time span. Given twice, it also prints each dropped frame.
+<P>
+</DL>
+<A NAME="lbAH">&nbsp;</A>
+<H2>EXAMPLES</H2>
+
+To convert a PHINS file:
+<PRE>
+
+    mbphins2fnv --input=20231008_101620.ph --verbose
+
+</PRE>
+
+which writes 20231008_101620.ph.fnv. The platform file auv.plf holds the
+offsets between the PHINS and the sonar: the position of the sonar relative
+to the PHINS (x positive to starboard, y forward and z up, in meters) and its
+angular offsets (heading, roll,
+pitch in degrees; bias parameters such as found by a patch test). For
+example, with the sonar 1.2 m forward of and 0.3 m below the PHINS:
+<PRE>
+
+    mbmakeplatform --output=auv.plf --platform-type-auv \
+        --add-sensor-ins --sensor-capability-position \
+            --sensor-capability-heading --sensor-capability-rollpitch \
+            --sensor-offsets=0/0/0/0/0/0 --sensor-source-position \
+            --sensor-source-depth --sensor-source-heading \
+            --sensor-source-rollpitch --sensor-source-heave --end-sensor \
+        --add-sensor-sonar-multibeam \
+            --sensor-capability-topography-multibeam \
+            --sensor-offsets=0/1.2/-0.3/0/0/0 --sensor-source-bathymetry \
+            --end-sensor
+
+</PRE>
+
+To merge the fnv file into swath data from a submerged vehicle:
+<PRE>
+
+    mbpreprocess --input=datalist.mb-1 --platform-file=auv.plf \
+        --nav-file=20231008_101620.ph.fnv --nav-file-format=9 \
+        --heading-file=20231008_101620.ph.fnv --heading-file-format=9 \
+        --sensordepth-file=20231008_101620.ph.fnv --sensordepth-file-format=9 \
+        --attitude-file=20231008_101620.ph.fnv --attitude-file-format=9 \
+        --attitude-zero-heave
+
+</PRE>
+
+<P>
+<A NAME="lbAI">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbpreprocess.html">mbpreprocess</A></B>(1), <B><A HREF="mbmakeplatform.html">mbmakeplatform</A></B>(1),
+<B><A HREF="mbnavlab2fnv.html">mbnavlab2fnv</A></B>(1)
+<P>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>BUGS</H2>
+
+The meaning of the day byte and of the status words is not documented here;
+they are not used.
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAF">MB-SYSTEM AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAG">OPTIONS</A><DD>
+<DT><A HREF="#lbAH">EXAMPLES</A><DD>
+<DT><A HREF="#lbAI">SEE ALSO</A><DD>
+<DT><A HREF="#lbAJ">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 8 December 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

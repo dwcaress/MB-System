@@ -589,6 +589,23 @@ The \fBmbprocess\fP commands found in parameter files are:
    AMPCORRANGLE constant
         sets amplitude correction reference angle
         (deg) [30.0]
+   AMPCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
+   AMPCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the amplitude
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the AMPCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the AMPCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    AMPCORRSLOPE mode
         sets amplitude correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -616,6 +633,23 @@ The \fBmbprocess\fP commands found in parameter files are:
    SSCORRANGLE constant
         sets sidescan correction reference angle
         (deg) [30.0]
+   SSCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
+   SSCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the sidescan
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the SSCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the SSCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    SSCORRSLOPE mode
         sets sidescan correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -627,6 +661,83 @@ The \fBmbprocess\fP commands found in parameter files are:
    AMPSSCORRTOPOFILE
         Sets topography grid used for correcting amplitude
         and sidescan
+
+ BACKSCATTER LEVEL REDUCTION (written to the parameter file only when on):
+   BSLEVELMODE boolean
+        reduces the amplitude and sidescan to backscattering
+        strength with the insonified area of the actual
+        seafloor, before any amplitude or sidescan correction,
+        for formats recording the sonar gain per beam
+        (Kongsberg kmall) or using the sonar's flat
+        seafloor gain with the range to normal incidence
+        (Kongsberg .all, formats 58 and 59) [0]
+          0: off
+          1: on
+   BSLEVELSLOPE mode
+        sets the seafloor used for incidence angles and
+        insonified area [0]
+          0: flat seafloor at the swath depth
+          1: across track slope from the swath
+          2: topography grid (AMPSSCORRTOPOFILE),
+             slope ignored
+          3: slopes from the topography grid
+        With BSLEVELMODE 1, mbprocess warns when the grazing
+        angle corrections (AMPCORRSLOPE, SSCORRSLOPE) use
+        another mode.
+   BSLEVELBEAMWIDTH along/across
+        sets the transmit (along track) and receive (across
+        track) beamwidths (deg); 0 takes them from the
+        data [0.0/0.0]
+   BSLEVELLAMBERT boolean
+        removes the sonar's Lambert's law flattening from
+        values carrying its angle model [0]; with the
+        sonar's BSN, BSO and crossover angle (Kongsberg)
+        its normal incidence correction is removed too.
+        Kongsberg kmall pings with lambertsLawApplied
+        record the model in their gain (TVG_dB), whose
+        removal takes it out; with 0 it is put back, so
+        both kinds of ping keep the flattening
+          0: off, for imagery: angle tables then flatten
+             what is left, while restoring the specular
+             peak would leave part of it at nadir
+          1: on, for backscattering strength and the
+             angular response (mbbackangle --response)
+   BSLEVELABSORPTION mode
+        sets the absorption of the range loss [0]
+          0: as logged by the sonar
+          1: from the CTD cast of BSLEVELABSORPTIONFILE
+             (Francois and Garrison, pH 8), averaged
+             from the sonar down to each beam's depth;
+             for formats that log their absorption
+             (Kongsberg kmall and .all: 261, 58, 59);
+             the logged absorption still rebuilds a
+             gain the data do not record
+   BSLEVELABSORPTIONFILE filename
+        sets the CTD cast: a text file of lines
+        "depth temperature salinity" (m, deg C, psu),
+        '#' comment lines; the shallowest and deepest
+        samples are held above and below the cast;
+        also turns BSLEVELABSORPTION on
+
+ BACKSCATTER BEAM PATTERN CALIBRATION:
+   BSPATTERNMODE boolean
+        subtracts the residual beam pattern per transmit
+        sector and beam angle, made by mbbackpattern,
+        after the level reduction and before the
+        grazing angle tables; pings whose sonar
+        calibration differs from that of the table's
+        reference data, or that were already
+        corrected, are left unchanged; a beam whose
+        key (transmit sector, frequency, pulse
+        length) is not in the table uses the key of
+        the same sector with the nearest pulse
+        length and frequency, and beams of a sector
+        without keys are left unchanged [0]
+          0: off
+          1: on
+   BSPATTERNFILE filename
+        sets the beam pattern table file written by
+        mbbackpattern; also turns BSPATTERNMODE on
 
  SIDESCAN RECALCULATION:
    SSRECALCMODE  boolean

@@ -47,7 +47,11 @@ straight ray across track distance on the seafloor, as a sonar's ray tracing mov
 toward nadir (the travel times and the water column stay those of straight rays), water
 column detections in whole samples (whole_samples), as *.all and *.wcd files give them, and
 an offset added to the soundings' beam angles re the receive array (rx_angle_offset, deg), so
-that the beam angles MBIO computes for the soundings differ from those of the water column.
+that the beam angles MBIO computes for the soundings differ from those of the water column,
+and backscatter (seabed=True): every sounding gets the level bs_level(b) as its reflectivity
+and SI_N seabed image samples of that level (in 0.1 dB, the detection at sample SI_CENTRE of
+them), so that beam amplitude and sidescan read back as bs_level() of the beam; the rejected
+beam keeps its samples, as a sonar stores them.
 """
 import math
 import os
@@ -75,6 +79,8 @@ HEADING = 45.0
 LAT0, LON0 = 54.0, 8.0
 REJECTED, EXTRA = 4, 3
 EXTRA_BEAM = 8            # beam of the extra detection of write_line(extra=True)
+SI_N = 9                  # seabed image samples per sounding of write_line(seabed=True)
+SI_CENTRE = 5             # their sample (1 = first) at the detection
 KMALL_NAME = LINE + "_20250101_120000.kmall"
 KMWCD_NAME = LINE + "_20250101_120001.kmwcd"
 
@@ -88,6 +94,11 @@ def detect_samples(b):
     """Two-way range in samples of the bottom detection of beam b."""
     r = BOTTOM_BELOW_TX / math.cos(math.radians(beam_angle(b)))
     return 2.0 * r / SOUNDSPEED * FS
+
+
+def bs_level(b):
+    """Backscatter level (dB) of beam b in write_line(seabed=True), a whole number of 0.1 dB."""
+    return -15.0 - 0.5 * b
 
 
 def ampl_raw(ping, fan, b, k):
@@ -147,7 +158,8 @@ def ping_draft(ping, draft=DRAFT, draft_step=0.0):
     return draft + draft_step * (ping - PING0)
 
 
-def mrz(ping, fan, draft=DRAFT, extra=False, extra_fan=1, sounding_scale=1.0, rx_angle_offset=0.0):
+def mrz(ping, fan, draft=DRAFT, extra=False, extra_fan=1, sounding_scale=1.0, rx_angle_offset=0.0,
+        seabed=False):
     t = ping_time(ping, fan)
     lat, lon = position(t)
     ping_info = struct.pack(
@@ -165,6 +177,7 @@ def mrz(ping, fan, draft=DRAFT, extra=False, extra_fan=1, sounding_scale=1.0, rx
     rx_info = struct.pack("<HHHHffffHHHH", 32, NBEAMS, NBEAMS, struct.calcsize(sounding_format), FS, FS,
                           -20.0, -25.0, 0, nextra, 0, 4)
     soundings = b""
+    samples = b""
     # (beam, fraction of the range to the seafloor, detectionType of an extra detection)
     entries = [(b, 1.0, None) for b in range(NBEAMS)] + [(EXTRA_BEAM, 0.5, 1)] * nextra
     for b, f, extra_type in entries:
@@ -173,12 +186,17 @@ def mrz(ping, fan, draft=DRAFT, extra=False, extra_fan=1, sounding_scale=1.0, rx
         dtype = 2 if (fan == 0 and b == REJECTED) else (1 if (fan == 0 and b == EXTRA) else 0)
         if extra_type is not None:
             dtype = extra_type
+        level, si = -20.0, (0, 0, 0)
+        if seabed and extra_type is None:
+            level = bs_level(b)
+            si = (int(f * detect_samples(b)) - (SI_CENTRE - 1), SI_CENTRE, SI_N)
+            samples += struct.pack("<%dh" % SI_N, *([int(round(10.0 * level))] * SI_N))
         soundings += struct.pack(
             sounding_format, b, 0, dtype, 1 + b % 2, 0, 0, 0, 0, 0, 0, 1.0, 0.0, 0.1, 0.1, 0.001, 0.001,
-            b, int(f * detect_samples(b)), a, 1.0, -20.0, -20.0, 0.0, 220.0, 0.0, 0.0, a + rx_angle_offset, 0.0,
+            b, int(f * detect_samples(b)), a, 1.0, level, level, 0.0, 220.0, 0.0, 0.0, a + rx_angle_offset, 0.0,
             2.0 * r / SOUNDSPEED, 0.0, 0.0, 0.0, draft + f * BOTTOM_BELOW_TX,
-            -sounding_scale * f * BOTTOM_BELOW_TX * math.tan(math.radians(a)), 0.0, 0.0, 0, 0, 0, 0)
-    body = struct.pack("<HH", 1, 1) + _cmn_part(ping, fan) + ping_info + tx_sector + rx_info + soundings
+            -sounding_scale * f * BOTTOM_BELOW_TX * math.tan(math.radians(a)), 0.0, 0.0, 0, *si)
+    body = struct.pack("<HH", 1, 1) + _cmn_part(ping, fan) + ping_info + tx_sector + rx_info + soundings + samples
     return _datagram(b"#MRZ", 3, t, body)
 
 
@@ -198,7 +216,7 @@ def mwc(ping, fan, whole_samples=False):
 
 
 def write_line(directory, draft=DRAFT, skip_mrz=(), extra=False, svp_gradient=0.0, extra_fan=1, sounding_scale=1.0,
-               draft_step=0.0, whole_samples=False, rx_angle_offset=0.0):
+               draft_step=0.0, whole_samples=False, rx_angle_offset=0.0, seabed=False):
     """Write the .kmall and .kmwcd into directory; return their paths (options: see above)."""
     t_end = ping_time(PING0 + NPINGS)
     kmall, kmwcd = [svp(T0 - 2.0, draft, svp_gradient)], [svp(T0 - 2.0, draft, svp_gradient)]
@@ -218,7 +236,7 @@ def write_line(directory, draft=DRAFT, skip_mrz=(), extra=False, svp_gradient=0.
         _, p, fan = ev
         if p not in skip_mrz:
             kmall.append(mrz(p, fan, ping_draft(p, draft, draft_step), extra, extra_fan, sounding_scale,
-                             rx_angle_offset))
+                             rx_angle_offset, seabed))
         last = PING0 + NPINGS - 1
         if p > PING0 and not (p == last and fan == 1):
             kmwcd.append(mwc(p, fan, whole_samples))

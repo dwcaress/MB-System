@@ -3949,11 +3949,28 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
       do not have it and so it is zero, which means no lever arm correction */
   xmt->xmtPingInfo.lever_acrosstrack = 0.0;
   xmt->xmtPingInfo.lever_alongtrack = 0.0;
-  if (xmt->xmtPingInfo.numBytesInfoData >= MBSYS_KMBES_XMT_PINGINFO_DATALENGTH) {
+  if (xmt->xmtPingInfo.numBytesInfoData >= MBSYS_KMBES_XMT_PINGINFO_DATALENGTH_V1) {
     mb_get_binary_float(true, &buffer[index], &(xmt->xmtPingInfo.lever_acrosstrack));
     index += 4;
     mb_get_binary_float(true, &buffer[index], &(xmt->xmtPingInfo.lever_alongtrack));
     index += 4;
+  }
+
+  /* the backscatter level states were added in version 2 - older datagrams
+      do not have them and so they are zero, the levels as recorded by the sonar */
+  xmt->xmtPingInfo.bsAmpState = 0;
+  xmt->xmtPingInfo.bsSsState = 0;
+  xmt->xmtPingInfo.bsAmpStateHigh = 0;
+  xmt->xmtPingInfo.bsSsStateHigh = 0;
+  if (xmt->xmtPingInfo.numBytesInfoData >= MBSYS_KMBES_XMT_PINGINFO_DATALENGTH) {
+    xmt->xmtPingInfo.bsAmpState = buffer[index];
+    index++;
+    xmt->xmtPingInfo.bsSsState = buffer[index];
+    index++;
+    xmt->xmtPingInfo.bsAmpStateHigh = buffer[index];
+    index++;
+    xmt->xmtPingInfo.bsSsStateHigh = buffer[index];
+    index++;
   }
 
   if (verbose >= 5) {
@@ -3970,6 +3987,12 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
     fprintf(stderr, "dbg5       pitch:                       %f\n", xmt->xmtPingInfo.pitch);
     fprintf(stderr, "dbg5       heave:                       %f\n", xmt->xmtPingInfo.heave);
     fprintf(stderr, "dbg5       numSoundings:                %d\n", xmt->xmtPingInfo.numSoundings);
+    fprintf(stderr, "dbg5       lever_acrosstrack:           %f\n", xmt->xmtPingInfo.lever_acrosstrack);
+    fprintf(stderr, "dbg5       lever_alongtrack:            %f\n", xmt->xmtPingInfo.lever_alongtrack);
+    fprintf(stderr, "dbg5       bsAmpState:                  %u\n", xmt->xmtPingInfo.bsAmpState);
+    fprintf(stderr, "dbg5       bsSsState:                   %u\n", xmt->xmtPingInfo.bsSsState);
+    fprintf(stderr, "dbg5       bsAmpStateHigh:              %u\n", xmt->xmtPingInfo.bsAmpStateHigh);
+    fprintf(stderr, "dbg5       bsSsStateHigh:               %u\n", xmt->xmtPingInfo.bsSsStateHigh);
   }
 
   /* calculate index at start of sounding using rxInfo.numExtraDetectionClasses & rxInfo.numBytesPerClass
@@ -5460,6 +5483,16 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
        sensordepth or heading replacement arrays are defined, so the MRZ values of
        those are left unchanged. Replacement of the MRZ values by interpolated values,
        with lever arm corrections from a platform model, is done by mbpreprocess. */
+    /* a file without MB-System extensions carries no backscatter level states of
+       MB-System processing: clear those left in the store by the previous ping (set by
+       mbsys_kmbes_insert_radiometry()), so that each ping starts with the sonar's own */
+    for (int imrz = 0; imrz < MBSYS_KMBES_MAX_NUM_MRZ_DGMS; imrz++) {
+      store->xmt[imrz].xmtPingInfo.bsAmpState = 0;
+      store->xmt[imrz].xmtPingInfo.bsSsState = 0;
+      store->xmt[imrz].xmtPingInfo.bsAmpStateHigh = 0;
+      store->xmt[imrz].xmtPingInfo.bsSsStateHigh = 0;
+    }
+
     struct mb_preprocess_struct *preprocess_pars_ptr = &mb_io_ptr->preprocess_pars;
     preprocess_pars_ptr->target_sensor = 0;
     preprocess_pars_ptr->timestamp_changed = false;
@@ -9130,6 +9163,14 @@ int mbr_kemkmall_wr_xmt(int verbose, size_t *bufferalloc, char **bufferptr, void
     index += 4;
     mb_put_binary_float(true, xmt->xmtPingInfo.lever_alongtrack, &buffer[index]);
     index += 4;
+    buffer[index] = xmt->xmtPingInfo.bsAmpState;
+    index++;
+    buffer[index] = xmt->xmtPingInfo.bsSsState;
+    index++;
+    buffer[index] = xmt->xmtPingInfo.bsAmpStateHigh;
+    index++;
+    buffer[index] = xmt->xmtPingInfo.bsSsStateHigh;
+    index++;
 
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
@@ -9145,6 +9186,10 @@ int mbr_kemkmall_wr_xmt(int verbose, size_t *bufferalloc, char **bufferptr, void
       fprintf(stderr, "dbg5       pitch:                       %f\n", xmt->xmtPingInfo.pitch);
       fprintf(stderr, "dbg5       heave:                       %f\n", xmt->xmtPingInfo.heave);
       fprintf(stderr, "dbg5       numSoundings:                %d\n", xmt->xmtPingInfo.numSoundings);
+      fprintf(stderr, "dbg5       bsAmpState:                  %u\n", xmt->xmtPingInfo.bsAmpState);
+      fprintf(stderr, "dbg5       bsSsState:                   %u\n", xmt->xmtPingInfo.bsSsState);
+      fprintf(stderr, "dbg5       bsAmpStateHigh:              %u\n", xmt->xmtPingInfo.bsAmpStateHigh);
+      fprintf(stderr, "dbg5       bsSsStateHigh:               %u\n", xmt->xmtPingInfo.bsSsStateHigh);
     }
 
     /* EMdgmMRZ_sounding - Data for each sounding */
@@ -9692,6 +9737,8 @@ int mbr_register_kemkmall(int verbose, void *mbio_ptr, int *error) {
   mb_io_ptr->mb_io_insert_rawss = NULL;
   mb_io_ptr->mb_io_extract_wcdimensions = &mbsys_kmbes_extract_wcdimensions;
   mb_io_ptr->mb_io_extract_wc = &mbsys_kmbes_extract_wc;
+  mb_io_ptr->mb_io_extract_radiometry = &mbsys_kmbes_extract_radiometry;
+  mb_io_ptr->mb_io_insert_radiometry = &mbsys_kmbes_insert_radiometry;
   mb_io_ptr->mb_io_extract_segytraceheader = NULL;
   mb_io_ptr->mb_io_extract_segy = NULL;
   mb_io_ptr->mb_io_insert_segy = NULL;

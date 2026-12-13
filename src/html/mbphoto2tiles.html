@@ -1,0 +1,582 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbphoto2tiles</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbphoto2tiles</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  7 December 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbphoto2tiles</B> - Make the navigated stereo pairs or images of an imagelist into posed image planes, as poses and a GLB, and the seafloor under them as an OGC 3D Tiles tileset textured with a mosaic of the images.
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+mbphoto2tiles [<B>-V</B>|<B>--verbose</B> <B>-H</B>|<B>--help</B> <B>--input=</B><I>imagelist</I>
+<B>--start=</B><I>yyyy/mm/dd/hh/mm/ss.ssssss</I> <B>--end=</B><I>yyyy/mm/dd/hh/mm/ss.ssssss</I>
+<BR>
+
+<B>--stride=</B><I>n</I>
+<B>--max-overlap=</B><I>fraction</I>
+<B>--poses-file=</B><I>file</I> <B>--navigation-file=</B><I>file</I>
+<B>--tide-file=</B><I>file</I>
+<B>--topography-grid=</B><I>file</I> <B>--standoff=</B><I>meters</I> <B>--offset=</B><I>meters</I>
+<B>--surface-tileset=</B><I>directory</I> <B>--surface-tile-size=</B><I>meters</I>
+<B>--surface-vertices=</B><I>n</I>
+<B>--surface-soundings=</B><I>datalist|file</I> <B>--surface-min-soundings=</B><I>n</I>
+<B>--surface-texture-size=</B><I>pixels</I> <B>--surface-texture-format=</B><I>jpeg|png</I>
+<B>--threads=</B><I>n</I>
+<B>--no-draco</B> <B>--draco-precision=</B><I>meters</I> <B>--draco-normal-bits=</B><I>n</I>
+<B>--correction-camera-settings</B> <B>--reference-gain=</B><I>dB</I> <B>--reference-exposure=</B><I>microseconds</I>
+<B>--correction-file=</B><I>imagecorrection.yaml</I> <B>--dark-image-ignore=</B><I>threshold</I>
+<B>--dark-image-multiply=</B><I>threshold/factor</I>
+<B>--glb=</B><I>file</I> | <B>--no-glb</B> <B>--geoorigin=</B><I>lon,lat,height</I> <B>--local-frame</B>
+<B>--lift</B>[=<I>meters</I>]
+<B>--texture-size=</B><I>pixels</I> <B>--jpeg-quality=</B><I>percent</I>
+<B>--camera-calibration-file=</B><I>file</I> | <B>--calibration-file=</B><I>file</I>
+<B>--platform-file=</B><I>platform.plf</I> <B>--camera-sensor=</B><I>id</I>
+<B>--nav-sensor=</B><I>id</I> <B>--sensordepth-sensor=</B><I>id</I>
+<B>--heading-sensor=</B><I>id</I> <B>--attitude-sensor=</B><I>id</I>
+<B>--use-left-camera</B> | <B>--use-right-camera</B> | <B>--use-both-cameras</B>]
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<B>Mbphoto2tiles</B> turns the navigated stereo pairs or single images of an imagelist into posed, sized image planes, to be shown in 3D with the
+<B>mbmesh</B> and <B>mbglb2tiles</B> tilesets of the seafloor. It computes the pose of each image and the four corners of the plane that the image is drawn on.
+It can write the poses as text (<B>--poses-file</B>), the planes as one GLB with each image as an embedded JPEG texture (<B>--glb</B>, written by default).
+With <B>--surface-tileset</B> it also writes the seafloor surface, from a topography grid or from soundings such as those of photogrammetry, under the image planes as an OGC 3D Tiles tileset, textured with a mosaic of the images (see the section SURFACE TILESET).
+
+The program logs to the standard error, as <B>mbmesh</B> and <B>mbglb2tiles</B> do, with a line for each stage, the warnings and the errors, and with <B>--verbose</B> a line for each pose and for each image that is left out. Nothing is written to the standard output.
+
+The program reads an imagelist as <B>mbphotogrammetry</B> and <B>mbphotomosaic</B> do (see
+<B><A HREF="mbimagelist.html">mbimagelist</A></B>(1)), including the processing parameters in its <B>#PARAMETER</B> entries, which
+correspond to the command line options of the same names. For each image that it uses, it interpolates the
+navigation, attitude and, if there is one, the tide at the image time, and then uses the platform model
+to give the position and orientation of the camera. This is the calculation of <B>mbphotomosaic</B> and
+<B>mbphotogrammetry</B>. An image whose time is outside the navigation is skipped, and the number of them is reported.
+
+Each pose is one line of text in the poses file (<B>--poses-file</B>; without it none are written). The first fifteen columns are those of the navigation files
+that <B>mbphotomosaic</B> and <B>mbphotogrammetry</B> read with <B>--navigation-file</B>:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>yyyy mm dd hh mm ss.ssssss  epoch_seconds  longitude  latitude  heading  speed  depth  roll  pitch  heave<BR>
+<BR>
+
+followed by:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>camera  horizontal_fov  vertical_fov  range  range_source  corner_1 ... corner_4  image_file<BR>
+<BR>
+
+where each corner is a longitude, a latitude and a depth, so that there are 33 columns in all.
+The longitude and latitude (degrees), the depth (meters, positive down), the heading (degrees from
+north), the roll and the pitch (degrees) are those of the camera, not of the platform. The depth already
+includes the platform's heave and the tide, so the heave column is always zero. The speed is that of the
+platform in km/hr. The camera is 0 for the left camera and 1 for the right camera. The fields of view are
+those of the camera, in degrees, from the focal length in pixels and the size in pixels of the first image
+that is read: 2 atan(size / (2 focal length)), where the focal length is that of the camera matrix, or, for
+rectified images, of the projection matrix, in the camera calibration file. The sensor size in
+millimeters is not needed. All the images are taken to have the size of the first one. If that image cannot be read, the
+fields of view are zero. Lines that begin with &quot;#&quot; are comments. A file of poses written for
+one camera can be used as a navigation file, since the extra columns are ignored; with both cameras the
+two rows of a pair have the same time, and a navigation file reader keeps only the first.
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H2>IMAGE PLANE</H2>
+
+The image plane is a rectangle perpendicular to the optical axis of the camera, with the
+size of the image's field of view at that distance, so that the image appears in 3D where it was taken.
+Its distance from the camera is the <I>range</I>, along the optical axis. If there is a topography grid
+(<B>--topography-grid</B>) and the optical axis meets it, the range is the distance to where it does, as
+<B>mbgetphotocorrection</B> finds it with the grid and the ray, and the range source is <B>g</B>. Otherwise the range is the standoff
+given by <B>--standoff</B> (3 m by default), and the source is <B>f</B>. The source is <B>n</B> and the range and
+corners are zero if the size of the image is not known, because the first image could not be read.
+The corners are where the rays through the corners of the image meet the plane, in the order upper left,
+upper right, lower right and lower left, as the image is seen. A ray is built as in <B>mbgetphotocorrection</B>: the pixel
+of the undistorted image is put at unit depth in the camera frame, rotated by the roll and pitch of the camera, then, for the right camera, by the
+rotation <B>R</B> of the calibration, then by the heading. The depths of the corners are in meters, positive down, as the depth of the camera is.
+The poses of the two cameras of a pair come from the platform model and its sensor offsets, which include the distance between
+the cameras. <B>Mbphotomosaic</B> and <B>mbgetphotocorrection</B> also move each camera by half of the translation <B>T</B> of the
+calibration; this program does not.
+<P>
+<A NAME="lbAG">&nbsp;</A>
+<H2>SURFACE TILESET</H2>
+
+With <B>--surface-tileset</B> the program also writes the seafloor surface of the topography grid (<B>--topography-grid</B>) or of soundings (<B>--surface-soundings</B>), one of which is required, as an OGC 3D Tiles tileset in a second directory, to go with the tileset of the image planes
+and the tilesets of <B>mbmesh</B> and <B>mbglb2tiles</B> of the survey. It has the layout that <B>mbglb2tiles</B> and <B>mbmesh</B> write: <I>tileset.json</I>, and in a directory <I>L&lt;level&gt;</I> for each level of detail, L0 the finest, a GLB <I>tile_I_J.glb</I> for each tile. A tile's GLB is in the local east-up-south frame at the GeoOrigin (glTF's Y up), as the tiles of <B>mbmesh</B> are. The tileset has the transform of the east-north-up frame at the GeoOrigin in WGS 84 ECEF on its root, and the lift (<B>--lift</B>) is in it, as the position of the frame is moved up along the local vertical, so that the tiles themselves are as they are with no lift. The lift is also in the extras of <I>tileset.json</I>, as <B>georeference.liftMeters</B>, which the page of <B>mbmesh</B> reads. Give it the same <B>--geoorigin</B> and <B>--lift</B> as the other tilesets of the survey, as <B>mbpy_3dtiles</B> gives them to its programs.
+The directory is made if it is not there. A tileset that is already in it is overwritten, but the tiles of levels that the new one does not have are not removed, so use a new directory. Do not call it <I>tiles</I> or <I>chunks</I>, or start its name with a dot: the survey page of <B>mbmesh</B> leaves those directories out, and the program says so. A directory with a <I>tileset.json</I> anywhere beneath the survey directory is offered there as a tileset.
+
+With <B>--surface-soundings</B> the heights of the surface come from the soundings of swath files, those of photogrammetry (format 251, from <B>mbphotogrammetry</B>) for example, and not from the grid. The files are read once, a ping at a time:
+the position of each sounding is that of the camera of its ping, in the frame, with its offsets across and along the track turned by the heading, and its height is the depth of the sensor less the depth of the sounding. Flagged beams are left out.
+Each sounding goes to the nearest vertex of the lattice of the finest level, and a vertex is the mean height of the soundings within half a spacing of it, with the soundings of every file and ping that sees it; a
+coarser level is made from the level below it, and is the mean over its own larger cell. Memory is that of the vertices of the tiles and not that of the soundings, which are not kept; the time is that of reading the files, about 13 million soundings a second on one core, so a survey of billions of soundings takes minutes. Nothing is rejected as an outlier: a vertex is the plain mean. A vertex that has fewer soundings than
+<B>--surface-min-soundings</B> is left out with its triangles, so that there is a hole where there are none. The surface is a height field, one height at each east and north, so it has no overhangs; it is not corrected for any difference from
+a topography grid. If <B>--topography-grid</B> is given too, as it is for the ranges of the image planes, the log says how much higher or lower the soundings are than the grid, the mean, median, standard deviation and percentiles of the difference at the vertices of
+the finest level. The images are draped on it as on the surface of a grid: the texture of a tile is taken from its vertices, which with the soundings follow the seafloor more closely at a larger <B>--surface-vertices</B>.
+
+A tile is a mesh of <B>--surface-vertices</B> vertices on a side (255 by default) over a square of the lattice in the east and north of the frame at the GeoOrigin, anchored at the GeoOrigin and <B>--surface-tile-size</B>
+meters across at L0 (8 by default), so that the vertices are 3.1 cm apart at L0 with the defaults. The tiles of L0 are the squares that an image plane overlaps, so that <B>--start</B>, <B>--end</B> and <B>--stride</B>, which choose the planes, also choose the area (<B>--max-overlap</B> does not: see there). Each coarser level has the squares that hold a tile of the level below, twice as wide, with the same number of vertices, so that the vertices are twice as far apart, until one tile holds everything or a tile is twice as wide
+as the area, which can leave up to four tiles at the top level, since the lattice is anchored at the GeoOrigin. A coarse tile is replaced by the tiles under it (refinement REPLACE) as the camera comes near. The geometric error of a level is the spacing of its vertices, and zero at L0.
+
+With the grid, the height of a vertex is the height of the grid at its east and north, found as <B>mbphotomosaic</B> finds the topography at a point, from the grid points around it. A vertex where the grid (or, with soundings, the soundings) has no data is left out with the triangles that use it,
+so that a tile at the edge of the data is partial, and a square that it does not reach has no tile. A grid, or soundings, that do not reach any plane is an error. The vertices of squares of a level that are neighbors are the same on their shared edge, and so are the normals, which are
+found from the vertices around each one, including those just outside the tile. Neighbors of different levels have different vertices on their edge and may show a crack between them, which this version does not fill.
+
+A tile has positions, normals and texture coordinates, and triangles that are counterclockwise as seen from above. The texture coordinates are 0 to 1 over the square of the tile, with 0 for v at its north edge, so that an image of the tile with north at the top fits it. The mesh is compressed with Draco (the KHR_draco_mesh_compression extension of glTF, which a viewer must support, as for the tiles of <B>mbmesh</B> and <B>mbglb2tiles</B>) unless <B>--no-draco</B> is given, which writes them as arrays.
+The positions are quantized over the largest extent of the tile to a step of <B>--draco-precision</B> meters at most, the normals to <B>--draco-normal-bits</B> bits and the texture coordinates to 16 bits, finer than a texel of the largest texture. The mesh of a tile is several times smaller than the arrays; the image is not compressed, so a tile with a texture is about a quarter of the size (a tileset of the sample data took 91 MB, not 351 MB). The vertices on the edge that two neighboring tiles share are quantized with the grids of their own tiles and so may differ by up to half the step, a millimeter at most with the default, and a vertex at which the surface touches itself may be made two vertices. The compression takes time: with the defaults a run on the sample data took about a third longer than with <B>--no-draco</B> on the same threads. The GLB of the image planes is not compressed.
+A tile with a texture has a material that is unlit, like that of the image planes, so that the colors of the photographs are not changed. A tile with no texture has a material that is a grey (0.75, as MeshLab shows a mesh with no color) and is lit, so that the relief shows.
+The extras of <I>tileset.json</I> give the number of levels and tiles, the tile size, the number of vertices, the spacing of each level, the size of the textures and the number of tiles that have one.
+
+The texture of a tile of L0 is a mosaic of the photographs, <B>--surface-texture-size</B> pixels on a side (2048 by default), made as <B>mbphotomosaic</B> does, but for the tile: each texel is where the surface of the tile is at its east and north, with the height of its mesh, and each
+plane whose image can show it projects it into its image with the camera matrix, the calibration and the attitude of its pose, undistorting the image as the planes of the GLB do. The image that shows the texel nearest its center gives it (bilinear interpolation; with the same distance, the
+plane first in the imagelist), and the images are not blended. They are not corrected for brightness either, unless <B>--correction-camera-settings</B>, or <B>--correction-file</B> and the options for dark images, say so. A texel that no image shows has a grey of 192. The texture of a coarser tile is made of the textures of the four tiles under it, each reduced to half the size, so
+the images are read only for L0. An image that cannot be read is reported, and the texels that it would have given keep the grey. The most recently used undistorted images are kept in memory, up to 512 MB, as the tiles are made in order of the lattice. A tile that no image shows has no texture and the lit grey.
+<P>
+<A NAME="lbAH">&nbsp;</A>
+<H2>GLB</H2>
+
+The image planes are also written to a GLB, a glTF 2.0 binary file, with one primitive for each
+plane. By default the file is <I>images.glb</I> in the current directory, which is the images directory of a survey when the program is run there: <B>mbmesh</B>, given a survey directory as its input (<B>mbmesh --input .</B>), offers every GLB beneath it, and so <I>images.glb</I>, as a check box in its survey page, with the group <I>survey/images</I>. <B>--glb</B> names another file and <B>--no-glb</B> writes none. Each plane is a quad with the image as its texture, a JPEG embedded in the file, with an unlit material
+(<B>KHR_materials_unlit</B>) so that a photograph looks as it is. The image is undistorted with the camera matrix and distortion
+coefficients of the calibration, as <B>mbphotomosaic</B> does, unless the imagelist says that the images are rectified, and is reduced to at most
+<B>--texture-size</B> pixels on its longer side (1024 by default; an image is not enlarged). A plane whose image cannot be read is left out and
+counted. The corners are in the order of the image, and the triangles are counterclockwise as seen from the camera.
+
+The vertices are, by default, WGS 84 ECEF positions in meters minus the position of the GeoOrigin, as in the GLBs of
+<B>mbmesh</B> and <B>mbgrd2gltf</B>, with the georeference in the asset's extras, so that the GLB goes with them in a page that gives the same GeoOrigin. That frame is
+not a useful one for looking at the GLB in an ordinary glTF viewer. With <B>--local-frame</B> the vertices are meters in the
+local east-up-south frame at the GeoOrigin, which is glTF's Y up (X east, Y up, Z south), and the GLB is the right way up in any viewer. The heights are the negative of the depths, above the
+WGS 84 ellipsoid, with no geoid correction. The GeoOrigin is given with <B>--geoorigin</B>, and is by default the center of the planes. The survey page takes the GeoOrigin of the first GLB that has one for all of them, and says so when one differs, so give <B>--geoorigin</B> the GeoOrigin of the
+<B>mbmesh</B> or <B>mbgrd2gltf</B> products of the survey, which the macro <B>mbpy_3dtiles</B> gives all of its programs. The GLB is not offered if the directory has no readable image. The survey page switches it off at the start, as it does the other GLBs but the track, so it is chosen with its check box.
+<P>
+<A NAME="lbAI">&nbsp;</A>
+<H2>ORIENTATION</H2>
+
+The orientation of a camera is not the platform's attitude plus the camera's mounting angles. The
+platform model multiplies the rotation matrices of the two, as <B>mbphotomosaic</B> does, and the
+angles are those of the product. For a camera mounted with a pitch offset on a platform that is rolled, the pitch
+is the sum, but the roll and the heading differ from the platform's by a fraction of a degree. For
+example, a platform with a roll of -2.16 degrees and a pitch of 7.73 degrees and a camera with a pitch
+offset of 15 degrees give a camera with a roll of -2.32 degrees, a pitch of 22.72 degrees and a
+heading 0.61 degrees west of the platform's.
+
+The attitude is also relative to the sensor that is the source of attitude. If the navigation file was
+made for another sensor, for example the multibeam sonar, give that sensor with <B>--attitude-sensor</B> so that
+the platform model removes its mounting offsets (those of the sonar and not the INS) from the attitude before it applies the
+offsets of the camera. The <B>#PARAMETER</B> entries of an imagelist usually set it.
+<P>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>AUTHOR</H2>
+
+<P>
+
+Mike McCann (supervising Claude, an AI coding agent from Anthropic), Monterey Bay Aquarium Research Institute: the image planes and their GLB, the surface tileset and the mosaic that textures it (issues #1629 and #1758).
+<BR>
+
+David W. Caress, Monterey Bay Aquarium Research Institute: <B>mbphotomosaic</B> and <B>mbphotogrammetry</B>, which the reading of the imagelist, the navigation, tide and calibration, and the calculation of the poses follow.
+<BR>
+
+The MB-System authors are listed below.
+<P>
+
+<A NAME="lbAK">&nbsp;</A>
+<H2>MB-SYSTEM AUTHORSHIP</H2>
+
+David W. Caress
+<BR>
+
+<BR>&nbsp;&nbsp;Monterey&nbsp;Bay&nbsp;Aquarium&nbsp;Research&nbsp;Institute
+<BR>
+
+Dale N. Chayes
+<BR>
+
+<BR>&nbsp;&nbsp;Center&nbsp;for&nbsp;Coastal&nbsp;and&nbsp;Ocean&nbsp;Mapping
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;New&nbsp;Hampshire
+<BR>
+
+Christian do Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM&nbsp;-&nbsp;Center&nbsp;for&nbsp;Marine&nbsp;Environmental&nbsp;Sciences
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;Bremen
+<P>
+<A NAME="lbAL">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>-V, --verbose</B>
+
+<DD>
+<BR>
+
+Increments the verbosity. Prints the control parameters, and raises the level of the log from INFO to DEBUG, so that the log has a line
+for each pose (with the image it is of, as the line of the poses file) and for each image that is left out, and why. Each use of the option
+raises the verbosity by one; the higher levels also print the details that the MBIO functions print.
+<DT><B>-H, --help</B>
+
+<DD>
+<BR>
+
+Prints a description of the program and its options, and exits. <B>-h</B> is the same.
+<DT><B>--input=</B><I>imagelist</I>
+
+<DD>
+<BR>
+
+Sets the name of the input imagelist. Imagelists are recursive, as in <B>mbimagelist</B>. The default is <I>imagelistc.mb-2</I>, the imagelist with the corrections of the images (see <B>--correction-file</B>), if the current directory has one, and else <I>imagelist.mb-2</I>.
+<DT><B>--start=</B><I>yyyy/mm/dd/hh/mm/ss.ssssss</I>
+
+<DD>
+<DT><B>--end=</B><I>yyyy/mm/dd/hh/mm/ss.ssssss</I>
+
+<DD>
+<BR>
+
+Restrict the images that get a pose, an image plane and a place in the GLB to those from the start time to the end time, both included, as for <B>mbimagelist</B>. The time of a stereo pair is that of its left image. All six fields are needed, and the seconds may have a fraction. The start must not be after the end. The images outside the range are counted on the standard error. This is the way to try a section of a long survey before the whole of it.
+<DT><B>--stride=</B><I>n</I>
+
+<DD>
+<BR>
+
+Keep every <I>n</I>-th image of the imagelist, the first of them included, and leave out the others, so that the poses, the image planes and the GLB have fewer of them. The images within <B>--start</B> and <B>--end</B> are counted. A stereo pair is one image for this, so that with <B>--use-both-cameras</B> both of its images stay or go together. The default is 1, every image; it is a whole number of one or more. The images left out are counted on the standard error. Thinning by the number of images is even in time and not in space: where the vehicle slows or stops the images that remain are close together.
+<DT><B>--max-overlap=</B><I>fraction</I>
+
+<DD>
+<BR>
+
+Leave out an image whose plane overlaps the planes of the images already kept by more than this fraction of its width, a number from 0 to 1: 0 keeps only planes that at most touch, and 1 leaves nothing out. An image is kept if the horizontal distance from the center of its plane to the center of each kept plane is at least (1 - <I>fraction</I>) times the mean of the two widths, so that it is the size of the images, which depends on the standoff and on the range to the grid, that sets the spacing, where <B>--stride</B> counts them. The images are taken in the order of the imagelist, after <B>--start</B>, <B>--end</B> and <B>--stride</B>, and are compared with all the planes kept, so that a track that doubles back does not pile up planes. A stereo pair is one image for this, kept or left out by its first image, so that with <B>--use-both-cameras</B> both of its images stay or go together. The test is of the distance of the centers, not of the shapes of the planes, which is close for planes of one size that are not tilted far from the horizontal. The images left out are counted on the standard error. It chooses the planes that are shown, those of the GLB (<B>--glb</B>) and the poses. It does not thin the images that texture the surface of <B>--surface-tileset</B>: with that option every image still takes part, so that the mosaic has no gaps where the images that are not shown would have covered, and the area of the surface is that of all of the images (also those left out by <B>--max-overlap</B>, which are then counted as not shown). <B>--start</B>, <B>--end</B> and <B>--stride</B> leave images out of everything.
+<DT><B>--poses-file=</B><I>file</I>
+
+<DD>
+<BR>
+
+Sets the name of the file that the poses are written to. Without it no poses are written: they are then in the log
+only, at the DEBUG level of <B>--verbose</B>. Nothing is written to the standard output. The log, which has a line for each stage
+(the command line, the files read, the GLB and the tilesets written), the warnings, the errors and the counts of images go to the
+standard error, as for <B>mbmesh</B> and <B>mbglb2tiles</B>.
+<DT><B>--navigation-file=</B><I>file</I>
+
+<DD>
+<BR>
+
+Sets the navigation file, in the format of an MB-System <I>.fnv</I> file with fifteen columns (date and time, epoch seconds, longitude, latitude, heading, speed, draft, roll, pitch, heave), as for <B>mbphotomosaic</B>. It can also be set in the imagelist.
+<DT><B>--tide-file=</B><I>file</I>
+
+<DD>
+<BR>
+
+Sets a tide file with an epoch time and the tide in meters on each line. The tide is subtracted from the depth.
+<DT><B>--camera-calibration-file=</B><I>file</I>
+
+<DD>
+<DT><B>--calibration-file=</B><I>file</I>
+
+<DD>
+<BR>
+
+Sets the stereo camera calibration, in the format that <B>mbphotogrammetry</B> reads. The program uses the camera matrices <B>M1</B> and <B>M2</B> and the projection matrices <B>P1</B> and <B>P2</B>.
+<DT><B>--topography-grid=</B><I>file</I>
+
+<DD>
+<BR>
+
+Sets a topography grid, a GMT grid of the depth of the seafloor, which the optical axis of each camera is traced to for the range of its image plane. It is also the height of the surface of <B>--surface-tileset</B>, unless <B>--surface-soundings</B> gives the soundings. It can also be set in the imagelist.
+<DT><B>--standoff=</B><I>meters</I>
+
+<DD>
+<BR>
+
+Sets the distance along the optical axis to the image plane when there is no topography grid, or the axis does not meet it. It must be greater than zero. The default is 3. It can also be set in the imagelist.
+<DT><B>--offset=</B><I>meters</I>
+
+<DD>
+<BR>
+
+Draws each image plane this distance closer to the camera than the seafloor, along the optical axis, so that the planes do not flicker against a mesh of the seafloor where the two are at the same depth (z-fighting). The corners stay on the rays through the corners of the image, so the image looks the same from the camera, and the plane is smaller by the ratio of the offset to the range. The range written in the poses file is still that of the seafloor; the corners and the GLB have the offset. An image whose range is not greater than the offset has no plane, as if its size were unknown. It must be zero or more. The default is 0, no offset; a few centimeters is enough to separate a plane from a mesh.
+<DT><B>--surface-tileset=</B><I>directory</I>
+
+<DD>
+<BR>
+
+Writes the seafloor surface of the topography grid, or of the soundings of <B>--surface-soundings</B>, as a tileset in the directory, as described in the section SURFACE TILESET. It needs <B>--topography-grid</B> or <B>--surface-soundings</B>, and a different directory from <B>--tileset</B>.
+<DT><B>--surface-tile-size=</B><I>meters</I>
+
+<DD>
+<BR>
+
+Sets the width of a tile of the surface at the finest level. It must be greater than zero. The default is 8.
+<DT><B>--surface-vertices=</B><I>n</I>
+
+<DD>
+<BR>
+
+Sets the number of vertices on a side of a tile of the surface, from 2 to 255. The default is 255, which is 3.1 cm for a tile of 8 m. A larger number follows the grid or the soundings more closely and makes larger tiles; with a smaller one a grid of a few centimeters is sampled at every few vertices, and its relief is lost.
+<DT><B>--surface-soundings=</B><I>datalist|file</I>
+
+<DD>
+<BR>
+
+Makes the surface of <B>--surface-tileset</B> from the soundings of a swath file or of the swath files of a datalist, as described in the section SURFACE TILESET, and not from the topography grid. It needs <B>--surface-tileset</B>.
+<DT><B>--surface-min-soundings=</B><I>n</I>
+
+<DD>
+<BR>
+
+Sets the fewest soundings that make a vertex of the surface of <B>--surface-soundings</B>, a whole number from 1 to 1000000. A vertex with fewer is a hole. The default is 10.
+<DT><B>--surface-texture-size=</B><I>pixels</I>
+
+<DD>
+<BR>
+
+Sets the size in pixels of the side of the square texture of a tile of the surface: an even number from 16 to 8192. The default is 2048, which is 3.9 mm for a tile of 8 m. 0 writes tiles of the geometry alone, lit grey, with no images read.
+<DT><B>--surface-texture-format=</B><I>jpeg|png</I>
+
+<DD>
+<BR>
+
+Sets the format of the texture of a tile of the surface: jpeg (the default), with the quality of <B>--jpeg-quality</B>, or png, which is lossless and larger.
+<DT><B>--no-draco</B>
+
+<DD>
+<BR>
+
+Writes the tiles of the surface as arrays, without compression. By default they are compressed with Draco (see <B>SURFACE TILESET</B>).
+<DT><B>--draco-precision=</B><I>meters</I>
+
+<DD>
+<BR>
+
+With Draco, keeps the positions of the vertices of a tile to this many meters, more than zero (the default is 0.001): each tile gets the bits that make the step of its quantization no more than this over its extent. The option of the same name of <B>mbmesh</B>, <B>mbgrd2gltf</B> and <B>mbglb2tiles</B>.
+<DT><B>--draco-normal-bits=</B><I>n</I>
+
+<DD>
+<BR>
+
+With Draco, the bits of each component of a normal, 2 to 30 (the default is 10).
+<DT><B>--threads=</B><I>n</I>
+
+<DD>
+<BR>
+
+Sets the number of tiles of the surface of <B>--surface-tileset</B> that are made at the same time, a whole number from 1 to 256. The default is the smaller of the number of processor cores and 4. The tiles are independent: each is built from the grid or the soundings, its texture is painted from the images, and the textures of the tiles of a coarser level are made of those of the tiles under them, so the threads work on different branches of the tree of tiles and share the images that they have read (the memory for them, 512 MB, is not multiplied by the threads, but each thread holds the texture of the tile that it makes, 4 bytes by 3 channels by the square of <B>--surface-texture-size</B>, and those of the tiles under it). The files are the same whatever the number of threads. Most of the time of a run goes to choosing the image of each texel, which scales with the threads; reading the images from a slow disk may not. With <B>-V</B> the log has the time that the threads together spend in each step, which is more than the time that passes.
+<DT><B>--correction-camera-settings</B>
+
+<DD>
+<BR>
+
+Makes the pixels of the images that texture the surface of <B>--surface-tileset</B> as bright as they would be with the reference camera gain and exposure, as <B>mbphotomosaic</B> does with <B>--correction-camera-settings</B>, so that the steps between photographs taken with different settings are less visible. The gain and exposure of an image are those of its line of the imagelist. Its pixels are multiplied by 10^((reference gain - gain) / 20) for the gain in dB, and for the exposure time, which the camera sets in steps, by the ratio of the steps of the brightness: 1 for 8000 microseconds or more, 1.14 from 4000, 1.4 from 2000, 2 from 1000 and 1 below that. The result is limited to 255. A gain or an exposure that is zero or less is not known and is not corrected for (<B>mbphotomosaic</B> takes a gain of zero as a gain of 0 dB). The correction is for the texture of the surface only: the images of the GLB are not changed. It needs <B>--surface-tileset</B>, and the number of images corrected and the range of the factors are in the log.
+<DT><B>--reference-gain=</B><I>dB</I>
+
+<DD>
+<BR>
+
+Sets the gain that <B>--correction-camera-settings</B> or <B>--correction-file</B> corrects to, a number greater than zero. With <B>--correction-file</B> it replaces the reference of the file. The default is 14, the value <B>mbphotomosaic</B> takes for a correction file that has none (its own default for the option is 0, which corrects nothing).
+<DT><B>--reference-exposure=</B><I>microseconds</I>
+
+<DD>
+<BR>
+
+Sets the exposure time that <B>--correction-camera-settings</B> or <B>--correction-file</B> corrects to, a number greater than zero. With <B>--correction-file</B> it replaces the reference of the file. The default is 8000.
+<DT><B>--correction-file=</B><I>imagecorrection.yaml</I>
+
+<DD>
+<BR>
+
+Corrects the brightness and color of the images that texture the surface of <B>--surface-tileset</B> by the 3D table of an image correction file, made by <B>mbgetphotocorrection</B>, as <B>mbphotomosaic</B> does with <B>--correction-file</B>. It takes out the darkening and color shift of the images with the position of the pixel in the image, and with the standoff, which the images of a camera have (the vignetting and the falloff of the lights). The file has for each camera a table of the average intensity (Y, and for a file of version 3 also the Cr and Cb of YCrCb) of the pixels by their column and row and the standoff. A pixel of a texel is corrected by the ratio of the reference intensity, the average of the centers of the tables of the two cameras, to the intensity of the table at its column, row and standoff, which is the distance of the surface along the optical axis. The table is interpolated linearly between its nodes in the three directions, and a node without data takes the mean of those around the point that have. This is the standard trilinear interpolation: <B>mbphotomosaic</B>, whose bins and factors are not consistent, gives a correction that is nearly constant between the nodes, so that the results are not identical. The camera settings are corrected for too, to the reference gain and exposure of the file (zero, which corrects nothing, in a file of version 2 or later that has none: see <B>--reference-gain</B> and <B>--reference-exposure</B>). The file can also be given by an imagelist, in a #PARAMETER entry of the imagelist, which is how <I>imagelistc.mb-2</I> has it, with a path relative to the imagelist; the command line decides if both have one. The option needs <B>--surface-tileset</B>, and not <B>--correction-camera-settings</B>. The log has the table, its reference and the factors of the camera settings.
+<DT><B>--dark-image-ignore=</B><I>threshold</I>
+
+<DD>
+<BR>
+
+Leaves out of the texture of the surface an image whose mean of Y of the undistorted image is below the threshold, a number from 0 to 255 greater than zero (an image that is nearly black, taken as the vehicle was turning or the lights were off, as <B>mbphotomosaic</B> does). The planes of the GLB are not changed. The imagelist can have it in a #PARAMETER entry, as <I>imagelistc.mb-2</I> does, and the command line decides if both have one. The mean of every image that overlaps a tile is found, which reads each such image once more.
+<DT><B>--dark-image-multiply=</B><I>threshold/factor</I>
+
+<DD>
+<BR>
+
+Multiplies the pixels of an image whose mean of Y is below the threshold by the factor, as <B>mbphotomosaic</B> does (for example 55/2.25 for an image that is dark but usable), for the texture of the surface. An image that <B>--dark-image-ignore</B> leaves out is not multiplied. The imagelist can have it in a #PARAMETER entry too.
+<DT><B>--glb=</B><I>file</I>
+
+<DD>
+<BR>
+
+Writes the image planes to a GLB file, as described in the section GLB. The default is <I>images.glb</I>. Nothing is written if there are no planes.
+<DT><B>--no-glb</B>
+
+<DD>
+<BR>
+
+Writes no GLB. The images are read, undistorted and encoded for the GLB, so the poses alone are much faster with this.
+<DT><B>--geoorigin=</B><I>longitude,latitude,height</I>
+
+<DD>
+<BR>
+
+Sets the GeoOrigin of the GLB: longitude and latitude in degrees, and the height in meters above the ellipsoid. The default is the center of the planes. A value that begins with a minus has to be attached with an equals sign.
+<DT><B>--local-frame</B>
+
+<DD>
+<BR>
+
+Writes the vertices of the GLB in the local east-up-south frame at the GeoOrigin, which any glTF viewer shows the right way up, and not in ECEF minus the GeoOrigin.
+<DT><B>--lift[=</B><I>meters</I>]
+
+<DD>
+<BR>
+
+Lifts the surface tileset above the ellipsoid along the local vertical, in the transform of its <I>tileset.json</I>, as <B>mbmesh</B> and <B>mbglb2tiles</B> do with the same option: X3DOM's GeoTileset does not yet refine tiles below the ellipsoid, which is where seafloor tiles are. Without <B>--lift</B> there is no lift. With no value the lift puts the lowest plane 10 m above the ellipsoid, to a meter, if it is lower (and is zero if not), and with a value it is that many meters, zero or more.
+The value must be attached with an equals sign, for example <B>--lift=900</B>: with a space, 900 would be a separate argument, which is an error. <B>--lift</B> is an error without <B>--surface-tileset</B>: the poses and a GLB are never lifted, since a page lifts the models that are not tilesets by the lift of the tileset. All the tilesets of a survey must have the same lift; give the lift of the survey. If the lowest plane is still below the ellipsoid after the lift, as it is with no lift for seafloor images, a warning says so, since X3DOM then shows none of the tileset.
+<DT><B>--texture-size=</B><I>pixels</I>
+
+<DD>
+<BR>
+
+Sets the largest size in pixels of the image of a texture. The default is 1024.
+<DT><B>--jpeg-quality=</B><I>percent</I>
+
+<DD>
+<BR>
+
+Sets the quality of the JPEG of a texture, of the image planes and of the surface, from 1 to 100. The default is 85.
+<DT><B>--platform-file=</B><I>platform.plf</I>
+
+<DD>
+<BR>
+
+Sets the platform model, made with <B>mbmakeplatform</B>, with the sensor offsets of the camera.
+<DT><B>--camera-sensor=</B><I>id</I>
+
+<DD>
+<BR>
+
+Sets the camera sensor of the platform model. If it is not given, the last stereo camera sensor of the platform model is used.
+<DT><B>--nav-sensor=</B><I>id</I>, --sensordepth-sensor=<I>id</I>, --heading-sensor=<I>id</I>, --attitude-sensor=<I>id</I>
+
+<DD>
+<BR>
+
+Set the sensors of the platform model that the navigation, depth, heading and attitude (roll, pitch and heave) in the navigation file belong to. They replace the sources that the platform model gives.
+<DT><B>--use-left-camera, --use-right-camera, --use-both-cameras</B>
+
+<DD>
+<BR>
+
+Choose the images that get a pose: those of the left camera (the default), those of the right camera, or both.
+<P>
+</DL>
+<A NAME="lbAM">&nbsp;</A>
+<H2>EXAMPLES</H2>
+
+Write the poses of the left images of a survey, in the directory that has the imagelist
+and the files that it names:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --poses-file=poses.txt<BR>
+<BR>
+
+The imagelist has <B>#PARAMETER</B> entries that name the platform file, the sensors, the calibration file
+and the navigation file. If it does not, give them on the command line:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --platform-file=platform.plf --camera-sensor=4 --attitude-sensor=2 --calibration-file=StereoCalibration.yml --navigation-file=nav.fnv --use-both-cameras<BR>
+<BR>
+
+Write the seafloor surface of the grid as a tileset textured with a mosaic of the images, with the GeoOrigin and lift of the survey, and the image planes as a GLB:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --topography-grid=ZTopo.grd --surface-tileset=surface_tileset --geoorigin=-122.304,36.3928,-842.845 --lift=856<BR>
+<BR>
+
+Make the surface from the soundings of photogrammetry, with the grid for the ranges of the image planes, and see how the two differ in the log:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --topography-grid=ZTopo.grd --surface-soundings=photogrammetry/datalist.mb-1 --surface-tileset=surface_tileset --geoorigin=-122.304,36.3928,-842.845 --lift=856<BR>
+<BR>
+
+Place the image planes on the seafloor of a grid:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --topography-grid=ZTopo.grd --poses-file=poses.txt<BR>
+<BR>
+
+Write the image planes as a GLB that any glTF viewer shows, with the GeoOrigin of the survey:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --topography-grid=ZTopo.grd --glb=images.glb --local-frame --geoorigin=-122.304,36.3928,-842.845<BR>
+<BR>
+
+Try the images of one section of a survey, from 15:55:30 to 15:58:00:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --start=2018/09/25/15/55/30 --end=2018/09/25/15/58/00 --glb=section.glb<BR>
+<BR>
+
+List the longitude, latitude, depth, range and image of each pose:
+<BR>
+
+<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbphoto2tiles --input=imagelist.mb-2 --no-glb --poses-file=poses.txt; awk '!/^#/ {print $8, $9, $12, $19, $33}' poses.txt<BR>
+<P>
+<A NAME="lbAN">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbimagelist.html">mbimagelist</A></B>(1), <B><A HREF="mbm_makeimagelist.html">mbm_makeimagelist</A></B>(1), <B><A HREF="mbphotomosaic.html">mbphotomosaic</A></B>(1),
+<B><A HREF="mbphotogrammetry.html">mbphotogrammetry</A></B>(1), <B><A HREF="mbgetphotocorrection.html">mbgetphotocorrection</A></B>(1), <B><A HREF="mbmakeplatform.html">mbmakeplatform</A></B>(1), <B><A HREF="mbmesh.html">mbmesh</A></B>(1), <B><A HREF="mbglb2tiles.html">mbglb2tiles</A></B>(1), <B><A HREF="mbpy_3dtiles.html">mbpy_3dtiles</A></B>(1)
+<P>
+<A NAME="lbAO">&nbsp;</A>
+<H2>BUGS</H2>
+
+There are no pages of X3DOM and CesiumJS of its own for the surface tileset yet; the survey page of <B>mbmesh</B> offers it, with the GLB, when it is beneath the survey directory. A GLB of the images of a whole survey is large, since every image is embedded in it. The mosaic of the surface has no brightness correction or blending, so the seams between images show, and neighbors of different levels may show a crack. The surface is a height field and cannot show an overhang, whether it comes from a grid or from soundings, and the soundings are read on one thread.
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAF">IMAGE PLANE</A><DD>
+<DT><A HREF="#lbAG">SURFACE TILESET</A><DD>
+<DT><A HREF="#lbAH">GLB</A><DD>
+<DT><A HREF="#lbAI">ORIENTATION</A><DD>
+<DT><A HREF="#lbAJ">AUTHOR</A><DD>
+<DT><A HREF="#lbAK">MB-SYSTEM AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAL">OPTIONS</A><DD>
+<DT><A HREF="#lbAM">EXAMPLES</A><DD>
+<DT><A HREF="#lbAN">SEE ALSO</A><DD>
+<DT><A HREF="#lbAO">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 7 December 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

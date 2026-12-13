@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbpy_wcdview</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  1 November 2026 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  30 November 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -60,18 +60,33 @@ soundings, navigation, heading and transducer depth; the *.kmwcd or *.wcd the wa
 column. A *.all without a *.wcd supplies the water column too, if it holds any.
 Either may be missing: without a *.kmall or *.all the navigation comes from the
 position records of the *.kmwcd or *.wcd and depths are given below the transducer.
+A water column ping without a matching survey ping is drawn at the transducer depth
+interpolated in time from the survey pings around it.
+A Reson 7k *.s7k file (format 89) holds the survey pings and the water column
+together and supplies both; its water column beam angles leave out some of what the
+soundings include (the roll between transmit and echo, the pitch, differing mount
+angles and sound speed corrections; see <B><A HREF="mbio.html">mbio</A></B>(3)), so the soundings may lie off
+the seafloor echo.
 <P>
-The window has an Open button, Save Image (twice the screen resolution, with the
+The window has an <B>Open MBES data</B> button, Save Image (twice the screen resolution, with the
 file name and ping information), check boxes <B>Bottom</B> (soundings of the
 matching survey ping: red amplitude and dark blue phase detections, filled good,
 hollow flagged), <B>WC bottom</B> (the bottom detections recorded in the water
-column), <B>Ray trace (SVP)</B> (samples traced through the logged sound velocity
+column), <B>1:1</B> (on: the wedge view at the same metres per pixel across track and
+in depth, the axis with room to spare showing more; off: each axis fills the
+plot), <B>Ray trace (SVP)</B> (samples traced through the logged sound velocity
 profile; on when a profile is found) and <B>Pick</B> (positions clicked in the
 image go into a table that can be saved as text), the depth and amplitude ranges,
 a fixed across track scale, a replay rate, and a slider that steps one swath at a
-time (also the mouse wheel and the left and right arrow keys). Amplitudes are in
-dB; the fill value of Kongsberg kmall data is drawn as no data. In *.wcd and *.all data
-the lowest value is a valid level and is drawn with the lowest color.
+time (also the mouse wheel and the left and right arrow keys). The depth range
+starts at the surface, or, for a sonar deeper than its longest slant range (on a
+vehicle), a tenth of that range above the shallowest transducer depth. Amplitudes are in
+dB; the fill value of Kongsberg kmall data is drawn as no data before the first echo of
+each beam (the near field), and later in the beam, where it is a weak echo clipped to the
+lowest level, with the lowest color. In *.wcd and *.all data
+the lowest value is a valid level and is drawn with the lowest color. In *.s7k data
+the amplitudes are 20 log10 of the logged magnitudes (dB relative to one magnitude
+count), and the lowest value (a magnitude of 0 or 1) is a valid level.
 <P>
 <B>mbpy_wcdview</B> needs Python &gt;= 3.11, numpy, matplotlib and PySide6, and an
 MB-System libmbio with <B><A HREF="mb_extract_wc.html">mb_extract_wc</A></B>(3). The README in
@@ -113,7 +128,8 @@ Christian dos Santos Ferreira
 <DD>
 <BR>
 
-The *.kmwcd, *.kmall, *.wcd or *.all to open; it may also be given as the last argument.
+The *.kmwcd, *.kmall, *.wcd, *.all or *.s7k to open; it may also be given as the last
+argument.
 <DT><B>--help {-H</B>}
 
 <DD>
@@ -182,7 +198,7 @@ memory (about two bytes per sample).
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 1 November 2026</P></CENTER>
+Last Updated: 30 November 2026</P></CENTER>
 
 <HR>
 <center>

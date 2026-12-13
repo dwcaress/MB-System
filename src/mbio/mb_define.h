@@ -638,6 +638,12 @@ int mb_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc
                   int time_i[7], double *time_d, int *nbeams, int *nsamples_max, int *swath, double *angle_across,
                   double *angle_along, double *sample_interval, double *soundspeed, int *start_sample, int *nsamples,
                   double *detect_sample, float *amplitude, int *error);
+int mb_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                          int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                          double *range_normal, double *calibration_offset, double *soundspeed, int *sector,
+                          double *frequency, double *pulse_length, double *absorption, double *source_level,
+                          double *receive_sensitivity, double *tvg, double *ss_mean, double *rx_angle, int *error);
+int mb_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error);
 int mb_extract_segytraceheader(int verbose, void *mbio_ptr, void *store_ptr, int *kind, void *segytraceheader_ptr, int *error);
 int mb_extract_segy(int verbose, void *mbio_ptr, void *store_ptr, int *sampleformat, int *kind, void *segyheader_ptr,
                     float *segydata, int *error);

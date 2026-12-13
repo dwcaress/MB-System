@@ -1142,7 +1142,10 @@ This button closes the list window.
 The profile window shows the topography along the current two point pick,
 selected route, or selected navigation, with the source, length, and depth
 range above the plot. Segments steeper than the slope threshold are drawn in
-red, and the boundaries between route or pick segments in green.
+red, and the boundaries between route or pick segments in green. Where the
+line crosses grid cells that lack data at one or more of their corners, or
+runs outside the grid, the profile is left blank; points without data are
+left out of the profile, and slopes are not computed across such a gap.
 <DT><B>[Profile]:==Display Width Multiple==</B>
 
 <DD>
@@ -1459,7 +1462,11 @@ header of comment lines beginning with &quot;##&quot;, including the profile sou
 length, and depth range, followed by one line per profile point with the
 white space separated values: distance along the profile (m), topography (m),
 segment boundary flag, longitude (deg), latitude (deg), distance along the
-topography (m), bearing (deg), and slope (m/m).
+topography (m), bearing (deg), and slope (m/m). Only points where the grid has
+data are written; the boundary flag is 1 at both ends of the profile, at
+route waypoints and navigation run ends, and at the points on both sides of a
+gap in the grid data, across which the distance along the topography is
+taken as the straight line between them.
 <P>
 <A NAME="lbBB">&nbsp;</A>
 <H2>MBGRDVIZ POLYLINE FILES</H2>
@@ -1573,7 +1580,7 @@ with the same names, colors, and sizes. Shapefile attribute text is limited to
 <A NAME="lbBF">&nbsp;</A>
 <H2>SEE ALSO</H2>
 
-<B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbdatalist.html">mbdatalist</A></B>(1), <B><A HREF="mbedit.html">mbedit</A></B>(1), <B><A HREF="mbeditviz.html">mbeditviz</A></B>(1),
+<B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbgrdviz-qt.html">mbgrdviz-qt</A></B>(1), <B><A HREF="mbdatalist.html">mbdatalist</A></B>(1), <B><A HREF="mbedit.html">mbedit</A></B>(1), <B><A HREF="mbeditviz.html">mbeditviz</A></B>(1),
 <B><A HREF="mbnavedit.html">mbnavedit</A></B>(1), <B><A HREF="mbprocess.html">mbprocess</A></B>(1), <B><A HREF="mbvelocitytool.html">mbvelocitytool</A></B>(1)
 <P>
 <A NAME="lbBG">&nbsp;</A>

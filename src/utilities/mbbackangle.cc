@@ -47,6 +47,7 @@
 #include "mb_aux.h"
 #include "mb_define.h"
 #include "mb_format.h"
+#include "mb_io.h"
 #include "mb_process.h"
 #include "mb_status.h"
 
@@ -94,11 +95,13 @@ constexpr char help_message[] =
 constexpr char usage_message_old[] =
     "mbbackangle -Ifile "
     "[-Akind -Bmode[/beamwidth/depression] -Fformat -Ggridmode/angle/min/max/n_columns/n_rows "
-    "-Nnangles/angle_max -Ppings -Q -Rrefangle -S -Ttopogridfile -Zaltitude -V -H]";
+    "-Emin/max -Mmode -Nnangles/angle_max -Oresponsefile -Ppings -Q -Rrefangle -S -Ttopogridfile -Zaltitude -V -H "
+    "--response-only --remove-lambert]";
 constexpr char usage_message[] =
     "mbbackangle\n"
     "\t--altitude=altitude {-Zaltitude}\n"
     "\t--angle-bins=nangles/angle_max {-Nnangles/angle_max}\n"
+    "\t--average=db|linear {-Mdb|linear}\n"
     "\t--beam-pattern-mode=mode[/beamwidth/depression] {-Bmode[/beamwidth/depression]}\n"
     "\t--data-kind=kind {-Akind}\n"
     "\t--dump-output {-D}\n"
@@ -108,6 +111,10 @@ constexpr char usage_message[] =
     "\t--output-grid=gridmode/angle/min/max/n_columns/n_rows {-Ggridmode/angle/min/max/n_columns/n_rows}\n"
     "\t--pings-average=pings {-Ppings}\n"
     "\t--reference-angle=refangle {-Rrefangle}\n"
+    "\t--reference-interval=min/max {-Emin/max}\n"
+    "\t--remove-lambert\n"
+    "\t--response=file {-Ofile}\n"
+    "\t--response-only\n"
     "\t--skip-existing {-S}\n"
     "\t--slope-correction {-Q}\n"
     "\t--symmetric-correction {-C}\n"
@@ -116,7 +123,7 @@ constexpr char usage_message[] =
 
 /*--------------------------------------------------------------------*/
 int output_table(int verbose, FILE *tfp, int ntable, int nping, double time_d, int nangles, double angle_max, double dangle,
-                 bool symmetry, int *nmean, double *mean, double *sigma, int *error) {
+                 bool symmetry, int *nmean, double *mean, double *sigma, const double *lin, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBBACKANGLE function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
@@ -159,21 +166,30 @@ int output_table(int verbose, FILE *tfp, int ntable, int nping, double time_d, i
 		double sum = 0.0;
 		double sumsq = 0.0;
 		double sumn = 0.0;
+		double sumlin = 0.0;
 		for (int ii = i0; ii <= i1; ii++) {
 			sum += mean[ii];
 			sumsq += sigma[ii];
 			sumn += nmean[ii];
+			if (lin != nullptr)
+				sumlin += lin[ii];
 			if (symmetry) {
 				const int jj = nangles - ii - 1;
 				sum += mean[jj];
 				sumsq += sigma[jj];
 				sumn += nmean[jj];
+				if (lin != nullptr)
+					sumlin += lin[jj];
 			}
 		}
 		double asigma = 0.0;
 		if (sumn > 0.0) {
 			amean = sum / sumn;
 			asigma = sqrt((sumsq / sumn) - amean * amean);
+			/* linear averaging: the mean of the intensities, in dB; the standard
+			   deviation stays that of the dB values */
+			if (lin != nullptr && sumlin > 0.0)
+				amean = 10.0 * log10(sumlin / sumn);
 		}
 		fprintf(tfp, "%7.4f %12.4f %12.4f\n", angle, amean, asigma);
 	}
@@ -195,7 +211,7 @@ int output_table(int verbose, FILE *tfp, int ntable, int nping, double time_d, i
 /*--------------------------------------------------------------------*/
 int output_model(int verbose, FILE *tfp, double beamwidth, double depression, double ref_angle, int ntable, int nping,
                  double time_d, double altitude, int nangles, double angle_max, double dangle, bool symmetry, int *nmean,
-                 double *mean, double *sigma, int *error) {
+                 double *mean, double *sigma, const double *lin, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBBACKANGLE function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
@@ -225,6 +241,7 @@ int output_model(int verbose, FILE *tfp, double beamwidth, double depression, do
 	double sum = 0.0;
 	double sumsq = 0.0;
 	double sumn = 0.0;
+	double sumlin = 0.0;
 	for (int ii = i0; ii <= i1; ii++) {
 		sum += mean[ii];
 		sumsq += sigma[ii];
@@ -233,11 +250,15 @@ int output_model(int verbose, FILE *tfp, double beamwidth, double depression, do
 		sum += mean[jj];
 		sumsq += sigma[jj];
 		sumn += nmean[jj];
+		if (lin != nullptr)
+			sumlin += lin[ii] + lin[jj];
 	}
 	double asigma = 0.0;
 	if (sumn > 0.0) {
 		ref_amp = sum / sumn;
 		asigma = sqrt((sumsq / sumn) - ref_amp * ref_amp);
+		if (lin != nullptr && sumlin > 0.0)
+			ref_amp = 10.0 * log10(sumlin / sumn);
 	}
 
 	/* get model that combines gaussian with 1/r
@@ -279,6 +300,246 @@ int output_model(int verbose, FILE *tfp, double beamwidth, double depression, do
 
 	return (status);
 }
+/*--------------------------------------------------------------------*/
+
+/*--------------------------------------------------------------------*/
+/* Read the topography grid used by the backscatter level reduction of a file
+   (AMPSSCORRTOPOFILE in its parameter file), with the grid bounds brought to the
+   longitude domain in use. */
+static int mbbackangle_read_bs_grid(int verbose, const char *file, int lonflip, struct mbba_grid_struct *grid,
+                                    int *error) {
+	if (grid->data != nullptr)
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&grid->data, error);
+	memset(grid, 0, sizeof(struct mbba_grid_struct));
+	snprintf(grid->file, sizeof(grid->file), "%s", file);
+	const int status = mb_read_gmt_grd(verbose, grid->file, &grid->projection_mode, grid->projection_id, &grid->nodatavalue,
+	                                   &grid->nxy, &grid->n_columns, &grid->n_rows, &grid->min, &grid->max, &grid->xmin,
+	                                   &grid->xmax, &grid->ymin, &grid->ymax, &grid->dx, &grid->dy, &grid->data, nullptr,
+	                                   nullptr, error);
+	if (status == MB_SUCCESS) {
+		if (lonflip == -1 && grid->xmax > 180.0) {
+			grid->xmin -= 360.0;
+			grid->xmax -= 360.0;
+		}
+		else if (lonflip == 0 && grid->xmin > 180.0) {
+			grid->xmin -= 360.0;
+			grid->xmax -= 360.0;
+		}
+		else if (lonflip == 0 && grid->xmax < -180.0) {
+			grid->xmin += 360.0;
+			grid->xmax += 360.0;
+		}
+		else if (lonflip == 1 && grid->xmin < -180.0) {
+			grid->xmin += 360.0;
+			grid->xmax += 360.0;
+		}
+	}
+	return (status);
+}
+
+/*--------------------------------------------------------------------*/
+/* Angular response product (--response): per table window and for the whole run,
+   the beam count, the mean of the linear intensities, the mean and the standard
+   deviation in dB of the values per angle bin, with the window's time, position,
+   heading, depth, across-track slope and backscatter level state. */
+struct mbba_response_sums {
+	int nangles;
+	int *count;
+	double *sum_db;  /* sum of the values (dB) */
+	double *sum_db2; /* sum of their squares */
+	double *sum_lin; /* sum of the linear intensities 10^(value / 10) */
+	int side_count[2];     /* values on the port [0] and starboard [1] side */
+	double side_lon[2];    /* sums of their longitudes, */
+	double side_lat[2];    /* latitudes, */
+	double side_depth[2];  /* depths (m) */
+	double side_xtrack[2]; /* and across-track distances (m) */
+};
+struct mbba_response_window {
+	int npings;
+	double time_d;
+	double lon;
+	double lat;
+	double heading_x;
+	double heading_y;
+	int ndepth;
+	double depth;
+	int nslope;
+	double slope;
+	double slope2;
+	int state[2];        /* level state of amplitude [0] and sidescan [1] of the first ping with a known
+	                        state (-1: none known) */
+	bool state_mixed[2]; /* pings with another known state in the window */
+};
+
+static int mbba_response_alloc(int verbose, struct mbba_response_sums *sums, int nangles, int *error) {
+	memset(sums, 0, sizeof(struct mbba_response_sums));
+	sums->nangles = nangles;
+	int status = mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(int), (void **)&sums->count, error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&sums->sum_db, error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&sums->sum_db2, error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&sums->sum_lin, error);
+	if (status == MB_SUCCESS)
+		for (int i = 0; i < nangles; i++) {
+			sums->count[i] = 0;
+			sums->sum_db[i] = 0.0;
+			sums->sum_db2[i] = 0.0;
+			sums->sum_lin[i] = 0.0;
+		}
+	return (status);
+}
+
+static void mbba_response_free(int verbose, struct mbba_response_sums *sums, int *error) {
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&sums->count, error);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&sums->sum_db, error);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&sums->sum_db2, error);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&sums->sum_lin, error);
+}
+
+static void mbba_response_add(struct mbba_response_sums *sums, int j, double value) {
+	if (j < 0 || j >= sums->nangles || !std::isfinite(value))
+		return;
+	sums->count[j]++;
+	sums->sum_db[j] += value;
+	sums->sum_db2[j] += value * value;
+	sums->sum_lin[j] += pow(10.0, 0.1 * value);
+}
+
+/* position of a value on its side of the swath (negative angles to port) */
+static void mbba_response_side(struct mbba_response_sums *sums, double angle, double lon, double lat, double depth,
+                               double xtrack) {
+	const int k = angle < 0.0 ? 0 : 1;
+	sums->side_count[k]++;
+	sums->side_lon[k] += lon;
+	sums->side_lat[k] += lat;
+	sums->side_depth[k] += depth;
+	sums->side_xtrack[k] += xtrack;
+}
+
+static void mbba_response_ping(struct mbba_response_window *window, double time_d, double navlon, double navlat,
+                               double heading, double depth, bool slope_ok, double slope, int amp_state, int ss_state) {
+	window->npings++;
+	window->time_d += time_d;
+	window->lon += navlon;
+	window->lat += navlat;
+	window->heading_x += sin(DTR * heading);
+	window->heading_y += cos(DTR * heading);
+	if (depth > 0.0) {
+		window->ndepth++;
+		window->depth += depth;
+	}
+	if (slope_ok) {
+		window->nslope++;
+		window->slope += slope;
+		window->slope2 += slope * slope;
+	}
+	const int states[2] = {amp_state, ss_state};
+	for (int k = 0; k < 2; k++)
+		if (states[k] >= 0) {
+			if (window->state[k] < 0)
+				window->state[k] = states[k];
+			else if (states[k] != window->state[k])
+				window->state_mixed[k] = true;
+		}
+}
+
+/* across-track seafloor slope of a ping (degrees, positive when the seafloor is
+   deeper to starboard) from a straight-line fit of the usable depths */
+static bool mbba_ping_slope(int nbeams, const char *beamflag, const double *bath, const double *bathacrosstrack,
+                            double *slope) {
+	double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+	int n = 0;
+	for (int i = 0; i < nbeams; i++)
+		if (mb_beam_ok(beamflag[i])) {
+			sx += bathacrosstrack[i];
+			sy += bath[i];
+			sxx += bathacrosstrack[i] * bathacrosstrack[i];
+			sxy += bathacrosstrack[i] * bath[i];
+			n++;
+		}
+	const double d = n * sxx - sx * sx;
+	if (n < 10 || d <= 0.0)
+		return (false);
+	*slope = RTD * atan((n * sxy - sx * sy) / d);
+	return (true);
+}
+
+static void mbba_response_write(FILE *fp, int data_index, const char *label, const char *swathfile,
+                                const struct mb_process_struct *process, double angle_max, double dangle,
+                                struct mbba_response_sums *sums, struct mbba_response_window *window) {
+	if (window->npings > 0) {
+		const double time_d = window->time_d / window->npings;
+		int time_i[7];
+		mb_get_date(0, time_d, time_i);
+		double heading = RTD * atan2(window->heading_x, window->heading_y);
+		if (heading < 0.0)
+			heading += 360.0;
+		fprintf(fp, "# window: %s\n", label);
+		fprintf(fp, "# data: %s\n", data_index == 0 ? "beam amplitude" : "sidescan");
+		fprintf(fp, "# file: %s\n", swathfile);
+		fprintf(fp, "# pings: %d\n", window->npings);
+		fprintf(fp, "# time: %4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %16.6f\n", time_i[0], time_i[1], time_i[2], time_i[3],
+		        time_i[4], time_i[5], time_i[6], time_d);
+		fprintf(fp, "# position: %.8f %.8f\n", window->lon / window->npings, window->lat / window->npings);
+		fprintf(fp, "# heading: %.2f\n", heading);
+		if (window->ndepth > 0)
+			fprintf(fp, "# depth: %.2f\n", window->depth / window->ndepth);
+		else
+			fprintf(fp, "# depth: nan\n");
+		if (window->nslope > 0) {
+			const double mean = window->slope / window->nslope;
+			fprintf(fp, "# slope: %.3f %.3f\n", mean, sqrt(MAX(window->slope2 / window->nslope - mean * mean, 0.0)));
+		}
+		else
+			fprintf(fp, "# slope: nan nan\n");
+		if (window->state[data_index] >= 0)
+			fprintf(fp, "# level_state: 0x%x%s\n", window->state[data_index], window->state_mixed[data_index] ? " mixed" : "");
+		else
+			fprintf(fp, "# level_state: unknown\n");
+		if (process != nullptr) {
+			fprintf(fp, "# bslevel: %d %d %d\n", process->mbp_bslevel_mode, process->mbp_bslevel_slope,
+			        process->mbp_bslevel_lambert);
+			fprintf(fp, "# bspattern: %d %s\n", process->mbp_bspattern_mode,
+			        process->mbp_bspattern_file[0] != '\0' ? process->mbp_bspattern_file : "none");
+		}
+		for (int k = 0; k < 2; k++)
+			if (sums->side_count[k] > 0) {
+				const double n = sums->side_count[k];
+				fprintf(fp, "# side: %s %.8f %.8f %.2f %.2f %d\n", k == 0 ? "port" : "starboard", sums->side_lon[k] / n,
+				        sums->side_lat[k] / n, sums->side_depth[k] / n, sums->side_xtrack[k] / n, sums->side_count[k]);
+			}
+		for (int j = 0; j < sums->nangles; j++)
+			if (sums->count[j] > 0) {
+				const double mean = sums->sum_db[j] / sums->count[j];
+				fprintf(fp, "%7.2f %8d %9.3f %9.3f %8.3f\n", -angle_max + j * dangle, sums->count[j],
+				        10.0 * log10(sums->sum_lin[j] / sums->count[j]), mean,
+				        sqrt(MAX(sums->sum_db2[j] / sums->count[j] - mean * mean, 0.0)));
+			}
+		fprintf(fp, "#\n");
+	}
+	for (int j = 0; j < sums->nangles; j++) {
+		sums->count[j] = 0;
+		sums->sum_db[j] = 0.0;
+		sums->sum_db2[j] = 0.0;
+		sums->sum_lin[j] = 0.0;
+	}
+	for (int k = 0; k < 2; k++) {
+		sums->side_count[k] = 0;
+		sums->side_lon[k] = 0.0;
+		sums->side_lat[k] = 0.0;
+		sums->side_depth[k] = 0.0;
+		sums->side_xtrack[k] = 0.0;
+	}
+}
+
+static void mbba_response_window_reset(struct mbba_response_window *window) {
+	memset(window, 0, sizeof(struct mbba_response_window));
+	window->state[0] = -1;
+	window->state[1] = -1;
+}
+
 /*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
@@ -337,6 +598,14 @@ int main(int argc, char **argv) {
 	bool corr_topogrid = false;
 	double altitude_default = 0.0;
 	bool skip_existing = false;
+	mb_path response_file = "";
+	bool response_only = false;
+	bool remove_lambert = false;
+	bool average_linear = false; /* table values from the mean of the linear intensities */
+	bool average_error = false;
+	bool ref_interval_set = false; /* reference interval for the parameter files */
+	double ref_min = 0.0;
+	double ref_max = 0.0;
 
 	int error = MB_ERROR_NO_ERROR;
   char user[256], host[256], date[32];
@@ -352,9 +621,14 @@ int main(int argc, char **argv) {
 		                                  {"help", no_argument, nullptr, 0},
 		                                  {"input", required_argument, nullptr, 0},
 		                                  {"angle-bins", required_argument, nullptr, 0},
+		                                  {"average", required_argument, nullptr, 0},
 		                                  {"pings-average", required_argument, nullptr, 0},
+		                                  {"remove-lambert", no_argument, nullptr, 0},
+		                                  {"response", required_argument, nullptr, 0},
+		                                  {"response-only", no_argument, nullptr, 0},
 		                                  {"slope-correction", no_argument, nullptr, 0},
 		                                  {"reference-angle", required_argument, nullptr, 0},
+		                                  {"reference-interval", required_argument, nullptr, 0},
 		                                  {"skip-existing", no_argument, nullptr, 0},
 		                                  {"topography-grid", required_argument, nullptr, 0},
 		                                  {"verbose", no_argument, nullptr, 0},
@@ -366,7 +640,7 @@ int main(int argc, char **argv) {
 		int option_index;
 		bool help = false;
 
-		while ((c = getopt_long(argc, argv, "A:a:B:b:CcDdF:f:G:g:HhI:i:N:n:P:p:QqR:r:SsT:t:VvZ:z:", options, &option_index)) != -1)
+		while ((c = getopt_long(argc, argv, "A:a:B:b:CcDdE:e:F:f:G:g:HhI:i:M:m:N:n:O:o:P:p:QqR:r:SsT:t:VvZ:z:", options, &option_index)) != -1)
 		{
 			switch (c) {
 			case 0:
@@ -452,6 +726,29 @@ int main(int argc, char **argv) {
 				}
 				else if (strcmp("skip-existing", options[option_index].name) == 0) {
 					skip_existing = true;
+				}
+				else if (strcmp("reference-interval", options[option_index].name) == 0) {
+					if (sscanf(optarg, "%lf/%lf", &ref_min, &ref_max) == 2)
+						ref_interval_set = true;
+					else
+						errflg = true;
+				}
+				else if (strcmp("average", options[option_index].name) == 0) {
+					if (strcmp(optarg, "linear") == 0)
+						average_linear = true;
+					else if (strcmp(optarg, "db") == 0)
+						average_linear = false;
+					else
+						average_error = true;
+				}
+				else if (strcmp("response", options[option_index].name) == 0) {
+					sscanf(optarg, "%1023s", response_file);  // MB_PATH_MAXLINE - 1
+				}
+				else if (strcmp("response-only", options[option_index].name) == 0) {
+					response_only = true;
+				}
+				else if (strcmp("remove-lambert", options[option_index].name) == 0) {
+					remove_lambert = true;
 				}
 				else if (strcmp("topography-grid", options[option_index].name) == 0) {
 					sscanf(optarg, "%1023s", grid.file);  // MB_PATH_MAXLINE - 1
@@ -550,6 +847,26 @@ int main(int argc, char **argv) {
 			case 'n':
 				sscanf(optarg, "%d/%lf", &nangles, &angle_max);
 				break;
+			case 'E':
+			case 'e':
+				if (sscanf(optarg, "%lf/%lf", &ref_min, &ref_max) == 2)
+					ref_interval_set = true;
+				else
+					errflg = true;
+				break;
+			case 'M':
+			case 'm':
+				if (strcmp(optarg, "linear") == 0)
+					average_linear = true;
+				else if (strcmp(optarg, "db") == 0)
+					average_linear = false;
+				else
+					average_error = true;
+				break;
+			case 'O':
+			case 'o':
+				sscanf(optarg, "%1023s", response_file);  // MB_PATH_MAXLINE - 1
+				break;
 			case 'P':
 			case 'p':
 				sscanf(optarg, "%d", &pings_avg);
@@ -582,6 +899,11 @@ int main(int argc, char **argv) {
 			case '?':
 				errflg = true;
 			}
+		}
+
+		if (average_error) {
+			fprintf(stderr, "\nThe averaging (--average, -M) must be db or linear\n");
+			errflg = true;
 		}
 
 		if (errflg) {
@@ -642,6 +964,31 @@ int main(int argc, char **argv) {
 	double *ssalongtrack = nullptr;
 	char comment[MB_COMMENT_MAXLINE];
 
+	/* backscatter level reduction (BSLEVELMODE in a file's parameter file) */
+	struct mb_process_struct bs_process;
+	struct mbba_grid_struct bs_grid;
+	memset(&bs_grid, 0, sizeof(struct mbba_grid_struct));
+	bool bs_level_on = false;
+	bool bs_pattern_on = false;
+	struct mb_pr_bspattern_struct *bs_pattern = nullptr;
+	mb_path bs_pattern_file = "";
+	int *rad_sector = nullptr;
+	double *rad_frequency = nullptr;
+	double *rad_pulse_length = nullptr;
+	double *rad_absorption = nullptr;
+	double *rad_source_level = nullptr;
+	double *rad_receive_sensitivity = nullptr;
+	double *rad_tvg = nullptr;
+	double *rad_ss_mean = nullptr;
+	double *rad_rx_angle = nullptr;
+	double *rad_absorption_use = nullptr;
+	/* CTD cast for the absorption of the level reduction (BSLEVELABSORPTION), kept while
+	   the files name the same cast */
+	struct mb_pr_ctd_struct bs_ctd;
+	memset(&bs_ctd, 0, sizeof(struct mb_pr_ctd_struct));
+	mb_path bs_ctd_file = "";
+	bool bs_ctd_on = false;
+
 	/* slope calculation variables */
 	int nsmooth = 5;
 	int ndepths;
@@ -668,6 +1015,14 @@ int main(int argc, char **argv) {
 	int *nmeantotss = nullptr;
 	double *meantotss = nullptr;
 	double *sigmatotss = nullptr;
+	double *linamp = nullptr;    /* sums of the linear intensities 10^(value/10) */
+	double *lintotamp = nullptr;
+	double *linss = nullptr;
+	double *lintotss = nullptr;
+	bool linear_amp = false;     /* linear averaging of the current file's tables */
+	bool linear_ss = false;
+	bool linear_amp_tot = average_linear; /* linear averaging of the total tables (all files) */
+	bool linear_ss_tot = average_linear;
 	double time_d_totavg;
 	double altitude_totavg;
 	int amp_corr_type;
@@ -689,8 +1044,6 @@ int main(int argc, char **argv) {
 
 	double mtodeglon, mtodeglat;
 	double headingx, headingy;
-	double r[3], rr;
-	double v1[3], v2[3], v[3], vv;
 	double slope;
 	double bathy;
 	double norm;
@@ -700,8 +1053,7 @@ int main(int argc, char **argv) {
 	int ntabletot = 0;
 	int plot_status;
 
-	int ix, jy, kgrid;
-	int kgrid00, kgrid10, kgrid01, kgrid11;
+	int ix, jy;
 
 	/* set mode if necessary */
 	if (!amplitude_on && !sidescan_on) {
@@ -803,6 +1155,10 @@ int main(int argc, char **argv) {
 			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&meantotamp, &error);
 		if (error == MB_ERROR_NO_ERROR)
 			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&sigmatotamp, &error);
+		if (error == MB_ERROR_NO_ERROR)
+			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&linamp, &error);
+		if (error == MB_ERROR_NO_ERROR)
+			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&lintotamp, &error);
 	}
 	if (sidescan_on) {
 		if (error == MB_ERROR_NO_ERROR)
@@ -817,6 +1173,10 @@ int main(int argc, char **argv) {
 			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&meantotss, &error);
 		if (error == MB_ERROR_NO_ERROR)
 			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&sigmatotss, &error);
+		if (error == MB_ERROR_NO_ERROR)
+			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&linss, &error);
+		if (error == MB_ERROR_NO_ERROR)
+			/* status = */ mb_mallocd(verbose, __FILE__, __LINE__, nangles * sizeof(double), (void **)&lintotss, &error);
 	}
 
 	/* if error initializing memory then quit */
@@ -826,6 +1186,25 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "\nMBIO Error allocating angle arrays:\n%s\n", message);
 		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
 		exit(error);
+	}
+
+	/* response only: no tables, grids or parameter file changes */
+	if (response_only && response_file[0] == '\0') {
+		fprintf(stderr, "\nOption --response-only needs --response=file\n");
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_USAGE);
+	}
+	if (remove_lambert && !response_only) {
+		fprintf(stderr, "\nOption --remove-lambert is allowed only with --response-only, so that correction\n");
+		fprintf(stderr, "tables are never made from values that mbprocess does not produce\n");
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_USAGE);
+	}
+	if (response_only) {
+		gridamp = false;
+		gridss = false;
+		skip_existing = false;
+		dump = false;
 	}
 
 	/* check grid modes */
@@ -871,6 +1250,8 @@ int main(int argc, char **argv) {
 			nmeantotamp[i] = 0;
 			meantotamp[i] = 0.0;
 			sigmatotamp[i] = 0.0;
+			linamp[i] = 0.0;
+			lintotamp[i] = 0.0;
 		}
 	if (sidescan_on)
 		for (int i = 0; i < nangles; i++) {
@@ -880,6 +1261,8 @@ int main(int argc, char **argv) {
 			nmeantotss[i] = 0;
 			meantotss[i] = 0.0;
 			sigmatotss[i] = 0.0;
+			linss[i] = 0.0;
+			lintotss[i] = 0.0;
 		}
 
 	/* get topography grid if specified */
@@ -932,6 +1315,54 @@ int main(int argc, char **argv) {
 	ntotavg = 0;
 	time_d_totavg = 0.0;
 	altitude_totavg = 0.0;
+
+	/* angular response product */
+	const bool response_on = response_file[0] != '\0';
+	FILE *rfp = nullptr;
+	struct mbba_response_sums response_amp, response_ss, response_amp_tot, response_ss_tot;
+	struct mbba_response_window response_window, response_window_tot;
+	mbba_response_window_reset(&response_window);
+	mbba_response_window_reset(&response_window_tot);
+	if (response_on) {
+		if ((rfp = fopen(response_file, "w")) == nullptr) {
+			fprintf(stderr, "\nUnable to open angular response file %s\n", response_file);
+			fprintf(stderr, "Program %s aborted!\n", program_name);
+			exit(MB_ERROR_OPEN_FAIL);
+		}
+		if (mbba_response_alloc(verbose, &response_amp, nangles, &error) != MB_SUCCESS ||
+		    mbba_response_alloc(verbose, &response_ss, nangles, &error) != MB_SUCCESS ||
+		    mbba_response_alloc(verbose, &response_amp_tot, nangles, &error) != MB_SUCCESS ||
+		    mbba_response_alloc(verbose, &response_ss_tot, nangles, &error) != MB_SUCCESS) {
+			fprintf(stderr, "\nUnable to allocate memory for the angular response\n");
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(error);
+		}
+		char user[256], host[256], date[32];
+		mb_user_host_date(verbose, user, host, date, &error);
+		fprintf(rfp, "## Backscatter angular response generated by program %s\n", program_name);
+		fprintf(rfp, "## MB-system Version %s\n", MB_VERSION);
+		fprintf(rfp, "## Angular response file format: 1.1\n");
+		fprintf(rfp, "## Run by user <%s> on cpu <%s> at <%s>\n", user, host, date);
+		fprintf(rfp, "## Input:                  %s\n", read_file);
+		fprintf(rfp, "## Pings per window:       %d\n", pings_avg);
+		fprintf(rfp, "## Number of angle bins:   %d\n", nangles);
+		fprintf(rfp, "## Maximum angle:          %f\n", angle_max);
+		fprintf(rfp, "## Slope correction:       %d\n", amp_corr_slope);
+		fprintf(rfp, "## Windows follow the correction tables (-P). Each window gives its swath file, the\n");
+		fprintf(rfp, "## mean time, position (lon lat), heading, depth (m), across-track seafloor slope\n");
+		fprintf(rfp, "## (mean and sd, degrees, positive deeper to starboard), the level state of the values\n");
+		fprintf(rfp, "## (MB_RADIO_* bits) and, from the parameter file, BSLEVELMODE BSLEVELSLOPE\n");
+		fprintf(rfp, "## BSLEVELLAMBERT and BSPATTERNMODE BSPATTERNFILE, and for each side of the swath\n");
+		fprintf(rfp, "## (\"# side:\", port or starboard) the mean longitude, latitude, depth (m) and\n");
+		fprintf(rfp, "## across-track distance (m) of its values and their number. Then one line per angle bin:\n");
+		fprintf(rfp, "##   angle (deg, negative to port)  count  mean of the linear intensities (dB)\n");
+		fprintf(rfp, "##   mean (dB)  standard deviation (dB)\n");
+		fprintf(rfp, "## The last window, \"total\", holds all data.\n");
+		if (response_only)
+			fprintf(rfp, "## Response only: no correction tables made, parameter files unchanged\n");
+		if (remove_lambert)
+			fprintf(rfp, "## Lambert's law flattening removed for this run (--remove-lambert)\n");
+	}
 
 	/* initialize grids */
 	if (gridamp) {
@@ -1115,6 +1546,9 @@ int main(int argc, char **argv) {
 				amp_corr_type = MBP_AMPCORR_DIVISION;
 		  	else
 				amp_corr_type = MBP_AMPCORR_SUBTRACTION;
+			if (average_linear && ((amplitude_on && amp_corr_type == MBP_AMPCORR_DIVISION) ||
+			                       (sidescan_on && ss_corr_type == MBP_SSCORR_DIVISION)))
+				fprintf(stderr, "\nWarning: %s holds linear values; they are averaged as they are, not as intensities\n", swathfile);
 
 			/* allocate memory for data arrays */
 			if (error == MB_ERROR_NO_ERROR)
@@ -1187,6 +1621,103 @@ int main(int argc, char **argv) {
 				exit(error);
 			}
 
+			/* backscatter level reduction requested in the file's parameter file: the
+			   tables are then made from the reduced values that mbprocess will correct */
+			bs_level_on = false;
+			bs_pattern_on = false;
+			int bs_error = MB_ERROR_NO_ERROR;
+			const bool bs_par = mb_pr_readpar(verbose, swathfile, false, &bs_process, &bs_error) == MB_SUCCESS;
+			if (remove_lambert && bs_par) {
+				if (bs_process.mbp_bslevel_mode != MBP_BSLEVEL_ON)
+					fprintf(stderr, "Warning: --remove-lambert has no effect on %s: backscatter level reduction is off\n",
+					        swathfile);
+				bs_process.mbp_bslevel_lambert = MBP_BSLEVEL_ON;
+			}
+
+			/* sidescan recalculation requested in the parameter file: mbprocess corrects
+			   the recalculated sidescan, so the table is made from it too */
+			const bool ss_recalc = sidescan_on && bs_par && bs_process.mbp_ssrecalc_mode == MBP_SSRECALC_ON;
+			const int ss_recalc_pixel_size_set = ss_recalc && bs_process.mbp_ssrecalc_pixelsize != 0.0;
+			double ss_recalc_pixel_size = ss_recalc_pixel_size_set ? bs_process.mbp_ssrecalc_pixelsize : 0.0;
+			const int ss_recalc_swath_width_set = ss_recalc && bs_process.mbp_ssrecalc_swathwidth != 0.0;
+			double ss_recalc_swath_width = ss_recalc_swath_width_set ? bs_process.mbp_ssrecalc_swathwidth : 0.0;
+			if (ss_recalc && verbose > 0)
+				fprintf(stderr, "  sidescan recalculated as mbprocess will (SSRECALCMODE 1)\n");
+			if ((bs_par && (bs_process.mbp_bslevel_mode == MBP_BSLEVEL_ON || bs_process.mbp_bspattern_mode == MBP_BSPATTERN_ON)) ||
+			    response_on) {
+				bs_level_on = bs_par && bs_process.mbp_bslevel_mode == MBP_BSLEVEL_ON;
+				bs_pattern_on = bs_par && bs_process.mbp_bspattern_mode == MBP_BSPATTERN_ON;
+				bs_error = MB_ERROR_NO_ERROR;
+				mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(int), (void **)&rad_sector, &bs_error);
+				double **rad_arrays[] = {&rad_frequency, &rad_pulse_length, &rad_absorption, &rad_source_level,
+				                         &rad_receive_sensitivity, &rad_tvg, &rad_ss_mean, &rad_rx_angle, &rad_absorption_use};
+				for (double **rad_array : rad_arrays)
+					if (bs_error == MB_ERROR_NO_ERROR)
+						mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)rad_array, &bs_error);
+				if (bs_error != MB_ERROR_NO_ERROR) {
+					fprintf(stderr, "\nUnable to allocate memory for the backscatter level reduction of %s\n", swathfile);
+					if (response_on) {
+						fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+						exit(bs_error);
+					}
+					bs_level_on = false;
+					bs_pattern_on = false;
+				}
+				if (bs_pattern_on && (bs_pattern_file[0] == '\0' || strcmp(bs_process.mbp_bspattern_file, bs_pattern_file) != 0)) {
+					if (bs_pattern == nullptr &&
+					    mb_mallocd(verbose, __FILE__, __LINE__, sizeof(struct mb_pr_bspattern_struct), (void **)&bs_pattern,
+					               &bs_error) != MB_SUCCESS) {
+						fprintf(stderr, "\nUnable to allocate memory for the beam pattern table\n");
+						fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+						exit(bs_error);
+					}
+					else if (bs_pattern_file[0] != '\0')
+						mb_pr_bspattern_free(verbose, bs_pattern, &bs_error);
+					bs_pattern_file[0] = '\0';
+					if (mb_pr_bspattern_read(verbose, bs_process.mbp_bspattern_file, bs_pattern, &bs_error) != MB_SUCCESS) {
+						mb_pr_bspattern_free(verbose, bs_pattern, &bs_error);
+						fprintf(stderr, "\nUnable to read the beam pattern table <%s>\n", bs_process.mbp_bspattern_file);
+						fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+						exit(MB_ERROR_OPEN_FAIL);
+					}
+					snprintf(bs_pattern_file, sizeof(bs_pattern_file), "%s", bs_process.mbp_bspattern_file);
+				}
+				bs_ctd_on = bs_level_on && bs_process.mbp_bslevel_absorption == MBP_BSLEVEL_ON;
+				if (bs_ctd_on && (bs_ctd_file[0] == '\0' || strcmp(bs_process.mbp_bslevel_absorptionfile, bs_ctd_file) != 0)) {
+					mb_pr_ctd_free(verbose, &bs_ctd, &bs_error);
+					bs_ctd_file[0] = '\0';
+					if (mb_pr_ctd_read(verbose, bs_process.mbp_bslevel_absorptionfile, &bs_ctd, &bs_error) != MB_SUCCESS) {
+						fprintf(stderr, "\nUnable to read the CTD cast <%s> (BSLEVELABSORPTIONFILE)\n",
+						        bs_process.mbp_bslevel_absorptionfile);
+						fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+						exit(bs_error != MB_ERROR_NO_ERROR ? bs_error : MB_ERROR_BAD_FORMAT);
+					}
+					snprintf(bs_ctd_file, sizeof(bs_ctd_file), "%s", bs_process.mbp_bslevel_absorptionfile);
+				}
+				if ((bs_process.mbp_bslevel_slope == MBP_AMPCORR_USETOPO || bs_process.mbp_bslevel_slope == MBP_AMPCORR_USETOPOSLOPE) &&
+				    strlen(bs_process.mbp_ampsscorr_topofile) > 0 && strcmp(bs_process.mbp_ampsscorr_topofile, bs_grid.file) != 0) {
+					if (mbbackangle_read_bs_grid(verbose, bs_process.mbp_ampsscorr_topofile, lonflip, &bs_grid, &bs_error) != MB_SUCCESS) {
+						fprintf(stderr, "\nUnable to read grd file: %s\nBackscatter level reduction of %s uses the swath bathymetry.\n",
+						        bs_process.mbp_ampsscorr_topofile, swathfile);
+						bs_grid.data = nullptr;
+					}
+				}
+				if (verbose > 0 && bs_level_on)
+					fprintf(stderr, "  backscatter level reduction on (BSLEVELSLOPE %d)\n", bs_process.mbp_bslevel_slope);
+				if (verbose > 0 && bs_pattern_on)
+					fprintf(stderr, "  beam pattern calibration on (%s)\n", bs_pattern_file);
+				if (verbose > 0 && bs_ctd_on)
+					fprintf(stderr, "  absorption from the CTD cast %s\n", bs_ctd_file);
+			}
+
+			/* the backscatter level reduction computes its angles with BSLEVELSLOPE;
+			   warn when the tables are made with another seafloor (-Q, -T) */
+			if (bs_level_on && bs_process.mbp_bslevel_slope != amp_corr_slope)
+				fprintf(stderr,
+				        "\nWarning: the slope correction %d of the command line (-Q, -T) differs from BSLEVELSLOPE %d\n"
+				        "in the parameter file of %s: values are reduced and corrected at different grazing angles\n",
+				        amp_corr_slope, bs_process.mbp_bslevel_slope, swathfile);
+
 	  		/* Deal with esf file if avialable */
 	  		if (status == MB_SUCCESS) {
 	  			mb_path esffile;
@@ -1215,7 +1746,7 @@ int main(int argc, char **argv) {
 				atfp = stdout;
 				stfp = stdout;
 			}
-			else if (error == MB_ERROR_NO_ERROR) {
+			else if (error == MB_ERROR_NO_ERROR && !response_only) {
 				if (amplitude_on) {
 					snprintf(amptablefile, sizeof(amptablefile), "%s.aga", swathfile);
 					if ((atfp = fopen(amptablefile, "w")) == nullptr) {
@@ -1244,7 +1775,7 @@ int main(int argc, char **argv) {
 	  		status = mb_user_host_date(verbose, user, host, date, &error);
 
 				/* set comments in table files */
-				if (amplitude_on) {
+				if (amplitude_on && !response_only) {
 					fprintf(atfp, "## Amplitude correction table files generated by program %s\n", program_name);
 					fprintf(atfp, "## MB-system Version %s\n", MB_VERSION);
 					fprintf(atfp, "## Table file format: 1.0.0\n");
@@ -1258,9 +1789,11 @@ int main(int argc, char **argv) {
 					fprintf(atfp, "## Default altitude:      %f\n", altitude_default);
 					fprintf(atfp, "## Slope correction:      %d\n", amp_corr_slope);
 					fprintf(atfp, "## Data type:             beam amplitude\n");
+					if (average_linear && amp_corr_type != MBP_AMPCORR_DIVISION)
+						fprintf(atfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
 				}
 
-				if (sidescan_on) {
+				if (sidescan_on && !response_only) {
 					fprintf(stfp, "## Sidescan correction table files generated by program %s\n", program_name);
 					fprintf(stfp, "## MB-system Version %s\n", MB_VERSION);
 					fprintf(stfp, "## Table file format: 1.0.0\n");
@@ -1274,6 +1807,8 @@ int main(int argc, char **argv) {
 					fprintf(stfp, "## Default altitude:      %f\n", altitude_default);
 					fprintf(stfp, "## Slope Correction:      %d\n", ss_corr_slope);
 					fprintf(stfp, "## Data type:             sidescan\n");
+					if (average_linear && ss_corr_type != MBP_SSCORR_DIVISION)
+						fprintf(stfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
 				}
 			}
 
@@ -1299,30 +1834,155 @@ int main(int argc, char **argv) {
 					status = mb_esf_apply(verbose, &esf, time_d, 0, beams_bath, beamflag, &error);
 				}
 
+				/* recalculate the sidescan as mbprocess will (SSRECALCMODE), so that the
+				   table describes the sidescan it is applied to rather than the stored one */
+				if (ss_recalc && error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+					struct mb_io_struct *mb_io_ptr = static_cast<struct mb_io_struct *>(mbio_ptr);
+					status = mb_insert(verbose, mbio_ptr, mb_io_ptr->store_data, kind, time_i, time_d, navlon, navlat, speed,
+					                   heading, beams_bath, beams_amp, pixels_ss, beamflag, bath, amp, bathacrosstrack,
+					                   bathalongtrack, ss, ssacrosstrack, ssalongtrack, comment, &error);
+					if (status == MB_SUCCESS)
+						status = mb_makess(verbose, mbio_ptr, mb_io_ptr->store_data, ss_recalc_pixel_size_set,
+						                   &ss_recalc_pixel_size, ss_recalc_swath_width_set, &ss_recalc_swath_width,
+						                   bs_process.mbp_ssrecalc_interpolate, &error);
+					if (status == MB_SUCCESS)
+						status = mb_extract(verbose, mbio_ptr, mb_io_ptr->store_data, &kind, time_i, &time_d, &navlon, &navlat,
+						                    &speed, &heading, &beams_bath, &beams_amp, &pixels_ss, beamflag, bath, amp,
+						                    bathacrosstrack, bathalongtrack, ss, ssacrosstrack, ssalongtrack, comment, &error);
+				}
+
+				/* reduce amplitude and sidescan to backscattering strength as mbprocess will */
+				int ping_amp_state = -1;
+				int ping_ss_state = -1;
+				if ((bs_level_on || bs_pattern_on || response_on) && error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+					struct mb_io_struct *mb_io_ptr = static_cast<struct mb_io_struct *>(mbio_ptr);
+					int rad_kind = MB_DATA_NONE;
+					int rad_nbeams = 0;
+					int amp_state = MB_RADIO_UNKNOWN;
+					int ss_state = MB_RADIO_UNKNOWN;
+					double bs_normal, bs_oblique, crossover_angle, range_normal, calibration_offset;
+					double soundspeed = NAN;
+					int rad_error = MB_ERROR_NO_ERROR;
+					if (mb_extract_radiometry(verbose, mbio_ptr, mb_io_ptr->store_data, mb_io_ptr->beams_bath_alloc, &rad_kind,
+					                          &rad_nbeams, &amp_state, &ss_state, &bs_normal, &bs_oblique, &crossover_angle,
+					                          &range_normal, &calibration_offset, &soundspeed, rad_sector, rad_frequency,
+					                          rad_pulse_length, rad_absorption, rad_source_level, rad_receive_sensitivity,
+					                          rad_tvg, rad_ss_mean, rad_rx_angle, &rad_error) == MB_SUCCESS &&
+					    rad_nbeams == beams_bath) {
+						ping_amp_state = amp_state;
+						ping_ss_state = ss_state;
+						int ndepths_bs = 0;
+						int nslopes_bs = 0;
+						mb_pr_set_bathyslope(verbose, nsmooth, beams_bath, beamflag, bath, bathacrosstrack, &ndepths_bs, depths,
+						                     depthacrosstrack, &nslopes_bs, slopes, slopeacrosstrack, depthsmooth, &rad_error);
+						struct mb_pr_bs_geometry_struct geometry;
+						memset(&geometry, 0, sizeof(geometry));
+						geometry.slope_mode = bs_process.mbp_bslevel_slope;
+						geometry.sensordepth = sensordepth;
+						geometry.altitude = altitude > 0.0 ? altitude : altitude_default;
+						geometry.ndepths = ndepths_bs;
+						geometry.depths = depths;
+						geometry.depthacrosstrack = depthacrosstrack;
+						geometry.nslopes = nslopes_bs;
+						geometry.slopes = slopes;
+						geometry.slopeacrosstrack = slopeacrosstrack;
+						geometry.navlon = navlon;
+						geometry.navlat = navlat;
+						geometry.heading = heading;
+						if (bs_grid.data != nullptr) {
+							geometry.grid_n_columns = bs_grid.n_columns;
+							geometry.grid_n_rows = bs_grid.n_rows;
+							geometry.grid_xmin = bs_grid.xmin;
+							geometry.grid_ymin = bs_grid.ymin;
+							geometry.grid_dx = bs_grid.dx;
+							geometry.grid_dy = bs_grid.dy;
+							geometry.grid_nodatavalue = bs_grid.nodatavalue;
+							geometry.grid_data = bs_grid.data;
+						}
+						if (bs_level_on) {
+							double beamwidth_across = bs_process.mbp_bslevel_beamwidth_across;
+							double beamwidth_along = bs_process.mbp_bslevel_beamwidth_along;
+							if (beamwidth_across <= 0.0 || beamwidth_along <= 0.0) {
+								double data_xtrack = 0.0;
+								double data_ltrack = 0.0;
+								mb_beamwidths(verbose, mbio_ptr, &data_xtrack, &data_ltrack, &rad_error);
+								if (beamwidth_across <= 0.0)
+									beamwidth_across = data_xtrack;
+								if (beamwidth_along <= 0.0)
+									beamwidth_along = data_ltrack;
+							}
+							int amp_state_new, ss_state_new, namp_reduced, nss_reduced;
+							if (bs_ctd_on) {
+								int nreplaced = 0;
+								mb_pr_ctd_absorption_beams(verbose, &bs_ctd, sensordepth, beams_bath, bath, rad_frequency,
+								                           rad_absorption, rad_absorption_use, &nreplaced, &rad_error);
+							}
+							mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
+							                    soundspeed > 0.0 ? soundspeed : 1500.0,
+							                    bs_process.mbp_bslevel_lambert == MBP_BSLEVEL_ON, bs_normal, bs_oblique, crossover_angle,
+							                    range_normal, amp_state, ss_state, beams_bath, beamflag,
+							                    bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption,
+							                    bs_ctd_on ? rad_absorption_use : nullptr, rad_pulse_length,
+							                    rad_rx_angle, rad_ss_mean, pixels_ss, ss, ssacrosstrack, ssalongtrack,
+							                    &amp_state_new, &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);
+							ping_amp_state = amp_state_new;
+							ping_ss_state = ss_state_new;
+						}
+						/* as mbprocess: not to pings whose manufacturer calibration differs from the table's */
+						if (bs_pattern_on && mb_pr_bspattern_state_ok(bs_pattern, amp_state)) {
+							int namp_corrected, nss_corrected, namp_fallback;
+							mb_pr_bspattern_apply(verbose, bs_pattern, beams_bath, beamflag, bathacrosstrack, amp, rad_sector,
+							                      rad_frequency, rad_pulse_length, rad_rx_angle, pixels_ss, ss, ssacrosstrack,
+							                      &namp_corrected, &nss_corrected, &namp_fallback, &rad_error);
+							ping_amp_state |= MB_RADIO_BEAM_PATTERN;
+							ping_ss_state |= MB_RADIO_BEAM_PATTERN;
+						}
+					}
+				}
+
 				if ((navg > 0 && (error == MB_ERROR_TIME_GAP || error == MB_ERROR_EOF)) || (navg >= pings_avg) ||
 				    (navg == 0 && error == MB_ERROR_EOF)) {
 					/* write out tables */
 					time_d_avg /= navg;
 					altitude_avg /= navg;
-					if (beammode == MBBACKANGLE_BEAMPATTERN_EMPIRICAL) {
+					/* linear averaging only of values in dB */
+					linear_amp = average_linear && amp_corr_type != MBP_AMPCORR_DIVISION;
+					linear_ss = average_linear && ss_corr_type != MBP_SSCORR_DIVISION;
+					if (response_only) {
+						/* no tables */
+					}
+					else if (beammode == MBBACKANGLE_BEAMPATTERN_EMPIRICAL) {
 						if (amplitude_on) {
 							output_table(verbose, atfp, ntable, navg, time_d_avg, nangles, angle_max, dangle, symmetry, nmeanamp,
-							             meanamp, sigmaamp, &error);
+							             meanamp, sigmaamp, linear_amp ? linamp : nullptr, &error);
 					  }
 						if (sidescan_on) {
 							output_table(verbose, stfp, ntable, navg, time_d_avg, nangles, angle_max, dangle, symmetry, nmeanss,
-							             meanss, sigmass, &error);
+							             meanss, sigmass, linear_ss ? linss : nullptr, &error);
 					  }
 					}
 					else if (beammode == MBBACKANGLE_BEAMPATTERN_SIDESCAN) {
 						if (amplitude_on) {
 							output_model(verbose, atfp, ssbeamwidth, ssdepression, ref_angle, ntable, navg, time_d_avg, altitude_avg,
-							             nangles, angle_max, dangle, symmetry, nmeanamp, meanamp, sigmaamp, &error);
+							             nangles, angle_max, dangle, symmetry, nmeanamp, meanamp, sigmaamp,
+							             linear_amp ? linamp : nullptr, &error);
 					  }
 						if (sidescan_on) {
 							output_model(verbose, stfp, ssbeamwidth, ssdepression, ref_angle, ntable, navg, time_d_avg, altitude_avg,
-							             nangles, angle_max, dangle, symmetry, nmeanss, meanss, sigmass, &error);
+							             nangles, angle_max, dangle, symmetry, nmeanss, meanss, sigmass,
+							             linear_ss ? linss : nullptr, &error);
 					  }
+					}
+					if (response_on) {
+						char label[64];
+						snprintf(label, sizeof(label), "%d", ntable);
+						if (amplitude_on)
+							mbba_response_write(rfp, 0, label, swathfile, &bs_process, angle_max, dangle, &response_amp,
+							                    &response_window);
+						if (sidescan_on)
+							mbba_response_write(rfp, 1, label, swathfile, &bs_process, angle_max, dangle, &response_ss,
+							                    &response_window);
+						mbba_response_window_reset(&response_window);
 					}
 					ntable++;
 
@@ -1335,6 +1995,7 @@ int main(int argc, char **argv) {
 							nmeanamp[i] = 0;
 							meanamp[i] = 0.0;
 							sigmaamp[i] = 0.0;
+							linamp[i] = 0.0;
 						}
 	        		}
 					if (sidescan_on) {
@@ -1342,6 +2003,7 @@ int main(int argc, char **argv) {
 							nmeanss[i] = 0;
 							meanss[i] = 0.0;
 							sigmass[i] = 0.0;
+							linss[i] = 0.0;
 						}
 	        		}
 				}
@@ -1376,6 +2038,15 @@ int main(int argc, char **argv) {
 					altitude_avg += altitude;
 					time_d_totavg += time_d;
 					altitude_totavg += altitude;
+					if (response_on) {
+						double ping_slope = 0.0;
+						const bool ping_slope_ok = mbba_ping_slope(beams_bath, beamflag, bath, bathacrosstrack, &ping_slope);
+						const double ping_depth = altitude > 0.0 ? altitude + sensordepth : 0.0;
+						mbba_response_ping(&response_window, time_d, navlon, navlat, heading, ping_depth, ping_slope_ok, ping_slope,
+						                   ping_amp_state, ping_ss_state);
+						mbba_response_ping(&response_window_tot, time_d, navlon, navlat, heading, ping_depth, ping_slope_ok,
+						                   ping_slope, ping_amp_state, ping_ss_state);
+					}
 
 					/* get the seafloor slopes */
 					if (beams_bath > 0)
@@ -1394,64 +2065,28 @@ int main(int argc, char **argv) {
 							if (mb_beam_ok(beamflag[i])) {
 								namp++;
 								if (corr_topogrid) {
-									/* get position in grid */
-									r[0] = headingy * bathacrosstrack[i] + headingx * bathalongtrack[i];
-									r[1] = -headingx * bathacrosstrack[i] + headingy * bathalongtrack[i];
-									ix = (navlon + r[0] * mtodeglon - grid.xmin + 0.5 * grid.dx) / grid.dx;
-									jy = (navlat + r[1] * mtodeglat - grid.ymin + 0.5 * grid.dy) / grid.dy;
-									kgrid = ix * grid.n_rows + jy;
-									kgrid00 = (ix - 1) * grid.n_rows + jy - 1;
-									kgrid01 = (ix - 1) * grid.n_rows + jy + 1;
-									kgrid10 = (ix + 1) * grid.n_rows + jy - 1;
-									kgrid11 = (ix + 1) * grid.n_rows + jy + 1;
-									if (ix > 0 && ix < grid.n_columns - 1 && jy > 0 && jy < grid.n_rows - 1 &&
-									    grid.data[kgrid] > grid.nodatavalue && grid.data[kgrid00] > grid.nodatavalue &&
-									    grid.data[kgrid01] > grid.nodatavalue && grid.data[kgrid10] > grid.nodatavalue &&
-									    grid.data[kgrid11] > grid.nodatavalue) {
-										/* get look vector for data */
-										bathy = -grid.data[kgrid];
-										r[2] = grid.data[kgrid] + sensordepth;
-										rr = -sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-										r[0] /= rr;
-										r[1] /= rr;
-										r[2] /= rr;
-
-										/* get normal vector to grid surface */
-										if (corr_slope) {
-											v1[0] = 2.0 * grid.dx / mtodeglon;
-											v1[1] = 2.0 * grid.dy / mtodeglat;
-											v1[2] = grid.data[kgrid11] - grid.data[kgrid00];
-											v2[0] = -2.0 * grid.dx / mtodeglon;
-											v2[1] = 2.0 * grid.dy / mtodeglat;
-											v2[2] = grid.data[kgrid01] - grid.data[kgrid10];
-											v[0] = v1[1] * v2[2] - v2[1] * v1[2];
-											v[1] = v2[0] * v1[2] - v1[0] * v2[2];
-											v[2] = v1[0] * v2[1] - v2[0] * v1[1];
-											vv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-											v[0] /= vv;
-											v[1] /= vv;
-											v[2] /= vv;
+									/* incidence angle on the topography grid (mb_pr_get_incidence_grid()),
+									   else the flat seafloor angle at the grid depth, else at the beam's own depth
+									   (as mbprocess), else at the altitude */
+									bool depth_found = false;
+									double incidence_across, incidence_along, slope_across, slope_along, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									if (mb_pr_get_incidence_grid(verbose, bathacrosstrack[i], bathalongtrack[i], sensordepth, navlon, navlat, mtodeglon,
+									                             mtodeglat, headingx, headingy, grid.n_columns, grid.n_rows, grid.xmin,
+									                             grid.ymin, grid.dx, grid.dy, grid.nodatavalue, grid.data, corr_slope, &angle,
+									                             &incidence_across, &incidence_along, &bathy, &depth_found, &slope_across,
+									                             &slope_along, &range, &incidence_error) != MB_SUCCESS) {
+										if (!depth_found && beams_bath == beams_amp && bath[i] > sensordepth) {
+											bathy = bath[i];
 										}
-										else {
-											v[0] = 0.0;
-											v[1] = 0.0;
-											v[2] = 1.0;
+										else if (!depth_found) {
+											if (altitude > 0.0)
+												bathy = altitude + sensordepth;
+											else
+												bathy = altitude_default + sensordepth;
 										}
-
-										/* angle between look vector and surface normal
-										    is the acos(r dot v) */
-										angle = RTD * acos(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-										if (bathacrosstrack[i] < 0.0)
-											angle = -angle;
-									}
-									else {
-										if (ix >= 0 && ix < grid.n_columns && jy >= 0 && jy < grid.n_rows && grid.data[kgrid] > grid.nodatavalue)
-											bathy = -grid.data[kgrid];
-										else if (altitude > 0.0)
-											bathy = altitude + sensordepth;
-										else
-											bathy = altitude_default + sensordepth;
-										angle = RTD * atan(bathacrosstrack[i] / (bathy - sensordepth));
+										mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], bathy - sensordepth, 0.0, false, &angle,
+										                            &incidence_along, &slope_across, &range, &incidence_error);
 										slope = 0.0;
 									}
 								}
@@ -1468,9 +2103,10 @@ int main(int argc, char **argv) {
 										error = MB_ERROR_NO_ERROR;
 									}
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(bathacrosstrack[i] / altitude_use);
-									if (corr_slope)
-										angle += RTD * atan(slope);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], altitude_use, slope, corr_slope, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								else {
 									if (altitude > 0.0)
@@ -1479,18 +2115,40 @@ int main(int argc, char **argv) {
 										bathy = altitude_default + sensordepth;
 									slope = 0.0;
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(bathacrosstrack[i] / altitude_use);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, bathacrosstrack[i], bathalongtrack[i], altitude_use, 0.0, false, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								if (bathy > 0.0) {
 									/* load amplitude into table */
 									const int j = (angle - angle_start) / dangle;
 									if (j >= 0 && j < nangles) {
+										if (response_on) {
+											const double value = amp_corr_type == MBP_AMPCORR_DIVISION
+											                         ? (amp[i] > 0.0 ? 10.0 * log10(amp[i]) : NAN)
+											                         : amp[i];
+											mbba_response_add(&response_amp, j, value);
+											mbba_response_add(&response_amp_tot, j, value);
+											if (std::isfinite(value))
+												mbba_response_side(&response_amp, angle,
+												                   navlon + headingy * mtodeglon * bathacrosstrack[i] +
+												                       headingx * mtodeglon * bathalongtrack[i],
+												                   navlat - headingx * mtodeglat * bathacrosstrack[i] +
+												                       headingy * mtodeglat * bathalongtrack[i],
+												                   bathy, bathacrosstrack[i]);
+										}
 										meanamp[j] += amp[i];
 										sigmaamp[j] += amp[i] * amp[i];
 										nmeanamp[j]++;
 										meantotamp[j] += amp[i];
 										sigmatotamp[j] += amp[i] * amp[i];
 										nmeantotamp[j]++;
+										if (average_linear) {
+											const double intensity = pow(10.0, 0.1 * amp[i]);
+											linamp[j] += intensity;
+											lintotamp[j] += intensity;
+										}
 									}
 
 									/* load amplitude into grid */
@@ -1517,64 +2175,24 @@ int main(int argc, char **argv) {
 							if (ss[i] > MB_SIDESCAN_NULL) {
 								nss++;
 								if (corr_topogrid) {
-									/* get position in grid */
-									r[0] = headingy * ssacrosstrack[i] + headingx * ssalongtrack[i];
-									r[1] = -headingx * ssacrosstrack[i] + headingy * ssalongtrack[i];
-									ix = (navlon + r[0] * mtodeglon - grid.xmin + 0.5 * grid.dx) / grid.dx;
-									jy = (navlat + r[1] * mtodeglat - grid.ymin + 0.5 * grid.dy) / grid.dy;
-									kgrid = ix * grid.n_rows + jy;
-									kgrid00 = (ix - 1) * grid.n_rows + jy - 1;
-									kgrid01 = (ix - 1) * grid.n_rows + jy + 1;
-									kgrid10 = (ix + 1) * grid.n_rows + jy - 1;
-									kgrid11 = (ix + 1) * grid.n_rows + jy + 1;
-									if (ix > 0 && ix < grid.n_columns - 1 && jy > 0 && jy < grid.n_rows - 1 &&
-									    grid.data[kgrid] > grid.nodatavalue && grid.data[kgrid00] > grid.nodatavalue &&
-									    grid.data[kgrid01] > grid.nodatavalue && grid.data[kgrid10] > grid.nodatavalue &&
-									    grid.data[kgrid11] > grid.nodatavalue) {
-										/* get look vector for data */
-										bathy = -grid.data[kgrid];
-										r[2] = grid.data[kgrid] + sensordepth;
-										rr = -sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-										r[0] /= rr;
-										r[1] /= rr;
-										r[2] /= rr;
-
-										/* get normal vector to grid surface */
-										if (corr_slope) {
-											v1[0] = 2.0 * grid.dx / mtodeglon;
-											v1[1] = 2.0 * grid.dy / mtodeglat;
-											v1[2] = grid.data[kgrid11] - grid.data[kgrid00];
-											v2[0] = -2.0 * grid.dx / mtodeglon;
-											v2[1] = 2.0 * grid.dy / mtodeglat;
-											v2[2] = grid.data[kgrid01] - grid.data[kgrid10];
-											v[0] = v1[1] * v2[2] - v2[1] * v1[2];
-											v[1] = v2[0] * v1[2] - v1[0] * v2[2];
-											v[2] = v1[0] * v2[1] - v2[0] * v1[1];
-											vv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-											v[0] /= vv;
-											v[1] /= vv;
-											v[2] /= vv;
+									/* incidence angle on the topography grid (mb_pr_get_incidence_grid()),
+									   else the flat seafloor angle at the grid depth or the altitude */
+									bool depth_found = false;
+									double incidence_across, incidence_along, slope_across, slope_along, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									if (mb_pr_get_incidence_grid(verbose, ssacrosstrack[i], ssalongtrack[i], sensordepth, navlon, navlat, mtodeglon,
+									                             mtodeglat, headingx, headingy, grid.n_columns, grid.n_rows, grid.xmin,
+									                             grid.ymin, grid.dx, grid.dy, grid.nodatavalue, grid.data, corr_slope, &angle,
+									                             &incidence_across, &incidence_along, &bathy, &depth_found, &slope_across,
+									                             &slope_along, &range, &incidence_error) != MB_SUCCESS) {
+										if (!depth_found) {
+											if (altitude > 0.0)
+												bathy = altitude + sensordepth;
+											else
+												bathy = altitude_default + sensordepth;
 										}
-										else {
-											v[0] = 0.0;
-											v[1] = 0.0;
-											v[2] = 1.0;
-										}
-
-										/* angle between look vector and surface normal
-										    is the acos(r dot v) */
-										angle = RTD * acos(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-										if (ssacrosstrack[i] < 0.0)
-											angle = -angle;
-									}
-									else {
-										if (ix >= 0 && ix < grid.n_columns && jy >= 0 && jy < grid.n_rows && grid.data[kgrid] > grid.nodatavalue)
-											bathy = -grid.data[kgrid];
-										else if (altitude > 0.0)
-											bathy = altitude + sensordepth;
-										else
-											bathy = altitude_default + sensordepth;
-										angle = RTD * atan(ssacrosstrack[i] / (bathy - sensordepth));
+										mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], bathy - sensordepth, 0.0, false, &angle,
+										                            &incidence_along, &slope_across, &range, &incidence_error);
 										slope = 0.0;
 									}
 								}
@@ -1585,35 +2203,58 @@ int main(int argc, char **argv) {
 										if (altitude > 0.0)
 											bathy = altitude + sensordepth;
 										else
-											bathy = altitude_default;
+											bathy = altitude_default + sensordepth;
 										slope = 0.0;
 										status = MB_SUCCESS;
 										error = MB_ERROR_NO_ERROR;
 									}
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(ssacrosstrack[i] / altitude_use);
-									if (corr_slope)
-										angle += RTD * atan(slope);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], altitude_use, slope, corr_slope, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								else {
 									if (altitude > 0.0)
 										bathy = altitude + sensordepth;
 									else
-										bathy = altitude_default;
+										bathy = altitude_default + sensordepth;
 									slope = 0.0;
 									altitude_use = bathy - sensordepth;
-									angle = RTD * atan(ssacrosstrack[i] / altitude_use);
+									double incidence_along, slope_across, range;
+									int incidence_error = MB_ERROR_NO_ERROR;
+									mb_pr_get_incidence_profile(verbose, ssacrosstrack[i], ssalongtrack[i], altitude_use, 0.0, false, &angle,
+									                            &incidence_along, &slope_across, &range, &incidence_error);
 								}
 								if (bathy > 0.0) {
 									/* load amplitude into table */
 									const int j = (angle - angle_start) / dangle;
 									if (j >= 0 && j < nangles) {
+										if (response_on) {
+											const double value = ss_corr_type == MBP_SSCORR_DIVISION
+											                         ? (ss[i] > 0.0 ? 10.0 * log10(ss[i]) : NAN)
+											                         : ss[i];
+											mbba_response_add(&response_ss, j, value);
+											mbba_response_add(&response_ss_tot, j, value);
+											if (std::isfinite(value))
+												mbba_response_side(&response_ss, angle,
+												                   navlon + headingy * mtodeglon * ssacrosstrack[i] +
+												                       headingx * mtodeglon * ssalongtrack[i],
+												                   navlat - headingx * mtodeglat * ssacrosstrack[i] +
+												                       headingy * mtodeglat * ssalongtrack[i],
+												                   bathy, ssacrosstrack[i]);
+										}
 										meanss[j] += ss[i];
 										sigmass[j] += ss[i] * ss[i];
 										nmeanss[j]++;
 										meantotss[j] += ss[i];
 										sigmatotss[j] += ss[i] * ss[i];
 										nmeantotss[j]++;
+										if (average_linear) {
+											const double intensity = pow(10.0, 0.1 * ss[i]);
+											linss[j] += intensity;
+											lintotss[j] += intensity;
+										}
 									}
 
 									/* load amplitude into grid */
@@ -1645,11 +2286,15 @@ int main(int argc, char **argv) {
 			if (esf.edit != nullptr || esf.esffp != nullptr)
 				mb_esf_close(verbose, &esf, &error);
 
-			if (!dump && amplitude_on)
+			if (!dump && !response_only && amplitude_on)
 				fclose(atfp);
-			if (!dump && sidescan_on)
+			if (!dump && !response_only && sidescan_on)
 				fclose(stfp);
 			ntabletot += ntable;
+			if (amplitude_on && amp_corr_type == MBP_AMPCORR_DIVISION)
+				linear_amp_tot = false;
+			if (sidescan_on && ss_corr_type == MBP_SSCORR_DIVISION)
+				linear_ss_tot = false;
 			nrectot += nrec;
 			namptot += namp;
 			nsstot += nss;
@@ -1739,13 +2384,17 @@ int main(int argc, char **argv) {
 			}
 
 			/* set amplitude correction in parameter file */
-			if (amplitude_on) {
+			if (amplitude_on && !response_only) {
 				status &= mb_pr_update_ampcorr(verbose, swathfile, true, amptablefile, amp_corr_type, corr_symmetry, ref_angle,
 				                              amp_corr_slope, grid.file, &error);
 	    	}
 
+			/* set the reference interval in parameter file */
+			if (ref_interval_set && !response_only && (amplitude_on || sidescan_on))
+				status &= mb_pr_update_corrreference(verbose, swathfile, amplitude_on, sidescan_on, ref_min, ref_max, &error);
+
 			/* set sidescan correction in parameter file */
-			if (sidescan_on) {
+			if (sidescan_on && !response_only) {
 				status &= mb_pr_update_sscorr(verbose, swathfile, true, sstablefile, ss_corr_type, corr_symmetry, ref_angle,
 				                             ss_corr_slope, grid.file, &error);
 	    	}
@@ -1753,11 +2402,15 @@ int main(int argc, char **argv) {
 			/* output information */
 			if (error == MB_ERROR_NO_ERROR && verbose > 0) {
 				fprintf(stderr, "%d records processed\n", nrec);
-				if (amplitude_on) {
+				if (amplitude_on && response_only)
+					fprintf(stderr, "%d amplitude data processed\n", namp);
+				if (sidescan_on && response_only)
+					fprintf(stderr, "%d sidescan data processed\n", nss);
+				if (amplitude_on && !response_only) {
 					fprintf(stderr, "%d amplitude data processed\n", namp);
 					fprintf(stderr, "%d tables written to %s\n", ntable, amptablefile);
 				}
-				if (sidescan_on) {
+				if (sidescan_on && !response_only) {
 					fprintf(stderr, "%d sidescan data processed\n", nss);
 					fprintf(stderr, "%d tables written to %s\n", ntable, sstablefile);
 				}
@@ -1786,7 +2439,7 @@ int main(int argc, char **argv) {
 	/* write out total tables */
 	time_d_totavg /= ntotavg;
 	altitude_totavg /= ntotavg;
-	if (!dump && amplitude_on) {
+	if (!dump && !response_only && amplitude_on) {
 		snprintf(amptablefile, sizeof(amptablefile), "%s_tot.aga", read_file);
 		if ((atfp = fopen(amptablefile, "w")) == nullptr) {
 			error = MB_ERROR_OPEN_FAIL;
@@ -1808,17 +2461,20 @@ int main(int argc, char **argv) {
 		fprintf(atfp, "## Default altitude:      %f\n", altitude_default);
 		fprintf(atfp, "## Slope correction:      %d\n", amp_corr_slope);
 		fprintf(atfp, "## Data type:             beam amplitude\n");
+		if (linear_amp_tot)
+			fprintf(atfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
 		if (beammode == MBBACKANGLE_BEAMPATTERN_EMPIRICAL) {
 			output_table(verbose, atfp, 0, ntotavg, time_d_totavg, nangles, angle_max, dangle, symmetry, nmeantotamp, meantotamp,
-			             sigmatotamp, &error);
+			             sigmatotamp, linear_amp_tot ? lintotamp : nullptr, &error);
     }
 		else if (beammode == MBBACKANGLE_BEAMPATTERN_SIDESCAN) {
 			output_model(verbose, atfp, ssbeamwidth, ssdepression, ref_angle, 0, ntotavg, time_d_totavg, altitude_totavg, nangles,
-			             angle_max, dangle, symmetry, nmeantotamp, meantotamp, sigmatotamp, &error);
+			             angle_max, dangle, symmetry, nmeantotamp, meantotamp, sigmatotamp,
+			             linear_amp_tot ? lintotamp : nullptr, &error);
     }
 		fclose(atfp);
 	}
-	if (!dump && sidescan_on) {
+	if (!dump && !response_only && sidescan_on) {
 		snprintf(sstablefile, sizeof(sstablefile), "%s_tot.sga", read_file);
 		if ((stfp = fopen(sstablefile, "w")) == nullptr) {
 			error = MB_ERROR_OPEN_FAIL;
@@ -1840,15 +2496,33 @@ int main(int argc, char **argv) {
 		fprintf(stfp, "## Default altitude:      %f\n", altitude_default);
 		fprintf(stfp, "## Slope Correction:      %d\n", ss_corr_slope);
 		fprintf(stfp, "## Data type:             sidescan\n");
+		if (linear_ss_tot)
+			fprintf(stfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
 		if (beammode == MBBACKANGLE_BEAMPATTERN_EMPIRICAL) {
 			output_table(verbose, stfp, 0, ntotavg, time_d_totavg, nangles, angle_max, dangle, symmetry, nmeantotss, meantotss,
-			             sigmatotss, &error);
+			             sigmatotss, linear_ss_tot ? lintotss : nullptr, &error);
     }
 		else if (beammode == MBBACKANGLE_BEAMPATTERN_SIDESCAN) {
 			output_model(verbose, stfp, ssbeamwidth, ssdepression, ref_angle, 0, ntotavg, time_d_totavg, altitude_totavg, nangles,
-			             angle_max, dangle, symmetry, nmeantotss, meantotss, sigmatotss, &error);
+			             angle_max, dangle, symmetry, nmeantotss, meantotss, sigmatotss,
+			             linear_ss_tot ? lintotss : nullptr, &error);
     }
 		fclose(stfp);
+	}
+
+	/* write the angular response of the whole run and close its file */
+	if (response_on) {
+		if (amplitude_on)
+			mbba_response_write(rfp, 0, "total", read_file, nullptr, angle_max, dangle, &response_amp_tot, &response_window_tot);
+		if (sidescan_on)
+			mbba_response_write(rfp, 1, "total", read_file, nullptr, angle_max, dangle, &response_ss_tot, &response_window_tot);
+		fclose(rfp);
+		mbba_response_free(verbose, &response_amp, &error);
+		mbba_response_free(verbose, &response_ss, &error);
+		mbba_response_free(verbose, &response_amp_tot, &error);
+		mbba_response_free(verbose, &response_ss_tot, &error);
+		if (verbose > 0)
+			fprintf(stderr, "\nAngular response written to %s\n", response_file);
 	}
 
 	/* output information */
@@ -1872,6 +2546,8 @@ int main(int argc, char **argv) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&nmeantotamp, &error);
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&meantotamp, &error);
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&sigmatotamp, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&linamp, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&lintotamp, &error);
 		if (gridamp) {
 			mb_freed(verbose, __FILE__, __LINE__, (void **)&gridamphist, &error);
 		}
@@ -1883,6 +2559,8 @@ int main(int argc, char **argv) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&nmeantotss, &error);
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&meantotss, &error);
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&sigmatotss, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&linss, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&lintotss, &error);
 		if (gridss) {
 			mb_freed(verbose, __FILE__, __LINE__, (void **)&gridsshist, &error);
 		}
@@ -1890,6 +2568,14 @@ int main(int argc, char **argv) {
 	if (grid.data != nullptr) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&grid.data, &error);
 	}
+	if (bs_grid.data != nullptr) {
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_grid.data, &error);
+	}
+	if (bs_pattern != nullptr) {
+		mb_pr_bspattern_free(verbose, bs_pattern, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_pattern, &error);
+	}
+	mb_pr_ctd_free(verbose, &bs_ctd, &error);
 
 	// status = MB_SUCCESS;
 

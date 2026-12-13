@@ -5,6 +5,9 @@ TESTS =
 # if HAVE_PYTHON
 check_SCRIPTS =
 
+TESTS += kmall_backscatter_test.py
+check_SCRIPTS += kmall_backscatter_test.py
+
 TESTS += mb7k2jstar_test.py
 check_SCRIPTS += mb7k2jstar_test.py
 
@@ -19,6 +22,12 @@ check_SCRIPTS += mbauvloglist_test.py
 
 TESTS += mbbackangle_test.py
 check_SCRIPTS += mbbackangle_test.py
+TESTS += mbbackclass_test.py
+check_SCRIPTS += mbbackclass_test.py
+TESTS += mbbackara_test.py
+check_SCRIPTS += mbbackara_test.py
+TESTS += mbbackpattern_test.py
+check_SCRIPTS += mbbackpattern_test.py
 
 TESTS += mbclean_test.py
 check_SCRIPTS += mbclean_test.py
