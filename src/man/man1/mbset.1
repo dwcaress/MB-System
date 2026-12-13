@@ -538,6 +538,12 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
    AMPCORRANGLE constant
         sets amplitude correction reference angle
         (deg) [30.0]
+   AMPCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
    AMPCORRSLOPE mode
         sets amplitude correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -565,6 +571,12 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
    SSCORRANGLE constant
         sets sidescan correction reference angle
         (deg) [30.0]
+   SSCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
    SSCORRSLOPE mode
         sets sidescan correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -594,6 +606,9 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
           2: topography grid (AMPSSCORRTOPOFILE),
              slope ignored
           3: slopes from the topography grid
+        With BSLEVELMODE 1, mbprocess warns when the grazing
+        angle corrections (AMPCORRSLOPE, SSCORRSLOPE) use
+        another mode.
    BSLEVELBEAMWIDTH along/across
         sets the transmit (along track) and receive (across
         track) beamwidths (deg); 0 takes them from the

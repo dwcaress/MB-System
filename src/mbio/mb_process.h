@@ -990,6 +990,8 @@ struct mb_process_struct {
   int mbp_ampcorr_symmetry;
   double mbp_ampcorr_angle;
   int mbp_ampcorr_slope;
+  double mbp_ampcorr_refmin;  /* reference interval (deg, both sides); used instead of */
+  double mbp_ampcorr_refmax;  /* mbp_ampcorr_angle when refmax > refmin (AMPCORRREFERENCE) */
 
   /* sidescan correction */
   int mbp_sscorr_mode;
@@ -998,6 +1000,8 @@ struct mb_process_struct {
   int mbp_sscorr_symmetry;
   double mbp_sscorr_angle;
   int mbp_sscorr_slope;
+  double mbp_sscorr_refmin;   /* reference interval (deg, both sides); used instead of */
+  double mbp_sscorr_refmax;   /* mbp_sscorr_angle when refmax > refmin (SSCORRREFERENCE) */
 
   /* amplitude and sidescan correction */
   char mbp_ampsscorr_topofile[MBP_FILENAMESIZE];
@@ -1157,6 +1161,8 @@ int mb_pr_update_ampcorr(int verbose, char *file, int mbp_ampcorr_mode, char *mb
 int mb_pr_update_sscorr(int verbose, char *file, int mbp_sscorr_mode, char *mbp_sscorrfile, int mbp_sscorr_type,
                         int mbp_sscorr_symmetry, double mbp_sscorr_angle, int mbp_sscorr_slope, char *mbp_sscorr_topofile,
                         int *error);
+int mb_pr_update_corrreference(int verbose, char *file, bool amplitude, bool sidescan, double refmin, double refmax,
+                               int *error);
 int mb_pr_update_ssrecalc(int verbose, char *file, int mbp_ssrecalc_mode, double mbp_ssrecalc_pixelsize,
                           double mbp_ssrecalc_swathwidth, int mbp_ssrecalc_interpolate, int *error);
 int mb_pr_update_metadata(int verbose, char *file, char *mbp_meta_vessel, char *mbp_meta_institution, char *mbp_meta_platform,

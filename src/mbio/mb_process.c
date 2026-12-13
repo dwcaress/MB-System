@@ -284,6 +284,8 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	process->mbp_ampcorr_type = MBP_AMPCORR_SUBTRACTION;
 	process->mbp_ampcorr_symmetry = MBP_AMPCORR_SYMMETRIC, process->mbp_ampcorr_angle = 30.0;
 	process->mbp_ampcorr_slope = MBP_AMPCORR_IGNORESLOPE;
+	process->mbp_ampcorr_refmin = 0.0;
+	process->mbp_ampcorr_refmax = 0.0;
 
 	/* sidescan correction */
 	process->mbp_sscorr_mode = MBP_SSCORR_OFF;
@@ -291,6 +293,8 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	process->mbp_sscorr_type = MBP_SSCORR_SUBTRACTION;
 	process->mbp_sscorr_symmetry = MBP_SSCORR_SYMMETRIC, process->mbp_sscorr_angle = 30.0;
 	process->mbp_sscorr_slope = MBP_SSCORR_IGNORESLOPE;
+	process->mbp_sscorr_refmin = 0.0;
+	process->mbp_sscorr_refmax = 0.0;
 
 	/* amplitude and sidescan correction */
 	process->mbp_ampsscorr_topofile[0] = '\0';
@@ -755,6 +759,9 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 				else if (strncmp(buffer, "AMPCORRSLOPE", 12) == 0) {
 					sscanf(buffer, "%s %d", dummy, &process->mbp_ampcorr_slope);
 				}
+				else if (strncmp(buffer, "AMPCORRREFERENCE", 16) == 0) {
+					sscanf(buffer, "%s %lf/%lf", dummy, &process->mbp_ampcorr_refmin, &process->mbp_ampcorr_refmax);
+				}
 
 				/* sidescan correction */
 				else if (strncmp(buffer, "SSCORRMODE", 10) == 0) {
@@ -777,6 +784,9 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 				}
 				else if (strncmp(buffer, "SSCORRSLOPE", 11) == 0) {
 					sscanf(buffer, "%s %d", dummy, &process->mbp_sscorr_slope);
+				}
+				else if (strncmp(buffer, "SSCORRREFERENCE", 15) == 0) {
+					sscanf(buffer, "%s %lf/%lf", dummy, &process->mbp_sscorr_refmin, &process->mbp_sscorr_refmax);
 				}
 
 				/* amplitude/sidescan topography correction */
@@ -1308,12 +1318,14 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 		fprintf(stderr, "dbg2       mbp_ampcorr_symmetry:   %d\n", process->mbp_ampcorr_symmetry);
 		fprintf(stderr, "dbg2       mbp_ampcorr_angle:      %f\n", process->mbp_ampcorr_angle);
 		fprintf(stderr, "dbg2       mbp_ampcorr_slope:      %d\n", process->mbp_ampcorr_slope);
+		fprintf(stderr, "dbg2       mbp_ampcorr_reference:  %f/%f\n", process->mbp_ampcorr_refmin, process->mbp_ampcorr_refmax);
 		fprintf(stderr, "dbg2       mbp_sscorr_mode:        %d\n", process->mbp_sscorr_mode);
 		fprintf(stderr, "dbg2       mbp_sscorrfile:         %s\n", process->mbp_sscorrfile);
 		fprintf(stderr, "dbg2       mbp_sscorr_type:        %d\n", process->mbp_sscorr_type);
 		fprintf(stderr, "dbg2       mbp_sscorr_symmetry:    %d\n", process->mbp_sscorr_symmetry);
 		fprintf(stderr, "dbg2       mbp_sscorr_angle:       %f\n", process->mbp_sscorr_angle);
 		fprintf(stderr, "dbg2       mbp_sscorr_slope:       %d\n", process->mbp_sscorr_slope);
+		fprintf(stderr, "dbg2       mbp_sscorr_reference:   %f/%f\n", process->mbp_sscorr_refmin, process->mbp_sscorr_refmax);
 		fprintf(stderr, "dbg2       mbp_bslevel_mode:       %d\n", process->mbp_bslevel_mode);
 		fprintf(stderr, "dbg2       mbp_bslevel_slope:      %d\n", process->mbp_bslevel_slope);
 		fprintf(stderr, "dbg2       mbp_bslevel_beamwidth:  %f/%f\n", process->mbp_bslevel_beamwidth_along,
@@ -1454,12 +1466,14 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		fprintf(stderr, "dbg2       mbp_ampcorr_symmetry:   %d\n", process->mbp_ampcorr_symmetry);
 		fprintf(stderr, "dbg2       mbp_ampcorr_angle:      %f\n", process->mbp_ampcorr_angle);
 		fprintf(stderr, "dbg2       mbp_ampcorr_slope:      %d\n", process->mbp_ampcorr_slope);
+		fprintf(stderr, "dbg2       mbp_ampcorr_reference:  %f/%f\n", process->mbp_ampcorr_refmin, process->mbp_ampcorr_refmax);
 		fprintf(stderr, "dbg2       mbp_sscorr_mode:        %d\n", process->mbp_sscorr_mode);
 		fprintf(stderr, "dbg2       mbp_sscorrfile:         %s\n", process->mbp_sscorrfile);
 		fprintf(stderr, "dbg2       mbp_sscorr_type:        %d\n", process->mbp_sscorr_type);
 		fprintf(stderr, "dbg2       mbp_sscorr_symmetry:    %d\n", process->mbp_sscorr_symmetry);
 		fprintf(stderr, "dbg2       mbp_sscorr_angle:       %f\n", process->mbp_sscorr_angle);
 		fprintf(stderr, "dbg2       mbp_sscorr_slope:       %d\n", process->mbp_sscorr_slope);
+		fprintf(stderr, "dbg2       mbp_sscorr_reference:   %f/%f\n", process->mbp_sscorr_refmin, process->mbp_sscorr_refmax);
 		fprintf(stderr, "dbg2       mbp_bslevel_mode:       %d\n", process->mbp_bslevel_mode);
 		fprintf(stderr, "dbg2       mbp_bslevel_slope:      %d\n", process->mbp_bslevel_slope);
 		fprintf(stderr, "dbg2       mbp_bslevel_beamwidth:  %f/%f\n", process->mbp_bslevel_beamwidth_along,
@@ -1711,6 +1725,8 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		fprintf(fp, "AMPCORRSYMMETRY %d\n", process->mbp_ampcorr_symmetry);
 		fprintf(fp, "AMPCORRANGLE %f\n", process->mbp_ampcorr_angle);
 		fprintf(fp, "AMPCORRSLOPE %d\n", process->mbp_ampcorr_slope);
+		if (process->mbp_ampcorr_refmax > process->mbp_ampcorr_refmin)
+			fprintf(fp, "AMPCORRREFERENCE %f/%f\n", process->mbp_ampcorr_refmin, process->mbp_ampcorr_refmax);
 
 		/* sidescan correction */
 		fprintf(fp, "##\n## Sidescan Correction:\n");
@@ -1722,6 +1738,8 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		fprintf(fp, "SSCORRSYMMETRY %d\n", process->mbp_sscorr_symmetry);
 		fprintf(fp, "SSCORRANGLE %f\n", process->mbp_sscorr_angle);
 		fprintf(fp, "SSCORRSLOPE %d\n", process->mbp_sscorr_slope);
+		if (process->mbp_sscorr_refmax > process->mbp_sscorr_refmin)
+			fprintf(fp, "SSCORRREFERENCE %f/%f\n", process->mbp_sscorr_refmin, process->mbp_sscorr_refmax);
 
 		/* amplitude/sidescan topography correction */
 		strcpy(relative_path, process->mbp_ampsscorr_topofile);
@@ -1918,12 +1936,16 @@ int mb_pr_compare(int verbose, struct mb_process_struct *process1,
 	if (process1->mbp_ampcorr_symmetry != process2->mbp_ampcorr_symmetry) (*num_difference)++;
 	if (process1->mbp_ampcorr_angle != process2->mbp_ampcorr_angle) (*num_difference)++;
 	if (process1->mbp_ampcorr_slope != process2->mbp_ampcorr_slope) (*num_difference)++;
+	if (process1->mbp_ampcorr_refmin != process2->mbp_ampcorr_refmin) (*num_difference)++;
+	if (process1->mbp_ampcorr_refmax != process2->mbp_ampcorr_refmax) (*num_difference)++;
 	if (process1->mbp_sscorr_mode != process2->mbp_sscorr_mode) (*num_difference)++;
 	if (strncmp(process1->mbp_sscorrfile, process2->mbp_sscorrfile, MBP_FILENAMESIZE) != 0) (*num_difference)++;
 	if (process1->mbp_sscorr_type != process2->mbp_sscorr_type) (*num_difference)++;
 	if (process1->mbp_sscorr_symmetry != process2->mbp_sscorr_symmetry) (*num_difference)++;
 	if (process1->mbp_sscorr_angle != process2->mbp_sscorr_angle) (*num_difference)++;
 	if (process1->mbp_sscorr_slope != process2->mbp_sscorr_slope) (*num_difference)++;
+	if (process1->mbp_sscorr_refmin != process2->mbp_sscorr_refmin) (*num_difference)++;
+	if (process1->mbp_sscorr_refmax != process2->mbp_sscorr_refmax) (*num_difference)++;
 	if (strncmp(process1->mbp_ampsscorr_topofile, process2->mbp_ampsscorr_topofile, MBP_FILENAMESIZE) != 0) (*num_difference)++;
 	if (process1->mbp_bslevel_mode != process2->mbp_bslevel_mode) (*num_difference)++;
 	if (process1->mbp_bslevel_slope != process2->mbp_bslevel_slope) (*num_difference)++;
@@ -3197,6 +3219,54 @@ int mb_pr_update_sscorr(int verbose, char *file, int mbp_sscorr_mode, char *mbp_
 	process.mbp_sscorr_slope = mbp_sscorr_slope;
 	if (mbp_ampsscorr_topofile != NULL)
 		strcpy(process.mbp_ampsscorr_topofile, mbp_ampsscorr_topofile);
+
+	/* write new process parameter file */
+	status = mb_pr_writepar(verbose, file, &process, error);
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return value:\n");
+		fprintf(stderr, "dbg2       error:                    %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:                   %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Set the reference interval of the amplitude and/or sidescan angle corrections
+   (AMPCORRREFERENCE, SSCORRREFERENCE; degrees from the vertical, both sides);
+   refmax <= refmin removes it, so that the reference angle is used again. */
+int mb_pr_update_corrreference(int verbose, char *file, bool amplitude, bool sidescan, double refmin, double refmax,
+                               int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:                  %d\n", verbose);
+		fprintf(stderr, "dbg2       file:                     %s\n", file);
+		fprintf(stderr, "dbg2       amplitude:                %d\n", amplitude);
+		fprintf(stderr, "dbg2       sidescan:                 %d\n", sidescan);
+		fprintf(stderr, "dbg2       refmin:                   %f\n", refmin);
+		fprintf(stderr, "dbg2       refmax:                   %f\n", refmax);
+	}
+
+	/* get known process parameters */
+	struct mb_process_struct process;
+	int status = mb_pr_readpar(verbose, file, true, &process, error);
+
+	/* set the reference intervals */
+	if (refmax <= refmin) {
+		refmin = 0.0;
+		refmax = 0.0;
+	}
+	if (amplitude) {
+		process.mbp_ampcorr_refmin = refmin;
+		process.mbp_ampcorr_refmax = refmax;
+	}
+	if (sidescan) {
+		process.mbp_sscorr_refmin = refmin;
+		process.mbp_sscorr_refmax = refmax;
+	}
 
 	/* write new process parameter file */
 	status = mb_pr_writepar(verbose, file, &process, error);

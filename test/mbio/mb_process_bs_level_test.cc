@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "mbio/mb_define.h"
 #include "mbio/mb_process.h"
@@ -135,3 +137,53 @@ TEST(MbPrGetBsLevels, NotReducedTwiceOrWithoutGain) {
 }
 
 }  // namespace
+
+// Parameter file keywords of the angle-correction reference interval
+// (AMPCORRREFERENCE, SSCORRREFERENCE): not written when unset, read back when set,
+// and removed again by mb_pr_update_corrreference() with max not above min.
+TEST(MbPrParameterFile, CorrReferenceInterval) {
+  const std::string swath = testing::TempDir() + "mb_process_reference_test.mb261";
+  const std::string par = swath + ".par";
+  std::remove(par.c_str());
+  std::vector<char> name(swath.begin(), swath.end());
+  name.push_back('\0');
+  int error = MB_ERROR_NO_ERROR;
+  struct mb_process_struct process;
+  mb_pr_readpar(0, name.data(), false, &process, &error);
+  EXPECT_DOUBLE_EQ(0.0, process.mbp_ampcorr_refmin);
+  EXPECT_DOUBLE_EQ(0.0, process.mbp_ampcorr_refmax);
+  ASSERT_EQ(MB_SUCCESS, mb_pr_writepar(0, name.data(), &process, &error));
+  auto par_has = [&par](const char *keyword) {
+    FILE *fp = fopen(par.c_str(), "r");
+    if (fp == nullptr)
+      return false;
+    char line[1024];
+    bool found = false;
+    while (fgets(line, sizeof(line), fp) != nullptr)
+      if (strncmp(line, keyword, strlen(keyword)) == 0)
+        found = true;
+    fclose(fp);
+    return found;
+  };
+  EXPECT_FALSE(par_has("AMPCORRREFERENCE"));
+  EXPECT_FALSE(par_has("SSCORRREFERENCE"));
+
+  ASSERT_EQ(MB_SUCCESS, mb_pr_update_corrreference(0, name.data(), true, false, 30.0, 50.0, &error));
+  EXPECT_TRUE(par_has("AMPCORRREFERENCE"));
+  EXPECT_FALSE(par_has("SSCORRREFERENCE"));
+  ASSERT_EQ(MB_SUCCESS, mb_pr_readpar(0, name.data(), false, &process, &error));
+  EXPECT_DOUBLE_EQ(30.0, process.mbp_ampcorr_refmin);
+  EXPECT_DOUBLE_EQ(50.0, process.mbp_ampcorr_refmax);
+  EXPECT_DOUBLE_EQ(0.0, process.mbp_sscorr_refmax);
+  EXPECT_DOUBLE_EQ(30.0, process.mbp_ampcorr_angle);
+
+  ASSERT_EQ(MB_SUCCESS, mb_pr_update_corrreference(0, name.data(), true, true, 25.0, 45.0, &error));
+  ASSERT_EQ(MB_SUCCESS, mb_pr_readpar(0, name.data(), false, &process, &error));
+  EXPECT_DOUBLE_EQ(25.0, process.mbp_sscorr_refmin);
+  EXPECT_DOUBLE_EQ(45.0, process.mbp_sscorr_refmax);
+
+  ASSERT_EQ(MB_SUCCESS, mb_pr_update_corrreference(0, name.data(), true, true, 0.0, 0.0, &error));
+  EXPECT_FALSE(par_has("AMPCORRREFERENCE"));
+  EXPECT_FALSE(par_has("SSCORRREFERENCE"));
+  std::remove(par.c_str());
+}

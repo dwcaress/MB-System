@@ -907,6 +907,14 @@ int main(int argc, char **argv) {
         found = true;
 				sscanf(pargv[i], "AMPCORRSYMMETRY:%d", &process.mbp_ampcorr_symmetry);
 			}
+			if (!found && strncmp(pargv[i], "AMPCORRREFERENCE", 16) == 0) {
+        found = true;
+				sscanf(pargv[i], "AMPCORRREFERENCE:%lf/%lf", &process.mbp_ampcorr_refmin, &process.mbp_ampcorr_refmax);
+				if (process.mbp_ampcorr_refmax <= process.mbp_ampcorr_refmin) {
+					process.mbp_ampcorr_refmin = 0.0;
+					process.mbp_ampcorr_refmax = 0.0;
+				}
+			}
 			if (!found && strncmp(pargv[i], "AMPCORRANGLE", 12) == 0) {
         found = true;
 				sscanf(pargv[i], "AMPCORRANGLE:%lf", &process.mbp_ampcorr_angle);
@@ -942,6 +950,14 @@ int main(int argc, char **argv) {
 			if (!found && strncmp(pargv[i], "SSCORRSYMMETRY", 14) == 0) {
         found = true;
 				sscanf(pargv[i], "SSCORRSYMMETRY:%d", &process.mbp_sscorr_symmetry);
+			}
+			if (!found && strncmp(pargv[i], "SSCORRREFERENCE", 15) == 0) {
+        found = true;
+				sscanf(pargv[i], "SSCORRREFERENCE:%lf/%lf", &process.mbp_sscorr_refmin, &process.mbp_sscorr_refmax);
+				if (process.mbp_sscorr_refmax <= process.mbp_sscorr_refmin) {
+					process.mbp_sscorr_refmin = 0.0;
+					process.mbp_sscorr_refmax = 0.0;
+				}
 			}
 			if (!found && strncmp(pargv[i], "SSCORRANGLE", 11) == 0) {
         found = true;
@@ -1373,6 +1389,9 @@ int main(int argc, char **argv) {
 				else
 					fprintf(stderr, "  AVGA tables allowed to be asymmetric\n");
 				fprintf(stderr, "  Reference grazing angle:       %f deg\n", process.mbp_ampcorr_angle);
+				if (process.mbp_ampcorr_refmax > process.mbp_ampcorr_refmin)
+					fprintf(stderr, "  Reference interval (used):     %f to %f deg\n", process.mbp_ampcorr_refmin,
+					        process.mbp_ampcorr_refmax);
 				if (process.mbp_ampcorr_slope == MBP_AMPCORR_IGNORESLOPE)
 					fprintf(stderr, "  Amplitude correction ignores seafloor slope\n");
 				else if (process.mbp_ampcorr_slope == MBP_AMPCORR_USESLOPE)
@@ -1398,6 +1417,9 @@ int main(int argc, char **argv) {
 				else
 					fprintf(stderr, "  AVGA tables allowed to be asymmetric\n");
 				fprintf(stderr, "  Reference grazing angle:       %f deg\n", process.mbp_sscorr_angle);
+				if (process.mbp_sscorr_refmax > process.mbp_sscorr_refmin)
+					fprintf(stderr, "  Reference interval (used):     %f to %f deg\n", process.mbp_sscorr_refmin,
+					        process.mbp_sscorr_refmax);
 				if (process.mbp_sscorr_slope == MBP_SSCORR_IGNORESLOPE)
 					fprintf(stderr, "  Sidescan correction ignores seafloor slope\n");
 				else if (process.mbp_ampcorr_slope == MBP_SSCORR_USESLOPE)
