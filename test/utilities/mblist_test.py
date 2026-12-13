@@ -100,6 +100,46 @@ class MblistTest(unittest.TestCase):
         self.assertIn(b'Unable to open data list file:', e.output, arg)
       self.assertTrue(raised, arg)
 
+  def testDumpModeRadiometry(self):
+    # Dump mode 6 prints one line of 19 columns per beam: time, beam, beamflag,
+    # acrosstrack, amplitude, amplitude and sidescan level states, sector,
+    # frequency, pulse length, absorption, source level, receiver sensitivity,
+    # gain, BSN, BSO, crossover angle, calibration offset, range to normal incidence.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    output = subprocess.check_output([self.cmd, '-I' + src, '-D6']).decode()
+    lines = output.splitlines()
+    self.assertEqual(2 * 432, len(lines))
+    for line in lines:
+      self.assertEqual(19, len(line.split('\t')))
+    first = lines[0].split('\t')
+    self.assertEqual('0', first[1])
+    self.assertEqual('15', first[5])  # source level, receiver sensitivity, range loss, area
+    self.assertEqual('31', first[6])  # the same and the angle model
+    self.assertEqual('nan', first[11])  # source level is not recorded in .all data
+    self.assertEqual('-34.00', first[15])
+
+  def testDumpModeRadiometryTextOnly(self):
+    raised = False
+    try:
+      subprocess.check_output([self.cmd, '-D6', '-A'], stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as e:
+      raised = True
+      self.assertEqual(9, e.returncode)
+      self.assertIn(b'writes text only', e.output)
+    self.assertTrue(raised)
+
+  def testDumpModeRadiometryNotAvailable(self):
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata/mb21/TN136HS.309.snipped.mb21')
+    raised = False
+    try:
+      subprocess.check_output([self.cmd, '-I' + src, '-D6'], stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as e:
+      raised = True
+      self.assertEqual(14, e.returncode)
+      self.assertIn(b'Backscatter radiometry is not available for format 21', e.output)
+    self.assertTrue(raised)
+
   # TODO(schwehr): Add tests of actual usage.
 
 

@@ -10,6 +10,8 @@ Version 5.0
 .br
 [
 .br
+\fB\-\-backscatter\fP
+.br
 \fB\-\-begin-time\fP=\fIyr/mo/da/hr/mn/sc\fP {\fB\-B\fP\fIyr/mo/da/hr/mn/sc\fP}
 .br
 \fB\-\-bounds\fP=\fIwest/east/south/north\fP {\fB\-R\fP\fIwest/east/south/north\fP}
@@ -148,6 +150,18 @@ Christian do Santos Ferreira
   University of Bremen
 
 .SH OPTIONS
+.TP
+.B \-\-backscatter
+Adds a Backscatter section to the output for formats that record how their
+backscatter was processed (Kongsberg formats 58, 59 and 261): which corrections
+are already applied to the beam amplitude and to the sidescan (source level,
+receiver sensitivity, range loss, flat-seafloor area, the manufacturer's angle
+model, calibration), with the number of pings for each combination, and the
+ranges of the transmit sector frequencies, pulse lengths, absorption
+coefficients, applied source levels and receiver sensitivities, the Kongsberg
+BSN and BSO levels and the calibration offset. The section is not written to
+the *.inf files made with \fB\-O\fP unless this option is given. For other
+formats it says that the information is not available.
 .TP
 .B \-\-begin-time=\fIyr/mo/da/hr/mn/sc\fP \fB\-B\fP\fIyr/mo/da/hr/mn/sc\fP
 .br

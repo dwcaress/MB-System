@@ -384,6 +384,26 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
     - value used to flag sidescan values as undefined */
 #define MB_SIDESCAN_NULL -1000000000.0
 
+/* MBIO backscatter level state (mb_extract_radiometry()):
+    - bits flag the corrections already applied to the stored beam
+      amplitude or sidescan values; no bit set means a raw level
+    - SOURCE_LEVEL: source level (and the transmit beam pattern where the
+      manufacturer includes it in the source level)
+    - RX_SENSITIVITY: receiver sensitivity and receive beam pattern
+    - RANGE_LOSS: spreading and absorption (a time varying gain range law)
+    - AREA_FLAT: insonified area computed for a flat seafloor
+    - ANGLE_MODEL: the manufacturer's model of the angular response removed
+      (e.g. Kongsberg Lambert's law and normal incidence suppression)
+    - CALIBRATION: a manufacturer calibration offset or table
+    - UNKNOWN: the format does not record what was applied */
+#define MB_RADIO_SOURCE_LEVEL 0x01
+#define MB_RADIO_RX_SENSITIVITY 0x02
+#define MB_RADIO_RANGE_LOSS 0x04
+#define MB_RADIO_AREA_FLAT 0x08
+#define MB_RADIO_ANGLE_MODEL 0x10
+#define MB_RADIO_CALIBRATION 0x20
+#define MB_RADIO_UNKNOWN 0x80
+
 /* MBIO unknown time flag:
     - time_d value used to flag unknown time tag
     - e.g. for xyz soundings */

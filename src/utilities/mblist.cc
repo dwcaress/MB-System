@@ -65,6 +65,7 @@ typedef enum {
     DUMP_MODE_TOPO = 3,
     DUMP_MODE_AMP = 4,
     DUMP_MODE_SS = 5,
+    DUMP_MODE_RADIOMETRY = 6,
 } dump_mode_t;
 typedef enum {
     MBLIST_CHECK_ON = 0,
@@ -230,6 +231,15 @@ int set_output(int verbose, int beams_bath, int beams_amp, int pixels_ss, bool u
     *pixel_start = 0;
     *pixel_end = pixels_ss - 1;
     strcpy(list, "XYb");
+    *n_list = 3;
+  }
+  else if (dump_mode == DUMP_MODE_RADIOMETRY) {
+    /* the radiometry dump is printed directly, one line per beam */
+    *beam_start = 0;
+    *beam_end = beams_bath - 1;
+    *pixel_start = 0;
+    *pixel_end = -1;
+    strcpy(list, "XYz");
     *n_list = 3;
   }
 
@@ -966,6 +976,8 @@ int main(int argc, char **argv) {
             beam_set = MBLIST_SET_ALL;
           else if (dump_mode == DUMP_MODE_SS)
             pixel_set = MBLIST_SET_ALL;
+          else if (dump_mode == DUMP_MODE_RADIOMETRY)
+            beam_set = MBLIST_SET_ALL;
         }
         else if (strcmp("end-time", options[option_index].name) == 0) {
           sscanf(optarg, "%d/%d/%d/%d/%d/%d", &etime_i[0], &etime_i[1], &etime_i[2], &etime_i[3], &etime_i[4], &etime_i[5]);
@@ -1092,6 +1104,8 @@ int main(int argc, char **argv) {
             beam_set = MBLIST_SET_ALL;
           else if (dump_mode == DUMP_MODE_SS)
             pixel_set = MBLIST_SET_ALL;
+          else if (dump_mode == DUMP_MODE_RADIOMETRY)
+            beam_set = MBLIST_SET_ALL;
           break;
         }
       case 'E':
@@ -1308,6 +1322,13 @@ int main(int argc, char **argv) {
       fprintf(stderr, "\n%s\n", help_message);
       fprintf(stderr, "\nusage: %s\n", usage_message);
       exit(MB_ERROR_NO_ERROR);
+    }
+
+    /* the radiometry dump is written as text only */
+    if (dump_mode == DUMP_MODE_RADIOMETRY && (!ascii || netcdf)) {
+      fprintf(stderr, "\nDump mode 6 (backscatter radiometry) writes text only; do not combine with -A or -C\n");
+      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+      exit(MB_ERROR_BAD_USAGE);
     }
   }
 
@@ -1540,6 +1561,15 @@ int main(int argc, char **argv) {
    double *tt_alongtrack_offset = NULL;
    double tt_sensordepth;
    double tt_ssv;
+
+  /* backscatter radiometry values (dump mode 6) */
+  int *rad_sector = nullptr;
+  double *rad_frequency = nullptr;
+  double *rad_pulse_length = nullptr;
+  double *rad_absorption = nullptr;
+  double *rad_source_level = nullptr;
+  double *rad_receive_sensitivity = nullptr;
+  double *rad_tvg = nullptr;
 
   /* raw data values */
   int count = 0;
@@ -3345,7 +3375,7 @@ int main(int argc, char **argv) {
     }
 
     /* figure out whether bath, amp, or ss will be used */
-    if (dump_mode == DUMP_MODE_BATH || dump_mode == DUMP_MODE_TOPO)
+    if (dump_mode == DUMP_MODE_BATH || dump_mode == DUMP_MODE_TOPO || dump_mode == DUMP_MODE_RADIOMETRY)
       use_bath = true;
     else if (dump_mode == DUMP_MODE_AMP)
       use_amp = true;
@@ -3451,6 +3481,23 @@ int main(int argc, char **argv) {
                                  &error);
     if (error == MB_ERROR_NO_ERROR)
       /* status &= */ mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(int), (void **)&detect, &error);
+    if (dump_mode == DUMP_MODE_RADIOMETRY) {
+      if (error == MB_ERROR_NO_ERROR)
+        mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(int), (void **)&rad_sector, &error);
+      if (error == MB_ERROR_NO_ERROR)
+        mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&rad_frequency, &error);
+      if (error == MB_ERROR_NO_ERROR)
+        mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&rad_pulse_length, &error);
+      if (error == MB_ERROR_NO_ERROR)
+        mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&rad_absorption, &error);
+      if (error == MB_ERROR_NO_ERROR)
+        mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&rad_source_level, &error);
+      if (error == MB_ERROR_NO_ERROR)
+        mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&rad_receive_sensitivity,
+                          &error);
+      if (error == MB_ERROR_NO_ERROR)
+        mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&rad_tvg, &error);
+    }
     if (use_ttimes) {
       if (error == MB_ERROR_NO_ERROR)
         /* status &= */
@@ -3516,7 +3563,8 @@ int main(int argc, char **argv) {
       error = MB_ERROR_NO_ERROR;
 
       /* read a ping of data */
-      if (pings == 1 || use_attitude || use_detects || use_pingnumber || use_linenumber  || use_raw || use_ttimes) {
+      if (pings == 1 || use_attitude || use_detects || use_pingnumber || use_linenumber  || use_raw || use_ttimes
+          || dump_mode == DUMP_MODE_RADIOMETRY) {
 
         /* read next data record */
         status = mb_get_all(verbose, mbio_ptr, &store_ptr, &kind, time_i, &time_d, &navlon, &navlat, &speed, &heading,
@@ -3536,6 +3584,44 @@ int main(int argc, char **argv) {
           double tnavlon, tnavlat, tspeed, theading;
           status = mb_extract_nav(verbose, mbio_ptr, store_ptr, &kind, time_i, &time_d, &tnavlon, &tnavlat,
                                   &tspeed, &theading, &draft, &roll, &pitch, &heave, &error);
+        }
+
+        /* radiometry dump: print the backscatter level state and acquisition
+           parameters of every beam, then go on to the next record */
+        if (dump_mode == DUMP_MODE_RADIOMETRY) {
+          if (error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+            const int rad_nbeams_alloc = static_cast<struct mb_io_struct *>(mbio_ptr)->beams_bath_alloc;
+            int rad_kind = MB_DATA_NONE;
+            int rad_nbeams = 0;
+            int amp_state = MB_RADIO_UNKNOWN;
+            int ss_state = MB_RADIO_UNKNOWN;
+            double bs_normal = NAN, bs_oblique = NAN, crossover_angle = NAN, range_normal = NAN;
+            double calibration_offset = NAN;
+            int rad_error = MB_ERROR_NO_ERROR;
+            if (mb_extract_radiometry(verbose, mbio_ptr, store_ptr, rad_nbeams_alloc, &rad_kind, &rad_nbeams, &amp_state,
+                                      &ss_state, &bs_normal, &bs_oblique, &crossover_angle, &range_normal,
+                                      &calibration_offset, rad_sector, rad_frequency, rad_pulse_length, rad_absorption,
+                                      rad_source_level, rad_receive_sensitivity, rad_tvg, &rad_error) == MB_SUCCESS) {
+              for (int i = 0; i < rad_nbeams; i++) {
+                const bool have_beam = i < beams_bath;
+                fprintf(output[0],
+                        "%.6f%s%d%s%d%s%.3f%s%.3f%s%d%s%d%s%d%s%.1f%s%.6f%s%.3f%s%.2f%s%.2f%s%.2f%s%.2f%s%.2f%s%.2f%s%.2f%s%.3f\n",
+                        time_d, delimiter, i, delimiter, have_beam ? (int)(unsigned char)beamflag[i] : (int)MB_FLAG_NULL,
+                        delimiter, have_beam ? bathacrosstrack[i] : NAN, delimiter,
+                        (have_beam && i < beams_amp) ? amp[i] : NAN, delimiter, amp_state, delimiter, ss_state,
+                        delimiter, rad_sector[i], delimiter, rad_frequency[i], delimiter, rad_pulse_length[i], delimiter,
+                        rad_absorption[i], delimiter, rad_source_level[i], delimiter, rad_receive_sensitivity[i], delimiter,
+                        rad_tvg[i], delimiter, bs_normal, delimiter, bs_oblique, delimiter, crossover_angle, delimiter,
+                        calibration_offset, delimiter, range_normal);
+              }
+            }
+            else if (rad_error == MB_ERROR_BAD_SYSTEM) {
+              fprintf(stderr, "\nBackscatter radiometry is not available for format %d\n", format);
+              fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+              exit(MB_ERROR_BAD_SYSTEM);
+            }
+          }
+          continue;
         }
 
         /* if survey data extract detects */

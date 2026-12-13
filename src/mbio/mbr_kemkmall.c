@@ -9692,6 +9692,7 @@ int mbr_register_kemkmall(int verbose, void *mbio_ptr, int *error) {
   mb_io_ptr->mb_io_insert_rawss = NULL;
   mb_io_ptr->mb_io_extract_wcdimensions = &mbsys_kmbes_extract_wcdimensions;
   mb_io_ptr->mb_io_extract_wc = &mbsys_kmbes_extract_wc;
+  mb_io_ptr->mb_io_extract_radiometry = &mbsys_kmbes_extract_radiometry;
   mb_io_ptr->mb_io_extract_segytraceheader = NULL;
   mb_io_ptr->mb_io_extract_segy = NULL;
   mb_io_ptr->mb_io_insert_segy = NULL;

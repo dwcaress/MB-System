@@ -1621,6 +1621,11 @@ int mbsys_simrad3_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int n
                              int time_i[7], double *time_d, int *nbeams, int *nsamples_max, int *swath, double *angle_across,
                              double *angle_along, double *sample_interval, double *soundspeed, int *start_sample, int *nsamples,
                              double *detect_sample, float *amplitude, int *error);
+int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                                     int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                                     double *range_normal, double *calibration_offset, int *sector, double *frequency,
+                                     double *pulse_length, double *absorption, double *source_level, double *receive_sensitivity,
+                                     double *tvg, int *error);
 int mbsys_simrad3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error);
 int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error);

@@ -87,6 +87,33 @@ class MbinfoTest(unittest.TestCase):
       src_filename = os.path.splitext(expected_filename)[0]
       self.CheckInfoDefault(src_filename, expected_filename)
 
+  def testBackscatter(self):
+    # Kongsberg .all (format 58): beam amplitude and sidescan level states and
+    # the acquisition parameters of the raw range and angle datagram.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    output = subprocess.check_output([self.cmd, '-I' + src]).decode()
+    self.assertNotIn('Backscatter:', output)
+    output = subprocess.check_output([self.cmd, '-I' + src, '--backscatter']).decode()
+    self.assertIn('Backscatter:', output)
+    self.assertIn('Applied to beam amplitude (2 pings):  source level, receiver sensitivity, range loss, '
+                  'flat-seafloor area\n', output)
+    self.assertIn('Applied to sidescan       (2 pings):  source level, receiver sensitivity, range loss, '
+                  'flat-seafloor area, angle model\n', output)
+    self.assertIn('Transmit sectors per ping (max):             8', output)
+    self.assertIn('BS oblique incidence (BSO):      -34.00     -34.00 dB', output)
+
+    output = subprocess.check_output([self.cmd, '-I' + src, '--backscatter', '-X1'])
+    summary = json.loads(output, strict=False)
+    self.assertEqual('2', summary['backscatter']['pings_with_level_information'])
+    self.assertEqual('8', summary['backscatter']['max_transmit_sectors'])
+    self.assertEqual('11.000', summary['backscatter']['minimum_frequency_khz'])
+
+  def testBackscatterNotAvailable(self):
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata/mb21/TN136HS.309.snipped.mb21')
+    output = subprocess.check_output([self.cmd, '-I' + src, '--backscatter']).decode()
+    self.assertIn('Level information not available for this format', output)
+
 
 if __name__ == '__main__':
   unittest.main()

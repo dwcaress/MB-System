@@ -3890,6 +3890,165 @@ int mbsys_kmbes_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbe
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* number of soundings of one #MRZ, bounded by the sounding array */
+static int mbsys_kmbes_radiometry_nsoundings(const struct mbsys_kmbes_mrz *mrz) {
+  return MIN(mrz->rxInfo.numSoundingsMaxMain + mrz->rxInfo.numExtraDetections,
+             MBSYS_KMBES_MAX_NUM_BEAMS + MBSYS_KMBES_MAX_EXTRA_DET);
+}
+/*--------------------------------------------------------------------*/
+/* Backscatter level state and acquisition parameters of the current ping
+   (Kongsberg EMdgmFormat Rev J, #MRZ sounding and ping info):
+   - reflectivity1_dB (the beam amplitude) = EL - SL - M + TVG + BSoffset, where the
+     traditional TVG = 40 log R - 10 log A + 2 alpha R + L (A: flat-bottom insonified
+     area, L: Lambert's law and normal incidence suppression) is applied only when
+     pingInfo.lambertsLawApplied is set; otherwise reflectivity1_dB carries the
+     range law only (no area term; checked against reflectivity2_dB on EM124 and
+     EM304 data, December 2026)
+   - the seabed image samples (sidescan) always carry the traditional TVG (TVG_dB)
+   - SL (sourceLevelApplied_dB) includes the transmit beam pattern and
+     BScalibration_dB; M (receiverSensitivityApplied_dB) the receive beam pattern
+   - #MRZ versions before 1 do not record lambertsLawApplied
+   Beams are in the order of mbsys_kmbes_extract(): soundings and extra detections of
+   each #MRZ of the ping in turn; sectors of later #MRZ are numbered after those of
+   the earlier ones. */
+int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind,
+                                   int *nbeams, int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique,
+                                   double *crossover_angle, double *range_normal, double *calibration_offset,
+                                   int *sector, double *frequency, double *pulse_length, double *absorption,
+                                   double *source_level, double *receive_sensitivity, double *tvg, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       nbeams_alloc:   %d\n", nbeams_alloc);
+  }
+
+  /* get data structure pointer */
+  struct mbsys_kmbes_struct *store = (struct mbsys_kmbes_struct *)store_ptr;
+
+  /* get data kind */
+  *kind = store->kind;
+
+  int status = MB_SUCCESS;
+  *nbeams = 0;
+  *amp_state = MB_RADIO_UNKNOWN;
+  *ss_state = MB_RADIO_UNKNOWN;
+
+  if (*kind == MB_DATA_DATA) {
+    /* count the beams of all #MRZ of the ping */
+    const int n_mrz = MIN(store->n_mrz_read, MBSYS_KMBES_MAX_NUM_MRZ_DGMS);
+    for (int imrz = 0; imrz < n_mrz; imrz++)
+      *nbeams += mbsys_kmbes_radiometry_nsoundings(&store->mrz[imrz]);
+
+    /* the caller's arrays must be large enough */
+    if (*nbeams > nbeams_alloc) {
+      status = MB_FAILURE;
+      *error = MB_ERROR_BAD_PARAMETER;
+    }
+    else {
+      const struct mbsys_kmbes_mrz *mrz0 = &store->mrz[0];
+
+      /* calibration: installation offset or calibration file values applied */
+      bool calibrated = mrz0->header.dgmVersion >= 1 && mrz0->pingInfo.bsCorrectionOffset_dB != 0.0;
+      for (int imrz = 0; imrz < n_mrz && !calibrated; imrz++) {
+        const struct mbsys_kmbes_mrz *mrz = &store->mrz[imrz];
+        for (int i = 0; i < mbsys_kmbes_radiometry_nsoundings(mrz) && !calibrated; i++)
+          if (mrz->sounding[i].BScalibration_dB != 0.0)
+            calibrated = true;
+      }
+
+      /* level states */
+      const int common = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_RANGE_LOSS
+                         | (calibrated ? MB_RADIO_CALIBRATION : 0);
+      *ss_state = common | MB_RADIO_AREA_FLAT | MB_RADIO_ANGLE_MODEL;
+      if (mrz0->header.dgmVersion < 1)
+        *amp_state = common | MB_RADIO_UNKNOWN;
+      else if (mrz0->pingInfo.lambertsLawApplied)
+        *amp_state = common | MB_RADIO_AREA_FLAT | MB_RADIO_ANGLE_MODEL;
+      else
+        *amp_state = common;
+
+      /* Kongsberg angular response model of the ping */
+      *bs_normal = mrz0->rxInfo.BSnormal_dB;
+      *bs_oblique = mrz0->rxInfo.BSoblique_dB;
+      *crossover_angle = NAN;  /* runtime parameter, not in #MRZ */
+      *range_normal = NAN;
+      *calibration_offset = mrz0->header.dgmVersion >= 1 ? mrz0->pingInfo.bsCorrectionOffset_dB : NAN;
+
+      /* per beam values */
+      int ibeam = 0;
+      int sector_base = 0;
+      for (int imrz = 0; imrz < n_mrz; imrz++) {
+        const struct mbsys_kmbes_mrz *mrz = &store->mrz[imrz];
+        const int nsectors = MIN(mrz->pingInfo.numTxSectors, MBSYS_KMBES_MAX_NUM_TX_PULSES);
+        for (int i = 0; i < mbsys_kmbes_radiometry_nsoundings(mrz); i++) {
+          const struct mbsys_kmbes_mrz_sounding *sounding = &mrz->sounding[i];
+          int isector = -1;
+          for (int j = 0; j < nsectors && isector < 0; j++)
+            if (mrz->sectorInfo[j].txSectorNumb == sounding->txSectorNumb)
+              isector = j;
+          if (isector >= 0) {
+            const struct mbsys_kmbes_mrz_tx_sector_info *sectorInfo = &mrz->sectorInfo[isector];
+            sector[ibeam] = sector_base + sounding->txSectorNumb;
+            frequency[ibeam] = sectorInfo->centreFreq_Hz;
+            pulse_length[ibeam] = (mrz->header.dgmVersion >= 1 && sectorInfo->effectiveSignalLength_sec > 0.0)
+                                    ? sectorInfo->effectiveSignalLength_sec
+                                    : sectorInfo->totalSignalLength_sec;
+          }
+          else {
+            sector[ibeam] = -1;
+            frequency[ibeam] = NAN;
+            pulse_length[ibeam] = NAN;
+          }
+          absorption[ibeam] = sounding->meanAbsCoeff_dBPerkm;
+          source_level[ibeam] = sounding->sourceLevelApplied_dB;
+          receive_sensitivity[ibeam] = sounding->receiverSensitivityApplied_dB;
+          tvg[ibeam] = sounding->TVG_dB;
+          ibeam++;
+        }
+        sector_base += mrz->pingInfo.numTxSectors;
+      }
+      *error = MB_ERROR_NO_ERROR;
+    }
+  }
+  else if (*kind == MB_DATA_COMMENT) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_COMMENT;
+  }
+  else {
+    status = MB_FAILURE;
+    *error = MB_ERROR_OTHER;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:               %d\n", *kind);
+    fprintf(stderr, "dbg2       nbeams:             %d\n", *nbeams);
+    fprintf(stderr, "dbg2       amp_state:          0x%x\n", *amp_state);
+    fprintf(stderr, "dbg2       ss_state:           0x%x\n", *ss_state);
+  }
+  if (verbose >= 2 && status == MB_SUCCESS) {
+    fprintf(stderr, "dbg2       bs_normal:          %f\n", *bs_normal);
+    fprintf(stderr, "dbg2       bs_oblique:         %f\n", *bs_oblique);
+    fprintf(stderr, "dbg2       calibration_offset: %f\n", *calibration_offset);
+    for (int i = 0; i < *nbeams; i++)
+      fprintf(stderr, "dbg2       beam:%d sector:%d frequency:%f pulse_length:%g absorption:%f source_level:%f "
+              "receive_sensitivity:%f tvg:%f\n", i, sector[i], frequency[i], pulse_length[i], absorption[i],
+              source_level[i], receive_sensitivity[i], tvg[i]);
+  }
+  if (verbose >= 2) {
+    fprintf(stderr, "dbg2       error:              %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:             %d\n", status);
+  }
+
+  /* return status */
+  return (status);
+}
+/*--------------------------------------------------------------------*/
 int mbsys_kmbes_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);

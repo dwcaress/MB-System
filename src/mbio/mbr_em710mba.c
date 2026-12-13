@@ -9832,6 +9832,7 @@ int mbr_register_em710mba(int verbose, void *mbio_ptr, int *error) {
 	mb_io_ptr->mb_io_insert_altitude = NULL;
 	mb_io_ptr->mb_io_extract_wcdimensions = &mbsys_simrad3_extract_wcdimensions;
 	mb_io_ptr->mb_io_extract_wc = &mbsys_simrad3_extract_wc;
+	mb_io_ptr->mb_io_extract_radiometry = &mbsys_simrad3_extract_radiometry;
 	mb_io_ptr->mb_io_extract_svp = &mbsys_simrad3_extract_svp;
 	mb_io_ptr->mb_io_insert_svp = &mbsys_simrad3_insert_svp;
 	mb_io_ptr->mb_io_ttimes = &mbsys_simrad3_ttimes;

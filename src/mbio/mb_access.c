@@ -2225,6 +2225,76 @@ int mb_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* mb_extract_radiometry() reports what the stored backscatter values of a survey
+   ping already contain and the acquisition parameters they were made with.
+   Per ping: amp_state and ss_state hold MB_RADIO_* bits (mb_status.h) for the
+   beam amplitude and the sidescan; bs_normal, bs_oblique (dB), crossover_angle
+   (degrees from vertical) and range_normal (m) describe the manufacturer's
+   model of the angular response, if any; calibration_offset (dB) is a
+   user or manufacturer offset applied to every value of the ping.
+   Per beam, in the order of the amplitude array of mb_extract(): sector is the
+   transmit sector (unique within the ping, -1 if unknown), frequency (Hz),
+   pulse_length (effective, s), absorption (dB/km), source_level
+   (dB re 1 uPa at 1 m), receive_sensitivity (dB) and tvg (dB) are the values
+   used by the sonar. Values a format does not record are returned as NAN. */
+int mb_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                          int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                          double *range_normal, double *calibration_offset, int *sector, double *frequency,
+                          double *pulse_length, double *absorption, double *source_level, double *receive_sensitivity,
+                          double *tvg, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       nbeams_alloc:   %d\n", nbeams_alloc);
+  }
+
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+  /* call the appropriate mbsys_ extraction routine */
+  int status = MB_SUCCESS;
+  if (mb_io_ptr->mb_io_extract_radiometry != NULL) {
+    status = (*mb_io_ptr->mb_io_extract_radiometry)(verbose, mbio_ptr, store_ptr, nbeams_alloc, kind, nbeams, amp_state,
+                                                    ss_state, bs_normal, bs_oblique, crossover_angle, range_normal,
+                                                    calibration_offset, sector, frequency, pulse_length, absorption,
+                                                    source_level, receive_sensitivity, tvg, error);
+  }
+  else {
+    *nbeams = 0;
+    *amp_state = MB_RADIO_UNKNOWN;
+    *ss_state = MB_RADIO_UNKNOWN;
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_SYSTEM;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:               %d\n", *kind);
+    fprintf(stderr, "dbg2       nbeams:             %d\n", *nbeams);
+    fprintf(stderr, "dbg2       amp_state:          0x%x\n", *amp_state);
+    fprintf(stderr, "dbg2       ss_state:           0x%x\n", *ss_state);
+    if (status == MB_SUCCESS) {
+      fprintf(stderr, "dbg2       bs_normal:          %f\n", *bs_normal);
+      fprintf(stderr, "dbg2       bs_oblique:         %f\n", *bs_oblique);
+      fprintf(stderr, "dbg2       crossover_angle:    %f\n", *crossover_angle);
+      fprintf(stderr, "dbg2       range_normal:       %f\n", *range_normal);
+      fprintf(stderr, "dbg2       calibration_offset: %f\n", *calibration_offset);
+      for (int i = 0; i < *nbeams; i++)
+        fprintf(stderr, "dbg2       beam:%d sector:%d frequency:%f pulse_length:%g absorption:%f source_level:%f "
+                "receive_sensitivity:%f tvg:%f\n", i, sector[i], frequency[i], pulse_length[i], absorption[i],
+                source_level[i], receive_sensitivity[i], tvg[i]);
+    }
+    fprintf(stderr, "dbg2       error:              %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:             %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
 int mb_extract_segytraceheader(int verbose, void *mbio_ptr, void *store_ptr, int *kind, void *segytraceheader_ptr, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);

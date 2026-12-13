@@ -75,6 +75,7 @@ constexpr char usage_message_old[] =
     "-N -O -Ppings -Q -Rw/e/s/n -Sspeed -W -V -H -XinfFormat]";
 constexpr char usage_message[] =
     "mbinfo\n"
+    "\t--backscatter\n"
     "\t--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}\n"
     "\t--bounds=west/east/south/north {-Rwest/east/south/north}\n"
     "\t--comments {-C}\n"
@@ -98,6 +99,30 @@ constexpr char usage_message[] =
     "\t--verbose {-V}\n\n";
 
 /*--------------------------------------------------------------------*/
+/* describe a backscatter level state (MB_RADIO_* bits) as text */
+static void mbinfo_bs_state_string(int state, char *string, size_t size) {
+  const struct {
+    int bit;
+    const char *name;
+  } terms[] = {{MB_RADIO_SOURCE_LEVEL, "source level"},
+               {MB_RADIO_RX_SENSITIVITY, "receiver sensitivity"},
+               {MB_RADIO_RANGE_LOSS, "range loss"},
+               {MB_RADIO_AREA_FLAT, "flat-seafloor area"},
+               {MB_RADIO_ANGLE_MODEL, "angle model"},
+               {MB_RADIO_CALIBRATION, "calibration"},
+               {MB_RADIO_UNKNOWN, "unknown"}};
+  string[0] = '\0';
+  for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); i++) {
+    if (state & terms[i].bit) {
+      const size_t len = strlen(string);
+      snprintf(&string[len], size - len, "%s%s", len > 0 ? ", " : "", terms[i].name);
+    }
+  }
+  if (string[0] == '\0')
+    snprintf(string, size, "none");
+}
+
+/*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
   int verbose = 0;
@@ -118,6 +143,7 @@ int main(int argc, char **argv) {
   bool lonflip_set = false;
   int lonflip_use = 0;
   bool coverage_mask = false;
+  bool backscatter = false;
   bool coverage_mask_bounds = false;
   int mask_nx = 0;
   int mask_ny = 0;
@@ -137,6 +163,7 @@ int main(int argc, char **argv) {
                                       {"help", no_argument, nullptr, 0},
                                       {"begin-time", required_argument, nullptr, 0},
                                       {"bounds", required_argument, nullptr, 0},
+                                      {"backscatter", no_argument, nullptr, 0},
                                       {"comments", no_argument, nullptr, 0},
                                       {"debug-record-types", no_argument, nullptr, 0},
                                       {"debug-record-contents", required_argument, nullptr, 0},
@@ -178,6 +205,9 @@ int main(int argc, char **argv) {
         }
         else if (strcmp("comments", options[option_index].name) == 0) {
           comments = true;
+        }
+        else if (strcmp("backscatter", options[option_index].name) == 0) {
+          backscatter = true;
         }
         else if (strcmp("bounds", options[option_index].name) == 0) {
           mb_get_bounds(optarg, bounds);
@@ -635,6 +665,30 @@ int main(int argc, char **argv) {
   int namptot_alloc = 0;
   int nsstot_alloc = 0;
   double *bathmeantot = nullptr;
+
+  /* backscatter level states and acquisition parameters (--backscatter) */
+  constexpr int MBINFO_BS_STATES_MAX = 8;
+  int bs_nalloc = 0;
+  int *bs_sector = nullptr;
+  double *bs_frequency = nullptr;
+  double *bs_pulse_length = nullptr;
+  double *bs_absorption = nullptr;
+  double *bs_source_level = nullptr;
+  double *bs_receive_sensitivity = nullptr;
+  double *bs_tvg = nullptr;
+  int bs_pings = 0;
+  int bs_pings_unavailable = 0;
+  int bs_nstates = 0;
+  int bs_amp_states[MBINFO_BS_STATES_MAX];
+  int bs_ss_states[MBINFO_BS_STATES_MAX];
+  int bs_state_pings[MBINFO_BS_STATES_MAX];
+  int bs_sectors_max = 0;
+  double bs_normal_min = 0.0, bs_normal_max = 0.0, bs_oblique_min = 0.0, bs_oblique_max = 0.0;
+  double bs_frequency_min = 0.0, bs_frequency_max = 0.0, bs_pulse_min = 0.0, bs_pulse_max = 0.0;
+  double bs_absorption_min = 0.0, bs_absorption_max = 0.0, bs_sl_min = 0.0, bs_sl_max = 0.0;
+  double bs_rs_min = 0.0, bs_rs_max = 0.0, bs_calibration_min = 0.0, bs_calibration_max = 0.0;
+  bool bs_normal_set = false, bs_frequency_set = false, bs_pulse_set = false, bs_absorption_set = false;
+  bool bs_sl_set = false, bs_rs_set = false, bs_calibration_set = false;
   double *bathvartot = nullptr;
   int *nbathvartot = nullptr;
   double *ampmeantot = nullptr;
@@ -976,6 +1030,98 @@ int main(int argc, char **argv) {
               irec++;
               irecfile++;
               nread++;
+            }
+
+            /* accumulate backscatter level states and acquisition parameters */
+            if (backscatter && pass == 0 && kind == MB_DATA_DATA
+                && (error == MB_ERROR_NO_ERROR || error == MB_ERROR_TIME_GAP)) {
+              void *bs_store_ptr = static_cast<struct mb_io_struct *>(mbio_ptr)->store_data;
+              int bs_kind = MB_DATA_NONE;
+              int bs_nbeams = 0;
+              int amp_state = MB_RADIO_UNKNOWN;
+              int ss_state = MB_RADIO_UNKNOWN;
+              double bsn = NAN, bso = NAN, crossover = NAN, range_normal = NAN, calibration = NAN;
+              int bs_error = MB_ERROR_NO_ERROR;
+              int bs_status = MB_FAILURE;
+              for (int attempt = 0; attempt < 2; attempt++) {
+                bs_status = mb_extract_radiometry(verbose, mbio_ptr, bs_store_ptr, bs_nalloc, &bs_kind, &bs_nbeams,
+                                                  &amp_state, &ss_state, &bsn, &bso, &crossover, &range_normal,
+                                                  &calibration, bs_sector, bs_frequency, bs_pulse_length, bs_absorption,
+                                                  bs_source_level, bs_receive_sensitivity, bs_tvg, &bs_error);
+                if (bs_status == MB_SUCCESS || bs_error != MB_ERROR_BAD_PARAMETER || bs_nbeams <= bs_nalloc)
+                  break;
+                /* enlarge the per beam arrays and try again */
+                bs_nalloc = 0;
+                int alloc_error = MB_ERROR_NO_ERROR;
+                if (mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(int), (void **)&bs_sector, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_frequency, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_pulse_length, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_absorption, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_source_level, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_receive_sensitivity, &alloc_error) == MB_SUCCESS
+                    && mb_reallocd(verbose, __FILE__, __LINE__, bs_nbeams * sizeof(double), (void **)&bs_tvg, &alloc_error) == MB_SUCCESS)
+                  bs_nalloc = bs_nbeams;
+                else
+                  break;
+              }
+              if (bs_status != MB_SUCCESS) {
+                if (bs_error == MB_ERROR_BAD_SYSTEM)
+                  bs_pings_unavailable++;
+              }
+              else {
+                bs_pings++;
+                int istate = 0;
+                while (istate < bs_nstates && (bs_amp_states[istate] != amp_state || bs_ss_states[istate] != ss_state))
+                  istate++;
+                if (istate == bs_nstates && bs_nstates < MBINFO_BS_STATES_MAX) {
+                  bs_amp_states[istate] = amp_state;
+                  bs_ss_states[istate] = ss_state;
+                  bs_state_pings[istate] = 0;
+                  bs_nstates++;
+                }
+                if (istate < bs_nstates)
+                  bs_state_pings[istate]++;
+                if (std::isfinite(bsn) && std::isfinite(bso)) {
+                  bs_normal_min = bs_normal_set ? std::min(bs_normal_min, bsn) : bsn;
+                  bs_normal_max = bs_normal_set ? std::max(bs_normal_max, bsn) : bsn;
+                  bs_oblique_min = bs_normal_set ? std::min(bs_oblique_min, bso) : bso;
+                  bs_oblique_max = bs_normal_set ? std::max(bs_oblique_max, bso) : bso;
+                  bs_normal_set = true;
+                }
+                if (std::isfinite(calibration)) {
+                  bs_calibration_min = bs_calibration_set ? std::min(bs_calibration_min, calibration) : calibration;
+                  bs_calibration_max = bs_calibration_set ? std::max(bs_calibration_max, calibration) : calibration;
+                  bs_calibration_set = true;
+                }
+                for (int i = 0; i < bs_nbeams; i++) {
+                  bs_sectors_max = std::max(bs_sectors_max, bs_sector[i] + 1);
+                  if (std::isfinite(bs_frequency[i]) && bs_frequency[i] > 0.0) {
+                    bs_frequency_min = bs_frequency_set ? std::min(bs_frequency_min, bs_frequency[i]) : bs_frequency[i];
+                    bs_frequency_max = bs_frequency_set ? std::max(bs_frequency_max, bs_frequency[i]) : bs_frequency[i];
+                    bs_frequency_set = true;
+                  }
+                  if (std::isfinite(bs_pulse_length[i]) && bs_pulse_length[i] > 0.0) {
+                    bs_pulse_min = bs_pulse_set ? std::min(bs_pulse_min, bs_pulse_length[i]) : bs_pulse_length[i];
+                    bs_pulse_max = bs_pulse_set ? std::max(bs_pulse_max, bs_pulse_length[i]) : bs_pulse_length[i];
+                    bs_pulse_set = true;
+                  }
+                  if (std::isfinite(bs_absorption[i]) && bs_absorption[i] > 0.0) {
+                    bs_absorption_min = bs_absorption_set ? std::min(bs_absorption_min, bs_absorption[i]) : bs_absorption[i];
+                    bs_absorption_max = bs_absorption_set ? std::max(bs_absorption_max, bs_absorption[i]) : bs_absorption[i];
+                    bs_absorption_set = true;
+                  }
+                  if (std::isfinite(bs_source_level[i]) && bs_source_level[i] != 0.0) {
+                    bs_sl_min = bs_sl_set ? std::min(bs_sl_min, bs_source_level[i]) : bs_source_level[i];
+                    bs_sl_max = bs_sl_set ? std::max(bs_sl_max, bs_source_level[i]) : bs_source_level[i];
+                    bs_sl_set = true;
+                  }
+                  if (std::isfinite(bs_receive_sensitivity[i]) && bs_receive_sensitivity[i] != 0.0) {
+                    bs_rs_min = bs_rs_set ? std::min(bs_rs_min, bs_receive_sensitivity[i]) : bs_receive_sensitivity[i];
+                    bs_rs_max = bs_rs_set ? std::max(bs_rs_max, bs_receive_sensitivity[i]) : bs_receive_sensitivity[i];
+                    bs_rs_set = true;
+                  }
+                }
+              }
             }
 
             /* print comment records */
@@ -2682,6 +2828,127 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (backscatter) {
+    char amp_string[MB_PATH_MAXLINE];
+    char ss_string[MB_PATH_MAXLINE];
+    switch (output_format) {
+    case FREE_TEXT:
+      fprintf(output, "\nBackscatter:\n");
+      if (bs_pings == 0) {
+        fprintf(output, "Level information not available%s\n",
+                bs_pings_unavailable > 0 ? " for this format" : "");
+        break;
+      }
+      fprintf(output, "Pings with level information:         %8d\n", bs_pings);
+      for (int i = 0; i < bs_nstates; i++) {
+        mbinfo_bs_state_string(bs_amp_states[i], amp_string, sizeof(amp_string));
+        mbinfo_bs_state_string(bs_ss_states[i], ss_string, sizeof(ss_string));
+        fprintf(output, "Applied to beam amplitude (%d pings):  %s\n", bs_state_pings[i], amp_string);
+        fprintf(output, "Applied to sidescan       (%d pings):  %s\n", bs_state_pings[i], ss_string);
+      }
+      if (bs_sectors_max > 0)
+        fprintf(output, "Transmit sectors per ping (max):      %8d\n", bs_sectors_max);
+      if (bs_frequency_set)
+        fprintf(output, "Sector frequency:            %10.3f %10.3f kHz\n", 0.001 * bs_frequency_min,
+                0.001 * bs_frequency_max);
+      if (bs_pulse_set)
+        fprintf(output, "Pulse length:                %10.4f %10.4f ms\n", 1000.0 * bs_pulse_min, 1000.0 * bs_pulse_max);
+      if (bs_absorption_set)
+        fprintf(output, "Absorption:                  %10.3f %10.3f dB/km\n", bs_absorption_min, bs_absorption_max);
+      if (bs_sl_set)
+        fprintf(output, "Source level applied:        %10.2f %10.2f dB\n", bs_sl_min, bs_sl_max);
+      if (bs_rs_set)
+        fprintf(output, "Receiver sensitivity applied:%10.2f %10.2f dB\n", bs_rs_min, bs_rs_max);
+      if (bs_normal_set) {
+        fprintf(output, "BS normal incidence (BSN):   %10.2f %10.2f dB\n", bs_normal_min, bs_normal_max);
+        fprintf(output, "BS oblique incidence (BSO):  %10.2f %10.2f dB\n", bs_oblique_min, bs_oblique_max);
+      }
+      if (bs_calibration_set)
+        fprintf(output, "Calibration offset:          %10.2f %10.2f dB\n", bs_calibration_min, bs_calibration_max);
+      break;
+    case JSON:
+      fprintf(output, ",\n\"backscatter\": {\n");
+      fprintf(output, "\"pings_with_level_information\": \"%d\"", bs_pings);
+      if (bs_nstates > 0) {
+        fprintf(output, ",\n\"level_states\": [");
+        for (int i = 0; i < bs_nstates; i++) {
+          mbinfo_bs_state_string(bs_amp_states[i], amp_string, sizeof(amp_string));
+          mbinfo_bs_state_string(bs_ss_states[i], ss_string, sizeof(ss_string));
+          fprintf(output, "%s\n{\"pings\": \"%d\", \"amplitude\": \"%s\", \"sidescan\": \"%s\"}", i > 0 ? "," : "",
+                  bs_state_pings[i], amp_string, ss_string);
+        }
+        fprintf(output, "\n]");
+      }
+      if (bs_sectors_max > 0)
+        fprintf(output, ",\n\"max_transmit_sectors\": \"%d\"", bs_sectors_max);
+      if (bs_frequency_set)
+        fprintf(output, ",\n\"minimum_frequency_khz\": \"%.3f\",\n\"maximum_frequency_khz\": \"%.3f\"",
+                0.001 * bs_frequency_min, 0.001 * bs_frequency_max);
+      if (bs_pulse_set)
+        fprintf(output, ",\n\"minimum_pulse_length_ms\": \"%.4f\",\n\"maximum_pulse_length_ms\": \"%.4f\"",
+                1000.0 * bs_pulse_min, 1000.0 * bs_pulse_max);
+      if (bs_absorption_set)
+        fprintf(output, ",\n\"minimum_absorption_db_km\": \"%.3f\",\n\"maximum_absorption_db_km\": \"%.3f\"",
+                bs_absorption_min, bs_absorption_max);
+      if (bs_sl_set)
+        fprintf(output, ",\n\"minimum_source_level_db\": \"%.2f\",\n\"maximum_source_level_db\": \"%.2f\"",
+                bs_sl_min, bs_sl_max);
+      if (bs_rs_set)
+        fprintf(output, ",\n\"minimum_receiver_sensitivity_db\": \"%.2f\",\n\"maximum_receiver_sensitivity_db\": \"%.2f\"",
+                bs_rs_min, bs_rs_max);
+      if (bs_normal_set)
+        fprintf(output, ",\n\"minimum_bsn_db\": \"%.2f\",\n\"maximum_bsn_db\": \"%.2f\""
+                ",\n\"minimum_bso_db\": \"%.2f\",\n\"maximum_bso_db\": \"%.2f\"",
+                bs_normal_min, bs_normal_max, bs_oblique_min, bs_oblique_max);
+      if (bs_calibration_set)
+        fprintf(output, ",\n\"minimum_calibration_offset_db\": \"%.2f\",\n\"maximum_calibration_offset_db\": \"%.2f\"",
+                bs_calibration_min, bs_calibration_max);
+      fprintf(output, "\n}");
+      break;
+    case XML:
+      fprintf(output, "\t<backscatter>\n");
+      fprintf(output, "\t\t<pings_with_level_information>%d</pings_with_level_information>\n", bs_pings);
+      for (int i = 0; i < bs_nstates; i++) {
+        mbinfo_bs_state_string(bs_amp_states[i], amp_string, sizeof(amp_string));
+        mbinfo_bs_state_string(bs_ss_states[i], ss_string, sizeof(ss_string));
+        fprintf(output, "\t\t<level_state>\n\t\t\t<pings>%d</pings>\n\t\t\t<amplitude>%s</amplitude>\n"
+                "\t\t\t<sidescan>%s</sidescan>\n\t\t</level_state>\n", bs_state_pings[i], amp_string, ss_string);
+      }
+      if (bs_sectors_max > 0)
+        fprintf(output, "\t\t<max_transmit_sectors>%d</max_transmit_sectors>\n", bs_sectors_max);
+      if (bs_frequency_set)
+        fprintf(output, "\t\t<minimum_frequency_khz>%.3f</minimum_frequency_khz>\n"
+                "\t\t<maximum_frequency_khz>%.3f</maximum_frequency_khz>\n", 0.001 * bs_frequency_min,
+                0.001 * bs_frequency_max);
+      if (bs_pulse_set)
+        fprintf(output, "\t\t<minimum_pulse_length_ms>%.4f</minimum_pulse_length_ms>\n"
+                "\t\t<maximum_pulse_length_ms>%.4f</maximum_pulse_length_ms>\n", 1000.0 * bs_pulse_min,
+                1000.0 * bs_pulse_max);
+      if (bs_absorption_set)
+        fprintf(output, "\t\t<minimum_absorption_db_km>%.3f</minimum_absorption_db_km>\n"
+                "\t\t<maximum_absorption_db_km>%.3f</maximum_absorption_db_km>\n", bs_absorption_min,
+                bs_absorption_max);
+      if (bs_sl_set)
+        fprintf(output, "\t\t<minimum_source_level_db>%.2f</minimum_source_level_db>\n"
+                "\t\t<maximum_source_level_db>%.2f</maximum_source_level_db>\n", bs_sl_min, bs_sl_max);
+      if (bs_rs_set)
+        fprintf(output, "\t\t<minimum_receiver_sensitivity_db>%.2f</minimum_receiver_sensitivity_db>\n"
+                "\t\t<maximum_receiver_sensitivity_db>%.2f</maximum_receiver_sensitivity_db>\n", bs_rs_min, bs_rs_max);
+      if (bs_normal_set)
+        fprintf(output, "\t\t<minimum_bsn_db>%.2f</minimum_bsn_db>\n\t\t<maximum_bsn_db>%.2f</maximum_bsn_db>\n"
+                "\t\t<minimum_bso_db>%.2f</minimum_bso_db>\n\t\t<maximum_bso_db>%.2f</maximum_bso_db>\n",
+                bs_normal_min, bs_normal_max, bs_oblique_min, bs_oblique_max);
+      if (bs_calibration_set)
+        fprintf(output, "\t\t<minimum_calibration_offset_db>%.2f</minimum_calibration_offset_db>\n"
+                "\t\t<maximum_calibration_offset_db>%.2f</maximum_calibration_offset_db>\n", bs_calibration_min,
+                bs_calibration_max);
+      fprintf(output, "\t</backscatter>\n");
+      break;
+    default:
+      break;
+    }
+  }
+
   /* close root element for XML export */
   switch (output_format) {
   case FREE_TEXT:
@@ -2702,6 +2969,13 @@ int main(int argc, char **argv) {
 
   /* deallocate memory used for data arrays */
   mb_freed(verbose, __FILE__, __LINE__, (void **)&bathmeantot, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_sector, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_frequency, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_pulse_length, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_absorption, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_source_level, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_receive_sensitivity, &error);
+  mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_tvg, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&bathvartot, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&nbathvartot, &error);
   mb_freed(verbose, __FILE__, __LINE__, (void **)&ampmeantot, &error);
