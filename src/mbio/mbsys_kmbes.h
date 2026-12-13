@@ -1585,7 +1585,9 @@ struct mbsys_kmbes_xmt_ping_info {
                                             0 = as recorded by the sonar (state from the #MRZ datagram). */
     mb_u_char bsSsState;                 /* Backscatter level state of the sidescan (#XMS) as set by MB-System
                                             processing; 0 = as made from the seabed image samples. */
-    unsigned short padding1;             /* Byte alignment. */
+    mb_u_char bsAmpStateHigh;            /* Bits 8-15 of the beam amplitude level state (MB_RADIO_BEAM_PATTERN);
+                                            written as zero (byte alignment) before these bits were used. */
+    mb_u_char bsSsStateHigh;             /* Bits 8-15 of the sidescan level state. */
 };
 
 struct mbsys_kmbes_xmt_sounding {

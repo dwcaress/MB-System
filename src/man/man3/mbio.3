@@ -3089,8 +3089,10 @@ the angular response removed, such as Kongsberg's Lambert's law and normal
 incidence suppression), \fBMB_RADIO_CALIBRATION\fP (a manufacturer
 calibration offset or table), \fBMB_RADIO_AREA_TRUE\fP (insonified area of the
 actual seafloor, set by \fBmbprocess\fP when it reduces the values to
-backscattering strength) and \fBMB_RADIO_UNKNOWN\fP (the format does not
-record what was applied). No bit set means a raw level.
+backscattering strength), \fBMB_RADIO_UNKNOWN\fP (the format does not
+record what was applied) and \fBMB_RADIO_BEAM_PATTERN\fP (the residual beam
+pattern of a reference-area table subtracted, set by \fBmbprocess\fP; see
+\fBmbbackpattern\fP(1)). No bit set means a raw level.
 Per ping, \fI*bs_normal\fP and \fI*bs_oblique\fP (dB),
 \fI*crossover_angle\fP (degrees from vertical) and \fI*range_normal\fP (m)
 describe the manufacturer's angular response model, and

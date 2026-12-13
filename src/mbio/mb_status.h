@@ -397,7 +397,10 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
     - CALIBRATION: a manufacturer calibration offset or table
     - AREA_TRUE: insonified area computed for the actual seafloor (incidence
       angles from the swath slope or a topography grid, mbprocess BSLEVELMODE)
-    - UNKNOWN: the format does not record what was applied */
+    - UNKNOWN: the format does not record what was applied
+    - BEAM_PATTERN: the residual beam pattern of a reference-area table
+      subtracted (mbprocess BSPATTERNMODE, table made by mbbackpattern);
+      the first bit above 8 bits */
 #define MB_RADIO_SOURCE_LEVEL 0x01
 #define MB_RADIO_RX_SENSITIVITY 0x02
 #define MB_RADIO_RANGE_LOSS 0x04
@@ -406,6 +409,7 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
 #define MB_RADIO_CALIBRATION 0x20
 #define MB_RADIO_AREA_TRUE 0x40
 #define MB_RADIO_UNKNOWN 0x80
+#define MB_RADIO_BEAM_PATTERN 0x100
 
 /* MBIO unknown time flag:
     - time_d value used to flag unknown time tag

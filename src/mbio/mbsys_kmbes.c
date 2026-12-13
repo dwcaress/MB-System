@@ -3972,10 +3972,12 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
         *amp_state = common;
 
       /* states set by MB-System processing (#XMT version 2) replace those of the sonar */
-      if (store->xmt[0].xmtPingInfo.bsAmpState != 0)
-        *amp_state = store->xmt[0].xmtPingInfo.bsAmpState;
-      if (store->xmt[0].xmtPingInfo.bsSsState != 0)
-        *ss_state = store->xmt[0].xmtPingInfo.bsSsState;
+      const int amp_state_xmt = store->xmt[0].xmtPingInfo.bsAmpState | (store->xmt[0].xmtPingInfo.bsAmpStateHigh << 8);
+      const int ss_state_xmt = store->xmt[0].xmtPingInfo.bsSsState | (store->xmt[0].xmtPingInfo.bsSsStateHigh << 8);
+      if (amp_state_xmt != 0)
+        *amp_state = amp_state_xmt;
+      if (ss_state_xmt != 0)
+        *ss_state = ss_state_xmt;
 
       /* Kongsberg angular response model of the ping */
       *bs_normal = mrz0->rxInfo.BSnormal_dB;
@@ -4094,6 +4096,8 @@ int mbsys_kmbes_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, 
     for (int imrz = 0; imrz < n_mrz; imrz++) {
       store->xmt[imrz].xmtPingInfo.bsAmpState = (mb_u_char)(amp_state & 0xff);
       store->xmt[imrz].xmtPingInfo.bsSsState = (mb_u_char)(ss_state & 0xff);
+      store->xmt[imrz].xmtPingInfo.bsAmpStateHigh = (mb_u_char)((amp_state >> 8) & 0xff);
+      store->xmt[imrz].xmtPingInfo.bsSsStateHigh = (mb_u_char)((ss_state >> 8) & 0xff);
     }
     *error = MB_ERROR_NO_ERROR;
   }

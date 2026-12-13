@@ -189,7 +189,8 @@ incidence (m), the mean of the beam's own sidescan (seabed image) samples (dB),
 the beam pointing angle relative to the receive array (degrees) and the sound
 speed at the transducer (m/s). The level states are sums of 1 (source level), 2 (receiver
 sensitivity), 4 (range loss), 8 (flat-seafloor area), 16 (the manufacturer's
-angle model), 32 (calibration) and 128 (unknown), each counted when the
+angle model), 32 (calibration), 64 (true-seafloor area), 128 (unknown) and
+256 (beam pattern table of \fBmbbackpattern\fP), each counted when the
 correction is already applied (see \fBmb_extract_radiometry\fP in
 \fBmbio\fP(3)). Values the format does not record are printed as nan. Text
 output only; available for Kongsberg formats 58, 59 and 261.

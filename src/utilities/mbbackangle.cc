@@ -685,6 +685,9 @@ int main(int argc, char **argv) {
 	struct mbba_grid_struct bs_grid;
 	memset(&bs_grid, 0, sizeof(struct mbba_grid_struct));
 	bool bs_level_on = false;
+	bool bs_pattern_on = false;
+	struct mb_pr_bspattern_struct *bs_pattern = nullptr;
+	mb_path bs_pattern_file = "";
 	int *rad_sector = nullptr;
 	double *rad_frequency = nullptr;
 	double *rad_pulse_length = nullptr;
@@ -1240,10 +1243,12 @@ int main(int argc, char **argv) {
 			/* backscatter level reduction requested in the file's parameter file: the
 			   tables are then made from the reduced values that mbprocess will correct */
 			bs_level_on = false;
+			bs_pattern_on = false;
 			int bs_error = MB_ERROR_NO_ERROR;
 			if (mb_pr_readpar(verbose, swathfile, false, &bs_process, &bs_error) == MB_SUCCESS &&
-			    bs_process.mbp_bslevel_mode == MBP_BSLEVEL_ON) {
-				bs_level_on = true;
+			    (bs_process.mbp_bslevel_mode == MBP_BSLEVEL_ON || bs_process.mbp_bspattern_mode == MBP_BSPATTERN_ON)) {
+				bs_level_on = bs_process.mbp_bslevel_mode == MBP_BSLEVEL_ON;
+				bs_pattern_on = bs_process.mbp_bspattern_mode == MBP_BSPATTERN_ON;
 				bs_error = MB_ERROR_NO_ERROR;
 				mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(int), (void **)&rad_sector, &bs_error);
 				double **rad_arrays[] = {&rad_frequency, &rad_pulse_length, &rad_absorption, &rad_source_level,
@@ -1254,6 +1259,26 @@ int main(int argc, char **argv) {
 				if (bs_error != MB_ERROR_NO_ERROR) {
 					fprintf(stderr, "\nUnable to allocate memory for the backscatter level reduction of %s\n", swathfile);
 					bs_level_on = false;
+					bs_pattern_on = false;
+				}
+				if (bs_pattern_on && (bs_pattern_file[0] == '\0' || strcmp(bs_process.mbp_bspattern_file, bs_pattern_file) != 0)) {
+					if (bs_pattern == nullptr &&
+					    mb_mallocd(verbose, __FILE__, __LINE__, sizeof(struct mb_pr_bspattern_struct), (void **)&bs_pattern,
+					               &bs_error) != MB_SUCCESS) {
+						fprintf(stderr, "\nUnable to allocate memory for the beam pattern table\n");
+						fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+						exit(bs_error);
+					}
+					else if (bs_pattern_file[0] != '\0')
+						mb_pr_bspattern_free(verbose, bs_pattern, &bs_error);
+					bs_pattern_file[0] = '\0';
+					if (mb_pr_bspattern_read(verbose, bs_process.mbp_bspattern_file, bs_pattern, &bs_error) != MB_SUCCESS) {
+						mb_pr_bspattern_free(verbose, bs_pattern, &bs_error);
+						fprintf(stderr, "\nUnable to read the beam pattern table <%s>\n", bs_process.mbp_bspattern_file);
+						fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+						exit(MB_ERROR_OPEN_FAIL);
+					}
+					snprintf(bs_pattern_file, sizeof(bs_pattern_file), "%s", bs_process.mbp_bspattern_file);
 				}
 				if ((bs_process.mbp_bslevel_slope == MBP_AMPCORR_USETOPO || bs_process.mbp_bslevel_slope == MBP_AMPCORR_USETOPOSLOPE) &&
 				    strlen(bs_process.mbp_ampsscorr_topofile) > 0 && strcmp(bs_process.mbp_ampsscorr_topofile, bs_grid.file) != 0) {
@@ -1265,6 +1290,8 @@ int main(int argc, char **argv) {
 				}
 				if (verbose > 0 && bs_level_on)
 					fprintf(stderr, "  backscatter level reduction on (BSLEVELSLOPE %d)\n", bs_process.mbp_bslevel_slope);
+				if (verbose > 0 && bs_pattern_on)
+					fprintf(stderr, "  beam pattern calibration on (%s)\n", bs_pattern_file);
 			}
 
 	  		/* Deal with esf file if avialable */
@@ -1380,7 +1407,7 @@ int main(int argc, char **argv) {
 				}
 
 				/* reduce amplitude and sidescan to backscattering strength as mbprocess will */
-				if (bs_level_on && error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+				if ((bs_level_on || bs_pattern_on) && error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
 					struct mb_io_struct *mb_io_ptr = static_cast<struct mb_io_struct *>(mbio_ptr);
 					int rad_kind = MB_DATA_NONE;
 					int rad_nbeams = 0;
@@ -1423,24 +1450,33 @@ int main(int argc, char **argv) {
 							geometry.grid_nodatavalue = bs_grid.nodatavalue;
 							geometry.grid_data = bs_grid.data;
 						}
-						double beamwidth_across = bs_process.mbp_bslevel_beamwidth_across;
-						double beamwidth_along = bs_process.mbp_bslevel_beamwidth_along;
-						if (beamwidth_across <= 0.0 || beamwidth_along <= 0.0) {
-							double data_xtrack = 0.0;
-							double data_ltrack = 0.0;
-							mb_beamwidths(verbose, mbio_ptr, &data_xtrack, &data_ltrack, &rad_error);
-							if (beamwidth_across <= 0.0)
-								beamwidth_across = data_xtrack;
-							if (beamwidth_along <= 0.0)
-								beamwidth_along = data_ltrack;
+						if (bs_level_on) {
+							double beamwidth_across = bs_process.mbp_bslevel_beamwidth_across;
+							double beamwidth_along = bs_process.mbp_bslevel_beamwidth_along;
+							if (beamwidth_across <= 0.0 || beamwidth_along <= 0.0) {
+								double data_xtrack = 0.0;
+								double data_ltrack = 0.0;
+								mb_beamwidths(verbose, mbio_ptr, &data_xtrack, &data_ltrack, &rad_error);
+								if (beamwidth_across <= 0.0)
+									beamwidth_across = data_xtrack;
+								if (beamwidth_along <= 0.0)
+									beamwidth_along = data_ltrack;
+							}
+							int amp_state_new, ss_state_new, namp_reduced, nss_reduced;
+							mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
+							                    soundspeed > 0.0 ? soundspeed : 1500.0,
+							                    bs_process.mbp_bslevel_lambert == MBP_BSLEVEL_ON, amp_state, ss_state, beams_bath, beamflag,
+							                    bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
+							                    rad_rx_angle, rad_ss_mean, pixels_ss, ss, ssacrosstrack, ssalongtrack,
+							                    &amp_state_new, &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);
 						}
-						int amp_state_new, ss_state_new, namp_reduced, nss_reduced;
-						mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
-						                    soundspeed > 0.0 ? soundspeed : 1500.0,
-						                    bs_process.mbp_bslevel_lambert == MBP_BSLEVEL_ON, amp_state, ss_state, beams_bath, beamflag,
-						                    bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
-						                    rad_rx_angle, rad_ss_mean, pixels_ss, ss, ssacrosstrack, ssalongtrack,
-						                    &amp_state_new, &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);
+						/* as mbprocess: not to pings whose manufacturer calibration differs from the table's */
+						if (bs_pattern_on && mb_pr_bspattern_state_ok(bs_pattern, amp_state)) {
+							int namp_corrected, nss_corrected;
+							mb_pr_bspattern_apply(verbose, bs_pattern, beams_bath, beamflag, bathacrosstrack, amp, rad_sector,
+							                      rad_frequency, rad_pulse_length, rad_rx_angle, pixels_ss, ss, ssacrosstrack,
+							                      &namp_corrected, &nss_corrected, &rad_error);
+						}
 					}
 				}
 
@@ -1965,6 +2001,10 @@ int main(int argc, char **argv) {
 	}
 	if (bs_grid.data != nullptr) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_grid.data, &error);
+	}
+	if (bs_pattern != nullptr) {
+		mb_pr_bspattern_free(verbose, bs_pattern, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&bs_pattern, &error);
 	}
 
 	// status = MB_SUCCESS;

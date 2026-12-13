@@ -964,6 +964,17 @@ int main(int argc, char **argv) {
         found = true;
 				sscanf(pargv[i], "BSLEVELLAMBERT:%d", &process.mbp_bslevel_lambert);
 			}
+			if (!found && strncmp(pargv[i], "BSPATTERNMODE", 13) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSPATTERNMODE:%d", &process.mbp_bspattern_mode);
+			}
+			if (!found && strncmp(pargv[i], "BSPATTERNFILE", 13) == 0) {
+        found = true;
+				sscanf(pargv[i], "BSPATTERNFILE:%1023s", process.mbp_bspattern_file);
+				if (!is_explicit) {
+					process.mbp_bspattern_mode = MBP_BSPATTERN_ON;
+				}
+			}
 			if (!found && strncmp(pargv[i], "BSLEVELBEAMWIDTH", 16) == 0) {
         found = true;
 				sscanf(pargv[i], "BSLEVELBEAMWIDTH:%lf/%lf", &process.mbp_bslevel_beamwidth_along,
@@ -1406,6 +1417,11 @@ int main(int argc, char **argv) {
 				fprintf(stderr, "  Beamwidths along/across:   %f/%f degrees (0: from the data)\n",
 				        process.mbp_bslevel_beamwidth_along, process.mbp_bslevel_beamwidth_across);
 				fprintf(stderr, "  Sonar Lambert flattening removed: %s\n", process.mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+			}
+
+			if (process.mbp_bspattern_mode == MBP_BSPATTERN_ON) {
+				fprintf(stderr, "\nBackscatter Beam Pattern Calibration:\n");
+				fprintf(stderr, "  Beam pattern table file:   %s\n", process.mbp_bspattern_file);
 			}
 
 			fprintf(stderr, "\nSidescan Recalculation:\n");

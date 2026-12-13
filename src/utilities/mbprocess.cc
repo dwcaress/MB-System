@@ -665,6 +665,11 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   double *rad_rx_angle = nullptr;
   int bslevel_namp_total = 0;
   int bslevel_nss_total = 0;
+  struct mb_pr_bspattern_struct *bspattern = nullptr;
+  int bspattern_namp_total = 0;
+  int bspattern_nss_total = 0;
+  int bspattern_nping_skipped = 0;
+  int bspattern_sonar_calibration = MB_PR_BSPATTERN_SONARCAL_UNKNOWN;
   double slope;
   double bathy;
   double altitude_use;
@@ -1019,6 +1024,11 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
               process->mbp_bslevel_beamwidth_along, process->mbp_bslevel_beamwidth_across);
       fprintf(stderr, "  Sonar Lambert's law flattening removed: %s\n",
               process->mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+    }
+
+    if (process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
+      fprintf(stderr, "\nBackscatter Beam Pattern Calibration:\n");
+      fprintf(stderr, "  Beam pattern table file:        %s\n", process->mbp_bspattern_file);
     }
 
     fprintf(stderr, "\nSidescan Corrections:\n");
@@ -2659,6 +2669,33 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   }
 
   /*--------------------------------------------
+    get the backscatter beam pattern table
+    --------------------------------------------*/
+  if (process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
+    if (mb_mallocd(verbose, __FILE__, __LINE__, sizeof(struct mb_pr_bspattern_struct), (void **)&bspattern, error) !=
+        MB_SUCCESS) {
+      fprintf(stderr, "\nUnable to allocate memory for the beam pattern table\n");
+      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+      exit(*error);
+    }
+    if (mb_pr_bspattern_read(verbose, process->mbp_bspattern_file, bspattern, error) != MB_SUCCESS ||
+        bspattern->nkeys < 1) {
+      fprintf(stderr, "\nUnable to read the beam pattern table <%s>\n", process->mbp_bspattern_file);
+      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+      exit(*error != MB_ERROR_NO_ERROR ? *error : MB_ERROR_BAD_FORMAT);
+    }
+    if (bspattern->bslevel_mode != process->mbp_bslevel_mode ||
+        (process->mbp_bslevel_mode == MBP_BSLEVEL_ON &&
+         (bspattern->bslevel_slope != process->mbp_bslevel_slope ||
+          bspattern->bslevel_lambert != process->mbp_bslevel_lambert)))
+      fprintf(stderr, "\nWarning: beam pattern table <%s> was made with other backscatter level settings (BSLEVEL)\n",
+              process->mbp_bspattern_file);
+    bspattern_sonar_calibration = bspattern->sonar_calibration;
+    if (verbose >= 1)
+      fprintf(stderr, "\n%d beam pattern keys read from %s\n", bspattern->nkeys, process->mbp_bspattern_file);
+  }
+
+  /*--------------------------------------------
     get amplitude corrections
     --------------------------------------------*/
   nampcorrtable = 0;
@@ -3207,7 +3244,8 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   /* allocate memory for amplitude and sidescan correction arrays */
   /*  */
   if (process->mbp_sscorr_mode == MBP_SSCORR_ON || process->mbp_ampcorr_mode == MBP_AMPCORR_ON ||
-      process->mbp_static_mode == MBP_STATIC_ANGLE_ON || process->mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+      process->mbp_static_mode == MBP_STATIC_ANGLE_ON || process->mbp_bslevel_mode == MBP_BSLEVEL_ON ||
+      process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
     if (*error == MB_ERROR_NO_ERROR)
       *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&depths, error);
     if (*error == MB_ERROR_NO_ERROR)
@@ -3223,7 +3261,7 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double),
                                  (void **)&slopeacrosstrack, error);
   }
-  if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+  if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON || process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
     if (*error == MB_ERROR_NO_ERROR)
       *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(int), (void **)&rad_sector, error);
     double **rad_arrays[] = {&rad_frequency, &rad_pulse_length, &rad_absorption, &rad_source_level,
@@ -4033,6 +4071,12 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       strncpy(comment, "", MB_COMMENT_MAXLINE);
       snprintf(comment, sizeof(comment), "  Sonar Lambert's law flattening removed: %s",
                process->mbp_bslevel_lambert == MBP_BSLEVEL_ON ? "yes" : "no");
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+    }
+    if (process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
+      snprintf(comment, sizeof(comment), "Backscatter Beam Pattern Calibration:");
+      *status = mb_put_comment(verbose, ombio_ptr, comment, error);
+      snprintf(comment, sizeof(comment), "  Beam pattern table file:        %s", process->mbp_bspattern_file);
       *status = mb_put_comment(verbose, ombio_ptr, comment, error);
     }
     strncpy(comment, "", MB_COMMENT_MAXLINE);
@@ -5215,7 +5259,8 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       reduce amplitude and sidescan to backscattering strength
       with the insonified area of the actual seafloor
       --------------------------------------------*/
-    if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON && *error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+    if ((process->mbp_bslevel_mode == MBP_BSLEVEL_ON || process->mbp_bspattern_mode == MBP_BSPATTERN_ON) &&
+        *error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
       int rad_kind = MB_DATA_NONE;
       int rad_nbeams = 0;
       int amp_state = MB_RADIO_UNKNOWN;
@@ -5260,34 +5305,56 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
           geometry.grid_data = grid->data;
         }
 
-        /* beamwidths: from the parameter file, else from the data */
-        double beamwidth_across = process->mbp_bslevel_beamwidth_across;
-        double beamwidth_along = process->mbp_bslevel_beamwidth_along;
-        if (beamwidth_across <= 0.0 || beamwidth_along <= 0.0) {
-          double data_xtrack = 0.0;
-          double data_ltrack = 0.0;
-          mb_beamwidths(verbose, imbio_ptr, &data_xtrack, &data_ltrack, &rad_error);
-          if (beamwidth_across <= 0.0)
-            beamwidth_across = data_xtrack;
-          if (beamwidth_along <= 0.0)
-            beamwidth_along = data_ltrack;
-        }
-
         int amp_state_new = amp_state;
         int ss_state_new = ss_state;
         int namp_reduced = 0;
         int nss_reduced = 0;
-        mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
-                            soundspeed > 0.0 ? soundspeed : 1500.0,
-                            process->mbp_bslevel_lambert == MBP_BSLEVEL_ON, amp_state, ss_state, nbath, beamflag,
-                            bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
-                            rad_rx_angle, rad_ss_mean, nss, ss, ssacrosstrack, ssalongtrack, &amp_state_new,
-                            &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);
-        bslevel_namp_total += namp_reduced;
-        bslevel_nss_total += nss_reduced;
-        if (namp_reduced > 0 || nss_reduced > 0)
-          mb_insert_radiometry(verbose, imbio_ptr, store_ptr, namp_reduced > 0 ? amp_state_new : 0,
-                               nss_reduced > 0 ? ss_state_new : 0, &rad_error);
+        if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON) {
+          /* beamwidths: from the parameter file, else from the data */
+          double beamwidth_across = process->mbp_bslevel_beamwidth_across;
+          double beamwidth_along = process->mbp_bslevel_beamwidth_along;
+          if (beamwidth_across <= 0.0 || beamwidth_along <= 0.0) {
+            double data_xtrack = 0.0;
+            double data_ltrack = 0.0;
+            mb_beamwidths(verbose, imbio_ptr, &data_xtrack, &data_ltrack, &rad_error);
+            if (beamwidth_across <= 0.0)
+              beamwidth_across = data_xtrack;
+            if (beamwidth_along <= 0.0)
+              beamwidth_along = data_ltrack;
+          }
+
+          mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
+                              soundspeed > 0.0 ? soundspeed : 1500.0,
+                              process->mbp_bslevel_lambert == MBP_BSLEVEL_ON, amp_state, ss_state, nbath, beamflag,
+                              bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
+                              rad_rx_angle, rad_ss_mean, nss, ss, ssacrosstrack, ssalongtrack, &amp_state_new,
+                              &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);
+          bslevel_namp_total += namp_reduced;
+          bslevel_nss_total += nss_reduced;
+        }
+
+        /* subtract the residual beam pattern per transmit sector and beam angle */
+        int namp_corrected = 0;
+        int nss_corrected = 0;
+        if (bspattern != nullptr && !mb_pr_bspattern_state_ok(bspattern, amp_state)) {
+          bspattern_nping_skipped++;
+        }
+        else if (bspattern != nullptr) {
+          mb_pr_bspattern_apply(verbose, bspattern, nbath, beamflag, bathacrosstrack, amp, rad_sector, rad_frequency,
+                                rad_pulse_length, rad_rx_angle, nss, ss, ssacrosstrack, &namp_corrected,
+                                &nss_corrected, &rad_error);
+          if (namp_corrected > 0)
+            amp_state_new |= MB_RADIO_BEAM_PATTERN;
+          if (nss_corrected > 0)
+            ss_state_new |= MB_RADIO_BEAM_PATTERN;
+          bspattern_namp_total += namp_corrected;
+          bspattern_nss_total += nss_corrected;
+        }
+
+        if (namp_reduced > 0 || nss_reduced > 0 || namp_corrected > 0 || nss_corrected > 0)
+          mb_insert_radiometry(verbose, imbio_ptr, store_ptr,
+                               namp_reduced > 0 || namp_corrected > 0 ? amp_state_new : 0,
+                               nss_reduced > 0 || nss_corrected > 0 ? ss_state_new : 0, &rad_error);
       }
     }
 
@@ -5859,6 +5926,12 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     mb_freed(verbose, __FILE__, __LINE__, (void **)&tide, error);
   }
 
+  /* deallocate the beam pattern table */
+  if (bspattern != nullptr) {
+    mb_pr_bspattern_free(verbose, bspattern, error);
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&bspattern, error);
+  }
+
   /* deallocate arrays for beam edits */
   if (process->mbp_edit_mode == MBP_EDIT_ON) {
     mb_esf_close(verbose, &esf, error);
@@ -5890,7 +5963,16 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
     if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON)
       fprintf(stderr, "%d amplitude and %d sidescan values reduced to backscattering strength\n", bslevel_namp_total,
               bslevel_nss_total);
+    if (process->mbp_bspattern_mode == MBP_BSPATTERN_ON)
+      fprintf(stderr, "%d amplitude and %d sidescan values corrected for the beam pattern\n", bspattern_namp_total,
+              bspattern_nss_total);
   }
+  if (bspattern_nping_skipped > 0)
+    fprintf(stderr,
+            "\nWarning: beam pattern table not applied to %d pings, which were already corrected with a table or whose\n"
+            "manufacturer calibration (%s in the table's reference data) differs\n",
+            bspattern_nping_skipped,
+            bspattern_sonar_calibration == MB_PR_BSPATTERN_SONARCAL_APPLIED ? "applied" : "not applied");
 
 }
 /*--------------------------------------------------------------------*/

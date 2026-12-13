@@ -72,6 +72,31 @@ class MbsetTest(unittest.TestCase):
       self.assertIn('BSLEVELLAMBERT 0\n', text)
       self.assertIn('AMPCORRANGLE 45.000000', text)
 
+  def testBackscatterPatternKeywords(self):
+    # The BSPATTERN keywords go into the parameter file only when set; the file name
+    # (made a full path where it cannot be written relative to the data) turns the
+    # mode on and stays in the parameter file when the mode is turned off.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    cmd = os.path.abspath(self.cmd)
+    with tempfile.TemporaryDirectory() as tmp:
+      swath = os.path.join(tmp, os.path.basename(src))
+      shutil.copy(src, swath)
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PAMPCORRANGLE:45'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        self.assertNotIn('BSPATTERN', par.read())
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PBSPATTERNFILE:survey.bsp'],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertIn('BSPATTERNMODE 1\n', text)
+      self.assertRegex(text, r'BSPATTERNFILE \S*survey\.bsp\n')
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PBSPATTERNMODE:0'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        text = par.read()
+      self.assertIn('BSPATTERNMODE 0\n', text)
+      self.assertRegex(text, r'BSPATTERNFILE \S*survey\.bsp\n')
+
   # TODO(schwehr): Add tests of actual usage.
 
 

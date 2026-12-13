@@ -604,6 +604,18 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
           0: off
           1: on
 
+ BACKSCATTER BEAM PATTERN CALIBRATION:
+   BSPATTERNMODE boolean
+        subtracts the residual beam pattern per transmit
+        sector and beam angle, made by mbbackpattern,
+        after the level reduction and before the
+        grazing angle tables [0]
+          0: off
+          1: on
+   BSPATTERNFILE filename
+        sets the beam pattern table file written by
+        mbbackpattern; also turns BSPATTERNMODE on
+
  SIDESCAN RECALCULATION:
    SSRECALCMODE  boolean
         sets recalculation of sidescan for

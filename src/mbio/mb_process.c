@@ -302,6 +302,10 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	process->mbp_bslevel_beamwidth_across = 0.0;
 	process->mbp_bslevel_lambert = MBP_BSLEVEL_ON;
 
+	/* backscatter beam pattern calibration */
+	process->mbp_bspattern_mode = MBP_BSPATTERN_OFF;
+	process->mbp_bspattern_file[0] = '\0';
+
 	/* sidescan recalculation */
 	process->mbp_ssrecalc_mode = MBP_SSRECALC_OFF;
 	process->mbp_ssrecalc_pixelsize = 0.0;
@@ -790,6 +794,12 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 				else if (strncmp(buffer, "BSLEVELLAMBERT", 14) == 0) {
 					sscanf(buffer, "%s %d", dummy, &process->mbp_bslevel_lambert);
 				}
+				else if (strncmp(buffer, "BSPATTERNMODE", 13) == 0) {
+					sscanf(buffer, "%s %d", dummy, &process->mbp_bspattern_mode);
+				}
+				else if (strncmp(buffer, "BSPATTERNFILE", 13) == 0) {
+					sscanf(buffer, "%s %1023s", dummy, process->mbp_bspattern_file);
+				}
 				else if (strncmp(buffer, "BSLEVELBEAMWIDTH", 16) == 0) {
 					sscanf(buffer, "%s %lf/%lf", dummy, &process->mbp_bslevel_beamwidth_along,
 					       &process->mbp_bslevel_beamwidth_across);
@@ -1069,6 +1079,12 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_ampsscorr_topofile, dummy);
 		}
+
+		/* reset bspattern file */
+		if ((lastslash = strrchr(process->mbp_bspattern_file, '/')) != NULL && strlen(lastslash) > 1) {
+			strcpy(dummy, &(lastslash[1]));
+			strcpy(process->mbp_bspattern_file, dummy);
+		}
 	}
 
 	/* Now make filenames global if local */
@@ -1170,6 +1186,15 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 		strcat(process->mbp_ampsscorr_topofile, dummy);
 	}
 
+	/* reset bspattern file */
+	if (len > 1 && strlen(process->mbp_bspattern_file) > 1 && process->mbp_bspattern_file[0] != '/' &&
+	    process->mbp_bspattern_file[1] != ':') {
+		strcpy(dummy, process->mbp_bspattern_file);
+		strncpy(process->mbp_bspattern_file, process->mbp_ifile, len);
+		process->mbp_bspattern_file[len] = '\0';
+		strcat(process->mbp_bspattern_file, dummy);
+	}
+
 	/* make sure all global paths are as short as possible */
 	mb_get_shortest_path(verbose, process->mbp_navadjfile, error);
 	mb_get_shortest_path(verbose, process->mbp_navfile, error);
@@ -1182,6 +1207,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 	mb_get_shortest_path(verbose, process->mbp_ampcorrfile, error);
 	mb_get_shortest_path(verbose, process->mbp_sscorrfile, error);
 	mb_get_shortest_path(verbose, process->mbp_ampsscorr_topofile, error);
+	mb_get_shortest_path(verbose, process->mbp_bspattern_file, error);
 
 	/* update bathymetry recalculation mode */
 	mb_pr_bathmode(verbose, process, error);
@@ -1293,6 +1319,8 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 		fprintf(stderr, "dbg2       mbp_bslevel_beamwidth:  %f/%f\n", process->mbp_bslevel_beamwidth_along,
 		        process->mbp_bslevel_beamwidth_across);
 		fprintf(stderr, "dbg2       mbp_bslevel_lambert:    %d\n", process->mbp_bslevel_lambert);
+		fprintf(stderr, "dbg2       mbp_bspattern_mode:     %d\n", process->mbp_bspattern_mode);
+		fprintf(stderr, "dbg2       mbp_bspattern_file:     %s\n", process->mbp_bspattern_file);
 		fprintf(stderr, "dbg2       mbp_ampsscorr_topofile: %s\n", process->mbp_ampsscorr_topofile);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_mode:      %d\n", process->mbp_ssrecalc_mode);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_pixelsize: %f\n", process->mbp_ssrecalc_pixelsize);
@@ -1437,6 +1465,8 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		fprintf(stderr, "dbg2       mbp_bslevel_beamwidth:  %f/%f\n", process->mbp_bslevel_beamwidth_along,
 		        process->mbp_bslevel_beamwidth_across);
 		fprintf(stderr, "dbg2       mbp_bslevel_lambert:    %d\n", process->mbp_bslevel_lambert);
+		fprintf(stderr, "dbg2       mbp_bspattern_mode:     %d\n", process->mbp_bspattern_mode);
+		fprintf(stderr, "dbg2       mbp_bspattern_file:     %s\n", process->mbp_bspattern_file);
 		fprintf(stderr, "dbg2       mbp_ampsscorr_topofile: %s\n", process->mbp_ampsscorr_topofile);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_mode:      %d\n", process->mbp_ssrecalc_mode);
 		fprintf(stderr, "dbg2       mbp_ssrecalc_pixelsize: %f\n", process->mbp_ssrecalc_pixelsize);
@@ -1709,6 +1739,15 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 			fprintf(fp, "BSLEVELLAMBERT %d\n", process->mbp_bslevel_lambert);
 		}
 
+		/* backscatter beam pattern calibration - written only when used or set */
+		if (process->mbp_bspattern_mode != MBP_BSPATTERN_OFF || strlen(process->mbp_bspattern_file) > 0) {
+			fprintf(fp, "##\n## Backscatter Beam Pattern Calibration:\n");
+			fprintf(fp, "BSPATTERNMODE %d\n", process->mbp_bspattern_mode);
+			strcpy(relative_path, process->mbp_bspattern_file);
+			status = mb_get_relative_path(verbose, relative_path, pwd, error);
+			fprintf(fp, "BSPATTERNFILE %s\n", relative_path);
+		}
+
 		/* sidescan recalculation */
 		fprintf(fp, "##\n## Sidescan Recalculation:\n");
 		fprintf(fp, "SSRECALCMODE %d\n", process->mbp_ssrecalc_mode);
@@ -1891,6 +1930,8 @@ int mb_pr_compare(int verbose, struct mb_process_struct *process1,
 	if (process1->mbp_bslevel_beamwidth_along != process2->mbp_bslevel_beamwidth_along) (*num_difference)++;
 	if (process1->mbp_bslevel_beamwidth_across != process2->mbp_bslevel_beamwidth_across) (*num_difference)++;
 	if (process1->mbp_bslevel_lambert != process2->mbp_bslevel_lambert) (*num_difference)++;
+	if (process1->mbp_bspattern_mode != process2->mbp_bspattern_mode) (*num_difference)++;
+	if (strncmp(process1->mbp_bspattern_file, process2->mbp_bspattern_file, MBP_FILENAMESIZE) != 0) (*num_difference)++;
 	if (process1->mbp_ssrecalc_mode != process2->mbp_ssrecalc_mode) (*num_difference)++;
 	if (process1->mbp_ssrecalc_pixelsize != process2->mbp_ssrecalc_pixelsize) (*num_difference)++;
 	if (process1->mbp_ssrecalc_swathwidth != process2->mbp_ssrecalc_swathwidth) (*num_difference)++;
@@ -4963,7 +5004,7 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 	*nss_reduced = 0;
 	*amp_state_new = amp_state;
 	*ss_state_new = ss_state;
-	const int keep = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_CALIBRATION;
+	const int keep = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_CALIBRATION | MB_RADIO_BEAM_PATTERN;
 	const int gain_flat = MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_FLAT;
 	const bool amp_has_gain = (amp_state & gain_flat) == gain_flat && !(amp_state & MB_RADIO_AREA_TRUE);
 	const bool ss_has_gain = (ss_state & gain_flat) == gain_flat && !(ss_state & MB_RADIO_AREA_TRUE);
@@ -5046,6 +5087,818 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 	}
 
 	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Seafloor incidence angles and slant range of a beam or pixel as used by
+   mb_pr_get_bs_levels() (see mb_pr_bs_geometry()). */
+int mb_pr_get_bs_incidence(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double acrosstrack,
+                           double alongtrack, double *incidence_across, double *incidence_along, double *range,
+                           int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+		fprintf(stderr, "dbg2       acrosstrack:      %f\n", acrosstrack);
+		fprintf(stderr, "dbg2       alongtrack:       %f\n", alongtrack);
+	}
+
+	mb_pr_bs_geometry(verbose, geometry, acrosstrack, alongtrack, incidence_across, incidence_along, range);
+	*error = MB_ERROR_NO_ERROR;
+	const int status = MB_SUCCESS;
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       incidence_across: %f\n", *incidence_across);
+		fprintf(stderr, "dbg2       incidence_along:  %f\n", *incidence_along);
+		fprintf(stderr, "dbg2       range:            %f\n", *range);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:           %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Generic Seafloor Acoustic Backscatter model (GSAB; Lamarche, Lurton, Verdier
+   and Augustin, 2011, Continental Shelf Research 31: S93-S109, equation 3): a
+   Gaussian for the specular regime (level A, angular extent B), a powered cosine
+   for the oblique plateau and fall-off (Lambert reference C, decrement D; D = 1
+   for Lommel-Seeliger's law, 2 for Lambert's) and a second Gaussian for the
+   transitory regime (level E, angular extent F), added as intensities:
+     BS(theta) = 10 log10(A exp(-theta^2/(2 B^2)) + C cos^D(theta) + E exp(-theta^2/(2 F^2)))
+   gsab = {A, B, C, D, E, F} with A, C, E as linear intensities (the paper
+   quotes them as 10 log10 values in dB), theta (incidence angle from the
+   vertical), B and F in degrees. */
+double mb_pr_gsab(const double *gsab, double theta) {
+	const double c = cos(DTR * MIN(fabs(theta), 89.9));
+	const double sum = gsab[0] * exp(-theta * theta / (2.0 * gsab[1] * gsab[1])) + gsab[2] * pow(c, gsab[3]) +
+	                   gsab[4] * exp(-theta * theta / (2.0 * gsab[5] * gsab[5]));
+	return (sum > 0.0 ? 10.0 * log10(sum) : -999.0);
+}
+/*--------------------------------------------------------------------*/
+/* GSAB parameters from the fit parameters q = {ln A, ln B, ln C, D, ln E, ln F},
+   which keep A, B, C, E, F positive */
+static void mb_pr_gsab_from_q(const double *q, double *gsab) {
+	gsab[0] = exp(q[0]);
+	gsab[1] = exp(q[1]);
+	gsab[2] = exp(q[2]);
+	gsab[3] = q[3];
+	gsab[4] = exp(q[4]);
+	gsab[5] = exp(q[5]);
+}
+/*--------------------------------------------------------------------*/
+static double mb_pr_gsab_sse(const double *q, int n, const double *angle, const double *level, const double *weight) {
+	double gsab[MB_PR_GSAB_NPAR];
+	mb_pr_gsab_from_q(q, gsab);
+	double sse = 0.0;
+	for (int i = 0; i < n; i++) {
+		const double r = level[i] - mb_pr_gsab(gsab, angle[i]);
+		sse += weight[i] * r * r;
+	}
+	return (sse);
+}
+/*--------------------------------------------------------------------*/
+/* Solve the n x n system a x = b (n <= MB_PR_GSAB_NPAR) by Gaussian elimination
+   with partial pivoting; returns false if singular */
+static bool mb_pr_gsab_solve(int n, double a[MB_PR_GSAB_NPAR][MB_PR_GSAB_NPAR], double *b, double *x) {
+	for (int k = 0; k < n; k++) {
+		int ip = k;
+		for (int i = k + 1; i < n; i++)
+			if (fabs(a[i][k]) > fabs(a[ip][k]))
+				ip = i;
+		if (fabs(a[ip][k]) < 1.0e-300)
+			return false;
+		if (ip != k) {
+			for (int j = 0; j < n; j++) {
+				const double t = a[k][j];
+				a[k][j] = a[ip][j];
+				a[ip][j] = t;
+			}
+			const double t = b[k];
+			b[k] = b[ip];
+			b[ip] = t;
+		}
+		for (int i = k + 1; i < n; i++) {
+			const double f = a[i][k] / a[k][k];
+			for (int j = k; j < n; j++)
+				a[i][j] -= f * a[k][j];
+			b[i] -= f * b[k];
+		}
+	}
+	for (int i = n - 1; i >= 0; i--) {
+		double sum = b[i];
+		for (int j = i + 1; j < n; j++)
+			sum -= a[i][j] * x[j];
+		x[i] = sum / a[i][i];
+	}
+	return true;
+}
+/*--------------------------------------------------------------------*/
+/* Levenberg-Marquardt fit of the GSAB parameters to n points of level (dB)
+   against incidence angle (degrees) with weights, from several starting points
+   derived from the data; gsab returns {A, B, C, D, E, F} and rms the weighted
+   rms residual (dB). */
+int mb_pr_fit_gsab(int verbose, int n, const double *angle, const double *level, const double *weight, double *gsab,
+                   double *rms, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+		fprintf(stderr, "dbg2       n:                %d\n", n);
+		for (int i = 0; i < n; i++)
+			fprintf(stderr, "dbg2       %d angle:%f level:%f weight:%f\n", i, angle[i], level[i], weight[i]);
+	}
+
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+	*rms = 0.0;
+	double wsum = 0.0;
+	for (int i = 0; i < n; i++)
+		wsum += weight[i];
+	if (n < MB_PR_GSAB_NPAR || wsum <= 0.0) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_NOT_ENOUGH_DATA;
+	}
+	else {
+		/* levels near normal incidence and at oblique incidence for the starting points */
+		double l0 = 0.0, w0 = 0.0, lc = 0.0, wc = 0.0;
+		for (int i = 0; i < n; i++) {
+			if (fabs(angle[i]) < 5.0) {
+				l0 += weight[i] * level[i];
+				w0 += weight[i];
+			}
+			if (fabs(angle[i]) >= 30.0 && fabs(angle[i]) <= 50.0) {
+				lc += weight[i] * level[i];
+				wc += weight[i];
+			}
+		}
+		if (wc <= 0.0) {
+			for (int i = 0; i < n; i++) {
+				lc += weight[i] * level[i];
+				wc += weight[i];
+			}
+		}
+		lc /= wc;
+		const double c0 = pow(10.0, lc / 10.0) / (cos(DTR * 40.0) * cos(DTR * 40.0));
+		const double a0 = w0 > 0.0 ? MAX(pow(10.0, (l0 / w0) / 10.0) - c0, 0.01 * c0) : c0;
+		const double b_start[3] = {2.0, 5.0, 10.0};
+		const double f_start[2] = {12.0, 25.0};
+		const double d_start[2] = {1.0, 3.0};
+		double best_sse = -1.0;
+		double best_q[MB_PR_GSAB_NPAR] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+		for (int ib = 0; ib < 3; ib++)
+			for (int jf = 0; jf < 2; jf++)
+				for (int kd = 0; kd < 2; kd++) {
+					double q[MB_PR_GSAB_NPAR] = {log(a0), log(b_start[ib]), log(c0), d_start[kd], log(0.3 * c0),
+					                             log(f_start[jf])};
+					double sse = mb_pr_gsab_sse(q, n, angle, level, weight);
+					double lambda = 1.0e-3;
+					for (int iter = 0; iter < 200; iter++) {
+						/* Jacobian of the residuals by finite differences */
+						double jtj[MB_PR_GSAB_NPAR][MB_PR_GSAB_NPAR];
+						double jtr[MB_PR_GSAB_NPAR];
+						memset(jtj, 0, sizeof(jtj));
+						memset(jtr, 0, sizeof(jtr));
+						double gsab0[MB_PR_GSAB_NPAR];
+						mb_pr_gsab_from_q(q, gsab0);
+						for (int i = 0; i < n; i++) {
+							const double f0 = mb_pr_gsab(gsab0, angle[i]);
+							double jrow[MB_PR_GSAB_NPAR];
+							for (int j = 0; j < MB_PR_GSAB_NPAR; j++) {
+								double qq[MB_PR_GSAB_NPAR];
+								memcpy(qq, q, sizeof(qq));
+								qq[j] += 1.0e-6;
+								double gsab1[MB_PR_GSAB_NPAR];
+								mb_pr_gsab_from_q(qq, gsab1);
+								jrow[j] = (mb_pr_gsab(gsab1, angle[i]) - f0) / 1.0e-6;
+							}
+							const double r = level[i] - f0;
+							for (int j = 0; j < MB_PR_GSAB_NPAR; j++) {
+								jtr[j] += weight[i] * jrow[j] * r;
+								for (int k = 0; k < MB_PR_GSAB_NPAR; k++)
+									jtj[j][k] += weight[i] * jrow[j] * jrow[k];
+							}
+						}
+						bool improved = false;
+						for (int tries = 0; tries < 10 && !improved; tries++) {
+							double a[MB_PR_GSAB_NPAR][MB_PR_GSAB_NPAR];
+							double b[MB_PR_GSAB_NPAR];
+							double dq[MB_PR_GSAB_NPAR];
+							for (int j = 0; j < MB_PR_GSAB_NPAR; j++) {
+								for (int k = 0; k < MB_PR_GSAB_NPAR; k++)
+									a[j][k] = jtj[j][k];
+								a[j][j] += lambda * MAX(jtj[j][j], 1.0e-12);
+								b[j] = jtr[j];
+							}
+							if (!mb_pr_gsab_solve(MB_PR_GSAB_NPAR, a, b, dq)) {
+								lambda *= 10.0;
+								continue;
+							}
+							double qn[MB_PR_GSAB_NPAR];
+							for (int j = 0; j < MB_PR_GSAB_NPAR; j++)
+								qn[j] = q[j] + dq[j];
+							qn[3] = MIN(MAX(qn[3], 0.0), 20.0);
+							/* levels A, C, E not below -100 dB: a term the data do not need is
+							   then negligible but stays finite */
+							qn[0] = MAX(qn[0], log(MB_PR_GSAB_LEVEL_MIN));
+							qn[2] = MAX(qn[2], log(MB_PR_GSAB_LEVEL_MIN));
+							qn[4] = MAX(qn[4], log(MB_PR_GSAB_LEVEL_MIN));
+							qn[1] = MIN(MAX(qn[1], log(0.1)), log(90.0));
+							qn[5] = MIN(MAX(qn[5], log(0.1)), log(90.0));
+							const double ssen = mb_pr_gsab_sse(qn, n, angle, level, weight);
+							if (isfinite(ssen) && ssen < sse) {
+								const double change = sse - ssen;
+								memcpy(q, qn, sizeof(qn));
+								sse = ssen;
+								lambda = MAX(lambda / 10.0, 1.0e-12);
+								improved = true;
+								if (change < 1.0e-10 * MAX(sse, 1.0e-12))
+									iter = 200;
+							}
+							else
+								lambda *= 10.0;
+						}
+						if (!improved)
+							break;
+					}
+					if (best_sse < 0.0 || sse < best_sse) {
+						best_sse = sse;
+						memcpy(best_q, q, sizeof(q));
+					}
+				}
+		mb_pr_gsab_from_q(best_q, gsab);
+		*rms = sqrt(best_sse / wsum);
+
+		/* the specular Gaussian (A, B) is the only one, or the narrower one,
+		   the transitory Gaussian (E, F) the wider one (Lamarche et al., 2011);
+		   swapping them leaves the curve unchanged */
+		const bool a_absent = gsab[0] <= 10.0 * MB_PR_GSAB_LEVEL_MIN;
+		const bool e_absent = gsab[4] <= 10.0 * MB_PR_GSAB_LEVEL_MIN;
+		if ((a_absent && !e_absent) || (!a_absent && !e_absent && gsab[1] > gsab[5])) {
+			double t = gsab[0];
+			gsab[0] = gsab[4];
+			gsab[4] = t;
+			t = gsab[1];
+			gsab[1] = gsab[5];
+			gsab[5] = t;
+		}
+
+		/* two Gaussians of the same width are one: the four-parameter form of
+		   GSAB (Lamarche et al., 2011, equation 2), with the transitory term at
+		   its lower limit; the curve is unchanged within the rounding */
+		if (gsab[4] > MB_PR_GSAB_LEVEL_MIN && gsab[5] - gsab[1] < 0.05 * gsab[5]) {
+			gsab[1] = (gsab[0] * gsab[1] + gsab[4] * gsab[5]) / (gsab[0] + gsab[4]);
+			gsab[0] += gsab[4];
+			gsab[4] = MB_PR_GSAB_LEVEL_MIN;
+		}
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		if (status == MB_SUCCESS)
+			fprintf(stderr, "dbg2       gsab:             %g %g %g %g %g %g\n", gsab[0], gsab[1], gsab[2], gsab[3],
+			        gsab[4], gsab[5]);
+		fprintf(stderr, "dbg2       rms:              %f\n", *rms);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:           %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Beam pattern residual tables: per key (transmit sector, frequency rounded to
+   100 Hz and pulse length rounded to 0.1 ms, or one key for all beams) the mean
+   residual between the backscatter and the seafloor's angular response in bins
+   of the beam angle relative to the receive array, from -90 to +90 degrees. */
+static void mb_pr_bspattern_round_key(const struct mb_pr_bspattern_struct *pattern, int *sector, double *frequency,
+                                      double *pulse_length) {
+	if (pattern->key_mode == MB_PR_BSPATTERN_KEY_ANGLE || *sector < 0 || !isfinite(*frequency) ||
+	    !isfinite(*pulse_length)) {
+		*sector = -1;
+		*frequency = 0.0;
+		*pulse_length = 0.0;
+	}
+	else {
+		*frequency = 100.0 * floor(*frequency / 100.0 + 0.5);
+		*pulse_length = 0.0001 * floor(*pulse_length / 0.0001 + 0.5);
+	}
+}
+static int mb_pr_bspattern_find(const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                                double pulse_length) {
+	for (int k = 0; k < pattern->nkeys; k++)
+		if (pattern->key[k].sector == sector && fabs(pattern->key[k].frequency - frequency) < 1.0 &&
+		    fabs(pattern->key[k].pulse_length - pulse_length) < 1.0e-6)
+			return k;
+	return -1;
+}
+static int mb_pr_bspattern_new_key(int verbose, struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                                   double pulse_length, int *error) {
+	if (pattern->nkeys >= MB_PR_BSPATTERN_KEYS_MAX) {
+		*error = MB_ERROR_BAD_PARAMETER;
+		return -1;
+	}
+	struct mb_pr_bspattern_key_struct *key = &pattern->key[pattern->nkeys];
+	key->sector = sector;
+	key->frequency = frequency;
+	key->pulse_length = pulse_length;
+	key->sum = NULL;
+	key->count = NULL;
+	if (mb_mallocd(verbose, __FILE__, __LINE__, pattern->nbins * sizeof(double), (void **)&key->sum, error) != MB_SUCCESS)
+		return -1;
+	if (mb_mallocd(verbose, __FILE__, __LINE__, pattern->nbins * sizeof(int), (void **)&key->count, error) != MB_SUCCESS) {
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&key->sum, error);
+		return -1;
+	}
+	for (int i = 0; i < pattern->nbins; i++) {
+		key->sum[i] = 0.0;
+		key->count[i] = 0;
+	}
+	pattern->nkeys++;
+	return pattern->nkeys - 1;
+}
+/*--------------------------------------------------------------------*/
+static int mb_pr_compare_int(const void *a, const void *b) {
+	const int ia = *(const int *)a;
+	const int ib = *(const int *)b;
+	return (ia > ib) - (ia < ib);
+}
+/*--------------------------------------------------------------------*/
+/* Incidence angle range in which the reference data are well sampled. At the
+   swath edge only some pings reach the outermost angles, and the beams there
+   are few and weak; their levels can fall far below the seafloor response and
+   would otherwise end up in the table as beam pattern. Starting from the bin
+   with the most beams (bin i covers i * dangle to (i + 1) * dangle degrees),
+   the range extends over the neighbouring bins while each holds at least
+   fraction times the median count of the bins with at least min_count beams. */
+int mb_pr_bspattern_incidence_range(int verbose, int nbins, double dangle, const int *count, int min_count,
+                                    double fraction, double *angle_min, double *angle_max, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2       nbins:            %d\n", nbins);
+		fprintf(stderr, "dbg2       dangle:           %f\n", dangle);
+		fprintf(stderr, "dbg2       min_count:        %d\n", min_count);
+		fprintf(stderr, "dbg2       fraction:         %f\n", fraction);
+	}
+	*angle_min = 0.0;
+	*angle_max = 0.0;
+	const int min_use = MAX(min_count, 1);
+	int *used = NULL;
+	int status = MB_SUCCESS;
+	int nused = 0;
+	if (nbins > 0)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, nbins * sizeof(int), (void **)&used, error);
+	if (status == MB_SUCCESS) {
+		int imax = -1;
+		for (int i = 0; i < nbins; i++) {
+			if (count[i] >= min_use)
+				used[nused++] = count[i];
+			if (imax < 0 || count[i] > count[imax])
+				imax = i;
+		}
+		if (nused == 0) {
+			status = MB_FAILURE;
+			*error = MB_ERROR_NOT_ENOUGH_DATA;
+		}
+		else {
+			qsort(used, nused, sizeof(int), mb_pr_compare_int);
+			const double median = (nused % 2 == 1) ? used[nused / 2] : 0.5 * (used[nused / 2 - 1] + used[nused / 2]);
+			const double threshold = MAX(fraction * median, (double)min_use);
+			int ilo = imax;
+			int ihi = imax;
+			while (ilo > 0 && count[ilo - 1] >= threshold)
+				ilo--;
+			while (ihi < nbins - 1 && count[ihi + 1] >= threshold)
+				ihi++;
+			*angle_min = ilo * dangle;
+			*angle_max = (ihi + 1) * dangle;
+			*error = MB_ERROR_NO_ERROR;
+		}
+	}
+	if (used != NULL) {
+		int free_error;
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&used, &free_error);
+	}
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2       angle_min:        %f\n", *angle_min);
+		fprintf(stderr, "dbg2       angle_max:        %f\n", *angle_max);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2       status:           %d\n", status);
+	}
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+int mb_pr_bspattern_init(int verbose, struct mb_pr_bspattern_struct *pattern, int key_mode, double dangle, int min_count,
+                         int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2       key_mode:         %d\n", key_mode);
+		fprintf(stderr, "dbg2       dangle:           %f\n", dangle);
+		fprintf(stderr, "dbg2       min_count:        %d\n", min_count);
+	}
+	memset(pattern, 0, sizeof(struct mb_pr_bspattern_struct));
+	pattern->key_mode = key_mode;
+	pattern->dangle = dangle > 0.0 ? dangle : 1.0;
+	pattern->nbins = (int)(180.0 / pattern->dangle + 0.5) + 1;
+	pattern->min_count = min_count;
+	pattern->sonar_calibration = MB_PR_BSPATTERN_SONARCAL_UNKNOWN;
+	pattern->incidence_min = 0.0;
+	pattern->incidence_max = 90.0;
+	pattern->outlier_limit = MB_PR_BSPATTERN_OUTLIER_LIMIT;
+	pattern->noutliers = 0;
+	pattern->half_rms = -1.0;
+	pattern->parity_rms = -1.0;
+	*error = MB_ERROR_NO_ERROR;
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+int mb_pr_bspattern_free(int verbose, struct mb_pr_bspattern_struct *pattern, int *error) {
+	for (int k = 0; k < pattern->nkeys; k++) {
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&pattern->key[k].sum, error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&pattern->key[k].count, error);
+	}
+	pattern->nkeys = 0;
+	*error = MB_ERROR_NO_ERROR;
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+int mb_pr_bspattern_add(int verbose, struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                        double pulse_length, double rx_angle, double residual, int *error) {
+	*error = MB_ERROR_NO_ERROR;
+	if (!isfinite(rx_angle) || !isfinite(residual) || fabs(rx_angle) > 90.0)
+		return (MB_FAILURE);
+	/* beams far from the seafloor response (noise at the swath edge, spikes) are
+	   not beam pattern: counted, not added */
+	if (pattern->outlier_limit > 0.0 && fabs(residual) > pattern->outlier_limit) {
+		pattern->noutliers++;
+		return (MB_SUCCESS);
+	}
+	mb_pr_bspattern_round_key(pattern, &sector, &frequency, &pulse_length);
+	int k = mb_pr_bspattern_find(pattern, sector, frequency, pulse_length);
+	if (k < 0)
+		k = mb_pr_bspattern_new_key(verbose, pattern, sector, frequency, pulse_length, error);
+	if (k < 0)
+		return (MB_FAILURE);
+	const int ibin = (int)floor((rx_angle + 90.0) / pattern->dangle + 0.5);
+	if (ibin >= 0 && ibin < pattern->nbins) {
+		pattern->key[k].sum[ibin] += residual;
+		pattern->key[k].count[ibin]++;
+	}
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+/* Turn the sums into mean residuals (NAN where fewer than min_count beams) and
+   remove the overall mean so that the table averages 0 dB over all beams. */
+int mb_pr_bspattern_finish(int verbose, struct mb_pr_bspattern_struct *pattern, int *error) {
+	double sum = 0.0;
+	double n = 0.0;
+	for (int k = 0; k < pattern->nkeys; k++)
+		for (int i = 0; i < pattern->nbins; i++) {
+			if (pattern->key[k].count[i] >= MAX(pattern->min_count, 1)) {
+				sum += pattern->key[k].sum[i];
+				n += pattern->key[k].count[i];
+				pattern->key[k].sum[i] /= pattern->key[k].count[i];
+			}
+			else
+				pattern->key[k].sum[i] = NAN;
+		}
+	pattern->offset = n > 0.0 ? sum / n : 0.0;
+	for (int k = 0; k < pattern->nkeys; k++)
+		for (int i = 0; i < pattern->nbins; i++)
+			if (isfinite(pattern->key[k].sum[i]))
+				pattern->key[k].sum[i] -= pattern->offset;
+	if (verbose >= 2)
+		fprintf(stderr, "dbg2  MBIO function <%s> completed: nkeys:%d offset:%f\n", __func__, pattern->nkeys,
+		        pattern->offset);
+	*error = MB_ERROR_NO_ERROR;
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+/* Difference of two finished tables over the bins with a value in both (same key
+   and angle): rms about its mean, as the overall mean is removed from each table. */
+int mb_pr_bspattern_compare(int verbose, const struct mb_pr_bspattern_struct *table_a,
+                            const struct mb_pr_bspattern_struct *table_b, int *nbins, double *rms, int *error) {
+	*nbins = 0;
+	*rms = 0.0;
+	double sum = 0.0;
+	double sum2 = 0.0;
+	if (table_a->nbins == table_b->nbins && table_a->dangle == table_b->dangle) {
+		for (int k = 0; k < table_a->nkeys; k++) {
+			const int kb = mb_pr_bspattern_find(table_b, table_a->key[k].sector, table_a->key[k].frequency,
+			                                    table_a->key[k].pulse_length);
+			if (kb < 0)
+				continue;
+			for (int i = 0; i < table_a->nbins; i++)
+				if (isfinite(table_a->key[k].sum[i]) && isfinite(table_b->key[kb].sum[i])) {
+					const double d = table_a->key[k].sum[i] - table_b->key[kb].sum[i];
+					sum += d;
+					sum2 += d * d;
+					(*nbins)++;
+				}
+		}
+	}
+	if (*nbins < 2) {
+		*error = MB_ERROR_NOT_ENOUGH_DATA;
+		return (MB_FAILURE);
+	}
+	const double mean = sum / *nbins;
+	*rms = sqrt(MAX(sum2 / *nbins - mean * mean, 0.0));
+	if (verbose >= 2)
+		fprintf(stderr, "dbg2  MBIO function <%s> completed: nbins:%d rms:%f\n", __func__, *nbins, *rms);
+	*error = MB_ERROR_NO_ERROR;
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+/* Change of the table within the reference data: the difference of the half tables
+   beyond the sampling noise (dB rms), -1 if not computed. */
+double mb_pr_bspattern_change(const struct mb_pr_bspattern_struct *pattern) {
+	if (pattern->half_rms < 0.0 || pattern->parity_rms < 0.0)
+		return (-1.0);
+	return (sqrt(MAX(pattern->half_rms * pattern->half_rms - pattern->parity_rms * pattern->parity_rms, 0.0)));
+}
+/*--------------------------------------------------------------------*/
+int mb_pr_bspattern_write(int verbose, const char *file, const char *program, struct mb_pr_bspattern_struct *pattern,
+                          int *error) {
+	FILE *fp = fopen(file, "w");
+	if (fp == NULL) {
+		*error = MB_ERROR_OPEN_FAIL;
+		return (MB_FAILURE);
+	}
+	fprintf(fp, "## MB-System backscatter beam pattern table\n");
+	fprintf(fp, "## Made by program %s\n", program);
+	fprintf(fp, "## MB-system Version %s\n", MB_VERSION);
+	fprintf(fp, "## Table format: 1.0.0\n");
+	fprintf(fp, "## Residual (dB) of the backscatter against the fitted seafloor angular response (GSAB),\n");
+	fprintf(fp, "## per key and bin of the beam angle relative to the receive array (degrees);\n");
+	fprintf(fp, "## mbprocess subtracts it (BSPATTERNMODE 1, BSPATTERNFILE)\n");
+	fprintf(fp, "# key_mode: %d\n", pattern->key_mode);
+	fprintf(fp, "# dangle: %f\n", pattern->dangle);
+	fprintf(fp, "# min_count: %d\n", pattern->min_count);
+	fprintf(fp, "# bslevel: %d %d %d\n", pattern->bslevel_mode, pattern->bslevel_slope, pattern->bslevel_lambert);
+	fprintf(fp, "## Manufacturer calibration in the reference data: 0 none, 1 applied, -1 not known\n");
+	fprintf(fp, "# sonar_calibration: %d\n", pattern->sonar_calibration);
+	fprintf(fp, "## Incidence angles (deg) of the reference beams used (the sparse swath edge left out)\n");
+	fprintf(fp, "# incidence_range: %.2f %.2f\n", pattern->incidence_min, pattern->incidence_max);
+	fprintf(fp, "## Beams further than this from the fitted curve (dB) left out of the table: %ld\n", pattern->noutliers);
+	fprintf(fp, "# outlier_limit: %.2f\n", pattern->outlier_limit);
+	if (pattern->half_rms >= 0.0 && pattern->parity_rms >= 0.0) {
+		fprintf(fp, "## Tables from the first and second half of the reference pings differ by (dB rms), and from the\n");
+		fprintf(fp, "## odd and even pings (noise): change within the reference data %.2f dB\n", mb_pr_bspattern_change(pattern));
+		fprintf(fp, "# half_difference: %.2f %.2f\n", pattern->half_rms, pattern->parity_rms);
+	}
+	fprintf(fp, "## GSAB (Lamarche et al., 2011): A (dB) B (deg) C (dB) D E (dB) F (deg)\n");
+	fprintf(fp, "# gsab: %.4f %.4f %.4f %.4f %.4f %.4f\n", 10.0 * log10(pattern->gsab[0]), pattern->gsab[1],
+	        10.0 * log10(pattern->gsab[2]), pattern->gsab[3], 10.0 * log10(pattern->gsab[4]), pattern->gsab[5]);
+	if (pattern->gsab[0] > 10.0 * MB_PR_GSAB_LEVEL_MIN)
+		fprintf(fp, "## GSAB descriptors: BS45 %.2f dB, specular-to-oblique contrast (A - C) %.2f dB\n",
+		        mb_pr_gsab(pattern->gsab, 45.0), 10.0 * log10(pattern->gsab[0] / pattern->gsab[2]));
+	else
+		fprintf(fp, "## GSAB descriptors: BS45 %.2f dB, specular-to-oblique contrast (A - C) n/a (no specular term)\n",
+		        mb_pr_gsab(pattern->gsab, 45.0));
+	fprintf(fp, "# gsab_rms: %f\n", pattern->gsab_rms);
+	fprintf(fp, "# offset: %f\n", pattern->offset);
+	for (int i = 0; i < pattern->nfit && i < MB_PR_BSPATTERN_FIT_MAX; i++)
+		fprintf(fp, "## fit: %7.2f %9.3f %9.3f %9d\n", pattern->fit_angle[i], pattern->fit_level[i],
+		        mb_pr_gsab(pattern->gsab, pattern->fit_angle[i]), pattern->fit_count[i]);
+	fprintf(fp, "# nkeys: %d\n", pattern->nkeys);
+	for (int k = 0; k < pattern->nkeys; k++) {
+		fprintf(fp, "# key: %d %.1f %.4f\n", pattern->key[k].sector, pattern->key[k].frequency, pattern->key[k].pulse_length);
+		for (int i = 0; i < pattern->nbins; i++)
+			if (isfinite(pattern->key[k].sum[i]))
+				fprintf(fp, "%8.3f %9.4f %8d\n", -90.0 + i * pattern->dangle, pattern->key[k].sum[i], pattern->key[k].count[i]);
+	}
+	fprintf(fp, "# end\n");
+	fclose(fp);
+	*error = MB_ERROR_NO_ERROR;
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+int mb_pr_bspattern_read(int verbose, const char *file, struct mb_pr_bspattern_struct *pattern, int *error) {
+	if (verbose >= 2)
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called: file:%s\n", __func__, file);
+	FILE *fp = fopen(file, "r");
+	if (fp == NULL) {
+		*error = MB_ERROR_OPEN_FAIL;
+		return (MB_FAILURE);
+	}
+	int key_mode = MB_PR_BSPATTERN_KEY_SECTOR;
+	double dangle = 1.0;
+	int min_count = 0;
+	int bslevel[3] = {0, 0, 0};
+	int sonar_calibration = MB_PR_BSPATTERN_SONARCAL_UNKNOWN;
+	double incidence_range[2] = {0.0, 90.0};
+	double outlier_limit = 0.0;
+	double half_difference[2] = {-1.0, -1.0};
+	double gsab[MB_PR_GSAB_NPAR] = {-999.0, 1.0, -999.0, 0.0, -999.0, 1.0}; /* A, C, E in dB */
+	double gsab_rms = 0.0, offset = 0.0;
+	char line[MB_PATH_MAXLINE];
+	bool initialized = false;
+	int k = -1;
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+	while (status == MB_SUCCESS && fgets(line, sizeof(line), fp) != NULL) {
+		if (strncmp(line, "##", 2) == 0)
+			continue;
+		if (strncmp(line, "# key_mode:", 11) == 0)
+			sscanf(line + 11, "%d", &key_mode);
+		else if (strncmp(line, "# dangle:", 9) == 0)
+			sscanf(line + 9, "%lf", &dangle);
+		else if (strncmp(line, "# min_count:", 12) == 0)
+			sscanf(line + 12, "%d", &min_count);
+		else if (strncmp(line, "# bslevel:", 10) == 0)
+			sscanf(line + 10, "%d %d %d", &bslevel[0], &bslevel[1], &bslevel[2]);
+		else if (strncmp(line, "# sonar_calibration:", 20) == 0)
+			sscanf(line + 20, "%d", &sonar_calibration);
+		else if (strncmp(line, "# outlier_limit:", 16) == 0)
+			sscanf(line + 16, "%lf", &outlier_limit);
+		else if (strncmp(line, "# half_difference:", 18) == 0)
+			sscanf(line + 18, "%lf %lf", &half_difference[0], &half_difference[1]);
+		else if (strncmp(line, "# incidence_range:", 18) == 0)
+			sscanf(line + 18, "%lf %lf", &incidence_range[0], &incidence_range[1]);
+		else if (strncmp(line, "# gsab:", 7) == 0)
+			sscanf(line + 7, "%lf %lf %lf %lf %lf %lf", &gsab[0], &gsab[1], &gsab[2], &gsab[3], &gsab[4], &gsab[5]);
+		else if (strncmp(line, "# gsab_rms:", 11) == 0)
+			sscanf(line + 11, "%lf", &gsab_rms);
+		else if (strncmp(line, "# offset:", 9) == 0)
+			sscanf(line + 9, "%lf", &offset);
+		else if (strncmp(line, "# key:", 6) == 0) {
+			if (!initialized) {
+				mb_pr_bspattern_init(verbose, pattern, key_mode, dangle, min_count, error);
+				initialized = true;
+			}
+			int sector;
+			double frequency, pulse_length;
+			if (sscanf(line + 6, "%d %lf %lf", &sector, &frequency, &pulse_length) != 3 ||
+			    (k = mb_pr_bspattern_new_key(verbose, pattern, sector, frequency, pulse_length, error)) < 0) {
+				status = MB_FAILURE;
+				if (*error == MB_ERROR_NO_ERROR)
+					*error = MB_ERROR_BAD_FORMAT;
+			}
+			else
+				for (int i = 0; i < pattern->nbins; i++)
+					pattern->key[k].sum[i] = NAN;
+		}
+		else if (line[0] != '#' && k >= 0) {
+			double angle, residual;
+			int count;
+			if (sscanf(line, "%lf %lf %d", &angle, &residual, &count) == 3) {
+				const int ibin = (int)floor((angle + 90.0) / pattern->dangle + 0.5);
+				if (ibin >= 0 && ibin < pattern->nbins) {
+					pattern->key[k].sum[ibin] = residual;
+					pattern->key[k].count[ibin] = count;
+				}
+			}
+		}
+	}
+	fclose(fp);
+	if (!initialized) {
+		mb_pr_bspattern_init(verbose, pattern, key_mode, dangle, min_count, error);
+		if (status == MB_SUCCESS) {
+			status = MB_FAILURE;
+			*error = MB_ERROR_BAD_FORMAT;
+		}
+	}
+	pattern->bslevel_mode = bslevel[0];
+	pattern->bslevel_slope = bslevel[1];
+	pattern->bslevel_lambert = bslevel[2];
+	pattern->sonar_calibration = sonar_calibration;
+	pattern->incidence_min = incidence_range[0];
+	pattern->incidence_max = incidence_range[1];
+	pattern->outlier_limit = outlier_limit;
+	pattern->half_rms = half_difference[0];
+	pattern->parity_rms = half_difference[1];
+	pattern->gsab[0] = pow(10.0, gsab[0] / 10.0);
+	pattern->gsab[1] = gsab[1];
+	pattern->gsab[2] = pow(10.0, gsab[2] / 10.0);
+	pattern->gsab[3] = gsab[3];
+	pattern->gsab[4] = pow(10.0, gsab[4] / 10.0);
+	pattern->gsab[5] = gsab[5];
+	pattern->gsab_rms = gsab_rms;
+	pattern->offset = offset;
+	if (verbose >= 2)
+		fprintf(stderr, "dbg2  MBIO function <%s> completed: nkeys:%d status:%d error:%d\n", __func__, pattern->nkeys,
+		        status, *error);
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Residual of the table for one beam, linearly interpolated in the beam angle
+   between the neighbouring bins that hold values (or the nearest such bin when
+   the angle lies within one bin of the table's ends). */
+int mb_pr_bspattern_get(int verbose, const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                        double pulse_length, double rx_angle, double *residual, int *error) {
+	*residual = 0.0;
+	*error = MB_ERROR_NO_ERROR;
+	if (!isfinite(rx_angle) || fabs(rx_angle) > 90.0) {
+		*error = MB_ERROR_NOT_ENOUGH_DATA;
+		return (MB_FAILURE);
+	}
+	mb_pr_bspattern_round_key(pattern, &sector, &frequency, &pulse_length);
+	const int k = mb_pr_bspattern_find(pattern, sector, frequency, pulse_length);
+	if (k < 0) {
+		*error = MB_ERROR_NOT_ENOUGH_DATA;
+		return (MB_FAILURE);
+	}
+	const double *value = pattern->key[k].sum;
+	const double x = (rx_angle + 90.0) / pattern->dangle;
+	int i0 = (int)floor(x);
+	int i1 = i0 + 1;
+	while (i0 >= 0 && !isfinite(value[i0]))
+		i0--;
+	while (i1 < pattern->nbins && !isfinite(value[i1]))
+		i1++;
+	const bool have0 = i0 >= 0;
+	const bool have1 = i1 < pattern->nbins;
+	if (have0 && have1 && i1 - i0 <= 3) {
+		*residual = value[i0] + (x - i0) / (i1 - i0) * (value[i1] - value[i0]);
+	}
+	else if (have0 && x - i0 <= 1.0) {
+		*residual = value[i0];
+	}
+	else if (have1 && i1 - x <= 1.0) {
+		*residual = value[i1];
+	}
+	else {
+		*error = MB_ERROR_NOT_ENOUGH_DATA;
+		return (MB_FAILURE);
+	}
+	if (verbose >= 2)
+		fprintf(stderr, "dbg2  MBIO function <%s>: sector:%d frequency:%f pulse:%f rx_angle:%f residual:%f\n", __func__,
+		        sector, frequency, pulse_length, rx_angle, *residual);
+	return (MB_SUCCESS);
+}
+/*--------------------------------------------------------------------*/
+/* Subtract the beam pattern residuals from the amplitudes of usable beams and
+   from sidescan pixels (using the beam nearest across track); beams and pixels
+   whose key or angle the table does not cover are left unchanged. */
+/* Whether the table may be applied to a ping with beam amplitude level state
+   amp_state: not when the table was already applied (MB_RADIO_BEAM_PATTERN), and
+   not when the ping's manufacturer calibration (MB_RADIO_CALIBRATION) differs
+   from that of the reference data, since the table then holds the difference
+   between the two calibrations as well. Tables that do not record the
+   reference data's calibration are applied to any ping not yet corrected. */
+int mb_pr_bspattern_state_ok(const struct mb_pr_bspattern_struct *pattern, int amp_state) {
+	if (amp_state & MB_RADIO_BEAM_PATTERN)
+		return (0);
+	if (pattern->sonar_calibration == MB_PR_BSPATTERN_SONARCAL_UNKNOWN || (amp_state & MB_RADIO_UNKNOWN))
+		return (1);
+	const int calibrated = (amp_state & MB_RADIO_CALIBRATION) ? MB_PR_BSPATTERN_SONARCAL_APPLIED : MB_PR_BSPATTERN_SONARCAL_NONE;
+	return (calibrated == pattern->sonar_calibration ? 1 : 0);
+}
+/*--------------------------------------------------------------------*/
+int mb_pr_bspattern_apply(int verbose, const struct mb_pr_bspattern_struct *pattern, int nbeams, const char *beamflag,
+                          const double *bathacrosstrack, double *amp, const int *sector, const double *frequency,
+                          const double *pulse_length, const double *rx_angle, int npixels, double *ss,
+                          const double *ssacrosstrack, int *namp_corrected, int *nss_corrected, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2       nkeys:            %d\n", pattern->nkeys);
+		fprintf(stderr, "dbg2       nbeams:           %d\n", nbeams);
+		fprintf(stderr, "dbg2       npixels:          %d\n", npixels);
+	}
+	*namp_corrected = 0;
+	*nss_corrected = 0;
+	*error = MB_ERROR_NO_ERROR;
+	int get_error;
+	for (int i = 0; i < nbeams; i++) {
+		double residual;
+		if (mb_beam_ok(beamflag[i]) &&
+		    mb_pr_bspattern_get(verbose, pattern, sector[i], frequency[i], pulse_length[i], rx_angle[i], &residual,
+		                        &get_error) == MB_SUCCESS) {
+			amp[i] -= residual;
+			(*namp_corrected)++;
+		}
+	}
+	for (int j = 0; j < npixels && ss != NULL; j++) {
+		if (ss[j] <= MB_SIDESCAN_NULL)
+			continue;
+		int inearest = -1;
+		double dmin = 0.0;
+		for (int i = 0; i < nbeams; i++) {
+			if (mb_beam_ok(beamflag[i])) {
+				const double d = fabs(bathacrosstrack[i] - ssacrosstrack[j]);
+				if (inearest < 0 || d < dmin) {
+					inearest = i;
+					dmin = d;
+				}
+			}
+		}
+		double residual;
+		if (inearest >= 0 &&
+		    mb_pr_bspattern_get(verbose, pattern, sector[inearest], frequency[inearest], pulse_length[inearest],
+		                        rx_angle[inearest], &residual, &get_error) == MB_SUCCESS) {
+			ss[j] -= residual;
+			(*nss_corrected)++;
+		}
+	}
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2       namp_corrected:   %d\n", *namp_corrected);
+		fprintf(stderr, "dbg2       nss_corrected:    %d\n", *nss_corrected);
+	}
+	return (MB_SUCCESS);
 }
 /*--------------------------------------------------------------------*/
 int mb_pr_point_in_quad(int verbose, double px, double py, double *x, double *y, int *error) {

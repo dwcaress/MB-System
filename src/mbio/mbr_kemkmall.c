@@ -3960,14 +3960,17 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
       do not have them and so they are zero, the levels as recorded by the sonar */
   xmt->xmtPingInfo.bsAmpState = 0;
   xmt->xmtPingInfo.bsSsState = 0;
-  xmt->xmtPingInfo.padding1 = 0;
+  xmt->xmtPingInfo.bsAmpStateHigh = 0;
+  xmt->xmtPingInfo.bsSsStateHigh = 0;
   if (xmt->xmtPingInfo.numBytesInfoData >= MBSYS_KMBES_XMT_PINGINFO_DATALENGTH) {
     xmt->xmtPingInfo.bsAmpState = buffer[index];
     index++;
     xmt->xmtPingInfo.bsSsState = buffer[index];
     index++;
-    mb_get_binary_short(true, &buffer[index], &(xmt->xmtPingInfo.padding1));
-    index += 2;
+    xmt->xmtPingInfo.bsAmpStateHigh = buffer[index];
+    index++;
+    xmt->xmtPingInfo.bsSsStateHigh = buffer[index];
+    index++;
   }
 
   if (verbose >= 5) {
@@ -3988,6 +3991,8 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
     fprintf(stderr, "dbg5       lever_alongtrack:            %f\n", xmt->xmtPingInfo.lever_alongtrack);
     fprintf(stderr, "dbg5       bsAmpState:                  %u\n", xmt->xmtPingInfo.bsAmpState);
     fprintf(stderr, "dbg5       bsSsState:                   %u\n", xmt->xmtPingInfo.bsSsState);
+    fprintf(stderr, "dbg5       bsAmpStateHigh:              %u\n", xmt->xmtPingInfo.bsAmpStateHigh);
+    fprintf(stderr, "dbg5       bsSsStateHigh:               %u\n", xmt->xmtPingInfo.bsSsStateHigh);
   }
 
   /* calculate index at start of sounding using rxInfo.numExtraDetectionClasses & rxInfo.numBytesPerClass
@@ -9152,8 +9157,10 @@ int mbr_kemkmall_wr_xmt(int verbose, size_t *bufferalloc, char **bufferptr, void
     index++;
     buffer[index] = xmt->xmtPingInfo.bsSsState;
     index++;
-    mb_put_binary_short(true, (unsigned short)0, &buffer[index]);
-    index += 2;
+    buffer[index] = xmt->xmtPingInfo.bsAmpStateHigh;
+    index++;
+    buffer[index] = xmt->xmtPingInfo.bsSsStateHigh;
+    index++;
 
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
@@ -9171,6 +9178,8 @@ int mbr_kemkmall_wr_xmt(int verbose, size_t *bufferalloc, char **bufferptr, void
       fprintf(stderr, "dbg5       numSoundings:                %d\n", xmt->xmtPingInfo.numSoundings);
       fprintf(stderr, "dbg5       bsAmpState:                  %u\n", xmt->xmtPingInfo.bsAmpState);
       fprintf(stderr, "dbg5       bsSsState:                   %u\n", xmt->xmtPingInfo.bsSsState);
+      fprintf(stderr, "dbg5       bsAmpStateHigh:              %u\n", xmt->xmtPingInfo.bsAmpStateHigh);
+      fprintf(stderr, "dbg5       bsSsStateHigh:               %u\n", xmt->xmtPingInfo.bsSsStateHigh);
     }
 
     /* EMdgmMRZ_sounding - Data for each sounding */
