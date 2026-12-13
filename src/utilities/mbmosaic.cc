@@ -161,6 +161,7 @@ constexpr char usage_message_old[] =
 constexpr char usage_message[] =
     "mbmosaic\n"
     "\t--altitude-default=bathdef {-Zbathdef}\n"
+    "\t--average=db|linear {-Kdb|linear}\n"
     "\t--border=border {-Bborder}\n"
     "\t--bounds=west/east/south/north {-Rwest/east/south/north}\n"
     "\t--bounds=factor {-Rfactor}\n"
@@ -1107,6 +1108,7 @@ int main(int argc, char **argv) {
 	double priority_azimuth = 0.0;
 	double priority_azimuth_factor = 1.0;
 	double scale = 1.0;
+	bool average_linear = false; /* Gaussian mean of the linear intensities 10^(value/10) */
 	double extend = 0.0;
 	priority_table_t priority_source = MBMOSAIC_PRIORITYTABLE_FILE;
 	char pfile[MB_PATH_MAXLINE] = "";
@@ -1122,6 +1124,7 @@ int main(int argc, char **argv) {
 		static struct option options[] = {{"verbose", no_argument, nullptr, 0},
 		                                  {"help", no_argument, nullptr, 0},
 		                                  {"altitude-default", required_argument, nullptr, 0},
+		                                  {"average", required_argument, nullptr, 0},
 		                                  {"border", required_argument, nullptr, 0},
 		                                  {"bounds", required_argument, nullptr, 0},
 		                                  {"data-type", required_argument, nullptr, 0},
@@ -1149,7 +1152,7 @@ int main(int argc, char **argv) {
 		bool help = false;
 		int c;
 		int option_index;
-		while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:E:e:F:f:G:g:HhI:i:J:j:L:l:MmNnO:o:P:p:R:r:S:s:T:t:U:u:VvW:w:X:x:Y:y:Z:z:", options, &option_index)) !=
+		while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:E:e:F:f:G:g:HhI:i:J:j:K:k:L:l:MmNnO:o:P:p:R:r:S:s:T:t:U:u:VvW:w:X:x:Y:y:Z:z:", options, &option_index)) !=
 		       -1)
 		{
 			switch (c) {
@@ -1374,6 +1377,16 @@ int main(int argc, char **argv) {
 				else if (strcmp("altitude-default", options[option_index].name) == 0) {
 					sscanf(optarg, "%lf", &altitude_default);
 				}
+				else if (strcmp("average", options[option_index].name) == 0) {
+					if (strcmp(optarg, "linear") == 0)
+						average_linear = true;
+					else if (strcmp(optarg, "db") == 0)
+						average_linear = false;
+					else {
+						fprintf(stderr, "\nInvalid argument to --average: %s (db or linear)\n", optarg);
+						errflg = true;
+					}
+				}
 
 				break;
 
@@ -1477,6 +1490,17 @@ int main(int argc, char **argv) {
 			case 'j':
 				sscanf(optarg, "%1023s", projection_pars);
 				projection_pars_f = true;
+				break;
+			case 'K':
+			case 'k':
+				if (strcmp(optarg, "linear") == 0)
+					average_linear = true;
+				else if (strcmp(optarg, "db") == 0)
+					average_linear = false;
+				else {
+					fprintf(stderr, "\nInvalid argument to -K: %s (db or linear)\n", optarg);
+					errflg = true;
+				}
 				break;
 			case 'L':
 			case 'l':
@@ -1698,6 +1722,7 @@ int main(int argc, char **argv) {
 			if (gridkind == MBMOSAIC_GMTGRD)
 				fprintf(outfp, "dbg2       gmt grid format id:   %s\n", gridkindstring);
 			fprintf(outfp, "dbg2       scale:                %f\n", scale);
+			fprintf(outfp, "dbg2       average_linear:       %d\n", average_linear);
 			fprintf(outfp, "dbg2       border:               %f\n", border);
 			fprintf(outfp, "dbg2       extend:               %f\n", extend);
 			fprintf(outfp, "dbg2       tension:              %f\n", tension);
@@ -2282,6 +2307,8 @@ int main(int argc, char **argv) {
 		else if (grid_mode == MBMOSAIC_AVERAGE) {
 			fprintf(outfp, "  Average of highest weighted pixels\n");
 			fprintf(outfp, "  Pixel weighting range: %f\n", priority_range);
+			if (average_linear && (datatype == MBMOSAIC_DATA_AMPLITUDE || datatype == MBMOSAIC_DATA_SIDESCAN))
+				fprintf(outfp, "  Averaging: mean of the linear intensities 10^(value/10), given in dB\n");
 		}
 		if (priority_mode == MBMOSAIC_PRIORITY_NONE)
 			fprintf(outfp, "  All pixels weighted evenly\n");
@@ -2382,6 +2409,13 @@ int main(int argc, char **argv) {
 		status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(int), (void **)&num, &error);
 	double *sigma = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&sigma, &error);
+	/* with linear averaging grid holds the weighted sum of the intensities and
+	   griddb that of the dB values, from which the standard deviation (in dB) follows */
+	const bool linear = average_linear && grid_mode == MBMOSAIC_AVERAGE &&
+	                    (datatype == MBMOSAIC_DATA_AMPLITUDE || datatype == MBMOSAIC_DATA_SIDESCAN);
+	double *griddb = nullptr;
+	if (linear)
+		status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&griddb, &error);
 	float *output = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, xdim * ydim * sizeof(float), (void **)&output, &error);
 
@@ -3036,6 +3070,8 @@ int main(int argc, char **argv) {
 				grid[kgrid] = 0.0;
 				cnt[kgrid] = 0;
 				sigma[kgrid] = 0.0;
+				if (linear)
+					griddb[kgrid] = 0.0;
 			}
 
 		/* read in data */
@@ -3336,7 +3372,12 @@ int main(int argc, char **argv) {
 														norm_weight *= priorities[ib] * priorities[ib];
 													norm[kgrid] += norm_weight;
 													if (datatype == MBMOSAIC_DATA_AMPLITUDE) {
-														grid[kgrid] += norm_weight * amp[ib];
+														if (linear) {
+															grid[kgrid] += norm_weight * pow(10.0, 0.1 * amp[ib]);
+															griddb[kgrid] += norm_weight * amp[ib];
+														}
+														else
+															grid[kgrid] += norm_weight * amp[ib];
 														sigma[kgrid] += norm_weight * amp[ib] * amp[ib];
 													}
 													else if (datatype == MBMOSAIC_DATA_FLAT_GRAZING) {
@@ -3524,7 +3565,12 @@ int main(int argc, char **argv) {
 														norm_weight *= priorities[ib];
 													else if (weight_priorities == 2)
 														norm_weight *= priorities[ib] * priorities[ib];
-													grid[kgrid] += norm_weight * ss[ib];
+													if (linear) {
+														grid[kgrid] += norm_weight * pow(10.0, 0.1 * ss[ib]);
+														griddb[kgrid] += norm_weight * ss[ib];
+													}
+													else
+														grid[kgrid] += norm_weight * ss[ib];
 													norm[kgrid] += norm_weight;
 													sigma[kgrid] += norm_weight * ss[ib] * ss[ib];
 													cnt[kgrid]++;
@@ -3603,8 +3649,15 @@ int main(int argc, char **argv) {
 				const int kgrid = i * gydim + j;
 				if (cnt[kgrid] > 0) {
 					nbinset++;
-					grid[kgrid] = grid[kgrid] / norm[kgrid];
-					sigma[kgrid] = sqrt(fabs(sigma[kgrid] / norm[kgrid] - grid[kgrid] * grid[kgrid]));
+					if (linear) {
+						const double mean_db = griddb[kgrid] / norm[kgrid];
+						sigma[kgrid] = sqrt(fabs(sigma[kgrid] / norm[kgrid] - mean_db * mean_db));
+						grid[kgrid] = grid[kgrid] > 0.0 ? 10.0 * log10(grid[kgrid] / norm[kgrid]) : mean_db;
+					}
+					else {
+						grid[kgrid] = grid[kgrid] / norm[kgrid];
+						sigma[kgrid] = sqrt(fabs(sigma[kgrid] / norm[kgrid] - grid[kgrid] * grid[kgrid]));
+					}
 				}
 				else {
 					grid[kgrid] = clipvalue;
@@ -4165,6 +4218,8 @@ int main(int argc, char **argv) {
 	if (clip != 0)
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&num, &error);
 	mb_freed(verbose, __FILE__, __LINE__, (void **)&sigma, &error);
+	if (griddb != nullptr)
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&griddb, &error);
 	mb_freed(verbose, __FILE__, __LINE__, (void **)&output, &error);
 	if (priority_source == MBMOSAIC_PRIORITYTABLE_FILE && n_priority_angle > 0) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&priority_angle_angle, &error);

@@ -7,7 +7,9 @@
 """Tests for mbmosaic command line app."""
 
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -29,6 +31,7 @@ class MbmosaicTest(unittest.TestCase):
     self.assertIn('utility used to mosaic amplitude', output)
     self.assertIn('usage:', output)
     self.assertIn('-Zbathdef', output)
+    self.assertIn('--average=db|linear {-Kdb|linear}', output)
 
   def testHelpVerbose2(self):
     cmd = [self.cmd, '-h', '-V', '-V']
@@ -40,8 +43,41 @@ class MbmosaicTest(unittest.TestCase):
     self.assertIn('dbg2', output)
     self.assertIn('lonflip', output)
     self.assertIn('topogridfile:', output)
+    self.assertIn('average_linear:', output)
 
-  # TODO(schwehr): Add tests of actual usage.
+  def testAverageLinear(self):
+    # --average=linear gives each cell the mean of the linear intensities, in dB.
+    # With the same weights that mean is never below the mean of the dB values,
+    # and it is above it wherever a cell holds different values.
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+
+    def grid(tmpdir, root, average):
+      cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--priority-range=1',
+             '--grid-spacing=5/5/meters!', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+             '--grid-format=4', '--output=' + root]
+      if average:
+        cmd.append('--average=' + average)
+      subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmpdir)
+      with open(os.path.join(tmpdir, root + '.asc')) as asc:
+        lines = asc.read().split('\n')
+      nodata = float([line.split()[1] for line in lines[:6] if line.lower().startswith('nodata_value')][0])
+      return [float(v) for line in lines[6:] for v in line.split()], nodata
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      default, nodata = grid(tmpdir, 'default', None)
+      db, _ = grid(tmpdir, 'db', 'db')
+      linear, _ = grid(tmpdir, 'linear', 'linear')
+      self.assertEqual(default, db)
+      self.assertEqual(len(db), len(linear))
+      cells = [(d, l) for d, l in zip(db, linear) if d != nodata and l != nodata]
+      self.assertGreater(len(cells), 20)
+      for d, l in cells:
+        self.assertGreaterEqual(l, d - 1e-3)
+      self.assertGreater(sum(1 for d, l in cells if l > d + 0.01), len(cells) // 2)
 
 
 if __name__ == '__main__':
