@@ -2644,8 +2644,8 @@ int mbsys_kmbes_gains(int verbose, void *mbio_ptr, void *store_ptr, int *kind, d
     /* get transmit_gain (dB) */
     *transmit_gain = mrz->pingInfo.transmitPower_dB;
 
-    /* get pulse_length (usec) */
-    *transmit_gain = mrz->pingInfo.maxEffTxPulseLength_sec;
+    /* get pulse_length (sec) */
+    *pulse_length = mrz->pingInfo.maxEffTxPulseLength_sec;
 
     /* get receive_gain (dB) */
     *receive_gain = 0.0;
