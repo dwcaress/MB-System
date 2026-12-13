@@ -1,0 +1,196 @@
+.TH mbbackclass 1 "13 December 2026" "MB-System 5.0" "MB-System 5.0"
+.SH NAME
+\fBmbbackclass\fP \- Classifies backscatter grids with sediment samples and
+validates the classification.
+
+.SH VERSION
+Version 5.0
+
+.SH SYNOPSIS
+\fBmbbackclass\fP
+.br
+\-\-samples=file {\-Sfile}
+.br
+\-\-label\-column=name {\-Lname} | \-\-grain\-columns=gravel,sand,mud {\-Ggravel,sand,mud}
+.br
+[\-\-area=name {\-Aname}]
+.br
+\-\-level\-grid=file {\-Ifile}
+.br
+[\-\-bootstrap=count {\-Bcount}
+.br
+\-\-class\-map=file {\-Cfile}
+.br
+\-\-grain\-rule=gravel/mud {\-Qgravel/mud}
+.br
+\-\-help {\-H}
+.br
+\-\-id\-column=name {\-Dname}
+.br
+\-\-output=root {\-Oroot}
+.br
+\-\-position\-columns=lon,lat {\-Plon,lat}
+.br
+\-\-radius=metres {\-Rmetres}
+.br
+\-\-smooth=cells {\-Wcells}
+.br
+\-\-verbose {\-V}]
+
+.SH DESCRIPTION
+\fBmbbackclass\fP turns a backscatter mosaic into a map of sediment classes
+with the user's own samples (grabs, cores or video stations), and measures how
+well that map predicts samples it was not fitted to.
+
+The samples come from a text file with a header line naming the columns.
+Each sample has a longitude and latitude (decimal degrees, WGS84) and a class,
+given either as a label (\fB\-\-label\-column\fP, for instance a Folk class or
+a habitat code) or computed from the weight percentages of gravel and mud
+(\fB\-\-grain\-columns\fP): \fIcoarse\fP if gravel is at least 5 %, else
+\fImud\-rich\fP if mud is at least 10 %, else \fIsand\fP
+(\fB\-\-grain\-rule\fP changes the two limits). A class map file
+(\fB\-\-class\-map\fP) merges labels into fewer classes.
+
+The level of a backscatter grid (a beam amplitude or sidescan mosaic made by
+\fBmbmosaic\fP, in dB) at a sample is the median of the grid cells within a
+radius (\fB\-\-radius\fP, 25 m by default) around the sample, after the grid
+has been smoothed with a moving mean over 5 x 5 cells (\fB\-\-smooth\fP; a cell
+gets a mean where more than half of its window holds data). At least 5 cells
+with data must lie within the radius. The radius covers the position errors
+of ship and sampler and the size of the sample.
+
+Each class gets the mean level of its samples, and each grid cell the class
+with the nearest mean: the class map. Classes in order of level are separated
+by limits half way between neighbouring means. Classes with fewer than 2
+samples are left out of the map.
+
+The validation is leave-one-out: each sample in turn is predicted from the
+class means of the other samples only. The report gives the share of samples
+predicted right (accuracy), Cohen's kappa (the agreement beyond chance), the
+confusion matrix, and 90 % intervals of accuracy and kappa from bootstrap
+resamples of the samples (with a fixed seed, so runs repeat exactly). With
+fewer than about 5 samples per class the accuracies mean little;
+\fBmbbackclass\fP warns.
+
+Several survey areas share one class fit: each \fB\-\-area\fP option starts an
+area, and the \fB\-\-level\-grid\fP options after it belong to that area. A
+sample belongs to the first area whose first level grid holds its position.
+Several level grids per area (for instance mosaics from two processing
+chains) are each validated with the same samples, those with a level in every
+level grid, and the report lists the samples they predict differently. All
+areas need the same number of level grids, in the same order. The class map
+is made from the first level grid of each area.
+
+The grids must be geographic GMT grids, as \fBmbmosaic\fP writes them by
+default.
+
+.SH OPTIONS
+.TP
+.B \-\-area=name \-Aname
+Starts the area \fIname\fP; the following \fB\-\-level\-grid\fP options
+belong to it. The name is used in the output file names. Without
+\fB\-\-area\fP all level grids belong to one area.
+.TP
+.B \-\-bootstrap=count \-Bcount
+Number of bootstrap resamples for the 90 % intervals (default 2000; 0 = no
+intervals).
+.TP
+.B \-\-class\-map=file \-Cfile
+With \fB\-\-label\-column\fP, merges labels into classes: lines
+"\fIlabel\fP = \fIclass\fP" (labels compared without regard to case; lines
+starting with # are comments). Samples whose label is not in the file are left
+out and their labels listed in the report. The classes are numbered in order
+of their first line. Without a class map each label is a class, numbered in
+order of first appearance in the sample file.
+.TP
+.B \-\-grain\-columns=gravel,sand,mud \-Ggravel,sand,mud
+The columns holding the weight percentages of gravel, sand and mud. Samples
+without a gravel or mud value are left out. The classes are numbered
+1 mud\-rich, 2 sand, 3 coarse.
+.TP
+.B \-\-grain\-rule=gravel/mud \-Qgravel/mud
+The limits of the grain size classes in percent (default 5/10).
+.TP
+.B \-\-help \-H
+Prints the program name, version, a short description and the usage, and
+exits.
+.TP
+.B \-\-id\-column=name \-Dname
+The column holding the sample names (default: the first column).
+.TP
+.B \-\-label\-column=name \-Lname
+The column holding the class label of each sample. Give either this option or
+\fB\-\-grain\-columns\fP.
+.TP
+.B \-\-level\-grid=file \-Ifile
+A backscatter grid of the current area. May be given up to 10 times per area.
+.TP
+.B \-\-output=root \-Oroot
+The root of the output file names (default mbbackclass); see OUTPUT.
+.TP
+.B \-\-position\-columns=lon,lat \-Plon,lat
+The columns holding longitude and latitude. Default: the first pair found of
+X,Y; LON,LAT; LONG,LAT; LONGITUDE,LATITUDE.
+.TP
+.B \-\-radius=metres \-Rmetres
+The radius around a sample within which its level is taken (default 25 m).
+.TP
+.B \-\-samples=file \-Sfile
+The sample file: comma\-, tab\- or space\-separated text (the separator found
+in the header line), with a header line naming the columns. Fields of comma\-
+or tab\-separated files may be quoted with double quotes, which may hold
+separators and line breaks. Lines starting with # are comments.
+.TP
+.B \-\-smooth=cells \-Wcells
+The width of the moving mean applied to the level grids, an odd number of
+cells (default 5; 0 or 1 = no smoothing).
+.TP
+.B \-\-verbose \-V
+Prints the progress; given twice, also debug output.
+
+.SH OUTPUT
+.TP
+.I root_level.grd
+The class map (class numbers) from the first level grid; with several areas
+one map per area, \fIroot_area_level.grd\fP.
+.TP
+.I root_report.txt
+The samples read and used, the classes and their numbers, per level grid the
+class means, standard deviations and limits, the leave-one-out accuracy,
+kappa, their 90 % intervals and the confusion matrix, the samples predicted
+differently by the level grids, and the share of each class in the maps.
+.TP
+.I root_samples.txt
+One tab\-separated line per sample with a position and a class: name, area,
+longitude, latitude, class, then level and leave-one-out class per level grid,
+and the status: used, outside (in no area) or too_few_cells.
+
+.SH EXAMPLES
+Grab samples with grain sizes in samples.csv, and beam amplitude mosaics of
+two survey areas, each made with the old and the new processing:
+.br
+ 	mbbackclass \-\-samples=samples.csv \-\-grain\-columns=GRAVEL,SAND,MUD
+.br
+ 		\-\-id\-column=SAMPLE_ID \-\-output=gt
+.br
+ 		\-\-area=north \-\-level\-grid=north_new.grd \-\-level\-grid=north_old.grd
+.br
+ 		\-\-area=south \-\-level\-grid=south_new.grd \-\-level\-grid=south_old.grd
+
+This writes gt_north_level.grd, gt_south_level.grd, gt_report.txt and
+gt_samples.txt.
+
+Video stations labelled with habitat codes, merged into three classes:
+.br
+ 	mbbackclass \-\-samples=video.txt \-\-label\-column=HABITAT
+.br
+ 		\-\-class\-map=habitats.txt \-\-level\-grid=mosaic.grd \-\-output=video
+
+.SH SEE ALSO
+\fBmbsystem\fP(1), \fBmbmosaic\fP(1), \fBmbbackangle\fP(1), \fBmbprocess\fP(1)
+
+.SH BUGS
+The classes follow the mean level only; seafloor types with the same level
+but different angular responses are not separated. Samples taken years apart
+from the survey, or in patchy seafloor, may disagree with the backscatter
+without the map being wrong. Projected grids are not read.

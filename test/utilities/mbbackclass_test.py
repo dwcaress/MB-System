@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+
+# See README file for copying and redistribution conditions.
+
+"""Tests for mbbackclass command line app."""
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+# synthetic level grid: three bands of constant level from west to east
+WEST, EAST, SOUTH, NORTH, INC = 10.0, 10.03, 54.0, 54.01, 0.0002
+BANDS = ((10.01, -25.0), (10.02, -20.0), (None, -15.0))
+
+
+def band_level(lon, offset=0.0):
+  for edge, level in BANDS:
+    if edge is None or lon < edge:
+      return level + offset
+  return None
+
+
+class MbbackclassTest(unittest.TestCase):
+
+  def setUp(self):
+    self.cmd = '../../src/utilities/mbbackclass'
+    self.tmp = tempfile.TemporaryDirectory()
+
+  def tearDown(self):
+    self.tmp.cleanup()
+
+  def path(self, name):
+    return os.path.join(self.tmp.name, name)
+
+  def make_grid(self, name, offset=0.0, south=SOUTH):
+    xyz = self.path(name + '.xyz')
+    nx = int(round((EAST - WEST) / INC)) + 1
+    ny = int(round((NORTH - SOUTH) / INC)) + 1
+    with open(xyz, 'w') as f:
+      for j in range(ny):
+        for i in range(nx):
+          lon = WEST + i * INC
+          f.write('%.6f %.6f %.3f\n' % (lon, south + j * INC, band_level(lon, offset)))
+    grid = self.path(name + '.grd')
+    subprocess.run(['gmt', 'xyz2grd', xyz, '-R%.4f/%.4f/%.4f/%.4f' % (WEST, EAST, south, south + NORTH - SOUTH),
+                    '-I%.4f' % INC, '-G' + grid], check=True, capture_output=True)
+    return grid
+
+  def grid_value(self, grid, lon, lat):
+    out = subprocess.run(['gmt', 'grdtrack', '-G' + grid, '-nn'], input='%.6f %.6f\n' % (lon, lat),
+                         check=True, capture_output=True, text=True).stdout.split()
+    return float(out[2])
+
+  def write_samples(self, rows, header='id,lon,lat,label'):
+    path = self.path('samples.csv')
+    with open(path, 'w') as f:
+      f.write('# synthetic samples\n' + header + '\n')
+      for row in rows:
+        f.write(row + '\n')
+    return path
+
+  def run_cmd(self, args):
+    return subprocess.run([self.cmd] + args, capture_output=True, text=True)
+
+  def testHelp(self):
+    out = self.run_cmd(['-H'])
+    self.assertEqual(0, out.returncode)
+    self.assertIn('--samples=file {-Sfile}', out.stderr)
+    self.assertIn('--level-grid=file {-Ifile}', out.stderr)
+
+  def testUsage(self):
+    # needs a sample file and exactly one of --label-column and --grain-columns
+    self.assertNotEqual(0, self.run_cmd(['--label-column=label']).returncode)
+    out = self.run_cmd(['--samples=x.csv', '--label-column=a', '--grain-columns=g,s,m'])
+    self.assertNotEqual(0, out.returncode)
+    self.assertIn('usage', out.stderr)
+    self.assertNotEqual(0, self.run_cmd(['--samples=x.csv', '--label-column=a', '--smooth=4']).returncode)
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make the synthetic grids')
+  def testLabels(self):
+    grid = self.make_grid('level')
+    # three samples per band, and one "sand" sample in the mud band; a quoted
+    # comment with a comma and a line break; a row without a position
+    rows = ['m%d,10.005,%.4f,mud' % (k, 54.002 + 0.003 * k) for k in range(3)]
+    rows += ['s%d,10.015,%.4f,sand' % (k, 54.002 + 0.003 * k) for k in range(3)]
+    rows += ['c%d,10.025,%.4f,"gravel"' % (k, 54.002 + 0.003 * k) for k in range(3)]
+    rows += ['odd,10.005,54.005,sand', 'far,11.0,54.005,mud', 'nopos,,54.005,mud']
+    samples = self.write_samples(rows, 'id,lon,lat,label,comment')
+    with open(samples) as f:
+      text = f.read()
+    with open(samples, 'w') as f:
+      f.write(text.replace('odd,10.005,54.005,sand', 'odd,10.005,54.005,sand,"first try, empty\nsecond try ok"'))
+    root = self.path('out')
+    out = self.run_cmd(['--samples=' + samples, '--label-column=label', '--level-grid=' + grid,
+                        '--output=' + root])
+    self.assertEqual(0, out.returncode, out.stderr)
+    with open(root + '_report.txt') as f:
+      report = f.read()
+    self.assertIn('12 rows; 11 with a position and a class; 1 without a position', report)
+    self.assertIn('Used: 10 samples with a level in every level grid; 1 outside all areas', report)
+    # class means: mud -25, sand (3 x -20 - 25) / 4, coarse -15
+    self.assertRegex(report, r'mud +mean +-25\.00 dB')
+    self.assertRegex(report, r'sand +mean +-21\.25 dB')
+    self.assertRegex(report, r'gravel +mean +-15\.00 dB')
+    self.assertIn('mud | -23.12 | sand; sand | -18.12 | gravel', report)
+    # leave-one-out: only the "sand" sample in the mud band is predicted wrong;
+    # kappa = (0.9 - 0.33) / (1 - 0.33)
+    self.assertIn('leave-one-out: 10 samples, accuracy 0.90', report)
+    self.assertIn('kappa 0.85', report)
+    matrix = re.search(r'confusion matrix.*\n.*\n(.*)\n(.*)\n(.*)\n', report)
+    self.assertEqual(['mud', '3', '0', '0'], matrix.group(1).split())
+    self.assertEqual(['sand', '1', '3', '0'], matrix.group(2).split())
+    self.assertEqual(['gravel', '0', '0', '3'], matrix.group(3).split())
+    # class map: class numbers in order of appearance in the sample file
+    self.assertEqual(1, self.grid_value(root + '_level.grd', 10.005, 54.005))
+    self.assertEqual(2, self.grid_value(root + '_level.grd', 10.015, 54.005))
+    self.assertEqual(3, self.grid_value(root + '_level.grd', 10.025, 54.005))
+    with open(root + '_samples.txt') as f:
+      lines = [l.split('\t') for l in f.read().splitlines() if not l.startswith('#')]
+    odd = [l for l in lines if l[0] == 'odd'][0]
+    self.assertEqual(['sand', '-25.000', 'mud', 'used'], [odd[4], odd[5], odd[6], odd[7]])
+    far = [l for l in lines if l[0] == 'far'][0]
+    self.assertEqual('outside', far[-1])
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make the synthetic grids')
+  def testGrainSizesAreasAndLevelGrids(self):
+    # two areas; two level grids per area, the second 1 dB brighter
+    a1, a1b = self.make_grid('a1'), self.make_grid('a1b', 1.0)
+    a2, a2b = self.make_grid('a2', 0.0, 55.0), self.make_grid('a2b', 1.0, 55.0)
+    # gravel/mud rule 5/10: gravel 20 -> coarse; mud 40 -> mud-rich; else sand
+    rows = []
+    for k in range(3):
+      rows.append('A%d;10.005;%.4f;0;40;60' % (k, 54.002 + 0.003 * k))
+      rows.append('B%d;10.025;%.4f;20;5;75' % (k, 54.002 + 0.003 * k))
+      rows.append('C%d;10.015;%.4f;0;5;95' % (k, 55.002 + 0.003 * k))
+    with open(self.path('grain.txt'), 'w') as f:
+      f.write('NAME\tLONGITUDE\tLATITUDE\tGRAVEL\tMUD\tSAND\n')
+      for row in rows:
+        f.write(row.replace(';', '\t') + '\n')
+    root = self.path('g')
+    out = self.run_cmd(['--samples=' + self.path('grain.txt'), '--grain-columns=GRAVEL,SAND,MUD',
+                        '--id-column=NAME', '--area=north', '--level-grid=' + a2, '--level-grid=' + a2b,
+                        '--area=south', '--level-grid=' + a1, '--level-grid=' + a1b, '--output=' + root])
+    self.assertEqual(0, out.returncode, out.stderr)
+    with open(root + '_report.txt') as f:
+      report = f.read()
+    self.assertIn('Area north: 3 samples used', report)
+    self.assertIn('Area south: 6 samples used', report)
+    self.assertRegex(report, r'mud-rich +mean +-25\.00 dB')
+    self.assertRegex(report, r'sand +mean +-20\.00 dB')
+    self.assertRegex(report, r'coarse +mean +-15\.00 dB')
+    self.assertRegex(report, r'mud-rich +mean +-24\.00 dB')
+    self.assertEqual(2, report.count('leave-one-out: 9 samples, accuracy 1.00'))
+    self.assertIn('level grid 2 than with level grid 1: none', report)
+    self.assertEqual(2, self.grid_value(root + '_north_level.grd', 10.015, 55.005))
+    self.assertEqual(3, self.grid_value(root + '_south_level.grd', 10.025, 54.005))
+
+  def testMissingColumn(self):
+    samples = self.write_samples(['a,10,54,mud'])
+    out = self.run_cmd(['--samples=' + samples, '--label-column=class', '--level-grid=none.grd',
+                        '--output=' + self.path('x')])
+    self.assertNotEqual(0, out.returncode)
+    self.assertIn('lacks a column', out.stderr)
+
+
+if __name__ == '__main__':
+  unittest.main()

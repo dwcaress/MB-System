@@ -12,6 +12,7 @@ bin_PROGRAMS += mbabsorption
 bin_PROGRAMS += mbareaclean
 bin_PROGRAMS += mbauvloglist
 bin_PROGRAMS += mbbackangle
+bin_PROGRAMS += mbbackclass
 bin_PROGRAMS += mbclean
 bin_PROGRAMS += mbcopy
 bin_PROGRAMS += mbctdlist
@@ -87,6 +88,8 @@ mbauvloglist_LDADD = ${top_builddir}/src/mbaux/libmbaux.la
 mbauvloglist_SOURCES = mbauvloglist.cc
 mbbackangle_LDADD = ${top_builddir}/src/mbaux/libmbaux.la
 mbbackangle_SOURCES = mbbackangle.cc
+mbbackclass_LDADD = ${top_builddir}/src/mbaux/libmbaux.la
+mbbackclass_SOURCES = mbbackclass.cc
 mbclean_LDADD = ${top_builddir}/src/mbaux/libmbaux.la
 mbclean_SOURCES = mbclean.cc
 if BUILD_GSF

@@ -25,6 +25,7 @@ man_MANS =  \
 	mbareaclean.1 \
 	mbauvloglist.1 \
 	mbbackangle.1 \
+	mbbackclass.1 \
 	mbclean.1 \
 	mbconfig.1 \
 	mbcontour.1 \

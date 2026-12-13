@@ -1,0 +1,1039 @@
+/*--------------------------------------------------------------------
+ *    The MB-system:	mbbackclass.cc	13/12/2026
+ *
+ *    Copyright (c) 2026 by
+ *    Christian dos Santos Ferreira
+ *      MARUM
+ *      University of Bremen
+ *      Bremen Germany
+ *    David W. Caress (caress@mbari.org)
+ *      Monterey Bay Aquarium Research Institute
+ *      Moss Landing, California, USA
+ *    Dale N. Chayes
+ *      Center for Coastal and Ocean Mapping
+ *      University of New Hampshire
+ *      Durham, New Hampshire, USA
+ *
+ *    MB-System was created by Caress and Chayes in 1992 at the
+ *      Lamont-Doherty Earth Observatory
+ *      Columbia University
+ *      Palisades, NY 10964
+ *
+ *    See README.md file for copying and redistribution conditions.
+ *--------------------------------------------------------------------*/
+/*
+ * MBBACKCLASS classifies backscatter grids with sediment samples (grabs,
+ * cores or video stations) and validates the result. Each sample has a
+ * position and a class, given as a label or computed from its gravel and mud
+ * weight percentages. The level of a backscatter grid (a beam amplitude or
+ * sidescan mosaic from mbmosaic) at a sample is the median of the smoothed
+ * grid within a radius around it. Each class gets the mean level of its
+ * samples, and each grid cell the class with the nearest mean: the class map.
+ * Leave-one-out validation predicts each sample from the class means of the
+ * other samples only and reports the accuracy, Cohen's kappa, the confusion
+ * matrix and bootstrap intervals of both.
+ *
+ * Several survey areas (--area, each with its own grids) share one class fit.
+ * Several level grids per area (for instance mosaics from two processing
+ * chains) are validated with the same samples and listed side by side.
+ */
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <getopt.h>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "mb_aux.h"
+#include "mb_define.h"
+#include "mb_status.h"
+
+constexpr char program_name[] = "mbbackclass";
+constexpr char help_message[] =
+    "mbbackclass classifies backscatter grids with sediment samples. Each class\n"
+    "gets the mean level of its samples in the smoothed grid, and each grid cell\n"
+    "the class with the nearest mean. Leave-one-out validation reports the\n"
+    "accuracy, kappa and confusion matrix of the classification. Several areas\n"
+    "(--area) share one class fit; several level grids per area are compared.";
+constexpr char usage_message[] =
+    "mbbackclass\n"
+    "\t--samples=file {-Sfile}\n"
+    "\t--label-column=name {-Lname} | --grain-columns=gravel,sand,mud {-Ggravel,sand,mud}\n"
+    "\t--level-grid=file {-Ifile}\n"
+    "\t--area=name {-Aname}\n"
+    "\t--bootstrap=count {-Bcount}\n"
+    "\t--class-map=file {-Cfile}\n"
+    "\t--grain-rule=gravel/mud {-Qgravel/mud}\n"
+    "\t--help {-H}\n"
+    "\t--id-column=name {-Dname}\n"
+    "\t--output=root {-Oroot}\n"
+    "\t--position-columns=lon,lat {-Plon,lat}\n"
+    "\t--radius=metres {-Rmetres}\n"
+    "\t--smooth=cells {-Wcells}\n"
+    "\t--verbose {-V}\n";
+
+/* most areas, level grids per area and classes */
+constexpr int MBBC_AREAS_MAX = 100;
+constexpr int MBBC_LEVELS_MAX = 10;
+constexpr int MBBC_CLASSES_MAX = 50;
+
+/* a sample's level needs this many grid cells with data within the radius */
+constexpr int MBBC_MIN_CELLS = 5;
+
+/* defaults: smoothing window (cells), radius (m), bootstrap resamples and seed */
+constexpr int MBBC_SMOOTH_DEFAULT = 5;
+constexpr int MBBC_SMOOTH_MAX = 101;
+constexpr double MBBC_RADIUS_DEFAULT = 25.0;
+constexpr int MBBC_BOOTSTRAP_DEFAULT = 2000;
+constexpr uint64_t MBBC_BOOTSTRAP_SEED = 20261213;
+
+/* metres per degree of longitude at the equator and of latitude */
+constexpr double MBBC_M_PER_DEG_LON = 111320.0;
+constexpr double MBBC_M_PER_DEG_LAT = 110540.0;
+
+/* class names of the grain size rule, in order of increasing grain size */
+constexpr const char *MBBC_GRAIN_CLASSES[3] = {"mud-rich", "sand", "coarse"};
+
+/* the samples per class at least needed for a class in the map */
+constexpr int MBBC_MAP_MIN_SAMPLES = 2;
+
+/* a grid read with mb_read_gmt_grd, values in the internal order
+   k = column * n_rows + row (rows from the south), nodata as NAN */
+struct Grid {
+	std::string file;
+	int n_columns = 0;
+	int n_rows = 0;
+	double xmin = 0.0;
+	double xmax = 0.0;
+	double ymin = 0.0;
+	double ymax = 0.0;
+	double dx = 0.0;
+	double dy = 0.0;
+	std::vector<float> value;
+};
+
+struct Area {
+	std::string name;
+	std::vector<Grid> level; /* level grids, smoothed after reading */
+};
+
+struct Sample {
+	std::string id;
+	double lon = 0.0;
+	double lat = 0.0;
+	int cls = -1;          /* class index */
+	int area = -1;         /* area index */
+	std::vector<double> level;  /* level per level grid, NAN if none */
+	std::vector<int> predicted; /* leave-one-out class per level grid, -1 if none */
+	std::string status;
+};
+
+/*--------------------------------------------------------------------*/
+static std::string mbbc_trim(const std::string &s) {
+	const size_t a = s.find_first_not_of(" \t\r\n");
+	if (a == std::string::npos)
+		return "";
+	const size_t b = s.find_last_not_of(" \t\r\n");
+	return s.substr(a, b - a + 1);
+}
+static std::string mbbc_lower(std::string s) {
+	for (char &ch : s)
+		ch = (char)tolower((unsigned char)ch);
+	return s;
+}
+/* splits a line of a comma- or tab-separated file (double quotes protect
+   separators) or, for separator ' ', of a whitespace-separated file */
+static std::vector<std::string> mbbc_split(const std::string &line, char sep) {
+	std::vector<std::string> fields;
+	if (sep == ' ') {
+		size_t i = 0;
+		while (i < line.size()) {
+			while (i < line.size() && isspace((unsigned char)line[i]))
+				i++;
+			if (i >= line.size())
+				break;
+			const size_t j = i;
+			while (i < line.size() && !isspace((unsigned char)line[i]))
+				i++;
+			fields.push_back(line.substr(j, i - j));
+		}
+		return fields;
+	}
+	std::string field;
+	bool quoted = false;
+	for (size_t i = 0; i < line.size(); i++) {
+		const char ch = line[i];
+		if (quoted) {
+			if (ch == '"' && i + 1 < line.size() && line[i + 1] == '"') {
+				field += '"';
+				i++;
+			}
+			else if (ch == '"')
+				quoted = false;
+			else
+				field += ch;
+		}
+		else if (ch == '"')
+			quoted = true;
+		else if (ch == sep) {
+			fields.push_back(mbbc_trim(field));
+			field.clear();
+		}
+		else if (ch != '\r' && ch != '\n')
+			field += ch;
+	}
+	fields.push_back(mbbc_trim(field));
+	return fields;
+}
+static int mbbc_column(const std::vector<std::string> &header, const std::string &name) {
+	for (size_t i = 0; i < header.size(); i++)
+		if (mbbc_lower(header[i]) == mbbc_lower(name))
+			return (int)i;
+	return -1;
+}
+static bool mbbc_number(const std::string &s, double *value) {
+	const std::string t = mbbc_trim(s);
+	if (t.empty())
+		return false;
+	char *end = nullptr;
+	*value = strtod(t.c_str(), &end);
+	return end != nullptr && *end == '\0' && std::isfinite(*value);
+}
+/* reads a grid; geographic grids only */
+static bool mbbc_read_grid(int verbose, const std::string &file, Grid *grid) {
+	mb_path path;
+	snprintf(path, sizeof(path), "%s", file.c_str());
+	int projection_mode;
+	mb_path projection_id = "";
+	float nodata;
+	int nxy;
+	double zmin, zmax;
+	float *data = nullptr;
+	int error = MB_ERROR_NO_ERROR;
+	if (mb_read_gmt_grd(verbose, path, &projection_mode, projection_id, &nodata, &nxy, &grid->n_columns, &grid->n_rows,
+	                    &zmin, &zmax, &grid->xmin, &grid->xmax, &grid->ymin, &grid->ymax, &grid->dx, &grid->dy, &data,
+	                    nullptr, nullptr, &error) != MB_SUCCESS || data == nullptr) {
+		fprintf(stderr, "\nUnable to read the grid %s\n", file.c_str());
+		return false;
+	}
+	grid->file = file;
+	bool ok = true;
+	if (projection_mode != MB_PROJECTION_GEOGRAPHIC) {
+		fprintf(stderr, "\nThe grid %s is projected (%s): mbbackclass needs geographic grids\n", file.c_str(),
+		        projection_id);
+		ok = false;
+	}
+	else if (grid->n_columns < 2 || grid->n_rows < 2 || !(grid->dx > 0.0) || !(grid->dy > 0.0) ||
+	         nxy != grid->n_columns * grid->n_rows) {
+		fprintf(stderr, "\nThe grid %s has fewer than two rows or columns\n", file.c_str());
+		ok = false;
+	}
+	else {
+		grid->value.assign(data, data + nxy);
+		for (float &v : grid->value)
+			if (v == nodata)
+				v = NAN;
+	}
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&data, &error);
+	return ok;
+}
+/* moving mean over n x n cells (n odd), the edge cells repeated beyond the
+   grid; a cell gets a value when more than half the window holds data */
+static void mbbc_smooth(Grid *grid, int n) {
+	if (n <= 1)
+		return;
+	const int h = n / 2;
+	const int nc = grid->n_columns;
+	const int nr = grid->n_rows;
+	std::vector<double> sum((size_t)nc * nr, 0.0);
+	std::vector<int> count((size_t)nc * nr, 0);
+	/* along the columns (rows varying), then along the rows */
+	for (int i = 0; i < nc; i++)
+		for (int j = 0; j < nr; j++) {
+			double s = 0.0;
+			int m = 0;
+			for (int d = -h; d <= h; d++) {
+				const int jj = std::min(std::max(j + d, 0), nr - 1);
+				const float v = grid->value[(size_t)i * nr + jj];
+				if (std::isfinite(v)) {
+					s += v;
+					m++;
+				}
+			}
+			sum[(size_t)i * nr + j] = s;
+			count[(size_t)i * nr + j] = m;
+		}
+	for (int i = 0; i < nc; i++)
+		for (int j = 0; j < nr; j++) {
+			double s = 0.0;
+			int m = 0;
+			for (int d = -h; d <= h; d++) {
+				const int ii = std::min(std::max(i + d, 0), nc - 1);
+				s += sum[(size_t)ii * nr + j];
+				m += count[(size_t)ii * nr + j];
+			}
+			grid->value[(size_t)i * nr + j] = 2 * m > n * n ? (float)(s / m) : NAN;
+		}
+}
+/* the median of the cells within radius metres of a position, NAN with fewer
+   than MBBC_MIN_CELLS cells holding data or outside the grid */
+static double mbbc_level_at(const Grid &grid, double lon, double lat, double radius) {
+	const double c = cos(lat * M_PI / 180.0);
+	const int i = (int)nearbyint((lon - grid.xmin) / grid.dx);
+	const int j = (int)nearbyint((lat - grid.ymin) / grid.dy);
+	if (i < 0 || i >= grid.n_columns || j < 0 || j >= grid.n_rows)
+		return NAN;
+	const int ni = (int)(radius / (grid.dx * MBBC_M_PER_DEG_LON * c)) + 1;
+	const int nj = (int)(radius / (grid.dy * MBBC_M_PER_DEG_LAT)) + 1;
+	std::vector<double> v;
+	for (int ii = std::max(0, i - ni); ii <= std::min(grid.n_columns - 1, i + ni); ii++)
+		for (int jj = std::max(0, j - nj); jj <= std::min(grid.n_rows - 1, j + nj); jj++) {
+			const float z = grid.value[(size_t)ii * grid.n_rows + jj];
+			if (std::isfinite(z))
+				v.push_back(z);
+		}
+	if ((int)v.size() < MBBC_MIN_CELLS)
+		return NAN;
+	std::sort(v.begin(), v.end());
+	const size_t m = v.size() / 2;
+	return v.size() % 2 == 1 ? v[m] : 0.5 * (v[m - 1] + v[m]);
+}
+static bool mbbc_inside(const Grid &grid, double lon, double lat) {
+	return lon >= grid.xmin && lon <= grid.xmax && lat >= grid.ymin && lat <= grid.ymax;
+}
+/* the class with the nearest mean (the first in class order on a tie), -1 if none */
+static int mbbc_nearest(double level, const std::vector<double> &mean) {
+	int best = -1;
+	for (size_t c = 0; c < mean.size(); c++)
+		if (std::isfinite(mean[c]) && (best < 0 || fabs(level - mean[c]) < fabs(level - mean[best])))
+			best = (int)c;
+	return best;
+}
+/* accuracy and Cohen's kappa of predictions (pairs of true and predicted class) */
+static void mbbc_agreement(const std::vector<int> &truth, const std::vector<int> &pred, int nclasses, double *accuracy,
+                           double *kappa) {
+	const size_t n = truth.size();
+	*accuracy = NAN;
+	*kappa = NAN;
+	if (n == 0)
+		return;
+	std::vector<double> pt(nclasses, 0.0), pp(nclasses, 0.0);
+	double po = 0.0;
+	for (size_t i = 0; i < n; i++) {
+		if (truth[i] == pred[i])
+			po += 1.0;
+		pt[truth[i]] += 1.0;
+		pp[pred[i]] += 1.0;
+	}
+	po /= n;
+	double pe = 0.0;
+	for (int c = 0; c < nclasses; c++)
+		pe += pt[c] / n * pp[c] / n;
+	*accuracy = po;
+	if (pe < 1.0)
+		*kappa = (po - pe) / (1.0 - pe);
+}
+/* percentile p (0-100) of the finite values, linear between ranks */
+static double mbbc_percentile(std::vector<double> v, double p) {
+	v.erase(std::remove_if(v.begin(), v.end(), [](double x) { return !std::isfinite(x); }), v.end());
+	if (v.empty())
+		return NAN;
+	std::sort(v.begin(), v.end());
+	const double r = p / 100.0 * (v.size() - 1);
+	const size_t lo = (size_t)floor(r);
+	const size_t hi = std::min(lo + 1, v.size() - 1);
+	return v[lo] + (r - lo) * (v[hi] - v[lo]);
+}
+/* writes accuracy, kappa, their bootstrap intervals and the confusion matrix */
+static void mbbc_report_agreement(FILE *fp, const char *what, const std::vector<int> &truth,
+                                  const std::vector<int> &pred, const std::vector<std::string> &classes, int nboot,
+                                  double *accuracy_out) {
+	const int nclasses = (int)classes.size();
+	double accuracy, kappa;
+	mbbc_agreement(truth, pred, nclasses, &accuracy, &kappa);
+	*accuracy_out = accuracy;
+	fprintf(fp, "%s: %zu samples, accuracy %.2f", what, truth.size(), accuracy);
+	std::vector<double> ba, bk;
+	if (nboot > 0 && !truth.empty()) {
+		std::mt19937_64 rng(MBBC_BOOTSTRAP_SEED);
+		std::vector<int> t(truth.size()), p(truth.size());
+		for (int b = 0; b < nboot; b++) {
+			for (size_t i = 0; i < truth.size(); i++) {
+				const size_t k = (size_t)(rng() % truth.size());
+				t[i] = truth[k];
+				p[i] = pred[k];
+			}
+			double a, kk;
+			mbbc_agreement(t, p, nclasses, &a, &kk);
+			ba.push_back(a);
+			bk.push_back(kk);
+		}
+		fprintf(fp, " (90%%: %.2f-%.2f)", mbbc_percentile(ba, 5.0), mbbc_percentile(ba, 95.0));
+	}
+	if (std::isfinite(kappa))
+		fprintf(fp, ", kappa %.2f", kappa);
+	else
+		fprintf(fp, ", kappa n/a");
+	if (!bk.empty())
+		fprintf(fp, " (90%%: %.2f-%.2f)", mbbc_percentile(bk, 5.0), mbbc_percentile(bk, 95.0));
+	fprintf(fp, "\n");
+	fprintf(fp, "  confusion matrix (rows: sample class, columns: predicted class)\n");
+	fprintf(fp, "  %-16s", "");
+	for (int c = 0; c < nclasses; c++)
+		fprintf(fp, " %10.10s", classes[c].c_str());
+	fprintf(fp, "\n");
+	for (int r = 0; r < nclasses; r++) {
+		fprintf(fp, "  %-16.16s", classes[r].c_str());
+		for (int c = 0; c < nclasses; c++) {
+			int m = 0;
+			for (size_t i = 0; i < truth.size(); i++)
+				if (truth[i] == r && pred[i] == c)
+					m++;
+			fprintf(fp, " %10d", m);
+		}
+		fprintf(fp, "\n");
+	}
+}
+/*--------------------------------------------------------------------*/
+
+int main(int argc, char **argv) {
+	int verbose = 0;
+	mb_path samples_file = "";
+	mb_path output_root = "mbbackclass";
+	mb_path class_map_file = "";
+	std::string label_column;
+	std::string grain_columns[3];
+	bool grain = false;
+	double grain_gravel = 5.0;
+	double grain_mud = 10.0;
+	std::string position_columns[2];
+	std::string id_column;
+	double radius = MBBC_RADIUS_DEFAULT;
+	int smooth = MBBC_SMOOTH_DEFAULT;
+	int nboot = MBBC_BOOTSTRAP_DEFAULT;
+	std::vector<Area> areas;
+
+	static struct option options[] = {{"area", required_argument, nullptr, 0},
+	                                  {"bootstrap", required_argument, nullptr, 0},
+	                                  {"class-map", required_argument, nullptr, 0},
+	                                  {"grain-columns", required_argument, nullptr, 0},
+	                                  {"grain-rule", required_argument, nullptr, 0},
+	                                  {"help", no_argument, nullptr, 0},
+	                                  {"id-column", required_argument, nullptr, 0},
+	                                  {"label-column", required_argument, nullptr, 0},
+	                                  {"level-grid", required_argument, nullptr, 0},
+	                                  {"output", required_argument, nullptr, 0},
+	                                  {"position-columns", required_argument, nullptr, 0},
+	                                  {"radius", required_argument, nullptr, 0},
+	                                  {"samples", required_argument, nullptr, 0},
+	                                  {"smooth", required_argument, nullptr, 0},
+	                                  {"verbose", no_argument, nullptr, 0},
+	                                  {nullptr, 0, nullptr, 0}};
+	bool help = false;
+	bool errflg = false;
+	int c;
+	int option_index;
+	while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:G:g:HhI:i:L:l:O:o:P:p:Q:q:R:r:S:s:VvW:w:", options,
+	                        &option_index)) != -1) {
+		const char *name = c == 0 ? options[option_index].name : nullptr;
+		if ((name != nullptr && strcmp(name, "area") == 0) || c == 'A' || c == 'a') {
+			if ((int)areas.size() < MBBC_AREAS_MAX) {
+				Area area;
+				area.name = std::string(optarg).substr(0, MB_PATH_MAXLINE / 4);
+				areas.push_back(area);
+			}
+			else
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "bootstrap") == 0) || c == 'B' || c == 'b') {
+			if (sscanf(optarg, "%d", &nboot) != 1 || nboot < 0)
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "class-map") == 0) || c == 'C' || c == 'c')
+			snprintf(class_map_file, sizeof(class_map_file), "%s", optarg);
+		else if ((name != nullptr && strcmp(name, "grain-columns") == 0) || c == 'G' || c == 'g') {
+			const std::vector<std::string> f = mbbc_split(optarg, ',');
+			if (f.size() == 3 && !f[0].empty() && !f[1].empty() && !f[2].empty()) {
+				for (int k = 0; k < 3; k++)
+					grain_columns[k] = f[k];
+				grain = true;
+			}
+			else
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "grain-rule") == 0) || c == 'Q' || c == 'q') {
+			if (sscanf(optarg, "%lf/%lf", &grain_gravel, &grain_mud) != 2 || grain_gravel < 0.0 || grain_mud < 0.0)
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "help") == 0) || c == 'H' || c == 'h')
+			help = true;
+		else if ((name != nullptr && strcmp(name, "id-column") == 0) || c == 'D' || c == 'd')
+			id_column = optarg;
+		else if ((name != nullptr && strcmp(name, "label-column") == 0) || c == 'L' || c == 'l')
+			label_column = optarg;
+		else if ((name != nullptr && strcmp(name, "level-grid") == 0) || c == 'I' || c == 'i') {
+			if (areas.empty())
+				areas.push_back(Area());
+			if ((int)areas.back().level.size() < MBBC_LEVELS_MAX) {
+				Grid grid;
+				grid.file = std::string(optarg).substr(0, MB_PATH_MAXLINE - 1);
+				areas.back().level.push_back(grid);
+			}
+			else
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "output") == 0) || c == 'O' || c == 'o')
+			snprintf(output_root, sizeof(output_root), "%s", optarg);
+		else if ((name != nullptr && strcmp(name, "position-columns") == 0) || c == 'P' || c == 'p') {
+			const std::vector<std::string> f = mbbc_split(optarg, ',');
+			if (f.size() == 2 && !f[0].empty() && !f[1].empty()) {
+				position_columns[0] = f[0];
+				position_columns[1] = f[1];
+			}
+			else
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "radius") == 0) || c == 'R' || c == 'r') {
+			if (sscanf(optarg, "%lf", &radius) != 1 || !(radius > 0.0))
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "samples") == 0) || c == 'S' || c == 's')
+			snprintf(samples_file, sizeof(samples_file), "%s", optarg);
+		else if ((name != nullptr && strcmp(name, "smooth") == 0) || c == 'W' || c == 'w') {
+			if (sscanf(optarg, "%d", &smooth) != 1 || smooth < 0 || smooth > MBBC_SMOOTH_MAX ||
+			    (smooth > 1 && smooth % 2 == 0))
+				errflg = true;
+		}
+		else if ((name != nullptr && strcmp(name, "verbose") == 0) || c == 'V' || c == 'v')
+			verbose++;
+		else
+			errflg = true;
+	}
+	if (!help && (strlen(samples_file) == 0 || grain == !label_column.empty()))
+		errflg = true;
+
+	if (errflg) {
+		fprintf(stderr, "usage: %s\n", usage_message);
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_USAGE);
+	}
+	if (verbose == 1 || help) {
+		fprintf(stderr, "\nProgram %s\n", program_name);
+		fprintf(stderr, "MB-system Version %s\n", MB_VERSION);
+	}
+	if (help) {
+		fprintf(stderr, "\n%s\n", help_message);
+		fprintf(stderr, "\nusage: %s\n", usage_message);
+		exit(MB_ERROR_NO_ERROR);
+	}
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  Program <%s>\n", program_name);
+		fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
+		fprintf(stderr, "dbg2  Control Parameters:\n");
+		fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+		fprintf(stderr, "dbg2       samples_file:     %s\n", samples_file);
+		fprintf(stderr, "dbg2       label_column:     %s\n", label_column.c_str());
+		fprintf(stderr, "dbg2       grain:            %d %s,%s,%s %f/%f\n", grain, grain_columns[0].c_str(),
+		        grain_columns[1].c_str(), grain_columns[2].c_str(), grain_gravel, grain_mud);
+		fprintf(stderr, "dbg2       class_map_file:   %s\n", class_map_file);
+		fprintf(stderr, "dbg2       output_root:      %s\n", output_root);
+		fprintf(stderr, "dbg2       radius:           %f\n", radius);
+		fprintf(stderr, "dbg2       smooth:           %d\n", smooth);
+		fprintf(stderr, "dbg2       nboot:            %d\n", nboot);
+		for (size_t a = 0; a < areas.size(); a++)
+			for (size_t g = 0; g < areas[a].level.size(); g++)
+				fprintf(stderr, "dbg2       area %zu %s level %zu: %s\n", a, areas[a].name.c_str(), g,
+				        areas[a].level[g].file.c_str());
+	}
+
+	/* every area needs the same number of level grids */
+	int nlevels = areas.empty() ? 0 : (int)areas[0].level.size();
+	for (const Area &area : areas)
+		if ((int)area.level.size() != nlevels || nlevels == 0) {
+			fprintf(stderr, "\nEvery area needs a level grid (--level-grid), and all areas the same number\n");
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_BAD_USAGE);
+		}
+	for (size_t a = 0; a < areas.size(); a++) {
+		if (areas[a].name.empty() && areas.size() > 1)
+			areas[a].name = "area" + std::to_string(a + 1);
+		for (size_t b = 0; b < a; b++)
+			if (areas[a].name == areas[b].name) {
+				fprintf(stderr, "\nTwo areas are named %s\n", areas[a].name.c_str());
+				fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+				exit(MB_ERROR_BAD_USAGE);
+			}
+	}
+
+	/* the class map: "label = class" lines */
+	std::vector<std::string> classes;
+	std::vector<std::pair<std::string, int>> class_map;
+	if (grain) {
+		for (int k = 0; k < 3; k++)
+			classes.push_back(MBBC_GRAIN_CLASSES[k]);
+	}
+	else if (strlen(class_map_file) > 0) {
+		FILE *fp = fopen(class_map_file, "r");
+		if (fp == nullptr) {
+			fprintf(stderr, "\nUnable to open the class map %s\n", class_map_file);
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_OPEN_FAIL);
+		}
+		char line[MB_PATH_MAXLINE];
+		int nline = 0;
+		bool bad = false;
+		while (fgets(line, sizeof(line), fp) != nullptr) {
+			nline++;
+			const std::string s = mbbc_trim(line);
+			if (s.empty() || s[0] == '#')
+				continue;
+			const size_t eq = s.find('=');
+			const std::string label = eq == std::string::npos ? "" : mbbc_trim(s.substr(0, eq));
+			const std::string cls = eq == std::string::npos ? "" : mbbc_trim(s.substr(eq + 1));
+			if (label.empty() || cls.empty()) {
+				fprintf(stderr, "\nLine %d of the class map %s is not \"label = class\"\n", nline, class_map_file);
+				bad = true;
+				break;
+			}
+			int k = -1;
+			for (size_t i = 0; i < classes.size(); i++)
+				if (classes[i] == cls)
+					k = (int)i;
+			if (k < 0) {
+				if ((int)classes.size() >= MBBC_CLASSES_MAX) {
+					fprintf(stderr, "\nThe class map %s names more than %d classes\n", class_map_file, MBBC_CLASSES_MAX);
+					bad = true;
+					break;
+				}
+				classes.push_back(cls);
+				k = (int)classes.size() - 1;
+			}
+			class_map.push_back(std::make_pair(mbbc_lower(label), k));
+		}
+		fclose(fp);
+		if (bad || class_map.empty()) {
+			if (!bad)
+				fprintf(stderr, "\nThe class map %s holds no classes\n", class_map_file);
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_BAD_FORMAT);
+		}
+	}
+
+	/* the samples */
+	FILE *sfp = fopen(samples_file, "r");
+	if (sfp == nullptr) {
+		fprintf(stderr, "\nUnable to open the sample file %s\n", samples_file);
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_OPEN_FAIL);
+	}
+	std::vector<Sample> samples;
+	int nrows = 0;
+	int nskip_position = 0;
+	int nskip_class = 0;
+	std::vector<std::string> unmapped;
+	{
+		std::vector<std::string> header;
+		char sep = ',';
+		bool sep_known = false;
+		int col_lon = -1, col_lat = -1, col_id = -1, col_label = -1, col_grain[3] = {-1, -1, -1};
+		std::string line;
+		char buffer[4096];
+		bool bad = false;
+		while (!bad && fgets(buffer, sizeof(buffer), sfp) != nullptr) {
+			line = buffer;
+			while (strchr(buffer, '\n') == nullptr && fgets(buffer, sizeof(buffer), sfp) != nullptr)
+				line += buffer;
+			/* a quoted field may hold line breaks: read on while a quote is open */
+			while (sep_known && sep != ' ' && std::count(line.begin(), line.end(), '"') % 2 == 1 &&
+			       fgets(buffer, sizeof(buffer), sfp) != nullptr) {
+				line += buffer;
+				while (strchr(buffer, '\n') == nullptr && fgets(buffer, sizeof(buffer), sfp) != nullptr)
+					line += buffer;
+			}
+			const std::string t = mbbc_trim(line);
+			if (t.empty() || t[0] == '#')
+				continue;
+			if (header.empty()) {
+				sep = t.find(',') != std::string::npos ? ',' : (t.find('\t') != std::string::npos ? '\t' : ' ');
+				sep_known = true;
+				header = mbbc_split(t, sep);
+				if (!position_columns[0].empty()) {
+					col_lon = mbbc_column(header, position_columns[0]);
+					col_lat = mbbc_column(header, position_columns[1]);
+				}
+				else {
+					const char *pairs[4][2] = {{"X", "Y"}, {"LON", "LAT"}, {"LONG", "LAT"}, {"LONGITUDE", "LATITUDE"}};
+					for (int k = 0; k < 4 && (col_lon < 0 || col_lat < 0); k++) {
+						col_lon = mbbc_column(header, pairs[k][0]);
+						col_lat = mbbc_column(header, pairs[k][1]);
+					}
+				}
+				col_id = id_column.empty() ? 0 : mbbc_column(header, id_column);
+				if (grain)
+					for (int k = 0; k < 3; k++)
+						col_grain[k] = mbbc_column(header, grain_columns[k]);
+				else
+					col_label = mbbc_column(header, label_column);
+				if (col_lon < 0 || col_lat < 0 || col_id < 0 || (grain && (col_grain[0] < 0 || col_grain[2] < 0)) ||
+				    (!grain && col_label < 0)) {
+					fprintf(stderr, "\nThe sample file %s lacks a column named in the options (position, id, %s)\n",
+					        samples_file, grain ? "grain sizes" : "label");
+					bad = true;
+				}
+				continue;
+			}
+			nrows++;
+			const std::vector<std::string> f = mbbc_split(t, sep);
+			auto field = [&f](int k) { return k >= 0 && k < (int)f.size() ? f[k] : std::string(); };
+			Sample s;
+			s.id = field(col_id);
+			if (!mbbc_number(field(col_lon), &s.lon) || !mbbc_number(field(col_lat), &s.lat) || fabs(s.lat) > 90.0) {
+				nskip_position++;
+				continue;
+			}
+			if (grain) {
+				double gravel, mud;
+				if (!mbbc_number(field(col_grain[0]), &gravel) || !mbbc_number(field(col_grain[2]), &mud)) {
+					nskip_class++;
+					continue;
+				}
+				s.cls = gravel >= grain_gravel ? 2 : (mud >= grain_mud ? 0 : 1);
+			}
+			else {
+				const std::string label = field(col_label);
+				if (label.empty()) {
+					nskip_class++;
+					continue;
+				}
+				if (!class_map.empty()) {
+					const std::string low = mbbc_lower(label);
+					for (const auto &m : class_map)
+						if (m.first == low)
+							s.cls = m.second;
+					if (s.cls < 0) {
+						if (std::find(unmapped.begin(), unmapped.end(), label) == unmapped.end())
+							unmapped.push_back(label);
+						nskip_class++;
+						continue;
+					}
+				}
+				else {
+					for (size_t k = 0; k < classes.size(); k++)
+						if (classes[k] == label)
+							s.cls = (int)k;
+					if (s.cls < 0) {
+						if ((int)classes.size() >= MBBC_CLASSES_MAX) {
+							fprintf(stderr, "\nThe sample file %s holds more than %d labels: merge them with --class-map\n",
+							        samples_file, MBBC_CLASSES_MAX);
+							bad = true;
+							break;
+						}
+						classes.push_back(label);
+						s.cls = (int)classes.size() - 1;
+					}
+				}
+			}
+			samples.push_back(s);
+		}
+		fclose(sfp);
+		if (bad || header.empty()) {
+			if (!bad)
+				fprintf(stderr, "\nThe sample file %s has no header line\n", samples_file);
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_BAD_FORMAT);
+		}
+	}
+	const int nclasses = (int)classes.size();
+	if (verbose > 0)
+		fprintf(stderr, "%d sample rows read from %s: %zu with a position and a class\n", nrows, samples_file,
+		        samples.size());
+
+	/* the grids, smoothed */
+	for (Area &area : areas)
+		for (Grid &grid : area.level) {
+			if (!mbbc_read_grid(verbose, grid.file, &grid)) {
+				fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+				exit(MB_ERROR_OPEN_FAIL);
+			}
+			mbbc_smooth(&grid, smooth);
+			if (verbose > 0)
+				fprintf(stderr, "Level grid %s: %d x %d cells\n", grid.file.c_str(), grid.n_columns, grid.n_rows);
+		}
+
+	/* each sample's area (the first whose first level grid holds the position)
+	   and levels; used are the samples with a level in every level grid */
+	std::vector<int> used;
+	int noutside = 0;
+	int nnolevel = 0;
+	for (size_t i = 0; i < samples.size(); i++) {
+		Sample &s = samples[i];
+		for (size_t a = 0; a < areas.size() && s.area < 0; a++)
+			if (mbbc_inside(areas[a].level[0], s.lon, s.lat))
+				s.area = (int)a;
+		s.level.assign(nlevels, NAN);
+		s.predicted.assign(nlevels, -1);
+		if (s.area < 0) {
+			s.status = "outside";
+			noutside++;
+			continue;
+		}
+		bool all = true;
+		for (int g = 0; g < nlevels; g++) {
+			s.level[g] = mbbc_level_at(areas[s.area].level[g], s.lon, s.lat, radius);
+			if (!std::isfinite(s.level[g]))
+				all = false;
+		}
+		if (!all) {
+			s.status = "too_few_cells";
+			nnolevel++;
+			continue;
+		}
+		s.status = "used";
+		used.push_back((int)i);
+	}
+	if (used.empty()) {
+		fprintf(stderr, "\nNo sample has a level in every level grid\n");
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_NO_DATA_LOADED);
+	}
+
+	/* class means per level grid, from all used samples, and the leave-one-out
+	   predictions */
+	std::vector<std::vector<double>> mean(nlevels, std::vector<double>(nclasses, NAN));
+	std::vector<std::vector<double>> sd(nlevels, std::vector<double>(nclasses, NAN));
+	std::vector<int> count(nclasses, 0);
+	for (int i : used)
+		count[samples[i].cls]++;
+	for (int g = 0; g < nlevels; g++) {
+		std::vector<double> sum(nclasses, 0.0), sum2(nclasses, 0.0);
+		for (int i : used) {
+			sum[samples[i].cls] += samples[i].level[g];
+			sum2[samples[i].cls] += samples[i].level[g] * samples[i].level[g];
+		}
+		for (int k = 0; k < nclasses; k++)
+			if (count[k] > 0) {
+				mean[g][k] = sum[k] / count[k];
+				if (count[k] > 1)
+					sd[g][k] = sqrt(std::max(0.0, (sum2[k] - sum[k] * sum[k] / count[k]) / (count[k] - 1)));
+			}
+		for (int i : used) {
+			std::vector<double> m(nclasses, NAN);
+			for (int k = 0; k < nclasses; k++) {
+				const int n = count[k] - (samples[i].cls == k ? 1 : 0);
+				if (n > 0)
+					m[k] = (sum[k] - (samples[i].cls == k ? samples[i].level[g] : 0.0)) / n;
+			}
+			samples[i].predicted[g] = mbbc_nearest(samples[i].level[g], m);
+		}
+	}
+
+	/* the class map of each area from its first level grid; classes with too
+	   few samples are left out */
+	std::vector<double> map_mean = mean[0];
+	std::vector<std::string> left_out;
+	for (int k = 0; k < nclasses; k++)
+		if (count[k] < MBBC_MAP_MIN_SAMPLES) {
+			map_mean[k] = NAN;
+			left_out.push_back(classes[k]);
+		}
+	std::vector<std::string> map_files;
+	std::vector<std::vector<long>> map_cells(areas.size(), std::vector<long>(nclasses, 0));
+	for (size_t a = 0; a < areas.size(); a++) {
+		const Grid &grid = areas[a].level[0];
+		std::vector<float> cls(grid.value.size(), MB_DEFAULT_GRID_NODATA);
+		for (size_t k = 0; k < grid.value.size(); k++)
+			if (std::isfinite(grid.value[k])) {
+				const int n = mbbc_nearest(grid.value[k], map_mean);
+				if (n >= 0) {
+					cls[k] = (float)(n + 1);
+					map_cells[a][n]++;
+				}
+			}
+		std::string file = std::string(output_root) + (areas[a].name.empty() ? "" : "_" + areas[a].name) + "_level.grd";
+		mb_path path;
+		snprintf(path, sizeof(path), "%s", file.c_str());
+		mb_path projection = "Geographic";
+		int error = MB_ERROR_NO_ERROR;
+		if (mb_write_gmt_grd(verbose, path, cls.data(), MB_DEFAULT_GRID_NODATA, grid.n_columns, grid.n_rows, grid.xmin,
+		                     grid.xmax, grid.ymin, grid.ymax, 1.0, (double)nclasses, grid.dx, grid.dy,
+		                     "Longitude (degrees)", "Latitude (degrees)", "Class",
+		                     "Sediment classes from the backscatter level", projection, argc, argv,
+		                     &error) != MB_SUCCESS) {
+			fprintf(stderr, "\nUnable to write the class map %s\n", path);
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_WRITE_FAIL);
+		}
+		map_files.push_back(file);
+	}
+
+	/* the report */
+	const std::string report_file = std::string(output_root) + "_report.txt";
+	FILE *rfp = fopen(report_file.c_str(), "w");
+	if (rfp == nullptr) {
+		fprintf(stderr, "\nUnable to open the report %s\n", report_file.c_str());
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_OPEN_FAIL);
+	}
+	fprintf(rfp, "## Sediment classification report generated by program %s\n", program_name);
+	fprintf(rfp, "## MB-system Version %s\n", MB_VERSION);
+	fprintf(rfp, "## Report format: 1.0\n");
+	fprintf(rfp, "## Command:");
+	for (int i = 0; i < argc; i++)
+		fprintf(rfp, " %s", argv[i]);
+	fprintf(rfp, "\n\n");
+	fprintf(rfp, "Samples: %s, %d rows; %zu with a position and a class", samples_file, nrows, samples.size());
+	if (nskip_position > 0)
+		fprintf(rfp, "; %d without a position", nskip_position);
+	if (nskip_class > 0)
+		fprintf(rfp, "; %d without a %s", nskip_class, grain ? "gravel or mud percentage" : "known label");
+	fprintf(rfp, "\n");
+	if (!unmapped.empty()) {
+		fprintf(rfp, "Labels not in the class map %s:", class_map_file);
+		for (const std::string &u : unmapped)
+			fprintf(rfp, " \"%s\"", u.c_str());
+		fprintf(rfp, "\n");
+	}
+	fprintf(rfp, "Used: %zu samples with a level in every level grid; %d outside all areas, %d with fewer than %d cells "
+	             "holding data within %.1f m\n",
+	        used.size(), noutside, nnolevel, MBBC_MIN_CELLS, radius);
+	if (grain)
+		fprintf(rfp, "Classes from grain sizes (%s, %s): coarse if gravel >= %g %%, else mud-rich if mud >= %g %%, else "
+		             "sand\n",
+		        grain_columns[0].c_str(), grain_columns[2].c_str(), grain_gravel, grain_mud);
+	else
+		fprintf(rfp, "Classes from the labels in column %s%s%s\n", label_column.c_str(),
+		        strlen(class_map_file) > 0 ? ", merged by the class map " : "", class_map_file);
+	fprintf(rfp, "Level at a sample: median of the grid, smoothed over %d x %d cells, within %.1f m\n\n", smooth > 1 ? smooth : 1,
+	        smooth > 1 ? smooth : 1, radius);
+	for (size_t a = 0; a < areas.size(); a++) {
+		int n = 0;
+		for (int i : used)
+			if (samples[i].area == (int)a)
+				n++;
+		fprintf(rfp, "Area %s: %d samples used\n", areas[a].name.empty() ? "(one area)" : areas[a].name.c_str(), n);
+		for (int g = 0; g < nlevels; g++)
+			fprintf(rfp, "  level grid %d: %s\n", g + 1, areas[a].level[g].file.c_str());
+	}
+	fprintf(rfp, "\nClass  number  samples\n");
+	for (int k = 0; k < nclasses; k++)
+		fprintf(rfp, "%-16s %4d %6d\n", classes[k].c_str(), k + 1, count[k]);
+	if (nclasses * 5 > (int)used.size())
+		fprintf(rfp, "Warning: %d classes for %zu samples; with fewer than about 5 samples per class the accuracies "
+		             "mean little (merge classes with --class-map)\n",
+		        nclasses, used.size());
+	std::vector<double> accuracy(nlevels, NAN);
+	for (int g = 0; g < nlevels; g++) {
+		fprintf(rfp, "\nLevel grid %d\n", g + 1);
+		std::vector<int> order;
+		for (int k = 0; k < nclasses; k++) {
+			if (std::isfinite(mean[g][k]))
+				order.push_back(k);
+			fprintf(rfp, "  %-16s mean %8.2f dB", classes[k].c_str(), mean[g][k]);
+			if (std::isfinite(sd[g][k]))
+				fprintf(rfp, "  sd %6.2f dB", sd[g][k]);
+			fprintf(rfp, "\n");
+		}
+		std::sort(order.begin(), order.end(), [&](int x, int y) { return mean[g][x] < mean[g][y]; });
+		if (order.size() > 1) {
+			fprintf(rfp, "  class limits (dB):");
+			for (size_t k = 1; k < order.size(); k++)
+				fprintf(rfp, " %s | %.2f | %s%s", classes[order[k - 1]].c_str(), 0.5 * (mean[g][order[k - 1]] + mean[g][order[k]]),
+				        classes[order[k]].c_str(), k + 1 < order.size() ? ";" : "");
+			fprintf(rfp, "\n");
+		}
+		std::vector<int> truth, pred;
+		for (int i : used)
+			if (samples[i].predicted[g] >= 0) {
+				truth.push_back(samples[i].cls);
+				pred.push_back(samples[i].predicted[g]);
+			}
+		mbbc_report_agreement(rfp, "  leave-one-out", truth, pred, classes, nboot, &accuracy[g]);
+	}
+	for (int g = 1; g < nlevels; g++) {
+		fprintf(rfp, "\nSamples predicted differently with level grid %d than with level grid 1:", g + 1);
+		int n = 0;
+		for (int i : used)
+			if (samples[i].predicted[g] != samples[i].predicted[0]) {
+				fprintf(rfp, "\n  %s (%s): %s -> %s", samples[i].id.c_str(), classes[samples[i].cls].c_str(),
+				        samples[i].predicted[0] >= 0 ? classes[samples[i].predicted[0]].c_str() : "none",
+				        samples[i].predicted[g] >= 0 ? classes[samples[i].predicted[g]].c_str() : "none");
+				n++;
+			}
+		fprintf(rfp, "%s\n", n == 0 ? " none" : "");
+	}
+	fprintf(rfp, "\nClass maps from level grid 1 (nearest class mean):\n");
+	if (!left_out.empty()) {
+		fprintf(rfp, "  left out (fewer than %d samples):", MBBC_MAP_MIN_SAMPLES);
+		for (const std::string &l : left_out)
+			fprintf(rfp, " %s", l.c_str());
+		fprintf(rfp, "\n");
+	}
+	for (size_t a = 0; a < areas.size(); a++) {
+		long total = 0;
+		for (int k = 0; k < nclasses; k++)
+			total += map_cells[a][k];
+		fprintf(rfp, "  %s:", map_files[a].c_str());
+		for (int k = 0; k < nclasses; k++)
+			fprintf(rfp, " %s %.1f %%%s", classes[k].c_str(), total > 0 ? 100.0 * map_cells[a][k] / total : 0.0,
+			        k + 1 < nclasses ? "," : "");
+		fprintf(rfp, "\n");
+	}
+	const bool report_ok = !ferror(rfp);
+	if (fclose(rfp) != 0 || !report_ok) {
+		fprintf(stderr, "\nUnable to write the report %s\n", report_file.c_str());
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_WRITE_FAIL);
+	}
+
+	/* one line per sample */
+	const std::string list_file = std::string(output_root) + "_samples.txt";
+	FILE *lfp = fopen(list_file.c_str(), "w");
+	if (lfp == nullptr) {
+		fprintf(stderr, "\nUnable to open the sample list %s\n", list_file.c_str());
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_OPEN_FAIL);
+	}
+	fprintf(lfp, "## Sample list generated by program %s\n", program_name);
+	fprintf(lfp, "## Sample list format: 1.0\n");
+	fprintf(lfp, "# id\tarea\tlongitude\tlatitude\tclass");
+	for (int g = 0; g < nlevels; g++)
+		fprintf(lfp, "\tlevel_%d\tpredicted_%d", g + 1, g + 1);
+	fprintf(lfp, "\tstatus\n");
+	for (const Sample &s : samples) {
+		fprintf(lfp, "%s\t%s\t%.8f\t%.8f\t%s", s.id.c_str(),
+		        s.area >= 0 ? (areas[s.area].name.empty() ? "-" : areas[s.area].name.c_str()) : "-", s.lon, s.lat,
+		        classes[s.cls].c_str());
+		for (int g = 0; g < nlevels; g++) {
+			if (std::isfinite(s.level[g]))
+				fprintf(lfp, "\t%.3f", s.level[g]);
+			else
+				fprintf(lfp, "\tNaN");
+			fprintf(lfp, "\t%s", s.predicted[g] >= 0 ? classes[s.predicted[g]].c_str() : "-");
+		}
+		fprintf(lfp, "\t%s\n", s.status.c_str());
+	}
+	const bool list_ok = !ferror(lfp);
+	if (fclose(lfp) != 0 || !list_ok) {
+		fprintf(stderr, "\nUnable to write the sample list %s\n", list_file.c_str());
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_WRITE_FAIL);
+	}
+
+	if (verbose > 0) {
+		fprintf(stderr, "%zu samples used in %zu areas; leave-one-out accuracy:", used.size(), areas.size());
+		for (int g = 0; g < nlevels; g++)
+			fprintf(stderr, " %.2f", accuracy[g]);
+		fprintf(stderr, "\nReport %s, sample list %s, class maps", report_file.c_str(), list_file.c_str());
+		for (const std::string &f : map_files)
+			fprintf(stderr, " %s", f.c_str());
+		fprintf(stderr, "\n");
+	}
+
+	exit(MB_ERROR_NO_ERROR);
+}
+/*--------------------------------------------------------------------*/

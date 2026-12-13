@@ -19,6 +19,8 @@ check_SCRIPTS += mbauvloglist_test.py
 
 TESTS += mbbackangle_test.py
 check_SCRIPTS += mbbackangle_test.py
+TESTS += mbbackclass_test.py
+check_SCRIPTS += mbbackclass_test.py
 
 TESTS += mbclean_test.py
 check_SCRIPTS += mbclean_test.py
