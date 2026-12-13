@@ -36,6 +36,12 @@
  * Several survey areas (--area, each with its own grids) share one class fit.
  * Several level grids per area (for instance mosaics from two processing
  * chains) are validated with the same samples and listed side by side.
+ *
+ * With a grid of acoustic themes (from mbbackara --theme-grid) each theme
+ * of an area gets the class most common among its samples; themes from
+ * different areas are different themes. The theme map holds each cell's
+ * theme class, 0 for themes without samples, and leave-one-out validation
+ * predicts each sample from the other samples in its theme.
  */
 
 #include <algorithm>
@@ -59,7 +65,9 @@ constexpr char help_message[] =
     "gets the mean level of its samples in the smoothed grid, and each grid cell\n"
     "the class with the nearest mean. Leave-one-out validation reports the\n"
     "accuracy, kappa and confusion matrix of the classification. Several areas\n"
-    "(--area) share one class fit; several level grids per area are compared.";
+    "(--area) share one class fit; several level grids per area are compared.\n"
+    "With a theme grid from mbbackara each acoustic theme gets the class most\n"
+    "common among its samples.";
 constexpr char usage_message[] =
     "mbbackclass\n"
     "\t--samples=file {-Sfile}\n"
@@ -75,6 +83,7 @@ constexpr char usage_message[] =
     "\t--position-columns=lon,lat {-Plon,lat}\n"
     "\t--radius=metres {-Rmetres}\n"
     "\t--smooth=cells {-Wcells}\n"
+    "\t--theme-grid=file {-Tfile}\n"
     "\t--verbose {-V}\n";
 
 /* most areas, level grids per area and classes */
@@ -99,6 +108,9 @@ constexpr double MBBC_M_PER_DEG_LAT = 110540.0;
 /* class names of the grain size rule, in order of increasing grain size */
 constexpr const char *MBBC_GRAIN_CLASSES[3] = {"mud-rich", "sand", "coarse"};
 
+/* the largest theme number of a theme grid */
+constexpr int MBBC_THEMES_MAX = 1000;
+
 /* the samples per class at least needed for a class in the map */
 constexpr int MBBC_MAP_MIN_SAMPLES = 2;
 
@@ -120,6 +132,8 @@ struct Grid {
 struct Area {
 	std::string name;
 	std::vector<Grid> level; /* level grids, smoothed after reading */
+	Grid theme;              /* theme grid (file empty if none) */
+	int nthemes = 0;         /* largest theme number in the theme grid */
 };
 
 struct Sample {
@@ -130,6 +144,8 @@ struct Sample {
 	int area = -1;         /* area index */
 	std::vector<double> level;  /* level per level grid, NAN if none */
 	std::vector<int> predicted; /* leave-one-out class per level grid, -1 if none */
+	int theme = -1;             /* theme of the sample's cell, -1 if none */
+	int predicted_theme = -1;   /* leave-one-out class from the theme, -1 if none */
 	std::string status;
 };
 
@@ -432,13 +448,14 @@ int main(int argc, char **argv) {
 	                                  {"radius", required_argument, nullptr, 0},
 	                                  {"samples", required_argument, nullptr, 0},
 	                                  {"smooth", required_argument, nullptr, 0},
+	                                  {"theme-grid", required_argument, nullptr, 0},
 	                                  {"verbose", no_argument, nullptr, 0},
 	                                  {nullptr, 0, nullptr, 0}};
 	bool help = false;
 	bool errflg = false;
 	int c;
 	int option_index;
-	while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:G:g:HhI:i:L:l:O:o:P:p:Q:q:R:r:S:s:VvW:w:", options,
+	while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:G:g:HhI:i:L:l:O:o:P:p:Q:q:R:r:S:s:T:t:VvW:w:", options,
 	                        &option_index)) != -1) {
 		const char *name = c == 0 ? options[option_index].name : nullptr;
 		if ((name != nullptr && strcmp(name, "area") == 0) || c == 'A' || c == 'a') {
@@ -509,6 +526,14 @@ int main(int argc, char **argv) {
 			    (smooth > 1 && smooth % 2 == 0))
 				errflg = true;
 		}
+		else if ((name != nullptr && strcmp(name, "theme-grid") == 0) || c == 'T' || c == 't') {
+			if (areas.empty())
+				areas.push_back(Area());
+			if (areas.back().theme.file.empty())
+				areas.back().theme.file = std::string(optarg).substr(0, MB_PATH_MAXLINE - 1);
+			else
+				errflg = true;
+		}
 		else if ((name != nullptr && strcmp(name, "verbose") == 0) || c == 'V' || c == 'v')
 			verbose++;
 		else
@@ -549,6 +574,8 @@ int main(int argc, char **argv) {
 			for (size_t g = 0; g < areas[a].level.size(); g++)
 				fprintf(stderr, "dbg2       area %zu %s level %zu: %s\n", a, areas[a].name.c_str(), g,
 				        areas[a].level[g].file.c_str());
+		for (size_t a = 0; a < areas.size(); a++)
+			fprintf(stderr, "dbg2       area %zu %s theme: %s\n", a, areas[a].name.c_str(), areas[a].theme.file.c_str());
 	}
 
 	/* every area needs the same number of level grids */
@@ -764,6 +791,29 @@ int main(int argc, char **argv) {
 			if (verbose > 0)
 				fprintf(stderr, "Level grid %s: %d x %d cells\n", grid.file.c_str(), grid.n_columns, grid.n_rows);
 		}
+	/* the theme grids: themes are the whole numbers 1 to MBBC_THEMES_MAX */
+	bool any_theme = false;
+	for (Area &area : areas) {
+		if (area.theme.file.empty())
+			continue;
+		any_theme = true;
+		const std::string file = area.theme.file;
+		if (!mbbc_read_grid(verbose, file, &area.theme)) {
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_OPEN_FAIL);
+		}
+		for (float &v : area.theme.value) {
+			if (std::isfinite(v) && v >= 0.5 && v < MBBC_THEMES_MAX + 0.5) {
+				v = (float)nearbyint(v);
+				area.nthemes = std::max(area.nthemes, (int)v);
+			}
+			else
+				v = NAN;
+		}
+		if (verbose > 0)
+			fprintf(stderr, "Theme grid %s: %d x %d cells, %d themes\n", file.c_str(), area.theme.n_columns,
+			        area.theme.n_rows, area.nthemes);
+	}
 
 	/* each sample's area (the first whose first level grid holds the position)
 	   and levels; used are the samples with a level in every level grid */
@@ -871,6 +921,83 @@ int main(int argc, char **argv) {
 		map_files.push_back(file);
 	}
 
+	/* themes: each theme of an area gets the class most common among its
+	   samples (on a tie the class with more samples overall, then the lower
+	   class number); leave-one-out from the other samples of the theme */
+	std::vector<std::vector<std::vector<int>>> theme_count(areas.size());
+	std::vector<std::vector<int>> theme_class(areas.size());
+	auto majority = [&](const std::vector<int> &n) {
+		int best = -1;
+		for (int k = 0; k < nclasses; k++)
+			if (n[k] > 0 && (best < 0 || n[k] > n[best] || (n[k] == n[best] && count[k] > count[best])))
+				best = k;
+		return best;
+	};
+	std::vector<std::string> theme_files(areas.size());
+	std::vector<std::vector<long>> theme_cells(areas.size());
+	std::vector<std::vector<long>> theme_map_cells(areas.size(), std::vector<long>(nclasses + 1, 0));
+	if (any_theme) {
+		for (size_t a = 0; a < areas.size(); a++) {
+			theme_count[a].assign(areas[a].nthemes + 1, std::vector<int>(nclasses, 0));
+			theme_class[a].assign(areas[a].nthemes + 1, -1);
+			theme_cells[a].assign(areas[a].nthemes + 1, 0);
+		}
+		for (int i : used) {
+			Sample &s = samples[i];
+			const Grid &grid = areas[s.area].theme;
+			if (grid.file.empty() || grid.value.empty())
+				continue;
+			const int ii = (int)nearbyint((s.lon - grid.xmin) / grid.dx);
+			const int jj = (int)nearbyint((s.lat - grid.ymin) / grid.dy);
+			if (ii < 0 || ii >= grid.n_columns || jj < 0 || jj >= grid.n_rows)
+				continue;
+			const float v = grid.value[(size_t)ii * grid.n_rows + jj];
+			if (std::isfinite(v)) {
+				s.theme = (int)v;
+				theme_count[s.area][s.theme][s.cls]++;
+			}
+		}
+		for (size_t a = 0; a < areas.size(); a++)
+			for (int th = 1; th <= areas[a].nthemes; th++)
+				theme_class[a][th] = majority(theme_count[a][th]);
+		for (int i : used) {
+			Sample &s = samples[i];
+			if (s.theme < 1)
+				continue;
+			std::vector<int> n = theme_count[s.area][s.theme];
+			n[s.cls]--;
+			s.predicted_theme = majority(n);
+		}
+		for (size_t a = 0; a < areas.size(); a++) {
+			const Grid &grid = areas[a].theme;
+			if (grid.file.empty())
+				continue;
+			std::vector<float> cls(grid.value.size(), MB_DEFAULT_GRID_NODATA);
+			for (size_t k = 0; k < grid.value.size(); k++)
+				if (std::isfinite(grid.value[k])) {
+					const int th = (int)grid.value[k];
+					cls[k] = (float)(theme_class[a][th] + 1);
+					theme_cells[a][th]++;
+					theme_map_cells[a][theme_class[a][th] + 1]++;
+				}
+			theme_files[a] =
+			    std::string(output_root) + (areas[a].name.empty() ? "" : "_" + areas[a].name) + "_theme.grd";
+			mb_path path;
+			snprintf(path, sizeof(path), "%s", theme_files[a].c_str());
+			mb_path projection = "Geographic";
+			int error = MB_ERROR_NO_ERROR;
+			if (mb_write_gmt_grd(verbose, path, cls.data(), MB_DEFAULT_GRID_NODATA, grid.n_columns, grid.n_rows,
+			                     grid.xmin, grid.xmax, grid.ymin, grid.ymax, 0.0, (double)nclasses, grid.dx, grid.dy,
+			                     "Longitude (degrees)", "Latitude (degrees)", "Class",
+			                     "Sediment classes of the acoustic themes (0: no samples)", projection, argc, argv,
+			                     &error) != MB_SUCCESS) {
+				fprintf(stderr, "\nUnable to write the theme class map %s\n", path);
+				fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+				exit(MB_ERROR_WRITE_FAIL);
+			}
+		}
+	}
+
 	/* the report */
 	const std::string report_file = std::string(output_root) + "_report.txt";
 	FILE *rfp = fopen(report_file.c_str(), "w");
@@ -966,6 +1093,47 @@ int main(int argc, char **argv) {
 			}
 		fprintf(rfp, "%s\n", n == 0 ? " none" : "");
 	}
+	double theme_accuracy = NAN;
+	if (any_theme) {
+		for (size_t a = 0; a < areas.size(); a++) {
+			if (areas[a].theme.file.empty())
+				continue;
+			long total = 0;
+			for (int th = 1; th <= areas[a].nthemes; th++)
+				total += theme_cells[a][th];
+			fprintf(rfp, "\nThemes of area %s: %s\n", areas[a].name.empty() ? "(one area)" : areas[a].name.c_str(),
+			        areas[a].theme.file.c_str());
+			fprintf(rfp, "  theme      cells   share  samples (");
+			for (int k = 0; k < nclasses; k++)
+				fprintf(rfp, "%s%s", classes[k].c_str(), k + 1 < nclasses ? "/" : ")  class\n");
+			for (int th = 1; th <= areas[a].nthemes; th++) {
+				if (theme_cells[a][th] == 0)
+					continue;
+				std::string n;
+				for (int k = 0; k < nclasses; k++)
+					n += std::to_string(theme_count[a][th][k]) + (k + 1 < nclasses ? "/" : "");
+				fprintf(rfp, "  %5d %10ld %6.1f %%  %-20s %s\n", th, theme_cells[a][th],
+				        total > 0 ? 100.0 * theme_cells[a][th] / total : 0.0, n.c_str(),
+				        theme_class[a][th] >= 0 ? classes[theme_class[a][th]].c_str() : "none (no samples: sample here)");
+			}
+		}
+		std::vector<int> truth, pred;
+		int nalone = 0;
+		int nnotheme = 0;
+		for (int i : used) {
+			if (samples[i].theme < 1)
+				nnotheme++;
+			else if (samples[i].predicted_theme < 0)
+				nalone++;
+			else {
+				truth.push_back(samples[i].cls);
+				pred.push_back(samples[i].predicted_theme);
+			}
+		}
+		fprintf(rfp, "\nThemes, all areas\n");
+		mbbc_report_agreement(rfp, "  leave-one-out", truth, pred, classes, nboot, &theme_accuracy);
+		fprintf(rfp, "  not predictable: %d samples alone in their theme, %d without a theme\n", nalone, nnotheme);
+	}
 	fprintf(rfp, "\nClass maps from level grid 1 (nearest class mean):\n");
 	if (!left_out.empty()) {
 		fprintf(rfp, "  left out (fewer than %d samples):", MBBC_MAP_MIN_SAMPLES);
@@ -982,6 +1150,20 @@ int main(int argc, char **argv) {
 			fprintf(rfp, " %s %.1f %%%s", classes[k].c_str(), total > 0 ? 100.0 * map_cells[a][k] / total : 0.0,
 			        k + 1 < nclasses ? "," : "");
 		fprintf(rfp, "\n");
+	}
+	if (any_theme) {
+		fprintf(rfp, "Class maps from the themes (class of the theme's samples):\n");
+		for (size_t a = 0; a < areas.size(); a++) {
+			if (theme_files[a].empty())
+				continue;
+			long total = 0;
+			for (int k = 0; k <= nclasses; k++)
+				total += theme_map_cells[a][k];
+			fprintf(rfp, "  %s:", theme_files[a].c_str());
+			for (int k = 1; k <= nclasses; k++)
+				fprintf(rfp, " %s %.1f %%,", classes[k - 1].c_str(), total > 0 ? 100.0 * theme_map_cells[a][k] / total : 0.0);
+			fprintf(rfp, " no samples (0) %.1f %%\n", total > 0 ? 100.0 * theme_map_cells[a][0] / total : 0.0);
+		}
 	}
 	const bool report_ok = !ferror(rfp);
 	if (fclose(rfp) != 0 || !report_ok) {
@@ -1003,6 +1185,8 @@ int main(int argc, char **argv) {
 	fprintf(lfp, "# id\tarea\tlongitude\tlatitude\tclass");
 	for (int g = 0; g < nlevels; g++)
 		fprintf(lfp, "\tlevel_%d\tpredicted_%d", g + 1, g + 1);
+	if (any_theme)
+		fprintf(lfp, "\ttheme\tpredicted_theme");
 	fprintf(lfp, "\tstatus\n");
 	for (const Sample &s : samples) {
 		fprintf(lfp, "%s\t%s\t%.8f\t%.8f\t%s", s.id.c_str(),
@@ -1014,6 +1198,13 @@ int main(int argc, char **argv) {
 			else
 				fprintf(lfp, "\tNaN");
 			fprintf(lfp, "\t%s", s.predicted[g] >= 0 ? classes[s.predicted[g]].c_str() : "-");
+		}
+		if (any_theme) {
+			if (s.theme >= 1)
+				fprintf(lfp, "\t%d", s.theme);
+			else
+				fprintf(lfp, "\t-");
+			fprintf(lfp, "\t%s", s.predicted_theme >= 0 ? classes[s.predicted_theme].c_str() : "-");
 		}
 		fprintf(lfp, "\t%s\n", s.status.c_str());
 	}
@@ -1028,9 +1219,14 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "%zu samples used in %zu areas; leave-one-out accuracy:", used.size(), areas.size());
 		for (int g = 0; g < nlevels; g++)
 			fprintf(stderr, " %.2f", accuracy[g]);
+		if (any_theme)
+			fprintf(stderr, ", themes %.2f", theme_accuracy);
 		fprintf(stderr, "\nReport %s, sample list %s, class maps", report_file.c_str(), list_file.c_str());
 		for (const std::string &f : map_files)
 			fprintf(stderr, " %s", f.c_str());
+		for (const std::string &f : theme_files)
+			if (!f.empty())
+				fprintf(stderr, " %s", f.c_str());
 		fprintf(stderr, "\n");
 	}
 

@@ -35,6 +35,8 @@ Version 5.0
 .br
 \-\-smooth=cells {\-Wcells}
 .br
+\-\-theme\-grid=file {\-Tfile}
+.br
 \-\-verbose {\-V}]
 
 .SH DESCRIPTION
@@ -81,8 +83,19 @@ level grid, and the report lists the samples they predict differently. All
 areas need the same number of level grids, in the same order. The class map
 is made from the first level grid of each area.
 
-The grids must be geographic GMT grids, as \fBmbmosaic\fP writes them by
-default.
+With a grid of acoustic themes (\fB\-\-theme\-grid\fP, the theme grid
+written by \fBmbbackara\fP \-\-theme\-grid), each theme gets the class most
+common among its samples; on a tie the class with more samples overall, then
+the lower class number. A sample's theme is the theme of the grid cell it lies
+in. Themes of different areas come from separate \fBmbbackara\fP runs and are
+different themes, even with the same number. Themes without samples are listed
+with their share of the area: they are places to sample next. The
+leave-one-out validation predicts each sample from the other samples of its
+theme; samples alone in their theme cannot be predicted and are counted
+separately.
+
+The grids must be geographic GMT grids, as \fBmbmosaic\fP and
+\fBmbbackara\fP write them by default.
 
 .SH OPTIONS
 .TP
@@ -145,6 +158,11 @@ separators and line breaks. Lines starting with # are comments.
 The width of the moving mean applied to the level grids, an odd number of
 cells (default 5; 0 or 1 = no smoothing).
 .TP
+.B \-\-theme\-grid=file \-Tfile
+The grid of acoustic themes (whole numbers from 1) of the current area, from
+\fBmbbackara\fP. At most one per area; areas without one have no theme
+classes.
+.TP
 .B \-\-verbose \-V
 Prints the progress; given twice, also debug output.
 
@@ -154,16 +172,24 @@ Prints the progress; given twice, also debug output.
 The class map (class numbers) from the first level grid; with several areas
 one map per area, \fIroot_area_level.grd\fP.
 .TP
+.I root_theme.grd
+With \fB\-\-theme\-grid\fP, the class map from the themes: the class
+number of each cell's theme, 0 for themes without samples; with several areas
+\fIroot_area_theme.grd\fP.
+.TP
 .I root_report.txt
 The samples read and used, the classes and their numbers, per level grid the
 class means, standard deviations and limits, the leave-one-out accuracy,
 kappa, their 90 % intervals and the confusion matrix, the samples predicted
-differently by the level grids, and the share of each class in the maps.
+differently by the level grids, with themes for each theme its cells, share,
+samples per class and class, and the leave-one-out validation of the themes,
+and the share of each class in the maps.
 .TP
 .I root_samples.txt
 One tab\-separated line per sample with a position and a class: name, area,
 longitude, latitude, class, then level and leave-one-out class per level grid,
-and the status: used, outside (in no area) or too_few_cells.
+with themes the theme and its leave-one-out class, and the status: used,
+outside (in no area) or too_few_cells.
 
 .SH EXAMPLES
 Grab samples with grain sizes in samples.csv, and beam amplitude mosaics of
@@ -178,7 +204,10 @@ two survey areas, each made with the old and the new processing:
  		\-\-area=south \-\-level\-grid=south_new.grd \-\-level\-grid=south_old.grd
 
 This writes gt_north_level.grd, gt_south_level.grd, gt_report.txt and
-gt_samples.txt.
+gt_samples.txt. With the themes of each area from \fBmbbackara\fP, add
+\fB\-\-theme\-grid=north_themes.grd\fP after the north level grids and
+\fB\-\-theme\-grid=south_themes.grd\fP after the south ones; this also
+writes gt_north_theme.grd and gt_south_theme.grd.
 
 Video stations labelled with habitat codes, merged into three classes:
 .br
@@ -187,7 +216,8 @@ Video stations labelled with habitat codes, merged into three classes:
  		\-\-class\-map=habitats.txt \-\-level\-grid=mosaic.grd \-\-output=video
 
 .SH SEE ALSO
-\fBmbsystem\fP(1), \fBmbmosaic\fP(1), \fBmbbackangle\fP(1), \fBmbprocess\fP(1)
+\fBmbsystem\fP(1), \fBmbmosaic\fP(1), \fBmbbackangle\fP(1), \fBmbbackara\fP(1),
+\fBmbprocess\fP(1)
 
 .SH BUGS
 The classes follow the mean level only; seafloor types with the same level

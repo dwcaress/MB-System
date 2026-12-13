@@ -35,7 +35,7 @@ class MbbackclassTest(unittest.TestCase):
   def path(self, name):
     return os.path.join(self.tmp.name, name)
 
-  def make_grid(self, name, offset=0.0, south=SOUTH):
+  def make_grid(self, name, offset=0.0, south=SOUTH, value=None):
     xyz = self.path(name + '.xyz')
     nx = int(round((EAST - WEST) / INC)) + 1
     ny = int(round((NORTH - SOUTH) / INC)) + 1
@@ -43,7 +43,9 @@ class MbbackclassTest(unittest.TestCase):
       for j in range(ny):
         for i in range(nx):
           lon = WEST + i * INC
-          f.write('%.6f %.6f %.3f\n' % (lon, south + j * INC, band_level(lon, offset)))
+          lat = south + j * INC
+          z = value(lon, lat) if value else band_level(lon, offset)
+          f.write('%.6f %.6f %.3f\n' % (lon, lat, z))
     grid = self.path(name + '.grd')
     subprocess.run(['gmt', 'xyz2grd', xyz, '-R%.4f/%.4f/%.4f/%.4f' % (WEST, EAST, south, south + NORTH - SOUTH),
                     '-I%.4f' % INC, '-G' + grid], check=True, capture_output=True)
@@ -70,6 +72,7 @@ class MbbackclassTest(unittest.TestCase):
     self.assertEqual(0, out.returncode)
     self.assertIn('--samples=file {-Sfile}', out.stderr)
     self.assertIn('--level-grid=file {-Ifile}', out.stderr)
+    self.assertIn('--theme-grid=file {-Tfile}', out.stderr)
 
   def testUsage(self):
     # needs a sample file and exactly one of --label-column and --grain-columns
@@ -157,6 +160,46 @@ class MbbackclassTest(unittest.TestCase):
     self.assertIn('level grid 2 than with level grid 1: none', report)
     self.assertEqual(2, self.grid_value(root + '_north_level.grd', 10.015, 55.005))
     self.assertEqual(3, self.grid_value(root + '_south_level.grd', 10.025, 54.005))
+
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make the synthetic grids')
+  def testThemes(self):
+    level = self.make_grid('level')
+
+    def theme(lon, lat):
+      # themes 1 and 2 in the west and middle bands; the east band split
+      # from south to north into themes 3, 4 and 5
+      if lon < 10.0099:
+        return 1
+      if lon < 10.0199:
+        return 2
+      return 3 if lat < 54.005 else (4 if lat < 54.009 else 5)
+    themes = self.make_grid('themes', value=theme)
+    rows = ['m%d,10.005,%.3f,mud' % (k, lat) for k, lat in enumerate((54.002, 54.005, 54.008))]
+    rows += ['s%d,10.015,%.3f,sand' % (k, lat) for k, lat in enumerate((54.002, 54.005, 54.008))]
+    rows += ['c%d,10.025,%.3f,coarse' % (k, lat) for k, lat in enumerate((54.001, 54.002, 54.003))]
+    rows += ['alone,10.025,54.007,coarse']
+    samples = self.write_samples(rows)
+    root = self.path('t')
+    out = self.run_cmd(['--samples=' + samples, '--label-column=label', '--level-grid=' + level,
+                        '--theme-grid=' + themes, '--output=' + root])
+    self.assertEqual(0, out.returncode, out.stderr)
+    with open(root + '_report.txt') as f:
+      report = f.read()
+    themes_part = report[report.index('Themes, all areas'):]
+    # the sample alone in theme 4 cannot be predicted from its theme
+    self.assertIn('leave-one-out: 9 samples, accuracy 1.00', themes_part)
+    self.assertIn('not predictable: 1 samples alone in their theme, 0 without a theme', themes_part)
+    self.assertRegex(report, r'\n +5 +\d+ +[\d.]+ % +0/0/0 +none \(no samples')
+    self.assertRegex(report, r'\n +4 +\d+ +[\d.]+ % +0/0/1 +coarse')
+    # theme map: the class of each theme's samples, 0 where a theme has none
+    self.assertEqual(1, self.grid_value(root + '_theme.grd', 10.005, 54.005))
+    self.assertEqual(2, self.grid_value(root + '_theme.grd', 10.015, 54.005))
+    self.assertEqual(3, self.grid_value(root + '_theme.grd', 10.025, 54.007))
+    self.assertEqual(0, self.grid_value(root + '_theme.grd', 10.025, 54.0098))
+    with open(root + '_samples.txt') as f:
+      lines = [l.split('\t') for l in f.read().splitlines() if not l.startswith('#')]
+    alone = [l for l in lines if l[0] == 'alone'][0]
+    self.assertEqual(['4', '-', 'used'], alone[-3:])
 
   def testMissingColumn(self):
     samples = self.write_samples(['a,10,54,mud'])
