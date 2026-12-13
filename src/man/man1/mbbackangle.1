@@ -91,6 +91,14 @@ a warning is given when they differ from the reduction's seafloor
 (BSLEVELSLOPE), since values are then reduced and corrected at
 different angles.
 
+Likewise, if the parameter file asks \fBmbprocess\fP to recalculate the
+sidescan (SSRECALCMODE 1), \fBmbbackangle\fP recalculates it in the same
+way, with the same pixel size, swath width and interpolation, before it
+builds the sidescan tables. \fBmbprocess\fP applies the tables to the
+recalculated sidescan, which can differ from the sidescan stored in the
+file (for example after beams were edited, or when the file was
+preprocessed with an older version).
+
 The correction tables are read and interpolated according to ping time
 by \fBmbprocess\fP. The correction value for each amplitude or sidescan
 sample is also interpolated using the samples apparent grazing angle.

@@ -1553,6 +1553,16 @@ int main(int argc, char **argv) {
 			bs_pattern_on = false;
 			int bs_error = MB_ERROR_NO_ERROR;
 			const bool bs_par = mb_pr_readpar(verbose, swathfile, false, &bs_process, &bs_error) == MB_SUCCESS;
+
+			/* sidescan recalculation requested in the parameter file: mbprocess corrects
+			   the recalculated sidescan, so the table is made from it too */
+			const bool ss_recalc = sidescan_on && bs_par && bs_process.mbp_ssrecalc_mode == MBP_SSRECALC_ON;
+			const int ss_recalc_pixel_size_set = ss_recalc && bs_process.mbp_ssrecalc_pixelsize != 0.0;
+			double ss_recalc_pixel_size = ss_recalc_pixel_size_set ? bs_process.mbp_ssrecalc_pixelsize : 0.0;
+			const int ss_recalc_swath_width_set = ss_recalc && bs_process.mbp_ssrecalc_swathwidth != 0.0;
+			double ss_recalc_swath_width = ss_recalc_swath_width_set ? bs_process.mbp_ssrecalc_swathwidth : 0.0;
+			if (ss_recalc && verbose > 0)
+				fprintf(stderr, "  sidescan recalculated as mbprocess will (SSRECALCMODE 1)\n");
 			if ((bs_par && (bs_process.mbp_bslevel_mode == MBP_BSLEVEL_ON || bs_process.mbp_bspattern_mode == MBP_BSPATTERN_ON)) ||
 			    response_on) {
 				bs_level_on = bs_par && bs_process.mbp_bslevel_mode == MBP_BSLEVEL_ON;
@@ -1728,6 +1738,23 @@ int main(int argc, char **argv) {
 				/* Apply ESF Edits if available */
 				if (esf.nedit > 0 && error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
 					status = mb_esf_apply(verbose, &esf, time_d, 0, beams_bath, beamflag, &error);
+				}
+
+				/* recalculate the sidescan as mbprocess will (SSRECALCMODE), so that the
+				   table describes the sidescan it is applied to rather than the stored one */
+				if (ss_recalc && error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+					struct mb_io_struct *mb_io_ptr = static_cast<struct mb_io_struct *>(mbio_ptr);
+					status = mb_insert(verbose, mbio_ptr, mb_io_ptr->store_data, kind, time_i, time_d, navlon, navlat, speed,
+					                   heading, beams_bath, beams_amp, pixels_ss, beamflag, bath, amp, bathacrosstrack,
+					                   bathalongtrack, ss, ssacrosstrack, ssalongtrack, comment, &error);
+					if (status == MB_SUCCESS)
+						status = mb_makess(verbose, mbio_ptr, mb_io_ptr->store_data, ss_recalc_pixel_size_set,
+						                   &ss_recalc_pixel_size, ss_recalc_swath_width_set, &ss_recalc_swath_width,
+						                   bs_process.mbp_ssrecalc_interpolate, &error);
+					if (status == MB_SUCCESS)
+						status = mb_extract(verbose, mbio_ptr, mb_io_ptr->store_data, &kind, time_i, &time_d, &navlon, &navlat,
+						                    &speed, &heading, &beams_bath, &beams_amp, &pixels_ss, beamflag, bath, amp,
+						                    bathacrosstrack, bathalongtrack, ss, ssacrosstrack, ssalongtrack, comment, &error);
 				}
 
 				/* reduce amplitude and sidescan to backscattering strength as mbprocess will */
