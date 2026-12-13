@@ -33,6 +33,9 @@ Version 5.0
 [
 <BR>
 
+<B>--backscatter</B>
+<BR>
+
 <B>--begin-time</B>=<I>yr/mo/da/hr/mn/sc</I> {<B>-B</B><I>yr/mo/da/hr/mn/sc</I>}
 <BR>
 
@@ -205,6 +208,19 @@ Christian do Santos Ferreira
 <H2>OPTIONS</H2>
 
 <DL COMPACT>
+<DT><B>--backscatter</B>
+
+<DD>
+Adds a Backscatter section to the output for formats that record how their
+backscatter was processed (Kongsberg formats 58, 59 and 261): which corrections
+are already applied to the beam amplitude and to the sidescan (source level,
+receiver sensitivity, range loss, flat-seafloor area, the manufacturer's angle
+model, calibration, true-seafloor area, beam pattern table), with the number of pings for each combination, and the
+ranges of the transmit sector frequencies, pulse lengths, absorption
+coefficients, applied source levels and receiver sensitivities, the Kongsberg
+BSN and BSO levels and the calibration offset. The section is not written to
+the *.inf files made with <B>-O</B> unless this option is given. For other
+formats it says that the information is not available.
 <DT><B>--begin-time=</B><I>yr/mo/da/hr/mn/sc</I> <B>-B</B><I>yr/mo/da/hr/mn/sc</I>
 
 <DD>

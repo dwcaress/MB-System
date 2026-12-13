@@ -256,6 +256,22 @@ The <I>dumpmode</I> options are:
 <I>dumpmode</I> = 4:  longitude latitude amplitude
 <DT><DD>
 <I>dumpmode</I> = 5:  longitude latitude sidescan
+<DT><DD>
+<I>dumpmode</I> = 6:  backscatter radiometry, one line per beam with:
+time (s since 1970), beam number, beam flag, acrosstrack distance (m),
+amplitude, amplitude level state, sidescan level state, transmit sector,
+frequency (Hz), pulse length (s), absorption (dB/km), source level applied (dB),
+receiver sensitivity applied (dB), gain applied (dB), BSN (dB), BSO (dB),
+crossover angle (degrees), calibration offset (dB), range to normal
+incidence (m), the mean of the beam's own sidescan (seabed image) samples (dB),
+the beam pointing angle relative to the receive array (degrees) and the sound
+speed at the transducer (m/s). The level states are sums of 1 (source level), 2 (receiver
+sensitivity), 4 (range loss), 8 (flat-seafloor area), 16 (the manufacturer's
+angle model), 32 (calibration), 64 (true-seafloor area), 128 (unknown) and
+256 (beam pattern table of <B>mbbackpattern</B>), each counted when the
+correction is already applied (see <B>mb_extract_radiometry</B> in
+<B><A HREF="mbio.html">mbio</A></B>(3)). Values the format does not record are printed as nan. Text
+output only; available for Kongsberg formats 58, 59 and 261.
 <BR>
 
 Use of the <B>-D</B> option supercedes the <B>-O</B>, <B>-M</B>,

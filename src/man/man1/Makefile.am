@@ -16,7 +16,19 @@ endif
 
 if BUILD_MBTRNUTILS
 MAN_MBTRN = \
+	mbgrd2octree.1 \
+	mbgrdtilemaker.1 \
 	mbtrnpp.1
+endif
+
+if BUILD_OPENCVTOOLS
+MAN_PHOTO = \
+	mbgetphotocorrection.1 \
+	mbimagecorrect.1 \
+	mbm_makeimagelist.1 \
+	mbphoto2tiles.1 \
+	mbphotogrammetry.1 \
+	mbphotomosaic.1
 endif
 
 man_MANS =  \
@@ -45,7 +57,6 @@ man_MANS =  \
 	mbgetesf.1 \
 	mbglb2tiles.1 \
 	mbgpstide.1 \
-	mbmesh.1 \
 	mbgrd2obj.1 \
 	mbgrd2gltf.1 \
 	mbgrdtiff.1 \
@@ -74,10 +85,13 @@ man_MANS =  \
 	mbm_multicopy.1 \
 	mbm_multidatalist.1 \
 	mbm_multiprocess.1 \
+	mbm_phins2fnv.1 \
 	mbm_plot.1 \
+	mbm_rollerror.1 \
 	mbm_route2mission.1 \
 	mbm_stat.1 \
 	mbm_tmap.1 \
+	mbm_trnplot.1 \
 	mbm_utm.1 \
 	mbm_xbt.1 \
 	mbm_xyplot.1 \
@@ -118,6 +132,7 @@ man_MANS =  \
 	mbvelocitytool.1 \
 	mbvoxelclean.1 \
 	$(MAN_DEPRECATED) \
-	$(MAN_MBTRN)
+	$(MAN_MBTRN) \
+	$(MAN_PHOTO)
 
 EXTRA_DIST = $(man_MANS)

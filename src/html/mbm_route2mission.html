@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbm_route2mission</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  7 September 2026 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  11 November 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -31,7 +31,7 @@ Version 5.0
 <B>mbm_route2mission</B> <B>-I</B><I>routefile</I>
 [<B>-A</B><I>altmin/altabort[/altdesired[/altdesired2[/altdesired3]]]</I>
 <B>-B</B><I>behavior1[/behavior2[/behavior3[/behavior4[/behavior5]]]]</I> <B>-C</B><I>missiontime</I>
-<B>-D</B><I>depthconstant[/depthconstant2]</I> <B>-E</B><I>starttime</I>
+<B>-D</B><I>depthconstant[/depthconstant2[/depthlimit]]</I> <B>-E</B><I>starttime</I>
 <B>-F</B><I>forwarddistance</I> <B>-G</B><I>surfacewaypoint</I>
 <B>-J</B><I>depthprofilefile</I> <B>-K</B><I>insmode</I> <B>-L</B><I>approachdepth</I>
 <B>-M</B><I>[sensorlist]</I> <B>-N</B>[<I>spiraldescentaltitude</I>[<I>/mode</I>]] <B>-O</B><I>missionfile</I>
@@ -196,7 +196,9 @@ for the approach to each waypoint), 1 (WayPointDepth, in which each mission
 segment has both a starting and an ending depth specified, and the vehicle is
 commanded to fly a depth profile that is a linear ramp between the two
 depths), 2 (WayPointWall), or 3 (WayPointBottom); any other value is treated
-as 1 (WayPointDepth). Default: <I>behavior1</I> = <I>behavior2</I> = <I>behavior3</I>
+as 1 (WayPointDepth). Mission segments that precede the first survey line
+waypoint use <I>behavior1</I>; the approach to the first waypoint always uses
+WayPoint. Default: <I>behavior1</I> = <I>behavior2</I> = <I>behavior3</I>
 = <I>behavior4</I> = <I>behavior5</I> = 1.
 <DT><B>-C</B>
 
@@ -206,18 +208,27 @@ as 1 (WayPointDepth). Default: <I>behavior1</I> = <I>behavior2</I> = <I>behavior
 
 Sets the maximum time allowed for the AUV mission. If the <I>missiontime</I> is
 exceeded, the AUV will transition to it's internal abort plan.
-Default: mission abort time calculated from mission parameters.
+Default: mission abort time calculated as 1.5 times the estimated mission
+duration, including the time for any ascents to the surface for GPS fixes
+requested with <B>-G</B>. In either case the abort time is reduced if
+necessary so that it does not exceed the vehicle battery life less a
+safety margin and the final ascent time.
 <DT><B>-D</B>
 
 <DD>
-<I>depthconstant[/depthconstant2]</I>
+<I>depthconstant[/depthconstant2[/depthlimit]]</I>
 <BR>
 
 Sets constant depth values that will be used between waypoints of
-typ START4 and END4 for <I>depthconstant</I> and START5 and END5 for
+type START4 and END4 for <I>depthconstant</I> and START5 and END5 for
 <I>depthconstant2</I>. These are the waypoint types defined in
 <B>MBgrdviz</B> routes. While these waypoint types are active, the
-AUV is commanded to the specified constant depth value.
+AUV is commanded to the specified constant depth value. The optional
+<I>depthlimit</I> sets the maximum depth that will be commanded anywhere
+in the mission. The program prints warnings (the first ten individually,
+then a total count) for mission points where the commanded depth leaves
+the vehicle closer to the bottom than <I>altmin</I>.
+Default: <I>depthconstant</I> = <I>depthconstant2</I> = 50 m, <I>depthlimit</I> = 5900 m.
 <DT><B>-E</B>
 
 <DD>
@@ -246,7 +257,9 @@ fly at least <I>altmin</I> above that depth.
 By default the AUV does not surface between the descent at the start and the ascent at the
 end of the mission. This option specifies a waypoint type at which the AUV will pause
 survey data collection, ascend to the surface, obtain positioning through GPS, descend,
-resume data collection, and then resume running the survey mission. The waypoint types
+resume data collection, and then resume running the survey mission. The AUV does
+not surface at the first or last waypoints of the route, since the mission
+already begins and ends at the surface. The waypoint types
 can be set while interactively editing a survey route using <B>mgrdviz</B>; 
 the options are:
 <BR>
@@ -277,7 +290,8 @@ of its operation and then exit immediately.
 Sets the filename of the input <B>mbgrdviz</B> route file.
 A route file specifies a desired survey route as a set of
 lines between waypoints. In addition to the waypoints, the file
-also includes the depth profiles along those lines.
+also includes the depth profiles along those lines. The route file must
+contain a single route; the program aborts if it finds more than one.
 <DT><B>-J</B>
 
 <DD>
@@ -286,7 +300,19 @@ also includes the depth profiles along those lines.
 
 Sets the filename of an input desired depth profile file. This is the depth
 profile that the vehicle should follow when flying the mission (as opposed to
-following the bottom at a particular altitude).
+following the bottom at a particular altitude). The first two lines of the
+file are treated as a header and skipped; each following line must contain
+five whitespace separated values:
+<BR>
+
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;depth&nbsp;altitude&nbsp;longitude&nbsp;latitude&nbsp;distance
+<BR>
+
+where <I>depth</I> is the commanded vehicle depth (m, positive down) and
+<I>distance</I> is the distance along the route (m). Each mission point is
+assigned the depth of the last profile point whose distance does not exceed
+the distance of the mission point. The <I>altitude</I>, <I>longitude</I> and
+<I>latitude</I> values are read but not used.
 <DT><B>-K</B>
 
 <DD>
@@ -352,12 +378,15 @@ Sets the filename of the output MBARI AUV mission script.
 <DT><B>-P</B>
 
 <DD>
-<I>lon/lat</I>
+<I>lon/lat</I> | <I>startdistance</I>
 <BR>
 
 This sets the expected starting position (<I>lon</I> longitude
-and <I>lat</I> latitude) of the Mapping AUV so that the
-expected time to run to the first waypoint can be estimated. If neither
+and <I>lat</I> latitude) of the Mapping AUV, or alternatively the
+distance <I>startdistance</I> in meters from the starting position to the first
+waypoint, so that the expected time to run to the first waypoint can be
+estimated using the <I>ascentdescentspeed</I> (see <B>-S</B>). If both <B>-P</B>
+and <B>-E</B> are given, <B>-P</B> takes precedence. If neither
 the <B>-P</B> or <B>-E</B> options are specified, a default transit time of
 2000 seconds (with a floor of 600 seconds) is assumed.
 <DT><B>-R</B>
@@ -388,8 +417,8 @@ Default: <I>transmitpower</I> = 220, <I>receivegain</I> = 75,
 This sets the commanded AUV speed(s) in meters/second. <I>surveyspeed</I> is used
 while running survey lines, <I>ascentdescentspeed</I> is used during ascent and
 descent (and to estimate the time to reach the first waypoint when <B>-P</B> is
-used), and <I>transitspeed</I> is used while transiting between survey lines. If
-only <I>surveyspeed</I> is given, it is also used for the other two speeds.
+used), and <I>transitspeed</I> is used while transiting between survey lines.
+Any speed that is not given keeps its default value.
 Default: <I>surveyspeed</I> = <I>ascentdescentspeed</I> = <I>transitspeed</I> = 1.5 m/s.
 <DT><B>-T</B>
 
@@ -413,7 +442,10 @@ Default: <I>maxclimbrate</I> = 25 degrees.
 <DT><B>-V</B>
 
 <DD>
-The <B>-V</B> option causes <B>mbm_route2mission</B> to print out status messages.
+The <B>-V</B> option causes <B>mbm_route2mission</B> to print out status messages,
+including a full mission summary and a list of the behaviors written to the
+mission script. Warnings (excessive climb slopes, planned altitudes below
+<I>altmin</I>) are printed regardless of <B>-V</B>.
 <DT><B>-W</B>
 
 <DD>
@@ -590,7 +622,7 @@ Perhaps.
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 7 September 2026</P></CENTER>
+Last Updated: 11 November 2026</P></CENTER>
 
 <HR>
 <center>

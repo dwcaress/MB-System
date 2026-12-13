@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbnavadjustmerge</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  7 September 2026 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  9 November 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -269,6 +269,21 @@ Version 5.0
 <BR>
 
 --skip-short-section-crossings=min_length
+<BR>
+
+--remove-short-sections=min_length
+<BR>
+
+--remove-file=file
+<BR>
+
+--remove-survey=survey
+<BR>
+
+--remake-mb166-files
+<BR>
+
+--fix-sensordepth
 <BR>
 
 --verbose
@@ -1015,7 +1030,21 @@ than <I>min_length</I> into the immediately prior section in the same file.
 <DD>
 This option removes the specified file (identified by its numerical id in
 the project) from the <B>MBnavadjust</B> project, along with all of its
-sections, crossings, and ties.
+sections, crossings, and ties. The ids of all later files shift down by one,
+and survey and block ids are renumbered so that they remain contiguous; the
+file that followed the removed file starts a new block. Commands are applied
+in the order given, so any later command on the same command line must use
+the new ids. The option may be given more than once.
+<DT><B>--remove-survey=survey</B>
+
+<DD>
+This option removes all files of the specified survey (identified by its
+numerical id in the project, as shown in the <B>MBnavadjust</B> survey lists)
+from the project, along with all of their sections, crossings, and ties.
+A survey here is a group of files imported together (e.g. with
+<B>--import-as-survey</B>), not a continuity block. The ids of all later
+surveys and files shift down, and later commands on the same command line
+must use the new ids. The option may be given more than once.
 <DT><B>--remake-mb166-files</B>
 
 <DD>
@@ -1116,7 +1145,7 @@ Good luck.
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 7 September 2026</P></CENTER>
+Last Updated: 9 November 2026</P></CENTER>
 
 <HR>
 <center>

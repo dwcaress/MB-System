@@ -147,6 +147,96 @@ assigned the wrong sound velocity profile. Reported in issue #1721. The program 
 stops with an error if a time cannot be read, and .inf and profile times are converted
 consistently regardless of daylight saving time.
 
+MBIO library (src/mbio/mb\_access.c, mb\_status.h, mbsys\_kmbes.c, mbsys\_simrad3.c,
+mbr\_kemkmall.c, mbr\_em710raw.c, mbr\_em710mba.c): new functions
+mb\_extract\_radiometry() and mb\_insert\_radiometry() report, per ping, what stored
+backscatter already contains (MB\_RADIO\_\* level state bits: source level, receiver
+sensitivity, range loss, flat-seafloor area, the manufacturer's angle model,
+calibration, beam pattern table) and the acquisition parameters per beam (transmit
+sector, frequency, pulse length, absorption, gain), and record the states set by
+processing. Implemented for Kongsberg KMALL (format 261, states kept in version 2 of
+MB-System's #XMT datagram) and third generation .all data (formats 58 and 59, states
+kept in format 59 only). Program mbinfo has a new --backscatter option that reports
+these, and mblist a new dump mode 6 (--dump-mode=6) that lists them per beam. Without
+these options the output and .inf files are unchanged. Contributed by Christian
+Ferreira.
+
+Programs mbprocess, mbbackangle and mbset and MBIO library (src/utilities,
+src/mbio/mb\_process.c): new optional backscatter level reduction (parameter file
+keywords BSLEVELMODE, BSLEVELSLOPE, BSLEVELBEAMWIDTH, BSLEVELLAMBERT,
+BSLEVELABSORPTION, BSLEVELABSORPTIONFILE), which removes the sonar's own gain from
+Kongsberg KMALL and .all amplitude and sidescan and applies range loss and the
+insonified area of the actual sloping seafloor, giving backscattering strength.
+Lambert's law flattening is kept by default (BSLEVELLAMBERT 0), as is best for imagery;
+it can be removed for angular response studies. The absorption can be taken from a CTD
+cast instead of the logged value. mbbackangle applies the same reduction before making
+its tables. The keywords are written only when set, so existing parameter files are
+unchanged. Contributed by Christian Ferreira.
+
+Program mbbackpattern (src/utilities/mbbackpattern.cc, src/man/man1/mbbackpattern.1):
+new program that estimates the beam pattern left in multibeam backscatter, per
+transmit sector, frequency and pulse length, from reference lines over homogeneous
+seafloor (Augustin and Lurton, 2005), fitting the seafloor angular response with the
+GSAB model (Lamarche et al., 2011). It leaves out the swath edges, outliers and sonar
+modes logged in only part of the reference data, refuses reference data that mix
+pings with and without the sonar's own calibration, and warns when the table changes
+within its reference data. mbprocess and mbbackangle apply the table when the
+parameter file sets BSPATTERNMODE and BSPATTERNFILE, falling back to the nearest key
+for sonar modes not in the table. Contributed by Christian Ferreira.
+
+Program mbbackangle (src/utilities/mbbackangle.cc, src/man/man1/mbbackangle.1): new
+options --response (write the angular response per window as a text product),
+--response-only and --remove-lambert (response without changing tables or parameter
+files), --average=db|linear (average the tables in dB or as linear intensities) and
+--reference-interval (correct to the mean over an angle interval, parameter file
+keywords AMPCORRREFERENCE and SSCORRREFERENCE, also read by mbprocess and set by
+mbset). When the parameter file asks mbprocess to recalculate the sidescan, mbbackangle
+now builds its sidescan tables from the recalculated sidescan, and it now uses the
+same fallback depths as mbprocess. Both programs warn when the level reduction and the
+angle correction use different seafloor slope modes. Contributed by Christian
+Ferreira.
+
+Program mbbackara (src/utilities/mbbackara.cc, src/man/man1/mbbackara.1): new program
+that computes the Angular Range Analysis parameters (Fonseca and Mayer, 2007) of
+seafloor patches from mbbackangle angular response files, groups the patches into
+acoustic themes by k-means clustering (--themes), with spatial smoothing, and writes
+theme responses, a theme grid and a theme correction file (--correction). mbprocess
+applies the theme correction file, blended with the survey angle table by a
+confidence grid, when the parameter file sets AMPCORRTHEMEFILE or SSCORRTHEMEFILE
+(also set by mbset); grids not matching the file's check sum are refused. Contributed
+by Christian Ferreira.
+
+Program mbbackclass (src/utilities/mbbackclass.cc, src/man/man1/mbbackclass.1): new
+program that classifies backscatter mosaics into sediment classes using sediment
+samples (labels or gravel and mud percentages) and validates the result by
+leave-one-out (accuracy, Cohen's kappa, confusion matrix). It can also assign classes
+to the acoustic themes of mbbackara, and writes class map grids, a GMT colour table
+and mbm\_grdplot commands to plot them. Contributed by Christian Ferreira.
+
+Program mbmosaic (src/utilities/mbmosaic.cc, src/man/man1/mbmosaic.1): new option
+--average=db|linear averages amplitude and sidescan as linear intensities in Gaussian
+weighted mean mosaics; the default (db) is unchanged. Amplitude and sidescan mosaics are
+now described in a text file root.grd.bsinfo giving each input file's level state and
+processing settings and the processing level (BL0 to BL4, Schimel et al., 2018).
+Contributed by Christian Ferreira.
+
+Format 261 (src/mbio/mbsys\_kmbes.c, mbr\_kemkmall.c): after the first null or flagged
+sounding of a swath, the sidescan was built from the seabed image samples of the wrong
+soundings, scrambling the sidescan locally; mb\_gains() returned the pulse length in
+the transmit gain; and in KMALL files read without preprocessing, the backscatter
+level state of one ping carried over to the next. All are fixed. A new test
+(kmall\_backscatter\_test) checks KMALL amplitude and sidescan with a synthetic file.
+Contributed by Christian Ferreira.
+
+Formats 58 and 59 (src/mbio/mbsys\_simrad3.c): when the sidescan pixel size is chosen
+automatically, it is now based on the sonar's height above the seafloor rather than
+its depth below the surface, so AUV and towed sonar sidescan is no longer far too
+coarse. Contributed by Christian Ferreira.
+
+Program mbprocess (src/utilities/mbprocess.cc): lock files are now removed when the
+program ends on an error, so a rerun no longer skips the files as locked. Contributed
+by Christian Ferreira.
+
 The above work was done with the assistance of the AI coding assistant Claude Opus 5.5
 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision
 and review.

@@ -16,6 +16,7 @@ bin_SCRIPTS = \
 	mbm_multicopy \
 	mbm_phins2fnv \
 	mbm_plot \
+	mbm_rollerror \
 	mbm_route2mission \
 	mbm_stat \
 	mbm_tmap \
