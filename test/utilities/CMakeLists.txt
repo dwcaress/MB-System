@@ -1,4 +1,5 @@
 set(tests
+    kmall_backscatter_test
     mb7k2jstar_test
     mbabsorption_test
     mbareaclean_test

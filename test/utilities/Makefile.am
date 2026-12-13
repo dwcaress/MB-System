@@ -5,6 +5,9 @@ TESTS =
 # if HAVE_PYTHON
 check_SCRIPTS =
 
+TESTS += kmall_backscatter_test.py
+check_SCRIPTS += kmall_backscatter_test.py
+
 TESTS += mb7k2jstar_test.py
 check_SCRIPTS += mb7k2jstar_test.py
 
