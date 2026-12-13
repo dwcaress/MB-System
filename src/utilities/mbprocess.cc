@@ -5368,7 +5368,8 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
 
           mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
                               soundspeed > 0.0 ? soundspeed : 1500.0,
-                              process->mbp_bslevel_lambert == MBP_BSLEVEL_ON, amp_state, ss_state, nbath, beamflag,
+                              process->mbp_bslevel_lambert == MBP_BSLEVEL_ON, bs_normal, bs_oblique, crossover_angle,
+                              range_normal, amp_state, ss_state, nbath, beamflag,
                               bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
                               rad_rx_angle, rad_ss_mean, nss, ss, ssacrosstrack, ssalongtrack, &amp_state_new,
                               &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);

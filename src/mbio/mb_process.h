@@ -1264,7 +1264,8 @@ struct mb_pr_bs_geometry_struct {
   const float *grid_data;
 };
 int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
-                        double beamwidth_across, double soundspeed, bool remove_lambert, int amp_state, int ss_state, int nbeams,
+                        double beamwidth_across, double soundspeed, bool remove_lambert, double bs_normal, double bs_oblique,
+                        double crossover_angle, double range_normal, int amp_state, int ss_state, int nbeams,
                         const char *beamflag, const double *bathacrosstrack, const double *bathalongtrack, double *amp,
                         const double *tvg, const double *absorption, const double *pulse_length, const double *rx_angle,
                         const double *ss_mean, int npixels, double *ss, const double *ssacrosstrack,

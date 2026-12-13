@@ -285,7 +285,7 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 					int amp_state_new, ss_state_new, namp_reduced, nss_reduced;
 					mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
 					                    soundspeed > 0.0 ? soundspeed : 1500.0, process.mbp_bslevel_lambert == MBP_BSLEVEL_ON,
-					                    amp_state, ss_state, beams_bath, beamflag, bathacrosstrack, bathalongtrack, amp,
+					                    bs_normal, bs_oblique, crossover_angle, range_normal, amp_state, ss_state, beams_bath, beamflag, bathacrosstrack, bathalongtrack, amp,
 					                    rad_tvg, rad_absorption, rad_pulse_length, rad_rx_angle, rad_ss_mean, 0, nullptr,
 					                    nullptr, nullptr, &amp_state_new, &ss_state_new, &namp_reduced, &nss_reduced,
 					                    &rad_error);

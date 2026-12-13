@@ -1793,7 +1793,8 @@ int main(int argc, char **argv) {
 							int amp_state_new, ss_state_new, namp_reduced, nss_reduced;
 							mb_pr_get_bs_levels(verbose, &geometry, beamwidth_along, beamwidth_across,
 							                    soundspeed > 0.0 ? soundspeed : 1500.0,
-							                    bs_process.mbp_bslevel_lambert == MBP_BSLEVEL_ON, amp_state, ss_state, beams_bath, beamflag,
+							                    bs_process.mbp_bslevel_lambert == MBP_BSLEVEL_ON, bs_normal, bs_oblique, crossover_angle,
+							                    range_normal, amp_state, ss_state, beams_bath, beamflag,
 							                    bathacrosstrack, bathalongtrack, amp, rad_tvg, rad_absorption, rad_pulse_length,
 							                    rad_rx_angle, rad_ss_mean, pixels_ss, ss, ssacrosstrack, ssalongtrack,
 							                    &amp_state_new, &ss_state_new, &namp_reduced, &nss_reduced, &rad_error);

@@ -3891,6 +3891,24 @@ int mbsys_kmbes_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbe
 }
 /*--------------------------------------------------------------------*/
 /* number of soundings of one #MRZ, bounded by the sounding array */
+/* Crossover angle of Kongsberg's normal incidence correction (degrees) from the
+   runtime parameter text of an #IOP datagram ("Normal incidence corr.: 10.0");
+   NAN when no #IOP has been read or the parameter is absent. */
+static double mbsys_kmbes_iop_crossover(const struct mbsys_kmbes_iop *iop) {
+  const char key[] = "Normal incidence corr.:";
+  if (iop->header.numBytesDgm <= MBSYS_KMBES_IOP_VAR_OFFSET)
+    return NAN;
+  const size_t length = MIN((size_t)(iop->header.numBytesDgm - MBSYS_KMBES_IOP_VAR_OFFSET),
+                            (size_t)(MBSYS_KMBES_MAX_IOP_DATALENGTH - 1));
+  char text[MBSYS_KMBES_MAX_IOP_DATALENGTH];
+  memcpy(text, iop->runtime_txt, length);
+  text[length] = '\0';
+  const char *found = strstr(text, key);
+  double angle;
+  if (found == NULL || sscanf(found + strlen(key), "%lf", &angle) != 1 || !(angle > 0.0) || angle >= 90.0)
+    return NAN;
+  return angle;
+}
 static int mbsys_kmbes_radiometry_nsoundings(const struct mbsys_kmbes_mrz *mrz) {
   return MIN(mrz->rxInfo.numSoundingsMaxMain + mrz->rxInfo.numExtraDetections,
              MBSYS_KMBES_MAX_NUM_BEAMS + MBSYS_KMBES_MAX_EXTRA_DET);
@@ -3982,7 +4000,9 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
       /* Kongsberg angular response model of the ping */
       *bs_normal = mrz0->rxInfo.BSnormal_dB;
       *bs_oblique = mrz0->rxInfo.BSoblique_dB;
-      *crossover_angle = NAN;  /* runtime parameter, not in #MRZ */
+      /* the crossover angle is the runtime parameter "Normal incidence corr." of the
+         latest #IOP; the range to normal incidence is not recorded */
+      *crossover_angle = mbsys_kmbes_iop_crossover(&store->iop);
       *range_normal = NAN;
       *calibration_offset = mrz0->header.dgmVersion >= 1 ? mrz0->pingInfo.bsCorrectionOffset_dB : NAN;
       *soundspeed = mrz0->pingInfo.soundSpeedAtTxDepth_mPerSec;

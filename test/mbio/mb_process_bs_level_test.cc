@@ -56,6 +56,10 @@ struct Ping {
   double ss[kPixels] = {-22.0, MB_SIDESCAN_NULL, -23.0};
   double ssacrosstrack[kPixels] = {-145.0, 0.0, 78.0};
   double ssalongtrack[kPixels] = {0.0, 0.0, 0.0};
+  double bs_normal = NAN;  // Kongsberg normal incidence correction: off unless set
+  double bs_oblique = NAN;
+  double crossover = NAN;
+  double range_normal = NAN;
   struct mb_pr_bs_geometry_struct geometry;
 
   Ping() {
@@ -68,7 +72,8 @@ struct Ping {
   int Reduce(bool lambert, int amp_state, int ss_state, int *amp_state_new, int *ss_state_new, int *namp,
              int *nss) {
     int error = MB_ERROR_NO_ERROR;
-    return mb_pr_get_bs_levels(0, &geometry, kBeamwidth, kBeamwidth, kSoundspeed, lambert, amp_state, ss_state,
+    return mb_pr_get_bs_levels(0, &geometry, kBeamwidth, kBeamwidth, kSoundspeed, lambert, bs_normal, bs_oblique,
+                               crossover, range_normal, amp_state, ss_state,
                                kBeams, beamflag, acrosstrack, alongtrack, amp, tvg, absorption, pulse, rx_angle,
                                ss_mean, kPixels, ss, ssacrosstrack, ssalongtrack, amp_state_new, ss_state_new, namp,
                                nss, &error);
@@ -105,6 +110,43 @@ TEST(MbPrGetBsLevels, LambertKept) {
   const Ping original;
   for (int i = 0; i < 4; i++)
     EXPECT_NEAR(Expected(original.amp[i], original.tvg[i], original.acrosstrack[i], false), ping.amp[i], 1e-9) << i;
+}
+
+// Kongsberg's normal incidence correction (BSN to BSO within the crossover angle) is
+// added back with Lambert's law: (BSN - BSO) (1 - sqrt((Rf - Rn) / (Rc - Rn))) for Rf < Rc,
+// Rf the range over a flat seafloor at Rn
+TEST(MbPrGetBsLevels, NormalIncidenceRestored) {
+  const double bsn = -20.0;
+  const double bso = -26.0;
+  const double crossover = 10.0;
+  for (const double range_normal : {static_cast<double>(NAN), 99.0}) {
+    Ping ping;
+    ping.acrosstrack[1] = -10.0;  // inside the crossover angle
+    ping.bs_normal = bsn;
+    ping.bs_oblique = bso;
+    ping.crossover = crossover;
+    ping.range_normal = range_normal;
+    const Ping original = ping;
+    int amp_state, ss_state, namp, nss;
+    ping.Reduce(true, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+    EXPECT_EQ(4, namp);
+    const double rn = std::isfinite(range_normal) ? range_normal : kAltitude;
+    const double rc = rn / cos(crossover * kDegToRad);
+    for (int i = 0; i < 4; i++) {
+      const double x = original.acrosstrack[i];
+      const double range_flat = sqrt(x * x + rn * rn);
+      const double hump = range_flat < rc ? (bsn - bso) * (1.0 - sqrt((range_flat - rn) / (rc - rn))) : 0.0;
+      EXPECT_NEAR(Expected(original.amp[i], original.tvg[i], x, true) + hump, ping.amp[i], 1e-9) << i;
+    }
+    // nadir gets the full BSN - BSO, beams beyond the crossover angle nothing
+    EXPECT_NEAR(Expected(original.amp[2], original.tvg[2], 0.0, true) + (bsn - bso), ping.amp[2], 1e-9);
+    EXPECT_NEAR(Expected(original.amp[3], original.tvg[3], 80.0, true), ping.amp[3], 1e-9);
+
+    // not without Lambert's law removal, and not for values without the angle model
+    Ping kept = original;
+    kept.Reduce(false, kKongsbergFlattened, kKongsbergFlattened, &amp_state, &ss_state, &namp, &nss);
+    EXPECT_NEAR(Expected(original.amp[2], original.tvg[2], 0.0, false), kept.amp[2], 1e-9);
+  }
 }
 
 TEST(MbPrGetBsLevels, AmplitudeFromSidescanMean) {

@@ -5483,6 +5483,16 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
        sensordepth or heading replacement arrays are defined, so the MRZ values of
        those are left unchanged. Replacement of the MRZ values by interpolated values,
        with lever arm corrections from a platform model, is done by mbpreprocess. */
+    /* a file without MB-System extensions carries no backscatter level states of
+       MB-System processing: clear those left in the store by the previous ping (set by
+       mbsys_kmbes_insert_radiometry()), so that each ping starts with the sonar's own */
+    for (int imrz = 0; imrz < MBSYS_KMBES_MAX_NUM_MRZ_DGMS; imrz++) {
+      store->xmt[imrz].xmtPingInfo.bsAmpState = 0;
+      store->xmt[imrz].xmtPingInfo.bsSsState = 0;
+      store->xmt[imrz].xmtPingInfo.bsAmpStateHigh = 0;
+      store->xmt[imrz].xmtPingInfo.bsSsStateHigh = 0;
+    }
+
     struct mb_preprocess_struct *preprocess_pars_ptr = &mb_io_ptr->preprocess_pars;
     preprocess_pars_ptr->target_sensor = 0;
     preprocess_pars_ptr->timestamp_changed = false;

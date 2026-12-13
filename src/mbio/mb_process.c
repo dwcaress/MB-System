@@ -4988,13 +4988,25 @@ static void mb_pr_bs_geometry(int verbose, const struct mb_pr_bs_geometry_struct
 	                            &slope_across, range, &error);
 }
 /*--------------------------------------------------------------------*/
+/* The sonar's angle model to be removed from a value: Lambert's law flattening
+   with the vertical range at nadir range_nadir (0: not removed), and the
+   normal incidence correction from bs_normal to bs_oblique up to the crossover
+   angle at range range_normal / cos(crossover_angle) (crossover_angle 0: not removed). */
+struct mb_pr_angle_model {
+	double range_nadir;
+	double bs_normal;
+	double bs_oblique;
+	double crossover_angle;
+	double range_normal;
+};
+/*--------------------------------------------------------------------*/
 /* Reduce one beam or pixel value carrying the sonar gain tvg to backscattering
    strength for mb_pr_get_bs_levels(); returns false (value unchanged) when the
    value, gain or geometry does not allow it. */
 static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
                                double beamwidth_across, double soundspeed, double tvg, double absorption,
                                double pulse_length, double rx_angle, double acrosstrack, double alongtrack,
-                               double range_nadir, double *value) {
+                               const struct mb_pr_angle_model *model, double *value) {
 	if (!isfinite(*value) || !isfinite(tvg))
 		return false;
 	double incidence_across, incidence_along, range;
@@ -5014,8 +5026,22 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
 	*value = *value - tvg + 40.0 * log10(range) + (isfinite(absorption) ? 2.0 * absorption * range / 1000.0 : 0.0) -
 	         10.0 * log10(area);
 	/* the sonar's Lambert's law flattening, 20 log10(RI / R) with RI the vertical range at nadir */
-	if (range_nadir > 0.0)
-		*value += 20.0 * log10(MIN(range_nadir / range, 1.0));
+	if (model->range_nadir > 0.0)
+		*value += 20.0 * log10(MIN(model->range_nadir / range, 1.0));
+	/* the sonar's normal incidence correction: Kongsberg lowers the level from BSN at
+	   the range to normal incidence Rn to BSO at the crossover range Rc = Rn / cos(crossover),
+	   linearly in angle near nadir; it is added back as
+	   (BSN - BSO) (1 - sqrt((Rf - Rn) / (Rc - Rn))) for Rf < Rc, with Rf the range over a
+	   flat seafloor at Rn below the sonar, as the sonar's model assumes (the measured
+	   range makes the square root follow depth noise and along-track offsets) */
+	if (model->crossover_angle > 0.0 && model->range_normal > 0.0) {
+		const double range_crossover = model->range_normal / cos(DTR * model->crossover_angle);
+		const double range_flat = sqrt(acrosstrack * acrosstrack + model->range_normal * model->range_normal);
+		if (range_flat < range_crossover) {
+			const double fraction = (range_flat - model->range_normal) / (range_crossover - model->range_normal);
+			*value += (model->bs_normal - model->bs_oblique) * (1.0 - sqrt(fraction));
+		}
+	}
 	return true;
 }
 /*--------------------------------------------------------------------*/
@@ -5037,6 +5063,14 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
    When remove_lambert is set, values whose state has MB_RADIO_ANGLE_MODEL also
    lose the sonar's Lambert's law flattening: 20 log10(RI / R) is added, RI being
    the vertical range at nadir as the sonar uses it (Kongsberg EM technical note).
+   When the ping also gives BSN (bs_normal), BSO (bs_oblique) and the crossover
+   angle, the sonar's normal incidence correction is removed too: within the
+   crossover angle the sonar lowers the level from BSN towards BSO, and
+   (BSN - BSO) (1 - sqrt((Rf - Rn) / (Rc - Rn))) is added for Rf < Rc, with Rn the
+   range to normal incidence (range_normal, or RI when it is not recorded),
+   Rc = Rn / cos(crossover) and Rf the range over a flat seafloor at Rn below the
+   sonar at the value's acrosstrack distance. Without them only Lambert's law is
+   removed.
    In Kongsberg kmall data the per beam gain TVG_dB is documented to contain it,
    but in the data examined it holds only the normal incidence part of the model
    while the samples are flattened by Lambert's law. Values that cannot be
@@ -5045,7 +5079,8 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
    states keep the source level, receiver sensitivity and calibration bits and
    set MB_RADIO_RANGE_LOSS and MB_RADIO_AREA_TRUE. */
 int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
-                        double beamwidth_across, double soundspeed, bool remove_lambert, int amp_state, int ss_state, int nbeams,
+                        double beamwidth_across, double soundspeed, bool remove_lambert, double bs_normal, double bs_oblique,
+                        double crossover_angle, double range_normal, int amp_state, int ss_state, int nbeams,
                         const char *beamflag, const double *bathacrosstrack, const double *bathalongtrack, double *amp,
                         const double *tvg, const double *absorption, const double *pulse_length, const double *rx_angle,
                         const double *ss_mean, int npixels, double *ss, const double *ssacrosstrack,
@@ -5093,8 +5128,21 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 		if (range_nadir <= 0.0)
 			range_nadir = geometry->altitude;
 	}
-	const double amp_range_nadir = (amp_has_gain ? (amp_state & MB_RADIO_ANGLE_MODEL) : (ss_state & MB_RADIO_ANGLE_MODEL)) ? range_nadir : 0.0;
-	const double ss_range_nadir = (ss_state & MB_RADIO_ANGLE_MODEL) ? range_nadir : 0.0;
+	struct mb_pr_angle_model model = {0.0, 0.0, 0.0, 0.0, 0.0};
+	if (remove_lambert && range_nadir > 0.0) {
+		model.range_nadir = range_nadir;
+		if (isfinite(bs_normal) && isfinite(bs_oblique) && isfinite(crossover_angle) && crossover_angle > 0.0 &&
+		    crossover_angle < 90.0) {
+			model.bs_normal = bs_normal;
+			model.bs_oblique = bs_oblique;
+			model.crossover_angle = crossover_angle;
+			model.range_normal = (isfinite(range_normal) && range_normal > 0.0) ? range_normal : range_nadir;
+		}
+	}
+	const struct mb_pr_angle_model no_model = {0.0, 0.0, 0.0, 0.0, 0.0};
+	const struct mb_pr_angle_model *amp_model =
+	    (amp_has_gain ? (amp_state & MB_RADIO_ANGLE_MODEL) : (ss_state & MB_RADIO_ANGLE_MODEL)) ? &model : &no_model;
+	const struct mb_pr_angle_model *ss_model = (ss_state & MB_RADIO_ANGLE_MODEL) ? &model : &no_model;
 
 
 	/* beam amplitudes */
@@ -5104,7 +5152,7 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 				continue;
 			double value = amp_has_gain ? amp[i] : ss_mean[i];
 			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[i], absorption[i],
-			                       pulse_length[i], rx_angle[i], bathacrosstrack[i], bathalongtrack[i], amp_range_nadir,
+			                       pulse_length[i], rx_angle[i], bathacrosstrack[i], bathalongtrack[i], amp_model,
 			                       &value)) {
 				amp[i] = value;
 				(*namp_reduced)++;
@@ -5135,7 +5183,7 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			double value = ss[j];
 			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[inearest],
 			                       absorption[inearest], pulse_length[inearest], rx_angle[inearest], ssacrosstrack[j],
-			                       ssalongtrack[j], ss_range_nadir, &value)) {
+			                       ssalongtrack[j], ss_model, &value)) {
 				ss[j] = value;
 				(*nss_reduced)++;
 			}
