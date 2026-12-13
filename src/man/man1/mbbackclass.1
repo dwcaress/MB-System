@@ -94,6 +94,11 @@ leave-one-out validation predicts each sample from the other samples of its
 theme; samples alone in their theme cannot be predicted and are counted
 separately.
 
+For plotting, \fBmbbackclass\fP writes a colour table of the class numbers,
+with the class names as labels, and the positions of the samples used, and
+prints the \fBmbm_grdplot\fP commands that draw each class map with the
+samples as black dots (see EXAMPLES).
+
 The grids must be geographic GMT grids, as \fBmbmosaic\fP and
 \fBmbbackara\fP write them by default.
 
@@ -177,6 +182,15 @@ With \fB\-\-theme\-grid\fP, the class map from the themes: the class
 number of each cell's theme, 0 for themes without samples; with several areas
 \fIroot_area_theme.grd\fP.
 .TP
+.I root.cpt
+A categorical GMT colour table of the class numbers, labelled with the class
+names: the grain size classes in brown (mud\-rich), yellow (sand) and red
+(coarse), label classes in a set of 12 colours (repeated beyond 12 classes);
+with themes also 0 in grey for themes without samples.
+.TP
+.I root_samples.xy
+Longitude and latitude of the samples used, for \fBmbm_grdplot\fP \-MXI.
+.TP
 .I root_report.txt
 The samples read and used, the classes and their numbers, per level grid the
 class means, standard deviations and limits, the leave-one-out accuracy,
@@ -207,7 +221,14 @@ This writes gt_north_level.grd, gt_south_level.grd, gt_report.txt and
 gt_samples.txt. With the themes of each area from \fBmbbackara\fP, add
 \fB\-\-theme\-grid=north_themes.grd\fP after the north level grids and
 \fB\-\-theme\-grid=south_themes.grd\fP after the south ones; this also
-writes gt_north_theme.grd and gt_south_theme.grd.
+writes gt_north_theme.grd and gt_south_theme.grd. The program prints the
+commands that plot each map, for instance
+.br
+ 	mbm_grdplot \-Igt_north_level.grd \-G1 \-Wgt.cpt \-MXSc0.15 \-MXGblack
+.br
+ 		\-MXIgt_samples.xy \-Ogt_north_level_plot \-V
+.br
+ 	./gt_north_level_plot.cmd
 
 Video stations labelled with habitat codes, merged into three classes:
 .br
@@ -217,7 +238,7 @@ Video stations labelled with habitat codes, merged into three classes:
 
 .SH SEE ALSO
 \fBmbsystem\fP(1), \fBmbmosaic\fP(1), \fBmbbackangle\fP(1), \fBmbbackara\fP(1),
-\fBmbprocess\fP(1)
+\fBmbm_grdplot\fP(1), \fBmbprocess\fP(1)
 
 .SH BUGS
 The classes follow the mean level only; seafloor types with the same level

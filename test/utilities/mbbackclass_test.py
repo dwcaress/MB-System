@@ -127,6 +127,16 @@ class MbbackclassTest(unittest.TestCase):
     self.assertEqual(['sand', '-25.000', 'mud', 'used'], [odd[4], odd[5], odd[6], odd[7]])
     far = [l for l in lines if l[0] == 'far'][0]
     self.assertEqual('outside', far[-1])
+    # colour table: one colour per class with its name, no "no samples" entry
+    # without themes; the positions of the 10 samples used; the plot command
+    with open(root + '.cpt') as f:
+      cpt = [l.split('\t') for l in f.read().splitlines() if not l.startswith('#')]
+    self.assertEqual([['1', '31/119/180', ';mud'], ['2', '255/127/14', ';sand'], ['3', '44/160/44', ';gravel'],
+                      ['N', '255/255/255']], cpt)
+    with open(root + '_samples.xy') as f:
+      self.assertEqual(10, len([l for l in f if not l.startswith('#')]))
+    self.assertIn('mbm_grdplot -I%s_level.grd -G1 -W%s.cpt -MXSc0.15 -MXGblack -MXI%s_samples.xy -O%s_level_plot'
+                  % (root, root, root, root), out.stdout)
 
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make the synthetic grids')
   def testGrainSizesAreasAndLevelGrids(self):
@@ -160,6 +170,10 @@ class MbbackclassTest(unittest.TestCase):
     self.assertIn('level grid 2 than with level grid 1: none', report)
     self.assertEqual(2, self.grid_value(root + '_north_level.grd', 10.015, 55.005))
     self.assertEqual(3, self.grid_value(root + '_south_level.grd', 10.025, 54.005))
+    # the grain size classes have fixed colours
+    with open(root + '.cpt') as f:
+      cpt = f.read()
+    self.assertIn('1\t123/93/58\t;mud-rich\n2\t242/210/122\t;sand\n3\t217/83/79\t;coarse\n', cpt)
 
   @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make the synthetic grids')
   def testThemes(self):
@@ -200,6 +214,10 @@ class MbbackclassTest(unittest.TestCase):
       lines = [l.split('\t') for l in f.read().splitlines() if not l.startswith('#')]
     alone = [l for l in lines if l[0] == 'alone'][0]
     self.assertEqual(['4', '-', 'used'], alone[-3:])
+    with open(root + '.cpt') as f:
+      cpt = f.read()
+    self.assertIn('0\t200/200/200\t;no samples\n', cpt)
+    self.assertIn('-I%s_theme.grd' % root, out.stdout)
 
   def testMissingColumn(self):
     samples = self.write_samples(['a,10,54,mud'])
