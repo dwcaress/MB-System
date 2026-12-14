@@ -74,6 +74,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QHideEvent>
 #include <QImage>
 #include <QLabel>
 #include <QMenu>
@@ -315,6 +316,291 @@ int mouse_mode() {
   return mouse;
 }
 
+void lasso_release(QWidget *view, QPointF position) {
+  QMouseEvent release(QEvent::MouseButtonRelease, position, view->mapToGlobal(position), Qt::LeftButton, Qt::NoButton,
+                      Qt::NoModifier);
+  QApplication::sendEvent(view, &release);
+}
+
+/* a left-button drag through the view positions: pressed at the first, moved
+   through the others and released at the last, unless the caller releases it */
+void lasso_drag(QWidget *view, const std::vector<QPointF> &points, bool release = true) {
+  QMouseEvent press(QEvent::MouseButtonPress, points.front(), view->mapToGlobal(points.front()), Qt::LeftButton,
+                    Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(view, &press);
+  for (size_t i = 1; i < points.size(); i++) {
+    QMouseEvent move(QEvent::MouseMove, points[i], view->mapToGlobal(points[i]), Qt::NoButton, Qt::LeftButton,
+                     Qt::NoModifier);
+    QApplication::sendEvent(view, &move);
+  }
+  if (release)
+    lasso_release(view, points.back());
+}
+
+void key(QWidget *view, Qt::Key code, const char *text) {
+  QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier, QString::fromLatin1(text));
+  QApplication::sendEvent(view, &press);
+  QKeyEvent release(QEvent::KeyRelease, code, Qt::NoModifier, QString::fromLatin1(text));
+  QApplication::sendEvent(view, &release);
+}
+
+/* the yellow pixels of the lasso's outline over the view, -1 while it is not shown */
+int lasso_yellow(QWidget *view) {
+  QWidget *overlay = view->findChild<QWidget *>(QStringLiteral("mbvq_soundings_lasso"));
+  if (overlay == nullptr || !overlay->isVisible())
+    return -1;
+  /* not premultiplied, so that the outline's half-covered edge pixels count */
+  const QImage image = overlay->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+  int yellow = 0;
+  for (int y = 0; y < image.height(); y++)
+    for (int x = 0; x < image.width(); x++) {
+      const QRgb pixel = image.pixel(x, y);
+      if (qAlpha(pixel) > 64 && qRed(pixel) > 160 && qGreen(pixel) > 160 && qBlue(pixel) < 100)
+        yellow++;
+    }
+  return yellow;
+}
+
+/* The lasso, a mode of the Qt window only: the good soundings inside an
+   outline drawn with the left button are flagged as the Grab mode flags those
+   inside its box. The outlines are made from the soundings' screen positions
+   (the core's pixels, rows counted from the bottom); the flags, the counts and
+   the edit mode are put back at the end. */
+void test_lasso(mbvq::SoundingsWindow *window) {
+  QWidget *view = window->widget()->view();
+  const int mode_before = edit_mode();
+  const int mouse_before = mouse_mode();
+  std::vector<char> flags_before;
+  for (const auto &s : storage)
+    flags_before.push_back(s.beamflag);
+  const int flagged_before = soundings.num_soundings_flagged;
+  const int unflagged_before = soundings.num_soundings_unflagged;
+  const auto restore = [&] {
+    for (size_t i = 0; i < storage.size(); i++)
+      storage[i].beamflag = flags_before[i];
+    soundings.num_soundings_flagged = flagged_before;
+    soundings.num_soundings_unflagged = unflagged_before;
+  };
+  const double dpr = view->devicePixelRatioF();
+  const int gl_height = static_cast<int>(std::lround(view->height() * dpr));
+  const auto at = [&](int x, int y) { return QPointF(x / dpr, (gl_height - 1 - y) / dpr); };
+  int error = MB_ERROR_NO_ERROR;
+
+  QRadioButton *lasso = radio(window, "Lasso");
+  check(lasso != nullptr, "the edit modes have a Lasso button");
+  if (lasso == nullptr)
+    return;
+  lasso->click();
+  check(edit_mode() == MBVQ_SDG_EDIT_LASSO && lasso->isChecked(), "the Lasso button sets the lasso mode");
+  check(label_containing(window, "Mouse Mode:").contains(QStringLiteral("L: Edit (Lasso)")),
+        "the mouse mode label names the lasso");
+  check(view->cursor().shape() == Qt::CrossCursor, "the lasso has the Grab mode's cursor");
+
+  /* an L over the middle of the soundings, whose notch at the top right has
+     soundings too */
+  mb3dsoundings_screen_positions(0, &error);
+  int bx0 = storage[0].winx, bx1 = bx0, by0 = storage[0].winy, by1 = by0;
+  for (const auto &s : storage) {
+    bx0 = std::min(bx0, s.winx);
+    bx1 = std::max(bx1, s.winx);
+    by0 = std::min(by0, s.winy);
+    by1 = std::max(by1, s.winy);
+  }
+  const int x0 = bx0 + (bx1 - bx0) / 5, x1 = bx0 + 4 * (bx1 - bx0) / 5, xm = (x0 + x1) / 2;
+  const int y0 = by0 + (by1 - by0) / 5, y1 = by0 + 4 * (by1 - by0) / 5, ym = (y0 + y1) / 2;
+  /* the side view of these soundings is a band some 25 pixels high */
+  check(x1 - x0 > 8 && y1 - y0 > 8, "the soundings span enough of the view for the outlines (" +
+                                          std::to_string(x1 - x0) + " x " + std::to_string(y1 - y0) + " of " +
+                                          std::to_string(view->width()) + " x " + std::to_string(view->height()) +
+                                          " pixels, ratio " + std::to_string(dpr) + ")");
+  const std::vector<QPointF> outline = {at(x0, y0), at(x1, y0), at(x1, ym), at(xm, ym), at(xm, y1), at(x0, y1)};
+  const auto inside = [&](int x, int y) {
+    return (x0 < x && x < x1 && y0 < y && y < ym) || (x0 < x && x < xm && y0 < y && y < y1);
+  };
+  const auto outside = [&](int x, int y) {
+    return !((x0 <= x && x <= x1 && y0 <= y && y <= ym) || (x0 <= x && x <= xm && y0 <= y && y <= y1));
+  };
+
+  /* while it is drawn it is shown and nothing is flagged */
+  uint64_t position1 = 0, color1 = 0, mask1 = 0, position2 = 0, color2 = 0, mask2 = 0;
+  mb3dsoundings_getmarks(0, &position1, &color1, &mask1, &error);
+  int calls = edit_calls;
+  lasso_drag(view, outline, false);
+  const int yellow = lasso_yellow(view);
+  check(yellow > 50 && edit_calls == calls,
+        "the outline is shown while it is drawn, nothing is flagged yet (" + std::to_string(yellow) + " pixels)");
+  lasso_release(view, outline.back());
+  check(lasso_yellow(view) == -1, "the outline goes at the release");
+  int inside_good = 0, wrong_inside = 0, notch_good = 0, wrong_outside = 0, changed = 0;
+  for (size_t i = 0; i < storage.size(); i++) {
+    const struct mb3dsoundings_sounding_struct &s = storage[i];
+    const bool was_good = mb_beam_ok(flags_before[i]);
+    changed += s.beamflag != flags_before[i] ? 1 : 0;
+    if (inside(s.winx, s.winy)) {
+      inside_good += was_good ? 1 : 0;
+      if (s.beamflag != (was_good ? static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL) : flags_before[i]))
+        wrong_inside++;
+    }
+    else if (outside(s.winx, s.winy)) {
+      wrong_outside += s.beamflag != flags_before[i] ? 1 : 0;
+      notch_good += was_good && xm < s.winx && s.winx < x1 && ym < s.winy && s.winy < y1 ? 1 : 0;
+    }
+  }
+  check(inside_good > 0 && wrong_inside == 0, "the good soundings inside the outline are flagged, the flagged stay so (" +
+                                                   std::to_string(inside_good) + " flagged)");
+  check(notch_good > 0 && wrong_outside == 0, "the soundings outside are untouched, " + std::to_string(notch_good) +
+                                                  " good ones in the notch of the L among them");
+  check(edit_calls == calls + changed && soundings.num_soundings_flagged == flagged_before + changed &&
+            soundings.num_soundings_unflagged == unflagged_before - changed,
+        "each flagged sounding is one edit for the program, and the counts follow");
+  mb3dsoundings_getmarks(0, &position2, &color2, &mask2, &error);
+  check(color2 > color1 && position2 == position1 && mask2 == mask1, "the lasso raises the colour mark only");
+  check(edit_mode() == MBVQ_SDG_EDIT_LASSO, "the lasso stays on for the next outline");
+
+  /* a rectangle flags what the Grab mode's box with its corners flags, the
+     soundings on its edges aside (the box takes them, the outline may not) */
+  restore();
+  calls = edit_calls;
+  lasso_drag(view, {at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)});
+  const int lasso_edits = edit_calls - calls;
+  std::vector<char> by_lasso;
+  for (const auto &s : storage)
+    by_lasso.push_back(s.beamflag);
+  restore();
+  radio(window, "Grab")->click();
+  check(edit_mode() == MBVQ_SDG_EDIT_GRAB, "the Grab button ends the lasso");
+  lasso_drag(view, {at(x0, y0), at(x1, y1)});
+  int differ = 0, edges = 0;
+  for (size_t i = 0; i < storage.size(); i++) {
+    const struct mb3dsoundings_sounding_struct &s = storage[i];
+    const bool on_x = (s.winx == x0 || s.winx == x1) && y0 <= s.winy && s.winy <= y1;
+    const bool on_y = (s.winy == y0 || s.winy == y1) && x0 <= s.winx && s.winx <= x1;
+    if (on_x || on_y)
+      edges++;
+    else if (s.beamflag != by_lasso[i])
+      differ++;
+  }
+  check(lasso_edits > 0 && differ == 0, "a rectangular outline flags what the Grab mode's box flags (" +
+                                            std::to_string(lasso_edits) + " soundings; " + std::to_string(edges) +
+                                            " on the edges not compared)");
+  restore();
+
+  /* outlines without area flag nothing: a click, two points, a line */
+  lasso->click();
+  calls = edit_calls;
+  click(view, at(xm, ym));
+  lasso_drag(view, {at(x0, y0)}, false);
+  lasso_release(view, at(x1, y1));
+  lasso_drag(view, {at(x0, ym), at(xm, ym), at(x1, ym)});
+  check(edit_calls == calls && lasso_yellow(view) == -1, "a click, two points or a straight line flag nothing");
+
+  /* keys: t, a mode key of the core, ends the lasso; h chooses it */
+  view->setFocus();
+  key(view, Qt::Key_T, "t");
+  check(edit_mode() == MBVQ_SDG_EDIT_GRAB && radio(window, "Grab")->isChecked() &&
+            label_containing(window, "Mouse Mode:").contains(QStringLiteral("L: Edit (Grab)")),
+        "the core's t key chooses Grab and ends the lasso");
+  key(view, Qt::Key_H, "h");
+  check(edit_mode() == MBVQ_SDG_EDIT_LASSO && lasso->isChecked() &&
+            label_containing(window, "Mouse Mode:").contains(QStringLiteral("L: Edit (Lasso)")),
+        "the h key chooses the lasso, as in mbedit-qt");
+
+  /* a middle-button drag across the soundings (rotating, it changes the
+     status line), and whether any flag differs from the start */
+  const auto middle_drag = [&] {
+    QMouseEvent press(QEvent::MouseButtonPress, at(xm, ym), view->mapToGlobal(at(xm, ym)), Qt::MiddleButton,
+                      Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &press);
+    const QPointF to = at(xm + 60, ym + 40);
+    QMouseEvent move(QEvent::MouseMove, to, view->mapToGlobal(to), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, view->mapToGlobal(to), Qt::MiddleButton, Qt::NoButton,
+                        Qt::NoModifier);
+    QApplication::sendEvent(view, &release);
+  };
+  const auto unchanged = [&] {
+    for (size_t i = 0; i < storage.size(); i++)
+      if (storage[i].beamflag != flags_before[i])
+        return false;
+    return true;
+  };
+
+  /* a left press that the core holds when the lasso is chosen ends there;
+     the core would finish it as a Grab box from an old corner (here that of
+     the Grab drag above): pressed in the Erase mode, away from the
+     soundings, with h in mid-drag... */
+  const QPointF corner(4.0, 4.0);
+  radio(window, "Erase")->click();
+  calls = edit_calls;
+  lasso_drag(view, {corner, corner + QPointF(4.0, 0.0)}, false);
+  key(view, Qt::Key_H, "h");
+  QMouseEvent across(QEvent::MouseMove, at(xm, ym), view->mapToGlobal(at(xm, ym)), Qt::NoButton, Qt::LeftButton,
+                     Qt::NoModifier);
+  QApplication::sendEvent(view, &across);
+  lasso_release(view, at(xm, ym));
+  check(edit_mode() == MBVQ_SDG_EDIT_LASSO && edit_calls == calls && unchanged() && lasso_yellow(view) == -1,
+        "h in a drag of another mode ends that drag: nothing is flagged at its release");
+
+  /* ... or with its release lost, by the Lasso button: the middle button
+     then rotates and flags nothing */
+  radio(window, "Erase")->click();
+  lasso_drag(view, {corner}, false);
+  lasso->click();
+  QString status = label_containing(window, "Azi:");
+  calls = edit_calls;
+  middle_drag();
+  check(!status.isEmpty() && label_containing(window, "Azi:") != status && edit_calls == calls && unchanged(),
+        "after a left release lost in another mode the Lasso button ends that press: the middle button rotates");
+  mbvq_c_soundings_resetview();
+
+  /* an outline whose release the view will not get ends with its window
+     deactivated or with the view hidden; a late release flags nothing */
+  calls = edit_calls;
+  lasso_drag(view, {at(x0, y0), at(x1, y0), at(x1, y1)}, false);
+  const int drawn = lasso_yellow(view);
+  QEvent deactivate(QEvent::WindowDeactivate);
+  QApplication::sendEvent(view, &deactivate);
+  const int deactivated = lasso_yellow(view);
+  QEvent activate(QEvent::WindowActivate);
+  QApplication::sendEvent(view, &activate);
+  lasso_release(view, at(x0, y1));
+  lasso_drag(view, {at(x0, y0), at(x1, y0), at(x1, y1)}, false);
+  QHideEvent hide;
+  QApplication::sendEvent(view, &hide);
+  const int hidden = lasso_yellow(view);
+  lasso_release(view, at(x0, y1));
+  check(drawn > 0 && deactivated == -1 && hidden == -1 && edit_calls == calls && unchanged(),
+        "an outline ends with its window deactivated or its view hidden, and its late release flags nothing");
+
+  /* the mouse modes keep the lasso and its label */
+  menu_action(window, "Mouse", "Pan and Zoom")->trigger();
+  QString label = label_containing(window, "Mouse Mode:");
+  check(edit_mode() == MBVQ_SDG_EDIT_LASSO && mouse_mode() == MBVQ_SDG_MOUSE_PANZOOM &&
+            label.contains(QStringLiteral("L: Edit (Lasso)")) && label.contains(QStringLiteral("M: Pan")),
+        "a change to Pan and Zoom keeps the lasso and its label");
+  menu_action(window, "Mouse", "Rotate Soundings")->trigger();
+  label = label_containing(window, "Mouse Mode:");
+  check(edit_mode() == MBVQ_SDG_EDIT_LASSO && mouse_mode() == MBVQ_SDG_MOUSE_ROTATE &&
+            label.contains(QStringLiteral("L: Edit (Lasso)")) && label.contains(QStringLiteral("M: Rotate")),
+        "a change back to Rotate keeps the lasso and its label");
+
+  /* the middle button still rotates, without an outline */
+  status = label_containing(window, "Azi:");
+  calls = edit_calls;
+  middle_drag();
+  check(!status.isEmpty() && label_containing(window, "Azi:") != status && edit_calls == calls &&
+            lasso_yellow(view) == -1,
+        "the middle button rotates the soundings in the lasso mode, without an outline");
+  mbvq_c_soundings_resetview();
+
+  /* the modes as before */
+  const char *const labels[MBVQ_SDG_EDIT_MODES] = {"Toggle", "Pick", "Erase", "Restore", "Grab", "Info", "Lasso"};
+  if (mode_before >= 0 && mode_before < MBVQ_SDG_EDIT_MODES)
+    radio(window, labels[mode_before])->click();
+  menu_action(window, "Mouse", mouse_before == MBVQ_SDG_MOUSE_PANZOOM ? "Pan and Zoom" : "Rotate Soundings")->trigger();
+  check(edit_mode() == mode_before && mouse_mode() == mouse_before, "the edit and mouse modes are back as before");
+}
+
 /*------------------------------------------------------------------------------*/
 int test_null() {
   make_soundings(100, 50);
@@ -528,6 +814,8 @@ int test_null() {
     check(color4 > color3 && position4 == position3 && mask4 == mask3,
           "the program telling of new colours raises the colour mark only");
   }
+
+  test_lasso(window);
 
   /* the drawing as data (src/mbview/mbv_draw_batch.h): with a batch as the
      target the view is recorded, not drawn - here without any OpenGL context,
@@ -849,6 +1137,31 @@ int test_gl(bool rhi) {
   click(view, window_position(view, storage[i]));
   spin(100);
   check(edit_calls == 2 && mb_beam_ok(storage[i].beamflag), "a second click unflags it");
+
+  /* Lasso: an outline drawn around the sounding flags it, at the screen
+     positions of the drawn frame, and is shown over the view meanwhile */
+  QRadioButton *lasso = radio(window, "Lasso");
+  check(lasso != nullptr, "the edit modes have a Lasso button");
+  if (lasso != nullptr) {
+    lasso->click();
+    const QPointF c = window_position(view, storage[i]);
+    const double r = 3.0;
+    const std::vector<QPointF> square = {c + QPointF(-r, -r), c + QPointF(r, -r), c + QPointF(r, r),
+                                         c + QPointF(-r, r)};
+    const int calls = edit_calls;
+    lasso_drag(view, square, false);
+    spin(100);
+    const int yellow = lasso_yellow(view);
+    lasso_release(view, square.back());
+    spin(100);
+    check(yellow > 20 && edit_calls > calls && mb_beam_check_flag_flagged(storage[i].beamflag),
+          "an outline drawn around the sounding in Lasso mode flags it (" + std::to_string(yellow) +
+              " outline pixels while drawn)");
+    radio(window, "Toggle")->click();
+    click(view, window_position(view, storage[i]));
+    spin(100);
+    check(mb_beam_ok(storage[i].beamflag), "a click in Toggle mode unflags it again");
+  }
 
   /* Info: a click asks the program for the sounding information */
   mbvq_c_soundings_edit_mode(MBVQ_SDG_EDIT_INFO);

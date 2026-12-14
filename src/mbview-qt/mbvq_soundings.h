@@ -26,7 +26,8 @@
  * (Mb3dsdg): the edit mode buttons, the status line, the bias and time lag
  * sliders, Reset View, the mouse mode buttons and label, the View, Mouse,
  * Action and Dismiss menus, and the soundings drawing of the backend (under
- * QRhi with a point-size control, set_soundings_point_size). The
+ * QRhi with a point-size control, set_soundings_point_size), and a Lasso edit
+ * mode that Motif does not have (lasso_input). The
  * content is SoundingsWidget; SoundingsWindow is the window of the standalone
  * programs. One per program, as in Motif.
  */
@@ -36,10 +37,14 @@
 
 #include <QList>
 #include <QMainWindow>
+#include <QPoint>
+#include <QPointer>
 #include <functional>
+#include <vector>
 
 #include "mbvq_bridge.h"
 
+struct mbv_input_event;
 class QAction;
 class QLabel;
 class QMenu;
@@ -79,6 +84,9 @@ class SoundingsWidget final : public QWidget {
   /* free the drawing view now (an OpenGL view with its context; a QRhi view
      lets go of its GPU buffers as it is deleted) */
   void delete_view();
+  /* the lasso (MBVQ_SDG_EDIT_LASSO) takes this translated event of the view,
+     or the h key that chooses it: true if it did (soundings_input) */
+  bool lasso_input(const struct mbv_input_event &event);
 
  signals:
   void titleChanged(const QString &title);
@@ -87,8 +95,14 @@ class SoundingsWidget final : public QWidget {
   void opened();
   void closed();
 
+ protected:
+  /* the view's events that end an outline whose release it will not get */
+  bool eventFilter(QObject *watched, QEvent *event) override;
+
  private:
   QMenu *new_menu(const QString &title);
+  /* drop the outline being drawn and hide it */
+  void end_lasso();
 
   QString title_;
   QList<QMenu *> menus_;
@@ -106,6 +120,10 @@ class SoundingsWidget final : public QWidget {
   QWidget *sliders_ = nullptr;
   QSlider *bias_[MBVQ_SDG_BIASES] = {};
   QLabel *bias_value_[MBVQ_SDG_BIASES] = {};
+  /* the lasso's outline while it is drawn, in physical pixels from the top
+     left as the core's input, and the child widget of the view that shows it */
+  std::vector<QPoint> lasso_;
+  QPointer<QWidget> lasso_overlay_;
   /* the status of a QRhi fill, shown once after it (set_status) */
   QString status_due_;
   bool sliders_due_ = true;

@@ -56,6 +56,11 @@ bool translate_event(const QEvent *qevent, double device_pixel_ratio, struct mbv
    the last left press chose. */
 int buttons_down(const QMouseEvent *mouse);
 
+/* A translated event of the 3D soundings view, for the core unless the
+   lasso of the soundings window takes it (mbvq_soundings.cc): the backends'
+   soundings views call this in place of mb3dsoundings_input(). */
+void soundings_input(const struct mbv_input_event *event);
+
 }  // namespace mbvq
 
 #endif /* MBVIEW_QT_MBVQ_INPUT_H */
