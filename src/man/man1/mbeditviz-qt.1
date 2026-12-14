@@ -196,6 +196,14 @@ the grid and shows it in the map window; Dismiss closes the window.
 Choose the Pick Area mouse mode in the map window and drag a line across the
 data, or pick a region or a navigation track, to show the soundings inside it.
 
+The soundings window is a dock of the map window (not in the Motif
+mbeditviz), with its menus in a bar of its own. It opens floating over the
+map. Dragged by its title onto the left, right or bottom edge of the map
+window it docks there, and a double click on its title floats it again (or,
+while it floats, docks it where it was). Dismiss or its close button hides
+it, and it comes back where it was. On macOS a floating dock stays above the
+map window and is hidden while another program is active.
+
 The edit mode buttons set what the left mouse button does: Toggle flags or
 unflags the sounding nearest the mouse, Pick flags it, Erase flags and Restore
 unflags the soundings the mouse passes over, Grab flags the soundings in a
@@ -230,7 +238,7 @@ soundings by flag state, topography, sounding colour or amplitude. The Action
 menu applies the bias values to the grid, flags soundings in sparse voxels,
 colours the unflagged soundings and optimises the bias values. The Heading,
 Roll and Pitch Bias, Time Lag and Snell Correction sliders set the values; a
-slider's range moves when it reaches an end. Dismiss closes the window.
+slider's range moves when it reaches an end. Dismiss hides the window.
 
 Where the soundings are drawn with QRhi, the Point size box beside the edit
 mode buttons sets their size, from 0.5 to 8 logical pixels in steps of 0.5

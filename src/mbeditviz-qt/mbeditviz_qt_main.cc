@@ -68,6 +68,10 @@ int main(int argc, char **argv) {
       /* a QRhi view whose window has no QRhi brings one message over this
          window, once per run (mbvq.h) */
       mbvq::set_failure_parent(&window);
+      /* the 3D soundings window is a dock of the map window, floating at
+         first (mbvq.h) */
+      mbevq::SwathController *controller = window.controller();
+      mbvq::set_soundings_dock_host([controller] { return controller->mapWindow(); });
       QObject::connect(&window, &MbeditvizWindow::closed, &app, &QApplication::quit);
       window.show();
 

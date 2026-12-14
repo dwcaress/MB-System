@@ -43,9 +43,11 @@
 #include <QPolygonF>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -61,7 +63,9 @@ namespace {
 
 SoundingsWidget *the_widget = nullptr;
 SoundingsWindow *the_window = nullptr;
+SoundingsDock *the_dock = nullptr;
 std::function<void(SoundingsWidget *)> placement;
+std::function<QMainWindow *()> dock_host;
 
 /* Destroyed windows or widgets, hidden; deleted at a safe point (the next
    one, or when the program quits), never by a posted deferred deletion, for
@@ -75,8 +79,12 @@ void delete_closed() {
   closed.clear();
 }
 
-/* the standalone window if there is one, otherwise the widget */
-QWidget *outermost() { return the_window != nullptr ? static_cast<QWidget *>(the_window) : the_widget; }
+/* the dock or the standalone window if there is one, otherwise the widget */
+QWidget *outermost() {
+  if (the_dock != nullptr)
+    return the_dock;
+  return the_window != nullptr ? static_cast<QWidget *>(the_window) : the_widget;
+}
 
 /* the bias sliders in the order of the Motif window */
 const int kBiasOrder[MBVQ_SDG_BIASES] = {MBVQ_SDG_BIAS_HEADING, MBVQ_SDG_BIAS_ROLL, MBVQ_SDG_BIAS_PITCH,
@@ -192,9 +200,13 @@ class LassoOverlay final : public QWidget {
 
 SoundingsWindow *soundings_window() { return the_window; }
 
+SoundingsDock *soundings_dock() { return the_dock; }
+
 SoundingsWidget *soundings_widget() { return the_widget; }
 
 void set_soundings_placement(std::function<void(SoundingsWidget *)> place) { placement = std::move(place); }
+
+void set_soundings_dock_host(std::function<QMainWindow *()> host) { dock_host = std::move(host); }
 
 SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("3D Soundings")) {
 
@@ -858,6 +870,59 @@ void SoundingsWindow::closeEvent(QCloseEvent *event) {
   widget_->dismiss();
 }
 
+SoundingsDock::SoundingsDock(SoundingsWidget *widget, QMainWindow *host) : QDockWidget(host), widget_(widget) {
+  setObjectName(QStringLiteral("mbvq_soundings_dock"));
+  setWindowTitle(widget->title());
+  connect(widget, &SoundingsWidget::titleChanged, this, &QWidget::setWindowTitle);
+  setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+  setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
+  /* not in the host's menu of docks (its menu bar's context menu): only the
+     core shows the soundings (mbvq_qt_soundings_show), never after the
+     program released them */
+  toggleViewAction()->setVisible(false);
+  /* a dock has no menu bar: the menus go in the widget's own, also on macOS */
+  widget->setMenuBarShown(true);
+  setWidget(widget);
+  /* hidden until mbvq_qt_soundings_show(); floating, with the size of the
+     standalone window, over the middle of the host on its screen */
+  hide();
+  host->addDockWidget(Qt::RightDockWidgetArea, this);
+  setFloating(true);
+  resize(1040, 600);
+  QRect frame(QPoint(0, 0), size());
+  frame.moveCenter(host->frameGeometry().center());
+  if (const QScreen *screen = host->screen()) {
+    const QRect area = screen->availableGeometry();
+    frame.moveRight(std::min(frame.right(), area.right()));
+    frame.moveBottom(std::min(frame.bottom(), area.bottom()));
+    frame.moveLeft(std::max(frame.left(), area.left()));
+    frame.moveTop(std::max(frame.top(), area.top()));
+  }
+  move(frame.topLeft());
+}
+
+SoundingsDock::~SoundingsDock() {
+  /* the host is deleted before the soundings window (the program had not
+     ended it): the soundings move to a window of their own, shown if the
+     dock was, so that the program can still show and end them */
+  if (the_dock != this)
+    return;
+  the_dock = nullptr;
+  if (the_widget != widget_)
+    return;
+  const bool shown = !isHidden();
+  widget_->setMenuBarShown(false);
+  the_window = new SoundingsWindow(widget_);
+  if (shown)
+    the_window->show();
+}
+
+void SoundingsDock::closeEvent(QCloseEvent *event) {
+  /* as Dismiss: hide the dock and tell the calling program */
+  event->ignore();
+  widget_->dismiss();
+}
+
 }  // namespace mbvq
 
 extern "C" {
@@ -872,8 +937,11 @@ void mbvq_qt_soundings_create(void) {
   if (mbvq::the_widget != nullptr)
     return;
   mbvq::the_widget = new mbvq::SoundingsWidget;
+  QMainWindow *host = nullptr;
   if (mbvq::placement)
     mbvq::placement(mbvq::the_widget);
+  else if (mbvq::dock_host && (host = mbvq::dock_host()) != nullptr)
+    mbvq::the_dock = new mbvq::SoundingsDock(mbvq::the_widget, host);
   else
     mbvq::the_window = new mbvq::SoundingsWindow(mbvq::the_widget);
 }
@@ -884,6 +952,9 @@ void mbvq_qt_soundings_show(void) {
   QWidget *top = mbvq::outermost();
   top->show();
   top->raise();
+  /* a floating dock is a tool window, which showing does not activate */
+  if (top == mbvq::the_dock)
+    top->activateWindow();
   if (mbvq::the_widget->view() != nullptr)
     mbvq::the_widget->view()->setFocus();
   emit mbvq::the_widget->opened();
@@ -915,6 +986,7 @@ void mbvq_qt_soundings_destroy(void) {
   QWidget *top = mbvq::outermost();
   mbvq::the_widget = nullptr;
   mbvq::the_window = nullptr;
+  mbvq::the_dock = nullptr;
   top->hide();
   widget->clear_undo();
   widget->delete_view();

@@ -30,12 +30,14 @@
  * mode and an Edit menu with Undo and Redo that Motif does not have
  * (lasso_input, undo). The
  * content is SoundingsWidget; SoundingsWindow is the window of the standalone
- * programs. One per program, as in Motif.
+ * programs, or SoundingsDock, a dock of a program's main window
+ * (set_soundings_dock_host). One per program, as in Motif.
  */
 
 #ifndef MBVIEW_QT_MBVQ_SOUNDINGS_H
 #define MBVIEW_QT_MBVQ_SOUNDINGS_H
 
+#include <QDockWidget>
 #include <QList>
 #include <QMainWindow>
 #include <QPoint>
@@ -191,11 +193,30 @@ class SoundingsWindow final : public QMainWindow {
   SoundingsWidget *widget_;
 };
 
+/* the soundings window as a dock of the program's main window
+   (set_soundings_dock_host), floating at first */
+class SoundingsDock final : public QDockWidget {
+ public:
+  SoundingsDock(SoundingsWidget *widget, QMainWindow *host);
+  ~SoundingsDock() override;
+
+  SoundingsWidget *soundings() const { return widget_; }
+
+ protected:
+  void closeEvent(QCloseEvent *event) override;
+
+ private:
+  SoundingsWidget *widget_;
+};
+
 /* the content of the soundings window, nullptr if there is none */
 SoundingsWidget *soundings_widget();
 
-/* the standalone soundings window, nullptr if it has none or a host placed the widget */
+/* the standalone soundings window, nullptr if it has none, is a dock or a host placed the widget */
 SoundingsWindow *soundings_window();
+
+/* the soundings window as a dock, nullptr if it is none */
+SoundingsDock *soundings_dock();
 
 }  // namespace mbvq
 

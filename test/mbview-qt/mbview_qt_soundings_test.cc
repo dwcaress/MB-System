@@ -72,15 +72,18 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDockWidget>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHideEvent>
 #include <QImage>
 #include <QKeySequence>
 #include <QLabel>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QPointer>
 #ifdef MBVQ_HAVE_GL
 #include <QOpenGLWidget>
 #endif
@@ -156,6 +159,8 @@ int info_calls = 0;
    told, per sounding, while the vector is not empty (the undo's checks) */
 int soundings_nbeams = 1;
 std::vector<char> program_flags;
+/* the main window that test_dock leaves for the quit, deleted then */
+QPointer<QMainWindow> quit_host;
 
 void dismiss_notify() {
   dismiss_calls++;
@@ -1607,6 +1612,238 @@ int test_gl(bool rhi) {
 }
 
 /*------------------------------------------------------------------------------*/
+/* The soundings window as a dock of the program's main window, as
+   mbeditviz-qt makes it (set_soundings_dock_host): it opens floating with
+   its menus in its own bar; it docks (as a drag onto the host's right edge
+   does) and floats again; its close button and Dismiss hide it, and it comes
+   back where it was; it ends while floating; should its host be deleted
+   first, the soundings move to a window of their own. Edits and their undo
+   act in each place; under QRhi the view draws after each move. Last, the
+   soundings end while docked and the host closes, as mbeditviz-qt quits;
+   at the quit (in main) the host goes first, with the ended dock in it. */
+int test_dock(bool rhi) {
+  int error = MB_ERROR_NO_ERROR;
+  mb3dsoundings_end(0, &error);
+  auto *host = new QMainWindow;
+  host->setCentralWidget(new QLabel(QStringLiteral("the program's map")));
+  host->resize(1300, 900);
+  host->show();
+  /* the host as a program should give it: nullptr once it is deleted */
+  const QPointer<QMainWindow> first_host = host;
+  mbvq::set_soundings_dock_host([first_host] { return first_host.data(); });
+  make_soundings(60, 40);
+  open_soundings();
+  spin(200);
+  mbvq::SoundingsDock *dock = mbvq::soundings_dock();
+  mbvq::SoundingsWidget *widget = mbvq::soundings_widget();
+  check(dock != nullptr && widget != nullptr && mbvq::soundings_window() == nullptr && dock->widget() == widget &&
+            dock->parentWidget() == host,
+        "with a dock host the soundings window is a dock of the host");
+  if (dock == nullptr || widget == nullptr) {
+    mbvq::set_soundings_dock_host({});
+    return 1;
+  }
+  check(dock->isFloating() && dock->isVisible() && std::abs(dock->width() - 1040) <= 8 &&
+            std::abs(dock->height() - 600) <= 40 && dock->windowTitle() == widget->title(),
+        "it opens floating with the window's size and title (" + std::to_string(dock->width()) + " x " +
+            std::to_string(dock->height()) + ")");
+  check((dock->allowedAreas() & Qt::TopDockWidgetArea) == 0 &&
+            (dock->allowedAreas() & (Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea)) ==
+                (Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea) &&
+            dock->features().testFlag(QDockWidget::DockWidgetMovable) &&
+            dock->features().testFlag(QDockWidget::DockWidgetFloatable),
+        "it docks at the left, right and bottom edges");
+  QMenuBar *bar = widget->findChild<QMenuBar *>();
+  QStringList titles;
+  if (bar != nullptr)
+    for (QAction *action : bar->actions())
+      titles << action->text();
+  check(bar != nullptr && bar->isVisible() && !bar->isNativeMenuBar() &&
+            titles == QStringList({QStringLiteral("Edit"), QStringLiteral("View"), QStringLiteral("Mouse"),
+                                   QStringLiteral("Action"), QStringLiteral("Dismiss")}),
+        "its menus are in its own bar: " + titles.join(QStringLiteral(", ")).toStdString());
+  /* a menu item in the bar of the soundings widget shown now */
+  const auto item = [](const char *menu, const char *text) -> QAction * {
+    QMenuBar *menus = mbvq::soundings_widget() != nullptr ? mbvq::soundings_widget()->findChild<QMenuBar *>() : nullptr;
+    if (menus == nullptr)
+      return nullptr;
+    for (QAction *top : menus->actions())
+      if (top->text() == QString::fromLatin1(menu) && top->menu() != nullptr)
+        for (QAction *action : top->menu()->actions())
+          if (action->text() == QString::fromLatin1(text))
+            return action;
+    return nullptr;
+  };
+  /* the view draws (QRhi), the , key flags the soundings in view and Undo
+     takes them back */
+  const auto works = [&](const std::string &where) {
+    QWidget *view = mbvq::soundings_widget() != nullptr ? mbvq::soundings_widget()->view() : nullptr;
+    if (view == nullptr) {
+      check(false, "a view " + where);
+      return;
+    }
+    spin(200);
+    if (rhi) {
+      const QImage image = grab(view);
+      int dark = 0;
+      for (int y = 0; y < image.height(); y += 3)
+        for (int x = 0; x < image.width(); x += 3)
+          dark += qGray(image.pixel(x, y)) < 128 ? 1 : 0;
+      check(dark > 100, "the view draws " + where + " (" + std::to_string(dark) + " dark samples)");
+    }
+    const int good = soundings.num_soundings_unflagged;
+    view->setFocus();
+    key(view, Qt::Key_Comma, ",");
+    const bool flagged = soundings.num_soundings_unflagged < good;
+    QAction *undo = item("Edit", "Undo Flag View");
+    if (undo != nullptr)
+      undo->trigger();
+    check(flagged && undo != nullptr && soundings.num_soundings_unflagged == good,
+          "the , key flags the soundings " + where + ", and Undo in its menu takes them back");
+  };
+  works("floating");
+
+  /* docked, as a drag onto the host's right edge docks it, and floated again */
+  dock->setFloating(false);
+  spin(100);
+  check(!dock->isFloating() && dock->isVisible() && host->dockWidgetArea(dock) == Qt::RightDockWidgetArea &&
+            dock->window() == host,
+        "it docks at the right edge of the host");
+  works("docked");
+  dock->setFloating(true);
+  spin(100);
+  check(dock->isFloating() && dock->isVisible() && dock->window() == dock, "and floats again");
+  works("floating again");
+
+  /* its close button works as Dismiss; the next show brings it back floating */
+  const int dismissed = dismiss_calls;
+  dock->close();
+  spin(50);
+  check(dismiss_calls == dismissed + 1 && !dock->isVisible() && mbvq::soundings_dock() == dock,
+        "closing the dock works as Dismiss; it stays for the next show");
+  /* the host's menu of docks (the context menu of its menu bar) would show
+     the hidden dock without the core: it does not list it */
+  QMenu *docks = host->createPopupMenu();
+  check(!dock->toggleViewAction()->isVisible() && (docks == nullptr || docks->isEmpty()),
+        "the host's menu of docks does not list the soundings");
+  delete docks;
+  open_soundings();
+  spin(100);
+  check(mbvq::soundings_dock() == dock && dock->isVisible() && dock->isFloating(),
+        "the next show brings it back floating");
+
+  /* Dismiss while docked: the next show brings it back docked */
+  dock->setFloating(false);
+  spin(100);
+  QAction *dismiss = item("Dismiss", "Dismiss");
+  check(dismiss != nullptr, "its Dismiss menu has Dismiss");
+  if (dismiss != nullptr)
+    dismiss->trigger();
+  spin(50);
+  check(dismiss_calls == dismissed + 2 && !dock->isVisible(), "Dismiss hides the docked dock");
+  open_soundings();
+  spin(100);
+  check(dock->isVisible() && !dock->isFloating() && host->dockWidgetArea(dock) == Qt::RightDockWidgetArea,
+        "the next show brings it back docked");
+  works("docked again");
+
+  /* ended while floating: hidden now, deleted at the next safe point, and
+     the next soundings get a dock of their own */
+  dock->setFloating(true);
+  spin(100);
+  QPointer<QDockWidget> ended = dock;
+  mb3dsoundings_end(0, &error);
+  check(mbvq::soundings_dock() == nullptr && mbvq::soundings_widget() == nullptr && !ended.isNull() &&
+            !ended->isVisible(),
+        "mb3dsoundings_end hides the floating dock");
+  open_soundings();
+  spin(200);
+  dock = mbvq::soundings_dock();
+  widget = mbvq::soundings_widget();
+  bar = widget != nullptr ? widget->findChild<QMenuBar *>() : nullptr;
+  check(ended.isNull() && dock != nullptr && widget != nullptr && dock->isVisible() && dock->isFloating(),
+        "the next soundings get a new dock, the old one deleted");
+  if (dock == nullptr || widget == nullptr || bar == nullptr) {
+    mbvq::set_soundings_dock_host({});
+    return 1;
+  }
+  works("in the new dock");
+
+  /* the host deleted while the soundings are docked in it: they move to a
+     window of their own, shown as the dock was, with the window's menu bar */
+  dock->setFloating(false);
+  spin(100);
+  delete host;
+  host = nullptr;
+  spin(200);
+  mbvq::SoundingsWindow *window = mbvq::soundings_window();
+  check(mbvq::soundings_dock() == nullptr && mbvq::soundings_widget() == widget && window != nullptr &&
+            window->centralWidget() == widget && window->isVisible() && !bar->isVisible(),
+        "should the host go first, the soundings move to a window of their own, shown");
+  if (window != nullptr) {
+    QAction *undo = menu_action(window, "Edit", "Undo");
+    check(undo != nullptr, "the window's own menu bar has the menus");
+    QWidget *view = widget->view();
+    if (rhi) {
+      const QImage image = grab(view);
+      int dark = 0;
+      for (int y = 0; y < image.height(); y += 3)
+        for (int x = 0; x < image.width(); x += 3)
+          dark += qGray(image.pixel(x, y)) < 128 ? 1 : 0;
+      check(dark > 100, "the view draws in that window (" + std::to_string(dark) + " dark samples)");
+    }
+    const int good = soundings.num_soundings_unflagged;
+    view->setFocus();
+    key(view, Qt::Key_Comma, ",");
+    QAction *undo_view = menu_action(window, "Edit", "Undo Flag View");
+    const bool flagged = soundings.num_soundings_unflagged < good;
+    if (undo_view != nullptr)
+      undo_view->trigger();
+    check(flagged && undo_view != nullptr && soundings.num_soundings_unflagged == good,
+          "the , key and Undo act there");
+  }
+  mb3dsoundings_end(0, &error);
+
+  /* the host gone, its function gives nullptr: the next soundings get a
+     window of their own */
+  open_soundings();
+  spin(100);
+  check(mbvq::soundings_dock() == nullptr && mbvq::soundings_window() != nullptr &&
+            mbvq::soundings_window()->isVisible(),
+        "with the host gone the next soundings get a window of their own");
+  mb3dsoundings_end(0, &error);
+
+  /* as mbeditviz-qt quits while the soundings are docked: they end (the
+     dock hidden and queued for deletion), the map window closes, and the
+     program quits (main). At the quit the map window goes first, with the
+     ended dock inside it, as the library's map windows are deleted before
+     the soundings' queue: main connects the deletion of quit_host, which
+     stands for the map window, before the soundings are first made. */
+  host = new QMainWindow;
+  host->setCentralWidget(new QLabel(QStringLiteral("the program's map")));
+  host->resize(1300, 900);
+  host->show();
+  const QPointer<QMainWindow> last_host = host;
+  mbvq::set_soundings_dock_host([last_host] { return last_host.data(); });
+  open_soundings();
+  spin(200);
+  dock = mbvq::soundings_dock();
+  check(dock != nullptr && dock->parentWidget() == host, "a new host gets the next soundings");
+  if (dock != nullptr) {
+    dock->setFloating(false);
+    spin(100);
+    works("docked in the new host");
+  }
+  mb3dsoundings_end(0, &error);
+  check(mbvq::soundings_dock() == nullptr && dock != nullptr && dock->parentWidget() == host && !dock->isVisible(),
+        "the soundings end: the dock is hidden, still in the host");
+  host->hide();
+  quit_host = host;
+  mbvq::set_soundings_dock_host({});
+  return failures == 0 ? 0 : 1;
+}
+
+/*------------------------------------------------------------------------------*/
 #ifdef MBVQ_HAVE_GL
 int test_time(int n) {
   const int nbeams = 400;
@@ -1721,19 +1958,30 @@ int main(int argc, char **argv) {
   else
     mbvq::set_backend(null ? mbvq::Backend::Null : mbvq::Backend::LegacyGL);
   QApplication app(argc, argv);
+  /* test_dock's main window goes first at the quit, as the programs' map
+     windows go before the queue of ended soundings windows: connected before
+     the soundings are first made */
+  QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [] { delete quit_host.data(); });
   int error = MB_ERROR_NO_ERROR;
   mbview_startup(0, nullptr, nullptr, &error);
   mb3dsoundings_startup(0, nullptr, nullptr, &error);
 
-  if (null)
-    return test_null();
+  if (null) {
+    int status = test_null();
+    /* the dock, then the quit through the event loop, as the programs quit */
+    status |= test_dock(false);
+    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+    QApplication::exec();
+    return status;
+  }
   if (std::strcmp(mode, "--gl") == 0 || rhi) {
-    const int status = test_gl(rhi);
+    int status = test_gl(rhi);
     /* under QRhi the test ends through the event loop's quit, as the
        programs do: aboutToQuit deletes the closed soundings window before the
        QApplication goes (a QRhiWidget window left for that leaves the Vulkan
-       swapchain behind its surface) */
+       swapchain behind its surface); the dock before it, under QRhi */
     if (rhi) {
+      status |= test_dock(true);
       QTimer::singleShot(0, qApp, &QCoreApplication::quit);
       QApplication::exec();
     }

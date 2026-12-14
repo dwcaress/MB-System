@@ -46,6 +46,7 @@
 class QAction;
 class QDialog;
 class QLabel;
+class QMainWindow;
 class QMenu;
 class QWidget;
 
@@ -99,6 +100,10 @@ class SwathController final : public QObject {
      wait */
   bool prepareToClose();
   void about();
+  /* the map's window where the library made it (no map placement), nullptr
+     if there is none: the host of the 3D soundings dock of the standalone
+     program (mbvq::set_soundings_dock_host) */
+  QMainWindow *mapWindow() const;
 
   /* the state, for the program that shows it */
   QString status() const { return status_; }
