@@ -441,7 +441,7 @@ int run(bool gl, bool rhi) {
   names.clear();
   for (QMenu *menu : editor->menus())
     names << menu->title();
-  check(names == QStringList({"View", "Mouse", "Action", "Dismiss"}), "menus(): View, Mouse, Action, Dismiss");
+  check(names == QStringList({"Edit", "View", "Mouse", "Action", "Dismiss"}), "menus(): Edit, View, Mouse, Action, Dismiss");
   editor->setMenuBarShown(true);
   check(editor->findChild<QMenuBar *>() != nullptr && editor->findChild<QMenuBar *>()->isVisible(), "its menus in a bar inside it");
   editor->dismiss();
