@@ -1536,9 +1536,11 @@ int main(int argc, char **argv) {
 
 			/* set correction modes according to format */
 			if (format == MBF_SB2100RW || format == MBF_SB2100B1 || format == MBF_SB2100B2 || format == MBF_EDGJSTAR ||
-			    format == MBF_EDGJSTR2 || format == MBF_RESON7KR || format == MBF_RESON7K3)
+			    format == MBF_EDGJSTR2 || format == MBF_RESON7KR)
 				ss_corr_type = MBP_SSCORR_DIVISION;
-			else if (format == MBF_MBLDEOIH)
+			/* format 89 sidescan is linear from snippets and dB from calibrated snippets:
+			   ask the format (mb_sidescantype()) */
+			else if (format == MBF_MBLDEOIH || format == MBF_RESON7K3)
 				ss_corr_type = MBP_SSCORR_UNKNOWN;
 			else
 				ss_corr_type = MBP_SSCORR_SUBTRACTION;
@@ -2010,8 +2012,14 @@ int main(int argc, char **argv) {
 
 				/* process the pings */
 				if (error == MB_ERROR_NO_ERROR || error == MB_ERROR_TIME_GAP) {
-					/* if needed, attempt to get sidescan correction type */
-					if (ss_corr_type == MBP_SSCORR_UNKNOWN) {
+					/* if needed, attempt to get sidescan correction type, from the first
+					   survey ping that holds sidescan (format 89 may return a ping without
+					   its sidescan record first) */
+					bool ping_has_ss = false;
+					if (ss_corr_type == MBP_SSCORR_UNKNOWN && kind == MB_DATA_DATA)
+						for (int i = 0; i < pixels_ss && !ping_has_ss; i++)
+							ping_has_ss = ss[i] > MB_SIDESCAN_NULL;
+					if (ss_corr_type == MBP_SSCORR_UNKNOWN && ping_has_ss) {
 						status = mb_sidescantype(verbose, mbio_ptr, nullptr, &ss_type, &error);
 						if (status == MB_SUCCESS) {
 							if (ss_type == MB_SIDESCAN_LINEAR) {
@@ -2277,9 +2285,18 @@ int main(int argc, char **argv) {
 				}
 			}
 
-			/* close the swath sonar file */
+			/* no ping held sidescan: get the sidescan correction type as before */
 	    	status = MB_SUCCESS;
 	    	error = MB_ERROR_NO_ERROR;
+			if (ss_corr_type == MBP_SSCORR_UNKNOWN) {
+				if (mb_sidescantype(verbose, mbio_ptr, nullptr, &ss_type, &error) == MB_SUCCESS && ss_type == MB_SIDESCAN_LINEAR)
+					ss_corr_type = MBP_SSCORR_DIVISION;
+				else
+					ss_corr_type = MBP_SSCORR_SUBTRACTION;
+				error = MB_ERROR_NO_ERROR;
+			}
+
+			/* close the swath sonar file */
 			status = mb_close(verbose, &mbio_ptr, &error);
 
 			/* Close ESF file if avialable and open */

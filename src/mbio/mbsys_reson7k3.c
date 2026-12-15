@@ -5144,8 +5144,17 @@ int mbsys_reson7k3_sidescantype(int verbose, void *mbio_ptr, void *store_ptr, in
     fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
   }
 
-  /* get SideScan type */
+  /* get data structure pointer */
+  struct mbsys_reson7k3_struct *store = (struct mbsys_reson7k3_struct *)store_ptr;
+
+  /* get SideScan type: sidescan made from Snippet Backscattering Strength
+     (7058) records is backscattering strength in dB; files processed
+     before ss_type was set for it are recognised by their ss_source */
   *ss_type = MB_SIDESCAN_LINEAR;
+  if (store != NULL && store->read_ProcessedSideScan
+      && (store->ProcessedSideScan.ss_type == MB_SIDESCAN_LOGARITHMIC
+          || store->ProcessedSideScan.ss_source == R7KRECID_SnippetBackscatteringStrength))
+    *ss_type = MB_SIDESCAN_LOGARITHMIC;
 
   const int status = MB_SUCCESS;
 
@@ -10224,9 +10233,14 @@ int mbsys_reson7k3_makess_source(
               xtrackss = xtrack + ss_spacing_use * (k - (int)snippetbackscatteringstrengthdata->bottom_sample);
             int kk = nss / 2 + (int)(xtrackss / (*pixel_size));
             kk = MIN(MAX(0, kk), nss - 1);
-            ss[kk] += (double)snippetbackscatteringstrengthdata->bs[k - (int)snippetbackscatteringstrengthdata->begin_sample];
-            ssalongtrack[kk] += bathydata->alongtrack;
-            ss_cnt[kk]++;
+            /* 7058 values are in dB: average them as power, skipping
+               samples without a value (-inf) */
+            const double bs = snippetbackscatteringstrengthdata->bs[k - (int)snippetbackscatteringstrengthdata->begin_sample];
+            if (isfinite(bs)) {
+              ss[kk] += pow(10.0, 0.1 * bs);
+              ssalongtrack[kk] += bathydata->alongtrack;
+              ss_cnt[kk]++;
+            }
           }
         }
       }
@@ -10553,6 +10567,8 @@ int mbsys_reson7k3_makess_source(
     for (int k = 0; k < nss; k++) {
       if (ss_cnt[k] > 0) {
         ss[k] /= ss_cnt[k];
+        if (source == R7KRECID_SnippetBackscatteringStrength)
+          ss[k] = 10.0 * log10(ss[k]);
         ssalongtrack[k] /= ss_cnt[k];
         first = MIN(first, k);
         last = k;
@@ -10615,7 +10631,8 @@ int mbsys_reson7k3_makess_source(
     ProcessedSideScan->recordversion = 1;
     ProcessedSideScan->ss_source = source;
     ProcessedSideScan->number_pixels = nss;
-    ProcessedSideScan->ss_type = MB_SIDESCAN_LINEAR;
+    ProcessedSideScan->ss_type = (source == R7KRECID_SnippetBackscatteringStrength)
+                                      ? MB_SIDESCAN_LOGARITHMIC : MB_SIDESCAN_LINEAR;
     ProcessedSideScan->pixelwidth = *pixel_size;
     for (int i = 0; i < MBSYS_RESON7K_MAX_PIXELS; i++) {
       ProcessedSideScan->sidescan[i] = ss[i];
