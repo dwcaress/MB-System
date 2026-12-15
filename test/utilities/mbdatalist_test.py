@@ -8,6 +8,7 @@
 
 import os
 import subprocess
+import tempfile
 import unittest
 
 
@@ -47,7 +48,58 @@ class MbdatalistTest(unittest.TestCase):
     self.assertIn('lonflip', output)
     self.assertIn('timegap:', output)
 
-  # TODO(schwehr): Add tests of actual usage.
+  def RunInDirectory(self, files, datalist):
+    """Run mbdatalist on a datalist in a directory holding the given files."""
+    with tempfile.TemporaryDirectory() as directory:
+      for name, contents in files.items():
+        path = os.path.join(directory, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'wb') as out:
+          out.write(contents)
+      cmd = [os.path.abspath(self.cmd), '-F-1', '-I', datalist]
+      result = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, cwd=directory)
+      return result.returncode, result.stdout.decode(errors='replace')
+
+  def testRecursiveDatalist(self):
+    returncode, output = self.RunInDirectory({
+        'top.mb-1': b'sub/datalist.mb-1 -1\n',
+        'sub/datalist.mb-1': b'a.mb89 89 2.0\nunknown\nb.mb88\nmissing.mb89\n',
+        'sub/a.mb89': b'x',
+        'sub/b.mb88': b'x'}, 'top.mb-1')
+    self.assertEqual(0, returncode)
+    self.assertEqual(['sub/a.mb89 89 2.000000', 'sub/b.mb88 88 1.000000'],
+                     output.split('\n')[:2])
+    self.assertNotIn('missing', output)
+
+  def testBinaryFileIsNoDatalist(self):
+    # A swath file in place of a datalist: its bytes were taken for file names.
+    returncode, output = self.RunInDirectory(
+        {'swath.mb89': b'\x01\x00\x02\x00' + b'a' * 5000}, 'swath.mb89')
+    self.assertEqual(2, returncode)
+    self.assertIn('swath.mb89 is not a datalist but a binary file', output)
+    self.assertIn('Unable to open data list file: swath.mb89', output)
+
+  def testBinaryFileInDatalistIsSkipped(self):
+    returncode, output = self.RunInDirectory({
+        'top.mb-1': b'swath.mb89 -1\na.mb89 89\n',
+        'swath.mb89': b'\x01\x00\x02\x00' + b'a' * 5000,
+        'a.mb89': b'x'}, 'top.mb-1')
+    self.assertEqual(0, returncode)
+    self.assertIn('a.mb89 89 1.000000', output)
+
+  def testLongEntriesAreSkipped(self):
+    # With ".par" or the directory added, the paths exceed 1023 characters.
+    returncode, output = self.RunInDirectory({
+        'top.mb-1': b'b' * 1021 + b'\na.mb89 89\n',
+        'a.mb89': b'x'}, 'top.mb-1')
+    self.assertEqual(0, returncode)
+    self.assertIn('a.mb89 89 1.000000', output)
+    returncode, output = self.RunInDirectory({
+        'directory/top.mb-1': b'b' * 1021 + b'\na.mb89 89\n',
+        'directory/a.mb89': b'x'}, 'directory/top.mb-1')
+    self.assertEqual(0, returncode)
+    self.assertIn('directory/a.mb89 89 1.000000', output)
 
 
 if __name__ == '__main__':
