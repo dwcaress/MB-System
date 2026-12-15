@@ -152,6 +152,13 @@ void set_failure_parent(QWidget *parent);
 void set_soundings_point_size(double logical_px);
 double soundings_point_size();
 
+/* Whether new map and 3D soundings views show the orientation over their
+   lower left corner (an axis triad in 3D, a north arrow in a 2D map), which
+   their View menus switch: off unless the program turns it on before its
+   windows, so that hosts and tests comparing pictures get none. */
+void set_axes_default(bool shown);
+bool axes_default();
+
 /* Starts mbview and the 3D soundings view, once however many tools in the
    program call it. mbview_startup() itself resets all maps and shared data. */
 void start(int verbose);

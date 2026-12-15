@@ -1,4 +1,4 @@
-.TH mbnavadjust-qt 1 "6 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbnavadjust-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbnavadjust-qt\fP \- Interactive adjustment of the navigation of swath sonar surveys, using the bathymetry where the surveys overlap.
 
@@ -60,7 +60,8 @@ project or the window is closed. Closing does not ask: the edits are written.
 View > Visualize Survey, available once the project grids exist, opens a map of the project grid (or of the
 selected survey's grid in the Show Only Selected Survey view) with the navigation of every section and the ties, as in
 \fBmbnavadjust\fP. The map opens in a dock of the window, right of the crossing editor until the dock is moved, with
-the map's menus in a bar inside the dock; its Dismiss menu closes it, as does closing the project.
+the map's menus in a bar inside the dock; its Dismiss menu closes it, as does closing the project. The map's View
+menu also has Axes and North Arrow, described in \fBmbgrdviz-qt\fP(1).
 Picking a tie in the map, or two sections that have a crossing, loads that crossing in the crossing
 editor; in the section lists one picked section loads that section. Picking two sections that have no crossing unloads
 the crossing editor and makes the map's Action > Add and open new crossing available, which adds that crossing and
@@ -198,7 +199,7 @@ where the legacy OpenGL drawing is built, and otherwise says that this build
 has none.
 
 .SH SEE ALSO
-\fBmbnavadjust\fP(1), \fBmbnavadjustmerge\fP(1), \fBmbsystem\fP(1), \fBmbgrid\fP(1)
+\fBmbnavadjust\fP(1), \fBmbnavadjustmerge\fP(1), \fBmbsystem\fP(1), \fBmbgrid\fP(1), \fBmbgrdviz-qt\fP(1)
 
 .SH BUGS
 A project can be open in one program at a time; nothing prevents two programs from opening the same project at once.

@@ -264,6 +264,18 @@ QWidget *create_soundings_view(QWidget *parent) {
   return null_backend::create_soundings_view(parent);
 }
 
+AxesPainter *view_axes(QWidget *view) {
+#ifdef MBVQ_HAVE_GL
+  if (current_backend == Backend::LegacyGL)
+    return gl_backend::view_axes(view);
+#endif
+#ifdef MBVQ_HAVE_RHI
+  if (current_backend == Backend::Rhi)
+    return rhi_backend::view_axes(view);
+#endif
+  return null_backend::view_axes(view);
+}
+
 void cap_profile_view(QWidget *view) {
 #ifdef MBVQ_HAVE_RHI
   if (current_backend == Backend::Rhi)

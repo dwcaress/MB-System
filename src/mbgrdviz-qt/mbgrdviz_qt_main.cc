@@ -180,6 +180,8 @@ int main(int argc, char **argv) {
     /* before any widget: the QRhi API that can draw here, or the end of this
        start (a restart with the legacy OpenGL drawing, or status 14) */
     if (mbvq::check_renderer(renderer, verbose, &status) == mbvq::StartNext::Go) {
+      /* the maps show their axes or north arrow (their View menus switch it) */
+      mbvq::set_axes_default(true);
       /* the controller holds the menus and opens the maps; the window shows them */
       mbgvq::Controller controller;
       MbgrdvizWindow window(&controller);

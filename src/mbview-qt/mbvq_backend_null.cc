@@ -36,6 +36,7 @@
 
 #include "mbv_input.h"
 #include "mbv_render.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
 #include "mbvq_input.h"
@@ -45,11 +46,24 @@ namespace null_backend {
 
 namespace {
 
+/* the axes' picture over the lower left corner of a view (mbvq_axes.h) */
+void draw_axes(QPainter *painter, const QWidget *view, AxesPainter *axes) {
+  const double ratio = view->devicePixelRatioF();
+  const QImage picture = axes->picture(ratio, false);
+  if (picture.isNull())
+    return;
+  const QRect at = axes_rect(QSize(static_cast<int>(std::lround(view->width() * ratio)),
+                                   static_cast<int>(std::lround(view->height() * ratio))),
+                             ratio);
+  painter->drawImage(QRectF(at.left() / ratio, at.top() / ratio, at.width() / ratio, at.height() / ratio), picture);
+}
+
 class NullMapView final : public QWidget {
  public:
   NullMapView(size_t instance, QWidget *parent) : QWidget(parent), instance_(instance) {
     setFocusPolicy(Qt::StrongFocus);
   }
+  AxesPainter *axes() { return &axes_; }
 
  protected:
   void resizeEvent(QResizeEvent *) override {
@@ -60,6 +74,7 @@ class NullMapView final : public QWidget {
     QPainter painter(this);
     painter.fillRect(rect(), palette().window());
     painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("(no renderer)"));
+    draw_axes(&painter, this, &axes_);
   }
   bool event(QEvent *qevent) override {
     struct mbv_input_event event;
@@ -72,6 +87,7 @@ class NullMapView final : public QWidget {
 
  private:
   size_t instance_;
+  AxesPainter axes_;
 };
 
 /* The 3D soundings view: nothing is drawn, so mb3dsoundings_plot() stores no
@@ -80,6 +96,7 @@ class NullMapView final : public QWidget {
 class NullSoundingsView final : public QWidget {
  public:
   explicit NullSoundingsView(QWidget *parent) : QWidget(parent) { setFocusPolicy(Qt::StrongFocus); }
+  AxesPainter *axes() { return &axes_; }
 
  protected:
   void resizeEvent(QResizeEvent *) override {
@@ -90,6 +107,7 @@ class NullSoundingsView final : public QWidget {
     QPainter painter(this);
     painter.fillRect(rect(), palette().window());
     painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("(no renderer)"));
+    draw_axes(&painter, this, &axes_);
   }
   bool event(QEvent *qevent) override {
     struct mbv_input_event event;
@@ -99,6 +117,9 @@ class NullSoundingsView final : public QWidget {
     }
     return QWidget::event(qevent);
   }
+
+ private:
+  AxesPainter axes_;
 };
 
 bool defer_draw(int view, size_t instance, int rez) {
@@ -126,6 +147,14 @@ QWidget *create_profile_view(size_t instance, QWidget *parent) {
 }
 
 QWidget *create_soundings_view(QWidget *parent) { return new NullSoundingsView(parent); }
+
+AxesPainter *view_axes(QWidget *view) {
+  if (auto *map = dynamic_cast<NullMapView *>(view))
+    return map->axes();
+  if (auto *soundings = dynamic_cast<NullSoundingsView *>(view))
+    return soundings->axes();
+  return nullptr;
+}
 
 }  // namespace null_backend
 }  // namespace mbvq

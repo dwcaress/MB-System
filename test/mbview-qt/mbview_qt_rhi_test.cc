@@ -132,6 +132,11 @@
  *   Every mode takes --watchdog s: its watchdog's limit in seconds (1 to
  *   900; else 10 for the headless modes, 60 with a window, 900 for the
  *   benches), for the runs under Metal's validation layers.
+ *   The modes with a window (--display, --quit and both benches) take
+ *   --axes: the views show their axes or north arrow (mbvq_axes.h), as the
+ *   programs show them; without it none, the library's default. --display
+ *   then compares a view's picture with the offscreen renderer's, which
+ *   draws no axes, outside the axes' corner.
  *   Both benches report the time of the renderer's create() under QRhi.
  *   --display prints it for the map, profile and soundings views after
  *   their first frame (the soundings in their dock) and for the soundings
@@ -216,6 +221,7 @@ extern "C" {
 #include "mbv_input.h"
 #include "mbv_render.h"
 #include "mbvq.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
 #include "mbvq_profile.h"
@@ -14841,8 +14847,9 @@ int npoints_of(const struct mbview_struct *data) { return data->profile.npoints;
    ratio, with the program's point size and splat mode (7d2); both Metal, so
    the same pixels (design 16), and both splatted or neither (the view's
    statistics of the grabbed frame against the offscreen renderer's).
-   Elsewhere skipped. The check is named by the sub-PR that asks for it (6d
-   unless given). */
+   Elsewhere skipped. Where the view shows its axes (--axes), which the
+   offscreen renderer does not draw, their corner (axes_rect()) is left out.
+   The check is named by the sub-PR that asks for it (6d unless given). */
 void same_as_offscreen(QRhiWidget *view, const QImage &picture, double ratio, const std::string &what,
                        const std::function<bool(mbvq::OffscreenRenderer &, const mbvq::RenderOptions &, QImage *)> &render,
                        const std::string &part = "6d") {
@@ -14859,11 +14866,18 @@ void same_as_offscreen(QRhiWidget *view, const QImage &picture, double ratio, co
   const bool view_splat = mbvq::view_stats(view).splat;
   const bool drawn = offscreen.valid() && render(offscreen, options, &c);
   const bool offscreen_splat = offscreen.stats().splat;
-  const int differ = drawn ? differing(picture, c) : -1;
+  int differ = drawn ? differing(picture, c) : -1;
+  const mbvq::AxesPainter *axes = mbvq::view_axes(view);
+  const bool corner = axes != nullptr && axes->shown();
+  if (corner && differ > 0) {
+    const QRect rect = mbvq::axes_rect(picture.size(), ratio);
+    differ -= differing(picture.copy(rect), c.copy(rect));
+  }
   check(drawn && differ == 0 && offscreen_splat == view_splat,
         part + ": " + what + " view's picture (grabFramebuffer, " + std::to_string(picture.width()) + " x " +
             std::to_string(picture.height()) + ") equals the offscreen renderer's at its size and ratio " +
-            text("%.2f", ratio) + " (" + std::to_string(differ) + " px differ; splat " +
+            text("%.2f", ratio) + (corner ? ", the axes' corner left out" : "") + " (" + std::to_string(differ) +
+            " px differ; splat " +
             std::to_string(view_splat ? 1 : 0) + " in the view, " + std::to_string(offscreen_splat ? 1 : 0) +
             " offscreen)");
 }
@@ -18407,9 +18421,12 @@ int main(int argc, char **argv) {
   mbvq::Splat splat = mbvq::Splat::Auto;
   bool splat_given = false;
   int watchdog = 0;
+  bool axes = false;
   for (int i = quit || soundings_bench ? 3 : 2; i < argc; i++) {
     if (std::strcmp(argv[i], "--3d") == 0)
       mode3d = true;
+    else if (std::strcmp(argv[i], "--axes") == 0)
+      axes = true;
     else if (quit && std::strcmp(argv[i], "--maps-only") == 0)
       maps_only = true;
     else if (std::strcmp(argv[i], "--save") == 0 && i + 1 < argc)
@@ -18486,6 +18503,9 @@ int main(int argc, char **argv) {
     sounding_count = 0;
   const bool bench_mode = std::strcmp(mode, "--bench") == 0 || soundings_bench;
   const bool display = std::strcmp(mode, "--display") == 0 || quit || bench_mode;
+  /* the axes only in the modes with a window */
+  if (axes && !display)
+    arguments = false;
   const bool known = arguments &&
                      (std::strcmp(mode, "--model") == 0 || std::strcmp(mode, "--widgets") == 0 ||
                       std::strcmp(mode, "--render-null") == 0 || std::strcmp(mode, "--render-metal") == 0 ||
@@ -18498,7 +18518,7 @@ int main(int argc, char **argv) {
                          "[--point-size p] [--splat auto|off|on]] [grid] "
                          "| --bench [--3d] [--frames n] [--size WxH] [--nav list] [--gis N] [grid] "
                          "| --bench-soundings n [--frames n] [--point-size p] [--splat auto|off|on] [--files k] "
-                         "[--order pings|tiles]; every mode also [--watchdog s]\n");
+                         "[--order pings|tiles]; every mode also [--watchdog s], those with a window [--axes]\n");
     return 2;
   }
   /* the bench of the legacy OpenGL backend needs it: a build without it
@@ -18540,6 +18560,7 @@ int main(int argc, char **argv) {
   initial_backend = mbvq::backend();
   initial_api = mbvq::rhi_api();
   mbvq::set_backend(backend, api);
+  mbvq::set_axes_default(axes);
   /* the program's own arguments stay away from Qt, whose X11 platform would
      take the one after --display for the name of a display */
   int qt_argc = 1;

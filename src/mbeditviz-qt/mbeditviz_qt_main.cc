@@ -64,6 +64,9 @@ int main(int argc, char **argv) {
        start (a restart with the legacy OpenGL drawing, or status 14); the
        verbose level of mbeditviz is read only in init() */
     if (help || mbvq::check_renderer(renderer, 0, &status) == mbvq::StartNext::Go) {
+      /* the map and the 3D soundings show their axes or north arrow (their
+         View menus switch it) */
+      mbvq::set_axes_default(true);
       MbeditvizWindow window;
       /* a QRhi view whose window has no QRhi brings one message over this
          window, once per run (mbvq.h) */

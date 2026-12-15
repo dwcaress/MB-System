@@ -28,7 +28,7 @@
  * Action and Dismiss menus, and the soundings drawing of the backend (under
  * QRhi with a point-size control, set_soundings_point_size), and a Lasso edit
  * mode and an Edit menu with Undo and Redo that Motif does not have
- * (lasso_input, undo). The
+ * (lasso_input, undo), and axes over the view (mbvq_axes.h). The
  * content is SoundingsWidget; SoundingsWindow is the window of the standalone
  * programs, or SoundingsDock, a dock of a program's main window
  * (set_soundings_dock_host). One per program, as in Motif.
