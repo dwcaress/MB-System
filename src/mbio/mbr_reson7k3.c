@@ -8828,6 +8828,14 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
     result = -1;
   else if (aa->time_d > bb->time_d)
     result = 1;
+
+  /* a non-ping record with the timestamp of a ping (e.g. 7610 SoundVelocity) goes
+     before the ping's records - comparing it as equal would let the sort place it
+     inside the ping, where the reader would end the ping and drop the rest of it */
+  else if (bb->pingrecord)
+    result = -1;
+  else if (aa->pingrecord)
+    result = 1;
   else
     result = 0;
 
