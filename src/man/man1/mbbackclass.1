@@ -1,4 +1,4 @@
-.TH mbbackclass 1 "13 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbbackclass 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbbackclass\fP \- Classifies backscatter grids with sediment samples and
 validates the classification.
@@ -21,7 +21,11 @@ Version 5.0
 .br
 \-\-class\-map=file {\-Cfile}
 .br
+\-\-combine {\-M}
+.br
 \-\-grain\-rule=gravel/mud {\-Qgravel/mud}
+.br
+\-\-group\-column=name {\-Kname}
 .br
 \-\-help {\-H}
 .br
@@ -36,6 +40,8 @@ Version 5.0
 \-\-smooth=cells {\-Wcells}
 .br
 \-\-theme\-grid=file {\-Tfile}
+.br
+\-\-training\-areas=file {\-Yfile}
 .br
 \-\-verbose {\-V}]
 
@@ -83,6 +89,34 @@ level grid, and the report lists the samples they predict differently. All
 areas need the same number of level grids, in the same order. The class map
 is made from the first level grid of each area.
 
+Mosaics of the same seafloor at several sonar frequencies can be used together
+(\fB\-\-combine\fP): given as the level grids of an area, they are, besides
+one by one, also classified jointly with a linear discriminant. Each class
+gets its mean level in every grid, and a cell or sample the class whose means
+are nearest, with distances measured in units of the scatter within the
+classes (the covariance of the levels, shared by all classes). Differences
+between the frequencies count even where each frequency alone overlaps. More
+grids need more samples: there must be at least as many samples beyond the
+number of classes as level grids. The levels of the grids need not be
+calibrated to each other, but with several areas each grid needs the same
+level reference in all of them.
+
+Repeated samples of one station are not independent: leaving out one of them
+while its neighbours stay in makes the classification look better than it is.
+With \fB\-\-group\-column\fP all samples of a station are left out together
+in every validation, and drawn together for the 90 % intervals.
+
+Where the seafloor of some places is known (from video, diving or a published
+map), polygons around them can define the classes instead of the samples
+(\fB\-\-training\-areas\fP). The classes are then fitted to all grid cells
+inside the polygons, also with a linear discriminant, and the samples outside
+the polygons, which took no part in the fit, test the result. A class made of
+seafloors with different levels, such as coarse sediment of bright gravel and
+dark sand, should be given as several types, each with its own polygons; all
+types of a class count as that class. If every sample is predicted right the
+bootstrap interval shrinks to 1.00\-1.00; this does not mean that the accuracy
+is known exactly.
+
 With a grid of acoustic themes (\fB\-\-theme\-grid\fP, the theme grid
 written by \fBmbbackara\fP \-\-theme\-grid), each theme gets the class most
 common among its samples; on a tie the class with more samples overall, then
@@ -121,6 +155,12 @@ out and their labels listed in the report. The classes are numbered in order
 of their first line. Without a class map each label is a class, numbered in
 order of first appearance in the sample file.
 .TP
+.B \-\-combine \-M
+Also classifies with all level grids of an area together and writes the class
+map \fIroot_combined.grd\fP. Needs at least two level grids per area. With
+\fB\-\-training\-areas\fP the map from the training areas uses all level
+grids too.
+.TP
 .B \-\-grain\-columns=gravel,sand,mud \-Ggravel,sand,mud
 The columns holding the weight percentages of gravel, sand and mud. Samples
 without a gravel or mud value are left out. The classes are numbered
@@ -128,6 +168,11 @@ without a gravel or mud value are left out. The classes are numbered
 .TP
 .B \-\-grain\-rule=gravel/mud \-Qgravel/mud
 The limits of the grain size classes in percent (default 5/10).
+.TP
+.B \-\-group\-column=name \-Kname
+The column holding the station (or any other group) of each sample. Samples
+of one group are left out together in the validation and drawn together for
+the intervals; samples without a value are groups of their own.
 .TP
 .B \-\-help \-H
 Prints the program name, version, a short description and the usage, and
@@ -168,6 +213,16 @@ The grid of acoustic themes (whole numbers from 1) of the current area, from
 \fBmbbackara\fP. At most one per area; areas without one have no theme
 classes.
 .TP
+.B \-\-training\-areas=file \-Yfile
+Fits the classes also to polygons of known seafloor. Each polygon starts with
+a line "> \fItype\fP = \fIclass\fP" or, for a class of one type,
+"> \fIclass\fP", followed by its corners, one longitude and latitude per line
+(at least 3; the polygon closes itself). The class must be one of the samples'
+classes; a type may have several polygons. Where polygons overlap, the type
+named first in the file counts. Lines starting with # are comments. Writes the
+class map \fIroot_trained.grd\fP, from the first level grid or, with
+\fB\-\-combine\fP, from all.
+.TP
 .B \-\-verbose \-V
 Prints the progress; given twice, also debug output.
 
@@ -181,6 +236,15 @@ one map per area, \fIroot_area_level.grd\fP.
 With \fB\-\-theme\-grid\fP, the class map from the themes: the class
 number of each cell's theme, 0 for themes without samples; with several areas
 \fIroot_area_theme.grd\fP.
+.TP
+.I root_combined.grd
+With \fB\-\-combine\fP, the class map from all level grids together, where
+all of them hold data; with several areas \fIroot_area_combined.grd\fP. Not
+written if there are too few samples for the discriminant.
+.TP
+.I root_trained.grd
+With \fB\-\-training\-areas\fP, the class map from the training areas; with
+several areas \fIroot_area_trained.grd\fP.
 .TP
 .I root.cpt
 A categorical GMT colour table of the class numbers, labelled with the class
@@ -197,11 +261,15 @@ class means, standard deviations and limits, the leave-one-out accuracy,
 kappa, their 90 % intervals and the confusion matrix, the samples predicted
 differently by the level grids, with themes for each theme its cells, share,
 samples per class and class, and the leave-one-out validation of the themes,
-and the share of each class in the maps.
+with \fB\-\-combine\fP the validation of all level grids together, with
+\fB\-\-training\-areas\fP the cells and mean levels of each type and the
+accuracy at the samples outside the polygons, and the share of each class in the maps.
 .TP
 .I root_samples.txt
 One tab\-separated line per sample with a position and a class: name, area,
 longitude, latitude, class, then level and leave-one-out class per level grid,
+the group, the leave-one-out class from all level grids together and the
+classes from the training areas (per level grid, then together) if asked for,
 with themes the theme and its leave-one-out class, and the status: used,
 outside (in no area) or too_few_cells.
 
@@ -236,12 +304,39 @@ Video stations labelled with habitat codes, merged into three classes:
 .br
  		\-\-class\-map=habitats.txt \-\-level\-grid=mosaic.grd \-\-output=video
 
+Mosaics at 200 and 400 kHz used together, with repeated grabs at stations and
+polygons of known seafloor:
+.br
+ 	mbbackclass \-\-samples=grabs.csv \-\-label\-column=FACIES
+.br
+ 		\-\-group\-column=STATION \-\-training\-areas=areas.txt \-\-combine
+.br
+ 		\-\-level\-grid=mosaic_200.grd \-\-level\-grid=mosaic_400.grd \-\-output=mf
+.br
+with areas.txt holding, for instance,
+.br
+ 	> seagrass
+.br
+ 	12.10630 54.18730
+.br
+ 	12.10785 54.18732
+.br
+ 	12.10786 54.18685
+.br
+ 	> gravel = coarse
+.br
+ 	...
+.br
+ 	> sand ripples = coarse
+.br
+ 	...
+
 .SH SEE ALSO
 \fBmbsystem\fP(1), \fBmbmosaic\fP(1), \fBmbbackangle\fP(1), \fBmbbackara\fP(1),
 \fBmbm_grdplot\fP(1), \fBmbprocess\fP(1)
 
 .SH BUGS
-The classes follow the mean level only; seafloor types with the same level
+The classes follow the mean level of each grid only; seafloor types with the same level
 but different angular responses are not separated. Samples taken years apart
 from the survey, or in patchy seafloor, may disagree with the backscatter
 without the map being wrong. Projected grids are not read.
