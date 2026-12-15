@@ -321,8 +321,10 @@ static double mbbc_level_at(const Grid &grid, double lon, double lat, double rad
 	std::vector<double> v;
 	for (int ii = std::max(0, i - ni); ii <= std::min(grid.n_columns - 1, i + ni); ii++)
 		for (int jj = std::max(0, j - nj); jj <= std::min(grid.n_rows - 1, j + nj); jj++) {
+			const double x = (grid.xmin + ii * grid.dx - lon) * MBBC_M_PER_DEG_LON * c;
+			const double y = (grid.ymin + jj * grid.dy - lat) * MBBC_M_PER_DEG_LAT;
 			const float z = grid.value[(size_t)ii * grid.n_rows + jj];
-			if (std::isfinite(z))
+			if (std::isfinite(z) && x * x + y * y <= radius * radius)
 				v.push_back(z);
 		}
 	if ((int)v.size() < MBBC_MIN_CELLS)

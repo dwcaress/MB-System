@@ -219,6 +219,29 @@ class MbbackclassTest(unittest.TestCase):
     self.assertIn('0\t200/200/200\t;no samples\n', cpt)
     self.assertIn('-I%s_theme.grd' % root, out.stdout)
 
+  @unittest.skipUnless(shutil.which('gmt'), 'gmt is needed to make the synthetic grids')
+  def testRadiusIsACircle(self):
+    # -10 dB within about 50 m of a position, -30 dB outside: most cells of
+    # the square around the circle's corners are outside
+    lon0, lat0 = 10.015, 54.005
+
+    def value(lon, lat):
+      x, y = (lon - lon0) * 111320.0 * 0.5877, (lat - lat0) * 110540.0
+      return -10.0 if x * x + y * y <= 50.0 ** 2 else -30.0
+    grid = self.make_grid('disc', value=value)
+    samples = self.write_samples(['a,%f,%f,x' % (lon0, lat0)])
+
+    def level(radius):
+      out = self.run_cmd(['--samples=' + samples, '--label-column=label', '--level-grid=' + grid, '--smooth=0',
+                          '--radius=%.1f' % radius, '--output=' + self.path('r')])
+      self.assertEqual(0, out.returncode, out.stderr)
+      with open(self.path('r_samples.txt')) as f:
+        return float([l for l in f if not l.startswith('#')][0].split('\t')[5])
+    # the disc fills 0.60 of a circle of 64.5 m radius but less than half of
+    # the square around it
+    self.assertEqual(-10.0, level(64.5))
+    self.assertEqual(-30.0, level(90.0))
+
   def testMissingColumn(self):
     samples = self.write_samples(['a,10,54,mud'])
     out = self.run_cmd(['--samples=' + samples, '--label-column=class', '--level-grid=none.grd',
