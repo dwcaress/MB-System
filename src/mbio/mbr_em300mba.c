@@ -2125,6 +2125,7 @@ int mbr_em300mba_rd_bath(int verbose, FILE *mbfp, int swap, struct mbsys_simrad2
 	}
 
 	/* get binary header data */
+	const bool header_read = status == MB_SUCCESS;
 	if (status == MB_SUCCESS) {
 		mb_get_binary_int(swap, &line[0], &ping->png_date);
 		store->date = ping->png_date;
@@ -2233,6 +2234,11 @@ int mbr_em300mba_rd_bath(int verbose, FILE *mbfp, int swap, struct mbsys_simrad2
 			}
 		}
 	}
+
+	/* A rejected record leaves no beams behind: the ping may still be returned, for instance because
+	    its other records or those of the other head are good, and beam numbers are used as array indices */
+	if (status == MB_FAILURE && header_read)
+		ping->png_nbeams = 0;
 
 	/* check if bath and sidescan time tags agree
 	   - we cannot pair bath
@@ -2694,7 +2700,8 @@ int mbr_em300mba_rd_rawbeam3(int verbose, FILE *mbfp, int swap, struct mbsys_sim
 		mb_get_binary_short(swap, &line[10], &ushort_val);
 		png_raw3_serial = (int)(ushort_val);
 
-		if (png_raw3_count == ping->png_raw3_count && png_raw3_serial != ping->png_raw3_serial) {
+		if ((png_raw3_count == ping->png_raw3_count && png_raw3_serial != ping->png_raw3_serial) ||
+		    (png_raw3_count == store->ping2->png_count && png_raw3_serial == store->ping2->png_serial)) {
 			ping = (struct mbsys_simrad2_ping_struct *)store->ping2;
 		}
 	}
@@ -2731,6 +2738,9 @@ int mbr_em300mba_rd_rawbeam3(int verbose, FILE *mbfp, int swap, struct mbsys_sim
 		    ping->png_raw3_ntx > MBSYS_SIMRAD2_MAXTX) {
 			status = MB_FAILURE;
 			*error = MB_ERROR_UNINTELLIGIBLE;
+			/* the ping can still be returned: no beams or sectors were read for it */
+			ping->png_raw3_nbeams = 0;
+			ping->png_raw3_ntx = 0;
 		}
 	}
 
@@ -2922,6 +2932,7 @@ int mbr_em300mba_rd_ss(int verbose, FILE *mbfp, int swap, struct mbsys_simrad2_s
 	}
 
 	/* get binary header data */
+	const bool header_read = status == MB_SUCCESS;
 	if (status == MB_SUCCESS) {
 		mb_get_binary_int(swap, &line[0], &ping->png_ss_date);
 		store->date = ping->png_ss_date;
@@ -2956,7 +2967,8 @@ int mbr_em300mba_rd_ss(int verbose, FILE *mbfp, int swap, struct mbsys_simrad2_s
 	/* check for some indicators of a broken record
 	    - these do happen!!!! */
 	if (status == MB_SUCCESS) {
-		if (ping->png_nbeams_ss < 0 || ping->png_nbeams_ss > MBSYS_SIMRAD2_MAXBEAMS) {
+		if (ping->png_nbeams_ss < 0 || ping->png_nbeams_ss > MBSYS_SIMRAD2_MAXBEAMS ||
+		    ping->png_pixels_ss > MBSYS_SIMRAD2_MAXPIXELS) {
 			status = MB_FAILURE;
 			*error = MB_ERROR_UNINTELLIGIBLE;
 		}
@@ -3122,6 +3134,12 @@ int mbr_em300mba_rd_ss(int verbose, FILE *mbfp, int swap, struct mbsys_simrad2_s
 #ifdef MBR_EM300MBA_DEBUG
 		fprintf(stderr, "\n");
 #endif
+	}
+
+	/* a rejected record leaves no sidescan behind, neither its own nor that of an earlier ping */
+	if (status == MB_FAILURE && header_read) {
+		mbsys_simrad2_zero_ping_ss(ping);
+		ping->png_pixels_ss = 0;
 	}
 
 	/* check if bath and sidescan time tags agree
@@ -3607,8 +3625,11 @@ Have a nice day...\n");
 		    survey data if needed */
 		if (status == MB_SUCCESS &&
 		    (type == EM2_BATH_MBA || type == EM2_RAWBEAM || type == EM2_RAWBEAM2 || type == EM2_RAWBEAM3 || type == EM2_SS_MBA)) {
-			if (store->ping == NULL)
+			/* the structure of the second head is only allocated if the sonar is known to be an EM3002 */
+			if (store->ping == NULL || (sonar == MBSYS_SIMRAD2_EM3002 && store->ping2 == NULL)) {
+				store->sonar = sonar;
 				status = mbsys_simrad2_survey_alloc(verbose, mbio_ptr, store_ptr, error);
+			}
 			ping = (struct mbsys_simrad2_ping_struct *)store->ping;
 		}
 
@@ -3617,6 +3638,24 @@ Have a nice day...\n");
 		if (status == MB_SUCCESS && (type == EM2_WATERCOLUMN)) {
 			if (store->wc == NULL)
 				status = mbsys_simrad2_wc_alloc(verbose, mbio_ptr, store_ptr, error);
+		}
+
+		/* The two heads of a dual head sonar do not always both record a ping. The current ping is complete
+		    when a record of a later ping follows: look at the ping counter of the record. Not if it is far off
+		    and so damaged, and only a depth record counts if the soundings of both heads were read, as a
+		    sidescan record can be late. */
+		bool next_ping = false;
+		if (status == MB_SUCCESS && sonar == MBSYS_SIMRAD2_EM3002 && store->numberheads == 2 && expect == EM2_SS_MBA &&
+		    (type == EM2_BATH_MBA || type == EM2_RAWBEAM3 || type == EM2_SS_MBA) && ftell(mbfp) >= 0) {
+			char buffer[10];
+			const size_t nread = fread(buffer, 1, sizeof(buffer), mbfp);
+			if (nread == sizeof(buffer)) {
+				unsigned short ushort_val = 0;
+				mb_get_binary_short(swap, &buffer[8], &ushort_val);
+				const int nlater = ((int)ushort_val - store->ping->png_count) & 0xFFFF;
+				next_ping = nlater > 0 && nlater < 100 && (type == EM2_BATH_MBA || store->ping2->png_count != store->ping->png_count);
+			}
+			fseek(mbfp, -(long)nread, SEEK_CUR);
 		}
 
 		/* read the appropriate data records */
@@ -3632,6 +3671,9 @@ Have a nice day...\n");
 #ifdef MBR_EM300MBA_DEBUG
 			fprintf(stderr, "call nothing, read failure, expect %x\n", expect);
 #endif
+			/* the file ends in a ping that lacks a sidescan record */
+			if (expect == EM2_SS_MBA)
+				store->kind = MB_DATA_DATA;
 			done = true;
 			*error = MB_ERROR_NO_ERROR;
 			status = MB_SUCCESS;
@@ -3647,6 +3689,16 @@ Have a nice day...\n");
 			fprintf(stderr, "call nothing, try again\n");
 #endif
 			done = false;
+		}
+		else if (next_ping) {
+#ifdef MBR_EM300MBA_DEBUG
+			fprintf(stderr, "call nothing, expect %x but got type %x of the next ping\n", expect, type);
+#endif
+			done = true;
+			expect = EM2_NONE;
+			type = first_type;
+			*label_save_flag = true;
+			store->kind = MB_DATA_DATA;
 		}
 		else if ((type == EM2_START || type == EM2_STOP) && expect != EM2_NONE) {
 #ifdef MBR_EM300MBA_DEBUG
@@ -4129,6 +4181,15 @@ int mbr_rt_em300mba(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		mb_attint_nadd(verbose, mbio_ptr, attitude->att_ndata, att_time_d, att_heave, att_roll, att_pitch, error);
 	}
 
+	/* if either head of a dual head sonar lacks a sidescan record for this ping then zero its sidescan data,
+	    which are those of an earlier ping */
+	if (status == MB_SUCCESS && store->kind == MB_DATA_DATA && store->sonar == MBSYS_SIMRAD2_EM3002 && store->numberheads == 2) {
+		if (ping->png_ss_count != ping->png_count)
+			mbsys_simrad2_zero_ping_ss(ping);
+		if (store->ping2 != NULL && store->ping2->png_ss_count != store->ping2->png_count)
+			mbsys_simrad2_zero_ping_ss(store->ping2);
+	}
+
 	/* if no sidescan read then zero sidescan data */
 	if (status == MB_SUCCESS && store->kind == MB_DATA_DATA && !ping->png_ss_read) {
 		status = mbsys_simrad2_zero_ss(verbose, store_ptr, error);
@@ -4155,6 +4216,11 @@ int mbr_rt_em300mba(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		time_i[5] = (ping->png_ss_msec % 60000) / 1000;
 		time_i[6] = (ping->png_ss_msec % 1000) * 1000;
 		mb_get_time(verbose, time_i, &ss_time_d);
+
+		/* the time stamps of the bath and sidescan records of one ping can differ by 1 msec */
+		if (ping->png_ss_count == ping->png_count && ping->png_ss_serial == ping->png_serial &&
+		    fabs(bath_time_d - ss_time_d) < 0.0015)
+			ss_time_d = bath_time_d;
 
 		/* check for time match - if bath newer than
 		   sidescan then zero sidescan,  if sidescan
@@ -7810,6 +7876,10 @@ int mbr_em300mba_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 		status = mbr_em300mba_wr_svp(verbose, mbfp, swap, store, error);
 	}
 	else if (store->kind == MB_DATA_DATA) {
+		/* a head of a dual head sonar can lack a record in this ping - do not write that of an earlier ping,
+		    which would be taken for a record of the other head on reading */
+		const bool two_heads = store->sonar == MBSYS_SIMRAD2_EM3002 && store->numberheads == 2;
+
 /* write out data from first head for all sonars */
 #ifdef MBR_EM300MBA_DEBUG
 		fprintf(stderr, "call mbr_em300mba_wr_bath kind:%d type %x\n", store->kind, EM2_BATH_MBA);
@@ -7827,7 +7897,7 @@ int mbr_em300mba_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 #endif
 			status = mbr_em300mba_wr_rawbeam2(verbose, mbfp, swap, store, error);
 		}
-		if (ping->png_raw3_read) {
+		if (ping->png_raw3_read && (!two_heads || ping->png_raw3_count == ping->png_count)) {
 #ifdef MBR_EM300MBA_DEBUG
 			fprintf(stderr, "call mbr_em300mba_wr_rawbeam3 kind:%d type %x\n", store->kind, store->type);
 #endif
@@ -7837,7 +7907,7 @@ int mbr_em300mba_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 		if (!ping->png_raw1_read && !ping->png_raw2_read && !ping->png_raw3_read)
 			fprintf(stderr, "NOT call mbr_em300mba_wr_rawbeam kind:%d type %x\n", store->kind, store->type);
 #endif
-		if (ping->png_ss_read) {
+		if (ping->png_ss_read && (!two_heads || ping->png_ss_count == ping->png_count)) {
 #ifdef MBR_EM300MBA_DEBUG
 			fprintf(stderr, "call mbr_em300mba_wr_ss kind:%d type %x\n", store->kind, EM2_SS_MBA);
 #endif
@@ -7855,7 +7925,7 @@ int mbr_em300mba_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 			fprintf(stderr, "call mbr_em300mba_wr_bath kind:%d type %x\n", store->kind, store->type);
 #endif
 			status = mbr_em300mba_wr_bath(verbose, mbfp, swap, store, 1, error);
-			if (ping->png_raw3_read) {
+			if (ping->png_raw3_read && store->ping2->png_raw3_count == store->ping2->png_count) {
 #ifdef MBR_EM300MBA_DEBUG
 				fprintf(stderr, "call mbr_em300mba_wr_rawbeam3 kind:%d type %x\n", store->kind, store->type);
 #endif
@@ -7865,7 +7935,7 @@ int mbr_em300mba_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 			if (!ping->png_raw3_read)
 				fprintf(stderr, "NOT call mbr_em300mba_wr_rawbeam kind:%d type %x\n", store->kind, store->type);
 #endif
-			if (ping->png_ss_read) {
+			if (ping->png_ss_read && store->ping2->png_ss_count == store->ping2->png_count) {
 #ifdef MBR_EM300MBA_DEBUG
 				fprintf(stderr, "call mbr_em300mba_wr_ss kind:%d type %x\n", store->kind, store->type);
 #endif

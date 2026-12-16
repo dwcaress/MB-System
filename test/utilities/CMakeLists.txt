@@ -53,7 +53,8 @@ set(tests
     mbtime_test
     mbusbl2fnv_test
     mbvoxelclean_test
-    r2sonic_format_test)
+    r2sonic_format_test
+    simrad2_dual_head_test)
 
 foreach(test ${tests})
   add_test(NAME ${test} COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/${test}.py")

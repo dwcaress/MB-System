@@ -1440,6 +1440,79 @@ int mbsys_simrad2_deall(int verbose, void *mbio_ptr, void **store_ptr, int *erro
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Returns the ping structure of the second head if the current survey ping holds data of both
+    heads of a dual head EM3002, and NULL otherwise: a single head sonar, a dual head sonar
+    ping recorded by one head only, or no second structure allocated. */
+static struct mbsys_simrad2_ping_struct *mbsys_simrad2_second_head(struct mbsys_simrad2_struct *store) {
+	if (store->sonar == MBSYS_SIMRAD2_EM3002 && store->numberheads == 2 && store->ping != NULL && store->ping2 != NULL &&
+	    store->ping2->png_count == store->ping->png_count)
+		return store->ping2;
+	return NULL;
+}
+/*--------------------------------------------------------------------*/
+/* Initialize the sidescan of one ping structure, that is of one head */
+void mbsys_simrad2_zero_ping_ss(struct mbsys_simrad2_ping_struct *ping) {
+	ping->png_ss_date = 0;
+	/* date = year*10000 + month*100 + day
+	    Feb 26, 1995 = 19950226 */
+	ping->png_ss_msec = 0;
+	/* time since midnight in msec
+	    08:12:51.234 = 29570234 */
+	ping->png_ss_count = 0;
+	/* sequential counter or input identifier */
+	ping->png_ss_serial = 0;
+	/* system 1 or system 2 serial number */
+	ping->png_max_range = 0;
+	/* max range of ping in number of samples */
+	ping->png_r_zero = 0;
+	/* range to normal incidence used in TVG
+	    (R0 predicted) in samples */
+	ping->png_r_zero_corr = 0;
+	/* range to normal incidence used to correct
+	    sample amplitudes in number of samples */
+	ping->png_tvg_start = 0;
+	/* start sample of TVG ramp if not enough
+	    dynamic range (0 otherwise) */
+	ping->png_tvg_stop = 0; /* stop sample of TVG ramp if not enough
+	                            dynamic range (0 otherwise) */
+	ping->png_bsn = 0;
+	/* normal incidence backscatter (BSN) in dB */
+	ping->png_bso = 0;
+	/* oblique incidence backscatter (BSO) in dB */
+	ping->png_tx = 0;
+	/* Tx beamwidth in 0.1 degree */
+	ping->png_tvg_crossover = 0;
+	/* TVG law crossover angle in degrees */
+	ping->png_nbeams_ss = 0;
+	/* number of beams with sidescan */
+	ping->png_npixels = 0;
+	/* number of pixels of sidescan */
+	for (int i = 0; i < MBSYS_SIMRAD2_MAXBEAMS; i++) {
+		ping->png_beam_index[i] = 0;
+		/* beam index number */
+		ping->png_sort_direction[i] = 0;
+		/* sorting direction - first sample in beam has lowest
+		    range if 1, highest if -1. */
+		ping->png_beam_samples[i] = 0;
+		/* number of sidescan samples derived from
+		    each beam */
+		ping->png_start_sample[i] = 0;
+		/* start sample number */
+		ping->png_center_sample[i] = 0;
+		/* center sample number */
+	}
+	for (int i = 0; i < MBSYS_SIMRAD2_MAXRAWPIXELS; i++) {
+		ping->png_ssraw[i] = EM2_INVALID_AMP;
+		/* the sidescan ordered port to starboard */
+	}
+	for (int i = 0; i < MBSYS_SIMRAD2_MAXPIXELS; i++) {
+		ping->png_ss[i] = EM2_INVALID_AMP;
+		/* the sidescan ordered port to starboard */
+		ping->png_ssalongtrack[i] = EM2_INVALID_AMP;
+		/* the sidescan ordered port to starboard */
+	}
+}
+/*--------------------------------------------------------------------*/
 int mbsys_simrad2_zero_ss(int verbose, void *store_ptr, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -1450,71 +1523,10 @@ int mbsys_simrad2_zero_ss(int verbose, void *store_ptr, int *error) {
 
 	/* get pointer to data descriptor */
 	struct mbsys_simrad2_struct *store = (struct mbsys_simrad2_struct *)store_ptr;
-	struct mbsys_simrad2_ping_struct *ping;
-	if (store != NULL)
-		ping = (struct mbsys_simrad2_ping_struct *)store->ping;
 
 	/* initialize all sidescan stuff to zeros */
 	if (store->ping != NULL) {
-		ping->png_ss_date = 0;
-		/* date = year*10000 + month*100 + day
-		    Feb 26, 1995 = 19950226 */
-		ping->png_ss_msec = 0;
-		/* time since midnight in msec
-		    08:12:51.234 = 29570234 */
-		ping->png_ss_count = 0;
-		/* sequential counter or input identifier */
-		ping->png_ss_serial = 0;
-		/* system 1 or system 2 serial number */
-		ping->png_max_range = 0;
-		/* max range of ping in number of samples */
-		ping->png_r_zero = 0;
-		/* range to normal incidence used in TVG
-		    (R0 predicted) in samples */
-		ping->png_r_zero_corr = 0;
-		/* range to normal incidence used to correct
-		    sample amplitudes in number of samples */
-		ping->png_tvg_start = 0;
-		/* start sample of TVG ramp if not enough
-		    dynamic range (0 otherwise) */
-		ping->png_tvg_stop = 0; /* stop sample of TVG ramp if not enough
-		                            dynamic range (0 otherwise) */
-		ping->png_bsn = 0;
-		/* normal incidence backscatter (BSN) in dB */
-		ping->png_bso = 0;
-		/* oblique incidence backscatter (BSO) in dB */
-		ping->png_tx = 0;
-		/* Tx beamwidth in 0.1 degree */
-		ping->png_tvg_crossover = 0;
-		/* TVG law crossover angle in degrees */
-		ping->png_nbeams_ss = 0;
-		/* number of beams with sidescan */
-		ping->png_npixels = 0;
-		/* number of pixels of sidescan */
-		for (int i = 0; i < MBSYS_SIMRAD2_MAXBEAMS; i++) {
-			ping->png_beam_index[i] = 0;
-			/* beam index number */
-			ping->png_sort_direction[i] = 0;
-			/* sorting direction - first sample in beam has lowest
-			    range if 1, highest if -1. */
-			ping->png_beam_samples[i] = 0;
-			/* number of sidescan samples derived from
-			    each beam */
-			ping->png_start_sample[i] = 0;
-			/* start sample number */
-			ping->png_center_sample[i] = 0;
-			/* center sample number */
-		}
-		for (int i = 0; i < MBSYS_SIMRAD2_MAXRAWPIXELS; i++) {
-			ping->png_ssraw[i] = EM2_INVALID_AMP;
-			/* the sidescan ordered port to starboard */
-		}
-		for (int i = 0; i < MBSYS_SIMRAD2_MAXPIXELS; i++) {
-			ping->png_ss[i] = EM2_INVALID_AMP;
-			/* the sidescan ordered port to starboard */
-			ping->png_ssalongtrack[i] = EM2_INVALID_AMP;
-			/* the sidescan ordered port to starboard */
-		}
+		mbsys_simrad2_zero_ping_ss(store->ping);
 	}
 
 	/* assume success */
@@ -1658,10 +1670,10 @@ int mbsys_simrad2_dimensions(int verbose, void *mbio_ptr, void *store_ptr, int *
 		*namp = *nbath;
 		*nss = MBSYS_SIMRAD2_MAXPIXELS;
 
-		/* double it for the EM3002 */
-		if (store->sonar == MBSYS_SIMRAD2_EM3002) {
-			ping = (struct mbsys_simrad2_ping_struct *)store->ping2;
-			*nbath += ping->png_nbeams_max;
+		/* add the second head of a dual head EM3002 */
+		const struct mbsys_simrad2_ping_struct *ping2 = mbsys_simrad2_second_head(store);
+		if (ping2 != NULL) {
+			*nbath += ping2->png_nbeams_max;
 			*namp = *nbath;
 			*nss += MBSYS_SIMRAD2_MAXPIXELS;
 		}
@@ -2629,10 +2641,10 @@ int mbsys_simrad2_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 		}
 
 		/* deal with second head in case of EM3002 */
-		if (store->sonar == MBSYS_SIMRAD2_EM3002 && store->numberheads == 2 && store->ping2 != NULL &&
-		    store->ping2->png_count == ping->png_count) {
+		struct mbsys_simrad2_ping_struct *ping2 = mbsys_simrad2_second_head(store);
+		if (ping2 != NULL) {
 			/* get survey data structure */
-			ping = (struct mbsys_simrad2_ping_struct *)store->ping2;
+			ping = ping2;
 
 			/* read distance and depth values into storage arrays */
 			depthscale = 0.01 * ping->png_depth_res;
@@ -2831,6 +2843,34 @@ int mbsys_simrad2_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Insert the soundings of one head into its ping structure. The arrays hold those of beam
+    number 1 to nbeams of this head, and depthoffset is the transducer depth of this head. */
+static void mbsys_simrad2_insert_beams(struct mbsys_simrad2_ping_struct *ping, int nbeams, double depthoffset, double depthscale,
+                                       double distancescale, double reflscale, const char *beamflag, const double *bath,
+                                       const double *amp, const double *acrosstrack, const double *alongtrack) {
+	/* make beams if there are none */
+	if (ping->png_nbeams == 0) {
+		for (int i = 0; i < nbeams; i++) {
+			if (beamflag[i] != MB_FLAG_NULL) {
+				ping->png_beam_num[ping->png_nbeams] = i + 1;
+				ping->png_nbeams++;
+			}
+		}
+		ping->png_nbeams_max = nbeams;
+	}
+
+	for (int j = 0; j < ping->png_nbeams; j++) {
+		const int i = ping->png_beam_num[j] - 1;
+		if (i >= 0 && i < nbeams) {
+			ping->png_depth[j] = (int)rint((bath[i] - depthoffset) / depthscale);
+			ping->png_beamflag[j] = beamflag[i];
+			ping->png_acrosstrack[j] = (int)rint(acrosstrack[i] / distancescale);
+			ping->png_alongtrack[j] = (int)rint(alongtrack[i] / distancescale);
+			ping->png_amp[j] = (int)rint(amp[i] / reflscale);
+		}
+	}
+}
+/*--------------------------------------------------------------------*/
 int mbsys_simrad2_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int time_i[7], double time_d, double navlon,
                          double navlat, double speed, double heading, int nbath, int namp, int nss, char *beamflag, double *bath,
                          double *amp, double *bathacrosstrack, double *bathalongtrack, double *ss, double *ssacrosstrack,
@@ -2978,6 +3018,20 @@ int mbsys_simrad2_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind,
 		double daloscale = dacrscale;
 		const double reflscale = 0.5;
 
+		/* The second head of a dual head EM3002 has its own transducer depth. Data with more beams than
+		    one head can have come from another format, and are split between the heads. */
+		struct mbsys_simrad2_ping_struct *ping2 = mbsys_simrad2_second_head(store);
+		int nbath1 = nbath;
+		if (ping2 != NULL && ping->png_nbeams_max + ping2->png_nbeams_max == nbath) {
+			nbath1 = ping->png_nbeams_max;
+		}
+		else if (ping2 != NULL || (store->sonar == MBSYS_SIMRAD2_EM3002 && store->ping2 != NULL && nbath > MBSYS_SIMRAD2_MAXBEAMS)) {
+			ping2 = store->ping2;
+			nbath1 = nbath / 2;
+		}
+		const double depthoffset2 =
+		    ping2 != NULL ? 0.01 * ping2->png_xducer_depth + 655.36 * ping2->png_offset_multiplier : depthoffset;
+
 		/* Figure out depth and distance scaling on
 		 * the fly. Using the existing scaling got us
 		 * into trouble with Revelle data in August-September 2001.
@@ -2990,7 +3044,7 @@ int mbsys_simrad2_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind,
 			double distancemax = 0.0;
 			for (int i = 0; i < nbath; i++) {
 				if (beamflag[i] != MB_FLAG_NULL) {
-					depthmax = MAX(depthmax, fabs(bath[i] - depthoffset));
+					depthmax = MAX(depthmax, fabs(bath[i] - (i < nbath1 ? depthoffset : depthoffset2)));
 					distancemax = MAX(distancemax, fabs(acrosstrack_stored[i]));
 				}
 			}
@@ -3015,9 +3069,7 @@ int mbsys_simrad2_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind,
 		}
 
 		/* deal with data from the dual head EM3002 */
-		if (status == MB_SUCCESS && store->sonar == MBSYS_SIMRAD2_EM3002) {
-			struct mbsys_simrad2_ping_struct *ping2 = (struct mbsys_simrad2_ping_struct *)store->ping2;
-
+		if (status == MB_SUCCESS && ping2 != NULL) {
 			ping2->png_date = ping->png_date;
 			ping2->png_msec = ping->png_msec;
 			ping2->png_longitude = ping->png_longitude;
@@ -3027,53 +3079,11 @@ int mbsys_simrad2_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind,
 			ping2->png_depth_res = ping->png_depth_res;
 			ping2->png_distance_res = ping->png_distance_res;
 
-			if (ping->png_nbeams == 0) {
-				for (int i = 0; i < nbath / 2; i++) {
-					if (beamflag[i] != MB_FLAG_NULL) {
-						const int j = ping->png_nbeams;
-						ping->png_beam_num[j] = i + 1;
-						ping->png_depth[j] = (int)rint((bath[i] - depthoffset) / depthscale);
-						ping->png_beamflag[j] = beamflag[i];
-						ping->png_acrosstrack[j] = (int)rint(acrosstrack_stored[i] / dacrscale);
-						ping->png_alongtrack[j] = (int)rint(alongtrack_stored[i] / daloscale);
-						ping->png_amp[j] = (int)rint(amp[i] / reflscale);
-						ping->png_nbeams++;
-					}
-				}
-				ping->png_nbeams_max = nbath;
-				ping2->png_nbeams = 0;
-				for (int i = nbath / 2; i < nbath; i++) {
-					if (beamflag[i] != MB_FLAG_NULL) {
-						const int j = ping2->png_nbeams;
-						ping2->png_beam_num[j] = i + 1;
-						ping2->png_depth[j] = (int)rint((bath[i] - depthoffset) / depthscale);
-						ping2->png_beamflag[j] = beamflag[i];
-						ping2->png_acrosstrack[j] = (int)rint(acrosstrack_stored[i] / dacrscale);
-						ping2->png_alongtrack[j] = (int)rint(alongtrack_stored[i] / daloscale);
-						ping2->png_amp[j] = (int)rint(amp[i] / reflscale);
-						ping2->png_nbeams++;
-					}
-				}
-				ping2->png_nbeams_max = nbath;
-			}
-			else {
-				for (int j = 0; j < ping->png_nbeams; j++) {
-					const int i = ping->png_beam_num[j] - 1;
-					ping->png_depth[j] = (int)rint((bath[i] - depthoffset) / depthscale);
-					ping->png_beamflag[j] = beamflag[i];
-					ping->png_acrosstrack[j] = (int)rint(acrosstrack_stored[i] / dacrscale);
-					ping->png_alongtrack[j] = (int)rint(alongtrack_stored[i] / daloscale);
-					ping->png_amp[j] = (int)rint(amp[i] / reflscale);
-				}
-				for (int j = 0; j < ping2->png_nbeams; j++) {
-					const int i = ping->png_beam_num[ping->png_nbeams - 1] + ping2->png_beam_num[j] - 1;
-					ping2->png_depth[j] = (int)rint((bath[i] - depthoffset) / depthscale);
-					ping2->png_beamflag[j] = beamflag[i];
-					ping2->png_acrosstrack[j] = (int)rint(acrosstrack_stored[i] / dacrscale);
-					ping2->png_alongtrack[j] = (int)rint(alongtrack_stored[i] / daloscale);
-					ping2->png_amp[j] = (int)rint(amp[i] / reflscale);
-				}
-			}
+			mbsys_simrad2_insert_beams(ping, MIN(nbath1, MBSYS_SIMRAD2_MAXBEAMS), depthoffset, depthscale, dacrscale, reflscale,
+			                           beamflag, bath, amp, acrosstrack_stored, alongtrack_stored);
+			mbsys_simrad2_insert_beams(ping2, MIN(nbath - nbath1, MBSYS_SIMRAD2_MAXBEAMS), depthoffset2, depthscale, dacrscale,
+			                           reflscale, &beamflag[nbath1], &bath[nbath1], &amp[nbath1], &acrosstrack_stored[nbath1],
+			                           &alongtrack_stored[nbath1]);
 
 			/* handle sidescan */
 			if (ping->png_pixels_ss + ping2->png_pixels_ss != nss) {
@@ -3143,31 +3153,9 @@ int mbsys_simrad2_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind,
 
 		/* else deal with data from all the single head sonars */
 		else if (status == MB_SUCCESS) {
-			if (ping->png_nbeams == 0) {
-				for (int i = 0; i < nbath; i++)
-					if (beamflag[i] != MB_FLAG_NULL) {
-						const int j = ping->png_nbeams;
-						ping->png_beam_num[j] = i + 1;
-						ping->png_depth[j] = (int)rint((bath[i] - depthoffset) / depthscale);
-						ping->png_beamflag[j] = beamflag[i];
-						ping->png_acrosstrack[j] = (int)rint(acrosstrack_stored[i] / dacrscale);
-						ping->png_alongtrack[j] = (int)rint(alongtrack_stored[i] / daloscale);
-						ping->png_amp[j] = (int)rint(amp[i] / reflscale);
-						ping->png_nbeams++;
-					}
-				ping->png_nbeams_max = nbath;
-			}
-			else {
-				for (int j = 0; j < ping->png_nbeams; j++) {
-					const int i = ping->png_beam_num[j] - 1;
-					ping->png_depth[j] = (int)rint((bath[i] - depthoffset) / depthscale);
-					ping->png_beamflag[j] = beamflag[i];
-					ping->png_acrosstrack[j] = (int)rint(acrosstrack_stored[i] / dacrscale);
-					ping->png_alongtrack[j] = (int)rint(alongtrack_stored[i] / daloscale);
-					ping->png_amp[j] = (int)rint(amp[i] / reflscale);
-				}
-			}
-			for (int i = 0; i < nss; i++) {
+			mbsys_simrad2_insert_beams(ping, MIN(nbath, MBSYS_SIMRAD2_MAXBEAMS), depthoffset, depthscale, dacrscale, reflscale,
+			                           beamflag, bath, amp, acrosstrack_stored, alongtrack_stored);
+			for (int i = 0; i < MIN(nss, MBSYS_SIMRAD2_MAXPIXELS); i++) {
 				if (ss[i] > MB_SIDESCAN_NULL) {
 					ping->png_ss[i] = (int)rint(100 * ss[i]);
 					ping->png_ssalongtrack[i] = (int)rint(ssalongtrack_stored[i] / daloscale);
@@ -3297,9 +3285,8 @@ int mbsys_simrad2_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind
 		}
 
 		/* deal with data from the dual head EM3002 */
-		if (status == MB_SUCCESS && store->sonar == MBSYS_SIMRAD2_EM3002) {
-			struct mbsys_simrad2_ping_struct *ping2 = (struct mbsys_simrad2_ping_struct *)store->ping2;
-
+		struct mbsys_simrad2_ping_struct *ping2 = mbsys_simrad2_second_head(store);
+		if (status == MB_SUCCESS && ping2 != NULL) {
 			*nbeams = ping->png_nbeams_max + ping2->png_nbeams_max;
 			for (int j = 0; j < *nbeams; j++) {
 				ttimes[j] = 0.0;
@@ -3328,7 +3315,7 @@ int mbsys_simrad2_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind
 			mbsys_simrad2_sonar_lever(verbose, store, ping, 0, &lever_across_1, &lever_along_1);
 			mbsys_simrad2_sonar_lever(verbose, store, ping, 1, &lever_across_2, &lever_along_2);
 			for (int i = 0; i < ping2->png_nbeams; i++) {
-				const int j = ping->png_beam_num[ping->png_nbeams - 1] + ping2->png_beam_num[i] - 1;
+				const int j = ping->png_nbeams_max + ping2->png_beam_num[i] - 1;
 				ttimes[j] = ttscale * ping2->png_range[i];
 				angles[j] = 90.0 - 0.01 * ping2->png_depression[i];
 				angles_forward[j] = 90 - 0.01 * ping2->png_azimuth[i];
@@ -3454,9 +3441,8 @@ int mbsys_simrad2_detects(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 		struct mbsys_simrad2_ping_struct *ping = (struct mbsys_simrad2_ping_struct *)store->ping;
 
 		/* deal with data from the dual head EM3002 */
-		if (store->sonar == MBSYS_SIMRAD2_EM3002) {
-			struct mbsys_simrad2_ping_struct *ping2 = (struct mbsys_simrad2_ping_struct *)store->ping2;
-
+		struct mbsys_simrad2_ping_struct *ping2 = mbsys_simrad2_second_head(store);
+		if (ping2 != NULL) {
 			*nbeams = ping->png_nbeams_max + ping2->png_nbeams_max;
 			for (int j = 0; j < *nbeams; j++) {
 				detects[j] = MB_DETECT_UNKNOWN;
@@ -3469,7 +3455,7 @@ int mbsys_simrad2_detects(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 					detects[j] = MB_DETECT_AMPLITUDE;
 			}
 			for (int i = 0; i < ping2->png_nbeams; i++) {
-				const int j = ping2->png_beam_num[ping->png_nbeams - 1] + ping2->png_beam_num[i] - 1;
+				const int j = ping->png_nbeams_max + ping2->png_beam_num[i] - 1;
 				if (ping2->png_quality[i] & 128)
 					detects[j] = MB_DETECT_PHASE;
 				else
@@ -3559,9 +3545,8 @@ int mbsys_simrad2_pulses(int verbose, void *mbio_ptr, void *store_ptr, int *kind
 		struct mbsys_simrad2_ping_struct *ping = (struct mbsys_simrad2_ping_struct *)store->ping;
 
 		/* deal with data from the dual head EM3002 */
-		if (store->sonar == MBSYS_SIMRAD2_EM3002) {
-			struct mbsys_simrad2_ping_struct *ping2 = (struct mbsys_simrad2_ping_struct *)store->ping2;
-
+		struct mbsys_simrad2_ping_struct *ping2 = mbsys_simrad2_second_head(store);
+		if (ping2 != NULL) {
 			*nbeams = ping->png_nbeams_max + ping2->png_nbeams_max;
 			for (int j = 0; j < *nbeams; j++) {
 				pulses[j] = MB_PULSE_UNKNOWN;
@@ -3571,7 +3556,7 @@ int mbsys_simrad2_pulses(int verbose, void *mbio_ptr, void *store_ptr, int *kind
 				pulses[j] = MB_PULSE_CW;
 			}
 			for (int i = 0; i < ping2->png_nbeams; i++) {
-				const int j = ping2->png_beam_num[ping->png_nbeams - 1] + ping2->png_beam_num[i] - 1;
+				const int j = ping->png_nbeams_max + ping2->png_beam_num[i] - 1;
 				pulses[j] = MB_PULSE_CW;
 			}
 		}
@@ -4488,6 +4473,15 @@ int mbsys_simrad2_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_
 		ping_save = (char *)copy->ping;
 	}
 
+	/* the second head, extraparameters and water column structures of the copy, if any, are its own */
+	struct mbsys_simrad2_ping_struct *ping2_save = copy->ping2;
+	if (status == MB_SUCCESS && store->ping2 != NULL && ping2_save == NULL)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, sizeof(struct mbsys_simrad2_ping_struct), (void **)&ping2_save, error);
+	if (status == MB_SUCCESS && store->kind == MB_DATA_WATER_COLUMN && store->wc != NULL && copy->wc == NULL)
+		status = mbsys_simrad2_wc_alloc(verbose, mbio_ptr, copy_ptr, error);
+	struct mbsys_simrad2_watercolumn_struct *wc_save = copy->wc;
+	struct mbsys_simrad2_extraparameters_struct *extraparameters_save = copy->extraparameters;
+
 	char *attitude_save = NULL;
 
 	/* check if attitude data needs to be copied */
@@ -4546,6 +4540,32 @@ int mbsys_simrad2_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_
 
 	/* copy the main structure */
 	*copy = *store;
+
+	/* if needed copy the second head, extraparameters and water column structures */
+	copy->ping2 = ping2_save;
+	if (status == MB_SUCCESS && store->ping2 != NULL)
+		*copy->ping2 = *store->ping2;
+	copy->wc = wc_save;
+	if (status == MB_SUCCESS && store->kind == MB_DATA_WATER_COLUMN && store->wc != NULL)
+		*copy->wc = *store->wc;
+	copy->extraparameters = extraparameters_save;
+	if (status == MB_SUCCESS && store->extraparameters != NULL && copy->extraparameters == NULL)
+		status = mbsys_simrad2_extraparameters_alloc(verbose, mbio_ptr, copy_ptr, error);
+	if (status == MB_SUCCESS && store->extraparameters != NULL) {
+		char *xtr_data = copy->extraparameters->xtr_data;
+		int xtr_nalloc = copy->extraparameters->xtr_nalloc;
+		if (store->extraparameters->xtr_nalloc > xtr_nalloc) {
+			status = mb_reallocd(verbose, __FILE__, __LINE__, store->extraparameters->xtr_nalloc, (void **)&xtr_data, error);
+			xtr_nalloc = status == MB_SUCCESS ? store->extraparameters->xtr_nalloc : 0;
+		}
+		*copy->extraparameters = *store->extraparameters;
+		copy->extraparameters->xtr_data = xtr_data;
+		copy->extraparameters->xtr_nalloc = xtr_nalloc;
+		if (status == MB_SUCCESS && store->extraparameters->xtr_data != NULL)
+			memcpy(xtr_data, store->extraparameters->xtr_data, store->extraparameters->xtr_nalloc);
+		else
+			copy->extraparameters->xtr_data_size = 0;
+	}
 
 	/* if needed copy the survey data structure */
 	if (store->kind == MB_DATA_DATA && store->ping != NULL && status == MB_SUCCESS) {
@@ -4898,9 +4918,9 @@ int mbsys_simrad2_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 	}
 
 	/* construct sidescan data for second sonar head (EM3002 data) */
-	if (store->kind == MB_DATA_DATA && store->sonar == MBSYS_SIMRAD2_EM3002) {
+	if (store->kind == MB_DATA_DATA && mbsys_simrad2_second_head(store) != NULL) {
 		/* get pointer to raw data structure */
-		ping = (struct mbsys_simrad2_ping_struct *)store->ping2;
+		ping = mbsys_simrad2_second_head(store);
 
 		/* zero the sidescan */
 		for (int i = 0; i < MBSYS_SIMRAD2_MAXPIXELS; i++) {
