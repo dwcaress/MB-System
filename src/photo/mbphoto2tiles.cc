@@ -3409,7 +3409,8 @@ int main(int argc, char** argv)
                 }
             }
             if (!platform_initialized) {
-                fprintf(stderr,"\nNo platform model file specified, either on command line or in imagelist structure...\n");
+                fprintf(stderr,"\nNo platform model file was given: neither --platform-file=file on the command line, nor a\n"
+                                "#PARAMETER --platform-file=file entry before the first image in the imagelist %s.\n", ImageListFile);
                 fprintf(stderr,"\nProgram <%s> Terminated\n", program_name);
                 error = MB_ERROR_BAD_PARAMETER;
                 const int exit_code = error;   /* mb_memory_clear() resets error */
@@ -3423,7 +3424,8 @@ int main(int argc, char** argv)
                 calibration_specified = false;
             }
             if (!calibration.initialized) {
-                fprintf(stderr,"\nCamera calibration not initialized...\n");
+                fprintf(stderr,"\nNo stereo camera calibration file was given: neither --calibration-file=file on the command line, nor a\n"
+                                "#PARAMETER --calibration-file=file entry before the first image in the imagelist %s.\n", ImageListFile);
                 fprintf(stderr,"\nProgram <%s> Terminated\n", program_name);
                 error = MB_ERROR_BAD_PARAMETER;
                 const int exit_code = error;   /* mb_memory_clear() resets error */
@@ -3442,7 +3444,8 @@ int main(int argc, char** argv)
                 }
             }
             if (!navigation_initialized) {
-                fprintf(stderr,"\nNo navigation file specified, either on command line or in imagelist structure...\n");
+                fprintf(stderr,"\nNo navigation file was given: neither --navigation-file=file on the command line, nor a\n"
+                                "#PARAMETER --navigation-file=file entry before the first image in the imagelist %s.\n", ImageListFile);
                 fprintf(stderr,"\nProgram <%s> Terminated\n", program_name);
                 error = MB_ERROR_BAD_PARAMETER;
                 const int exit_code = error;   /* mb_memory_clear() resets error */
