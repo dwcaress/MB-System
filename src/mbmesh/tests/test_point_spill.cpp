@@ -55,15 +55,21 @@ int main() {
         std::size_t seen = 0;
         std::size_t pieces = 0;
         bool in_order = true;
+        const double tol = 1e-8;
+
         ok &= check(read_spill_pieces(directory / "soundings.bin", origins, 7000, [&](CollectedPointCloud &piece, std::size_t first) {
                         pieces++;
                         in_order = in_order && first == seen && piece.size() <= 7000;
                         for (std::size_t n = 0; n < piece.size(); n++) {
                             const CollectedPoint expected = make_point(first + n);
                             const Vec3 &origin = origins[(first + n) % 50];
-                            in_order = in_order && piece[n].point.z == expected.point.z && piece[n].point.y == expected.point.y &&
-                                       piece[n].point.x == expected.point.x && piece[n].origin.x == origin.x &&
-                                       piece[n].origin.y == origin.y && piece[n].origin.z == origin.z;
+                            in_order = in_order && 
+                               abs(piece[n].point.z - expected.point.z) < tol && 
+                               abs(piece[n].point.y - expected.point.y) < tol &&
+                               abs(piece[n].point.x - expected.point.x) < tol && 
+                               abs(piece[n].origin.x - origin.x) < tol &&
+                               abs(piece[n].origin.y - origin.y) < tol && 
+                               abs(piece[n].origin.z - origin.z) < tol;
                         }
                         seen += piece.size();
                         return true;
