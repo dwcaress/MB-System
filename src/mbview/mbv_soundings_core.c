@@ -3436,9 +3436,11 @@ void mb3dsoundings_dismissed(void) {
   mb3dsoundings.init = MBS_WINDOW_HIDDEN;
 
   /* the calling program releases the soundings in the notify: users of them
-     stop reading (top of this file) */
+     stop reading (top of this file), and none is marked as the last picked */
   mbv_marks_everything(&mb3dsoundings_marks);
   mb3dsoundings_screen.valid = false;
+  mb3dsoundings.last_sounding_defined = false;
+  mb3dsoundings.last_sounding_edited = 0;
 
   (mb3dsoundings.mb3dsoundings_dismiss_notify)();
 }

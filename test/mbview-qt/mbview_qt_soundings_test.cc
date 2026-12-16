@@ -323,7 +323,8 @@ void mode_key(QWidget *view, Qt::Key code, const char *text) {
 }
 
 /* how many line loops or points the view would draw now, without the black
-   loops of its bounding box: the box of a grab is a yellow loop */
+   loops of its bounding box: the box of a grab is a yellow loop, the mark of
+   the sounding picked last in the Info mode a point */
 int drawn(int primitive) {
   struct mbv_draw_batch batch;
   mbv_draw_batch_init(&batch);
@@ -832,6 +833,25 @@ int test_null() {
   open_soundings();
   test_grab_key(window);
 
+  /* a sounding picked in the Info mode is marked by the drawing until Dismiss:
+     the program releases the soundings then, so a mark left over would point
+     into freed memory (here they stay, and it would show as a drawn point) */
+  {
+    QWidget *view = window->widget()->view();
+    int error = MB_ERROR_NO_ERROR;
+    mb3dsoundings_screen_positions(0, &error);
+    size_t good = 0;
+    while (good < storage.size() && !mb_beam_ok(storage[good].beamflag))
+      good++;
+    const int calls = info_calls;
+    radio(window, "Info")->click();
+    if (good < storage.size()) {
+      left_button(view, QEvent::MouseButtonPress, storage[good].winx, storage[good].winy);
+      left_button(view, QEvent::MouseButtonRelease, storage[good].winx, storage[good].winy);
+    }
+    check(info_calls > calls && drawn(MBV_DRAW_POINTS) == 1, "a sounding picked in the Info mode is marked in the drawing");
+  }
+
   /* Dismiss hides the window and tells the program; open shows it again */
   QAction *dismiss = menu_action(window, "Dismiss", "Dismiss");
   check(dismiss != nullptr, "the Dismiss menu has Dismiss");
@@ -850,6 +870,7 @@ int test_null() {
   check(after_dismiss[0] > before_dismiss[0] && after_dismiss[1] > before_dismiss[1] &&
             after_dismiss[2] > before_dismiss[2],
         "Dismiss raises every mark: the program releases the soundings");
+  check(edit_mode() == MBVQ_SDG_EDIT_INFO && drawn(MBV_DRAW_POINTS) == 0, "after Dismiss no sounding is marked");
   open_soundings();
   check(mbvq::soundings_window() == window && window->isVisible(), "a second open shows the same window");
   window->close();
