@@ -38,6 +38,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
@@ -482,6 +483,14 @@ int main(int argc, char **argv) {
       if (s->toolTip().contains("distance from the transducer"))
         range_slider = s;
     CHECK(range_slider != nullptr);
+    /* the beams stand in the row of the range, not in the curtain's */
+    auto *first_beam = window.findChild<QSpinBox *>();
+    bool one_row = false;
+    if (range_slider != nullptr && first_beam != nullptr)
+      for (QHBoxLayout *row : window.findChildren<QHBoxLayout *>())
+        one_row = one_row || (row->indexOf(range_slider->parentWidget()) >= 0 &&
+                              row->indexOf(first_beam->parentWidget()) >= 0);
+    CHECK(one_row);
     CHECK(w.slantRangeMin() == 0.0 && std::isinf(w.slantRangeMax()));
     const size_t all = finite();
     w.setSlantRange(400.0, 900.0);

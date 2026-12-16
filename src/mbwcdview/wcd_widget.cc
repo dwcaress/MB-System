@@ -372,6 +372,8 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   rmax_->setToolTip("End of the water column shown along every beam, as the range from the transducer (m)");
   replay_ = new QPushButton("Replay");
   replay_->setCheckable(true);
+  /* the window's row of the range and, beside it, the beams (added with the curtain's controls) */
+  QHBoxLayout *swath_row = panel ? nullptr : new QHBoxLayout;
   if (panel) {
     /* the numbers are in a popup, so that the plot keeps the space */
     auto *scales = new QWidget;
@@ -435,7 +437,8 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     range_row->addWidget(range_slider_, 1);
     range_row->addWidget(new QLabel("Range Max (m):"));
     range_row->addWidget(rmax_);
-    layout->addWidget(range_widget);
+    swath_row->addWidget(range_widget, 1);
+    layout->addLayout(swath_row);
     swath_only(range_widget, nullptr);
   }
   /* curtain: beam range, combination, palette, layout and scale */
@@ -542,28 +545,34 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   }
   else {
     auto *curtain_row = new QHBoxLayout;
+    /* labels as wide as their text, so that the controls get the width to spare */
+    const auto caption = [](const QString &text) {
+      auto *label = new QLabel(text);
+      label->setSizePolicy(QSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred, QSizePolicy::Label));
+      return label;
+    };
     /* groups of a label and its controls, shown for one kind of data */
-    const auto group = [this, curtain_row](const QString &label, std::initializer_list<QWidget *> widgets, bool sbes,
-                                           int stretch = 0) {
+    const auto group = [this, caption](QHBoxLayout *to, const QString &label, std::initializer_list<QWidget *> widgets,
+                                       bool sbes, int stretch = 0) {
       auto *box = new QWidget;
       auto *row = new QHBoxLayout(box);
       row->setContentsMargins(0, 0, 0, 0);
-      row->addWidget(new QLabel(label));
+      row->addWidget(caption(label));
       for (QWidget *w : widgets)
         row->addWidget(w, w == beam_slider_ ? 1 : 0);
-      curtain_row->addWidget(box, stretch);
+      to->addWidget(box, stretch);
       toggles_.push_back({box, nullptr, nullptr, nullptr, sbes});
     };
-    group("Beams:", {first_beam_, beam_slider_, last_beam_, beam_count_, beam_angles_}, false, 1);
-    group("Channel:", {channel_}, true);
-    group("Value:", {value_}, true);
-    group("Combine:", {combine_}, false);
-    curtain_row->addWidget(new QLabel("Palette:"));
+    group(swath_row, "Beams:", {first_beam_, beam_slider_, last_beam_, beam_count_, beam_angles_}, false, 1);
+    group(curtain_row, "Channel:", {channel_}, true);
+    group(curtain_row, "Value:", {value_}, true);
+    group(curtain_row, "Combine:", {combine_}, false);
+    curtain_row->addWidget(caption("Palette:"));
     curtain_row->addWidget(palette_);
-    group("Curtain:", {curtain_layout_}, false);
-    curtain_row->addWidget(new QLabel("Axis:"));
+    group(curtain_row, "Curtain:", {curtain_layout_}, false);
+    curtain_row->addWidget(caption("Axis:"));
     curtain_row->addWidget(axis_);
-    curtain_row->addWidget(new QLabel("Vertical exaggeration:"));
+    curtain_row->addWidget(caption("Vertical exaggeration:"));
     curtain_row->addWidget(exaggeration_);
     curtain_row->addWidget(fit);
     curtain_row->addWidget(one_to_one);
