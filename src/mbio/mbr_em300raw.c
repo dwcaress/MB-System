@@ -2798,6 +2798,9 @@ int mbr_em300raw_rd_rawbeam3(int verbose, FILE *mbfp, int swap, struct mbsys_sim
 		    ping->png_raw3_ntx > MBSYS_SIMRAD2_MAXTX) {
 			status = MB_FAILURE;
 			*error = MB_ERROR_UNINTELLIGIBLE;
+			/* the ping can still be returned: no beams or sectors were read for it */
+			ping->png_raw3_nbeams = 0;
+			ping->png_raw3_ntx = 0;
 		}
 	}
 
@@ -8163,6 +8166,7 @@ int mbr_register_em300raw(int verbose, void *mbio_ptr, int *error) {
   mb_io_ptr->mb_io_makess = &mbsys_simrad2_makess;
 	mb_io_ptr->mb_io_extract_rawss = NULL;
 	mb_io_ptr->mb_io_insert_rawss = NULL;
+	mb_io_ptr->mb_io_extract_radiometry = &mbsys_simrad2_extract_radiometry;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);

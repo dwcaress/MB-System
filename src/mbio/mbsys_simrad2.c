@@ -593,6 +593,8 @@ int mbsys_simrad2_survey_alloc(int verbose, void *mbio_ptr, void *store_ptr, int
 		ping->png_raw3_xducer_depth = 0; /* transmit transducer depth (0.01 m) */
 		ping->png_raw3_ssv = 0;          /* sound speed at transducer (0.1 m/sec) */
 		ping->png_raw3_nbeams_max = 0;   /* maximum number of beams possible */
+		ping->png_raw3_amp_state = 0;    /* backscatter level states set by */
+		ping->png_raw3_ss_state = 0;     /* MB-System processing (format 57) */
 		for (int i = 0; i < MBSYS_SIMRAD2_MAXTX; i++) {
 			ping->png_raw3_txtiltangle[i] = 0;    /* tilt angle (0.01 deg) */
 			ping->png_raw3_txfocus[i] = 0;        /* focus range (0.1 m)
@@ -908,6 +910,8 @@ int mbsys_simrad2_survey_alloc(int verbose, void *mbio_ptr, void *store_ptr, int
 			ping->png_raw3_xducer_depth = 0; /* transmit transducer depth (0.01 m) */
 			ping->png_raw3_ssv = 0;          /* sound speed at transducer (0.1 m/sec) */
 			ping->png_raw3_nbeams_max = 0;   /* maximum number of beams possible */
+			ping->png_raw3_amp_state = 0;    /* backscatter level states set by */
+			ping->png_raw3_ss_state = 0;     /* MB-System processing (format 57) */
 			for (int i = 0; i < MBSYS_SIMRAD2_MAXTX; i++) {
 				ping->png_raw3_txtiltangle[i] = 0;    /* tilt angle (0.01 deg) */
 				ping->png_raw3_txfocus[i] = 0;        /* focus range (0.1 m)
@@ -4450,6 +4454,281 @@ int mbsys_simrad2_insert_svp(int verbose, void *mbio_ptr, void *store_ptr, int n
 		fprintf(stderr, "dbg2       error:      %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:  %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Number of sonar heads in the current survey ping: 2 when the second head of a
+   dual head EM3002 pinged with the first, as mbsys_simrad2_extract() decides it. */
+static int mbsys_simrad2_ping_heads(const struct mbsys_simrad2_struct *store, const struct mbsys_simrad2_ping_struct *heads[2]) {
+	heads[0] = store->ping;
+	heads[1] = NULL;
+	if (store->sonar == MBSYS_SIMRAD2_EM3002 && store->numberheads == 2 && store->ping2 != NULL &&
+	    store->ping2->png_count == store->ping->png_count)
+		heads[1] = store->ping2;
+	return (heads[1] != NULL ? 2 : 1);
+}
+/*--------------------------------------------------------------------*/
+/* The raw range and beam angle (f) record of the head belongs to its current ping. The
+   counter and serial number are compared because png_raw3_read and png_ss_read are kept
+   for the first head only and png_raw3_read is never cleared. */
+static bool mbsys_simrad2_raw3_current(const struct mbsys_simrad2_ping_struct *ping) {
+	return (ping->png_raw3_nbeams > 0 && ping->png_raw3_count == ping->png_count &&
+	        ping->png_raw3_serial == ping->png_serial);
+}
+/*--------------------------------------------------------------------*/
+/* Record the backscatter level states set by MB-System processing in the ping: they are
+   written by format 57 in the two spare values of each head's raw range and beam angle (f)
+   record, which hold 0 in Kongsberg's datagram and in files of earlier MB-System versions.
+   Format 56 keeps the Kongsberg datagrams as they were and does not use this function. */
+int mbsys_simrad2_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+		fprintf(stderr, "dbg2       amp_state:      0x%x\n", amp_state);
+		fprintf(stderr, "dbg2       ss_state:       0x%x\n", ss_state);
+	}
+
+	/* get data structure pointer */
+	struct mbsys_simrad2_struct *store = (struct mbsys_simrad2_struct *)store_ptr;
+
+	int status = MB_FAILURE;
+	*error = MB_ERROR_OTHER;
+	if (store->kind == MB_DATA_DATA && store->ping != NULL) {
+		const struct mbsys_simrad2_ping_struct *heads[2];
+		const int nheads = mbsys_simrad2_ping_heads(store, heads);
+
+		/* every head needs a record to hold the states */
+		if (mbsys_simrad2_raw3_current(heads[0]) && (nheads == 1 || mbsys_simrad2_raw3_current(heads[1]))) {
+			store->ping->png_raw3_amp_state = amp_state & 0xFFFF;
+			store->ping->png_raw3_ss_state = ss_state & 0xFFFF;
+			if (nheads == 2) {
+				store->ping2->png_raw3_amp_state = amp_state & 0xFFFF;
+				store->ping2->png_raw3_ss_state = ss_state & 0xFFFF;
+			}
+			status = MB_SUCCESS;
+			*error = MB_ERROR_NO_ERROR;
+		}
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       error:          %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:         %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Backscatter level state and acquisition parameters of the current EM3002 ping
+   (formats 56 and 57), following mbsys_simrad3_extract_radiometry(). The seabed image (S)
+   record gives BSN, BSO, the crossover angle, the range to normal incidence and the mean
+   absorption of each head, the raw range and beam angle (f) record the frequency and signal
+   length per sector and the beam pointing angles. The beams are those of
+   mbsys_simrad2_extract(): the first head's, then the second head's, by beam number.
+   The two heads of a ping are driven with the same BSN, BSO and crossover angle, and their
+   ranges to normal incidence agree in meters (each counted in samples of the head's own
+   sampling rate), so one set describes the ping. If a head lacks one of its records or the
+   heads disagree, the level state of the ping is unknown and no sectors and beam angles are
+   returned.
+   Only the EM3002 is supported: for the other sonars of these formats the first fields of
+   the S record can have earlier definitions (datagram description 850-160692/W, seabed image
+   datagram, note 1; e.g. not the absorption for the EM1002, and not the pulse length for the
+   EM1002 and EM120), so the function reports that it does not apply to them. */
+int mbsys_simrad2_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                                     int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                                     double *range_normal, double *calibration_offset, double *soundspeed, int *sector,
+                                     double *frequency, double *pulse_length, double *absorption, double *source_level,
+                                     double *receive_sensitivity, double *tvg, double *ss_mean, double *rx_angle, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+		fprintf(stderr, "dbg2       nbeams_alloc:   %d\n", nbeams_alloc);
+	}
+
+	/* get data structure pointer */
+	const struct mbsys_simrad2_struct *store = (const struct mbsys_simrad2_struct *)store_ptr;
+
+	/* get data kind */
+	*kind = store->kind;
+
+	int status = MB_SUCCESS;
+	*nbeams = 0;
+	*amp_state = MB_RADIO_UNKNOWN;
+	*ss_state = MB_RADIO_UNKNOWN;
+
+	if (*kind == MB_DATA_DATA && store->sonar != MBSYS_SIMRAD2_EM3002) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_BAD_SYSTEM;
+	}
+	else if (*kind == MB_DATA_DATA) {
+		const struct mbsys_simrad2_ping_struct *heads[2];
+		const int nheads = mbsys_simrad2_ping_heads(store, heads);
+		for (int ihead = 0; ihead < nheads; ihead++)
+			*nbeams += heads[ihead]->png_nbeams_max;
+
+		/* the caller's arrays must be large enough */
+		if (*nbeams > nbeams_alloc) {
+			status = MB_FAILURE;
+			*error = MB_ERROR_BAD_PARAMETER;
+		}
+		else {
+			*bs_normal = NAN;
+			*bs_oblique = NAN;
+			*crossover_angle = NAN;
+			*range_normal = NAN;
+			*calibration_offset = NAN;
+			*soundspeed = 0.1 * heads[0]->png_ssv;
+			for (int i = 0; i < *nbeams; i++) {
+				sector[i] = -1;
+				frequency[i] = NAN;
+				pulse_length[i] = NAN;
+				absorption[i] = NAN;
+				source_level[i] = NAN;
+				receive_sensitivity[i] = NAN;
+				tvg[i] = NAN;
+				ss_mean[i] = NAN;
+				rx_angle[i] = NAN;
+			}
+
+			bool complete = true;
+			int beam_offset = 0;
+			int sector_offset = 0;
+			for (int ihead = 0; ihead < nheads; ihead++) {
+				const struct mbsys_simrad2_ping_struct *ping = heads[ihead];
+				const bool raw_ok = mbsys_simrad2_raw3_current(ping) && ping->png_raw3_sample_rate > 0;
+				const bool ss_ok = ping->png_nbeams_ss > 0 && ping->png_ss_count == ping->png_count &&
+				                   ping->png_ss_serial == ping->png_serial;
+				if (!raw_ok || !ss_ok)
+					complete = false;
+
+				/* Kongsberg angular response model of the ping, from the first head */
+				if (ihead == 0 && ss_ok) {
+					*bs_normal = ping->png_bsn;
+					*bs_oblique = ping->png_bso;
+					*crossover_angle = 0.1 * ping->png_tvg_crossover;
+					if (raw_ok)
+						*range_normal = 0.5 * (*soundspeed) * ping->png_r_zero_corr / (0.01 * ping->png_raw3_sample_rate);
+				}
+				else if (ss_ok && (ping->png_bsn != heads[0]->png_bsn || ping->png_bso != heads[0]->png_bso ||
+				                   ping->png_tvg_crossover != heads[0]->png_tvg_crossover))
+					complete = false;
+
+				/* per beam values of the raw range and beam angle record, whose beam numbers start
+				   at 0; the sectors of the second head are numbered after those of the first */
+				const int ntx = MIN(ping->png_raw3_ntx, MBSYS_SIMRAD2_MAXTX);
+				if (raw_ok) {
+					for (int i = 0; i < ping->png_raw3_nbeams; i++) {
+						const int ibeam = ping->png_raw3_rxbeam_num[i];
+						if (ibeam < 0 || ibeam >= ping->png_nbeams_max)
+							continue;
+						const int j = beam_offset + ibeam;
+						rx_angle[j] = 0.01 * ping->png_raw3_rxpointangle[i];
+						const int isector = ping->png_raw3_rxsector[i];
+						if (isector >= 0 && isector < ntx) {
+							sector[j] = sector_offset + isector;
+							frequency[j] = ping->png_raw3_txcenter[isector];
+							pulse_length[j] = 0.000001 * ping->png_raw3_txsignallength[isector];
+						}
+						if (ss_ok)
+							absorption[j] = 0.01 * ping->png_max_range; /* mean absorption coefficient */
+					}
+					sector_offset += ntx;
+				}
+
+				/* mean of each beam's seabed image samples (0.5 dB), in dB; the samples of all beams
+				   are stored in sequence (png_start_sample), the beam index is the beam number - 1 */
+				if (ss_ok) {
+					for (int i = 0; i < ping->png_nbeams_ss; i++) {
+						const int ibeam = ping->png_beam_index[i];
+						if (ibeam < 0 || ibeam >= ping->png_nbeams_max || ping->png_beam_samples[i] <= 0 ||
+						    ping->png_start_sample[i] < 0 ||
+						    ping->png_start_sample[i] + ping->png_beam_samples[i] > MBSYS_SIMRAD2_MAXRAWPIXELS)
+							continue;
+						double sum = 0.0;
+						int nsum = 0;
+						for (int k = 0; k < ping->png_beam_samples[i]; k++) {
+							const mb_s_char sample = ping->png_ssraw[ping->png_start_sample[i] + k];
+							if (sample != EM2_INVALID_AMP) {
+								sum += 0.5 * sample;
+								nsum++;
+							}
+						}
+						if (nsum > 0)
+							ss_mean[beam_offset + ibeam] = sum / nsum;
+					}
+				}
+				beam_offset += ping->png_nbeams_max;
+			}
+
+			/* level states: the seabed image samples carry Kongsberg's full model (flat seafloor
+			   area, Lambert's law and normal incidence). The depth datagram's beam reflectivity
+			   follows the beam's seabed image mean without the angle model only loosely (EM3002D
+			   data, December 2026: offset by -2 to +3 dB with angle, scatter of several dB), so
+			   its area is not declared and level reduction takes the seabed image mean instead,
+			   as for formats 58 and 59 */
+			if (complete && *range_normal > 0.0) {
+				*amp_state = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_RANGE_LOSS;
+				*ss_state = *amp_state | MB_RADIO_AREA_FLAT | MB_RADIO_ANGLE_MODEL;
+
+				/* states set by MB-System processing replace those of the sonar (format 57); a state
+				   written by MB-System always includes the range loss */
+				if (heads[0]->png_raw3_amp_state & MB_RADIO_RANGE_LOSS)
+					*amp_state = heads[0]->png_raw3_amp_state;
+				if (heads[0]->png_raw3_ss_state & MB_RADIO_RANGE_LOSS)
+					*ss_state = heads[0]->png_raw3_ss_state;
+			}
+
+			/* values of unknown level get no beam pattern correction either: without sectors
+			   and beam angles no table entry applies, and none is made from them */
+			else {
+				for (int i = 0; i < *nbeams; i++) {
+					sector[i] = -1;
+					rx_angle[i] = NAN;
+				}
+			}
+			*error = MB_ERROR_NO_ERROR;
+		}
+	}
+	else if (*kind == MB_DATA_COMMENT) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_COMMENT;
+	}
+	else {
+		status = MB_FAILURE;
+		*error = MB_ERROR_OTHER;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       kind:               %d\n", *kind);
+		fprintf(stderr, "dbg2       nbeams:             %d\n", *nbeams);
+		fprintf(stderr, "dbg2       amp_state:          0x%x\n", *amp_state);
+		fprintf(stderr, "dbg2       ss_state:           0x%x\n", *ss_state);
+	}
+	if (verbose >= 2 && status == MB_SUCCESS) {
+		fprintf(stderr, "dbg2       bs_normal:          %f\n", *bs_normal);
+		fprintf(stderr, "dbg2       bs_oblique:         %f\n", *bs_oblique);
+		fprintf(stderr, "dbg2       crossover_angle:    %f\n", *crossover_angle);
+		fprintf(stderr, "dbg2       range_normal:       %f\n", *range_normal);
+		for (int i = 0; i < *nbeams; i++)
+			fprintf(stderr, "dbg2       beam:%d sector:%d frequency:%f pulse_length:%g absorption:%f\n", i, sector[i],
+			        frequency[i], pulse_length[i], absorption[i]);
+	}
+	if (verbose >= 2) {
+		fprintf(stderr, "dbg2       error:              %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:             %d\n", status);
 	}
 
 	return (status);

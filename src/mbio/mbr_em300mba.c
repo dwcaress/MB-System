@@ -2721,6 +2721,11 @@ int mbr_em300mba_rd_rawbeam3(int verbose, FILE *mbfp, int swap, struct mbsys_sim
 		ping->png_raw3_ssv = (int)(ushort_val);
 		mb_get_binary_short(swap, &line[26], &ushort_val);
 		ping->png_raw3_nbeams_max = (int)(ushort_val);
+		/* spare values of the Kongsberg datagram: level states set by MB-System, else 0 */
+		mb_get_binary_short(swap, &line[28], &ushort_val);
+		ping->png_raw3_amp_state = (int)(ushort_val);
+		mb_get_binary_short(swap, &line[30], &ushort_val);
+		ping->png_raw3_ss_state = (int)(ushort_val);
 	}
 
 	/* check for some indicators of a broken record
@@ -2731,6 +2736,9 @@ int mbr_em300mba_rd_rawbeam3(int verbose, FILE *mbfp, int swap, struct mbsys_sim
 		    ping->png_raw3_ntx > MBSYS_SIMRAD2_MAXTX) {
 			status = MB_FAILURE;
 			*error = MB_ERROR_UNINTELLIGIBLE;
+			/* the ping can still be returned: no beams or sectors were read for it */
+			ping->png_raw3_nbeams = 0;
+			ping->png_raw3_ntx = 0;
 		}
 	}
 
@@ -7066,8 +7074,8 @@ int mbr_em300mba_wr_rawbeam3(int verbose, FILE *mbfp, int swap, struct mbsys_sim
 		mb_put_binary_int(swap, (int)ping->png_raw3_xducer_depth, (void *)&line[20]);
 		mb_put_binary_short(swap, (unsigned short)ping->png_raw3_ssv, (void *)&line[24]);
 		mb_put_binary_short(swap, (unsigned short)ping->png_raw3_nbeams_max, (void *)&line[26]);
-		mb_put_binary_short(swap, (unsigned short)0, (void *)&line[28]);
-		mb_put_binary_short(swap, (unsigned short)0, (void *)&line[30]);
+		mb_put_binary_short(swap, (unsigned short)ping->png_raw3_amp_state, (void *)&line[28]);
+		mb_put_binary_short(swap, (unsigned short)ping->png_raw3_ss_state, (void *)&line[30]);
 
 		/* compute checksum */
 		uchar_ptr = (mb_u_char *)line;
@@ -7984,6 +7992,8 @@ int mbr_register_em300mba(int verbose, void *mbio_ptr, int *error) {
   mb_io_ptr->mb_io_makess = &mbsys_simrad2_makess;
 	mb_io_ptr->mb_io_extract_rawss = NULL;
 	mb_io_ptr->mb_io_insert_rawss = NULL;
+	mb_io_ptr->mb_io_extract_radiometry = &mbsys_simrad2_extract_radiometry;
+	mb_io_ptr->mb_io_insert_radiometry = &mbsys_simrad2_insert_radiometry;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
