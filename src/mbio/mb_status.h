@@ -400,7 +400,11 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
     - UNKNOWN: the format does not record what was applied
     - BEAM_PATTERN: the residual beam pattern of a reference-area table
       subtracted (mbprocess BSPATTERNMODE, table made by mbbackpattern);
-      the first bit above 8 bits */
+      the first bit above 8 bits
+    - GAIN_MODEL: not a correction of the values: the gain the format records
+      (tvg) holds the manufacturer's ANGLE_MODEL, although the beam amplitudes
+      have lost it in processing; tells mb_pr_get_bs_levels() how to reduce
+      sidescan that was made anew after that processing */
 #define MB_RADIO_SOURCE_LEVEL 0x01
 #define MB_RADIO_RX_SENSITIVITY 0x02
 #define MB_RADIO_RANGE_LOSS 0x04
@@ -410,6 +414,7 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
 #define MB_RADIO_AREA_TRUE 0x40
 #define MB_RADIO_UNKNOWN 0x80
 #define MB_RADIO_BEAM_PATTERN 0x100
+#define MB_RADIO_GAIN_MODEL 0x200
 
 /* MBIO unknown time flag:
     - time_d value used to flag unknown time tag

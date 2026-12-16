@@ -13,6 +13,7 @@ the sonar's angle model where that is removed.
 
 import math
 import os
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -98,6 +99,16 @@ def write_line(path, nheads=2, model=EM3002, incomplete=None, broken=None, count
         out += datagram('S', model, p + 1, serial, msec, image + samples)
   with open(path, 'wb') as f:
     f.write(out)
+
+
+def write_table(path):
+  """Beam pattern table: 3 dB at every angle of both heads."""
+  with open(path, 'w') as f:
+    f.write('# key_mode: 0\n# dangle: 1.000000\n# min_count: 1\n# bslevel: 1 0 1\n# nkeys: 2\n')
+    for h in range(2):
+      f.write('# key: %d %.1f %.6f\n' % (h, HEADS[h][2], 1e-6 * PULSE))
+      for angle in range(-50, 51):
+        f.write('%.3f 3.0 100\n' % angle)
 
 
 class Em3002BackscatterTest(unittest.TestCase):
@@ -205,6 +216,27 @@ class Em3002BackscatterTest(unittest.TestCase):
       self.assertEqual([[row[4:7] for row in ping] for ping in again], [[row[4:7] for row in ping] for ping in pings])
       self.assertEqual(self.sidescan('line%dpp.mb57' % lambert), after)
 
+  def testSidescanRecalculatedAfterReduction(self):
+    """Sidescan made anew from the seabed image samples is reduced, whatever was done to the one before."""
+    write_line(self.path('line.mb56'))
+    self.run_program('mbcopy', '-F56/57', '-I', 'line.mb56', '-O', 'line.mb57')
+    write_table(self.path('table.bsp'))
+    levels = ('BSLEVELMODE:1', 'BSLEVELLAMBERT:1')
+    for state, parameters in ((71, levels), (327, levels + ('BSPATTERNMODE:1', 'BSPATTERNFILE:table.bsp'))):
+      once, twice = 'once%d' % state, 'twice%d' % state
+      for name in (once, twice):
+        shutil.copy(self.path('line.mb57'), self.path(name + '.mb57'))
+      self.process(once + '.mb57', 'SSRECALCMODE:1', *parameters)
+      self.process(twice + '.mb57', *parameters)
+      self.process(twice + 'p.mb57', 'SSRECALCMODE:1', *parameters)
+      expected = self.sidescan(once + 'p.mb57')
+      self.assertGreater(len(expected), 100 * NPINGS)
+      self.assertEqual(self.sidescan(twice + 'pp.mb57'), expected)
+      first, second = ([[row[4:7] for row in ping] for ping in self.radiometry(twice + end, 57)]
+                       for end in ('p.mb57', 'pp.mb57'))
+      self.assertEqual(second, first)
+      self.assertEqual({tuple(row[1:]) for ping in second for row in ping}, {(state, state)})
+
   def testKongsbergFormatKeepsSpareValues(self):
     """Format 56 output holds no MB-System states: the spare values of the f datagram stay 0."""
     write_line(self.path('line.mb56'))
@@ -245,12 +277,7 @@ class Em3002BackscatterTest(unittest.TestCase):
     """A beam pattern table is not subtracted from values of unknown level, in any run."""
     write_line(self.path('line.mb56'), incomplete=2)
     self.run_program('mbcopy', '-F56/57', '-I', 'line.mb56', '-O', 'line.mb57')
-    with open(self.path('table.bsp'), 'w') as f:
-      f.write('# key_mode: 0\n# dangle: 1.000000\n# min_count: 1\n# bslevel: 1 0 1\n# nkeys: 2\n')
-      for h in range(2):
-        f.write('# key: %d %.1f %.6f\n' % (h, HEADS[h][2], 1e-6 * PULSE))
-        for angle in range(-50, 51):
-          f.write('%.3f 3.0 100\n' % angle)
+    write_table(self.path('table.bsp'))
     parameters = ('BSLEVELMODE:1', 'BSLEVELLAMBERT:1', 'BSPATTERNMODE:1', 'BSPATTERNFILE:table.bsp')
     before = self.radiometry('line.mb57', 57)
     self.process('line.mb57', *parameters)
@@ -259,6 +286,26 @@ class Em3002BackscatterTest(unittest.TestCase):
     self.assertEqual([row[4] for row in after[2]], [row[4] for row in before[2]])
     beam = NBEAMS // 4
     self.assertAlmostEqual(after[0][beam][4], level(0, beam) + angle_model(beam_angle(0, beam)) - 3.0, delta=0.35)
+
+  def testBeamPatternBeforeReduction(self):
+    """Amplitudes taken from the seabed image samples lose an earlier beam pattern correction, and get it again."""
+    write_line(self.path('line.mb56'))
+    write_table(self.path('table.bsp'))
+    levels = ('BSLEVELMODE:1', 'BSLEVELLAMBERT:1')
+    pattern = ('BSPATTERNMODE:1', 'BSPATTERNFILE:table.bsp')
+    for name in ('once', 'twice', 'level'):
+      self.run_program('mbcopy', '-F56/57', '-I', 'line.mb56', '-O', name + '.mb57')
+    self.process('once.mb57', *(levels + pattern))
+    for name in ('twice', 'level'):
+      self.process(name + '.mb57', *pattern)
+    self.process('twicep.mb57', *(levels + pattern))
+    self.process('levelp.mb57', *levels)
+    once, twice, level_only = (self.radiometry(name, 57) for name in ('oncep.mb57', 'twicepp.mb57', 'levelpp.mb57'))
+    self.assertEqual([[row[4:7] for row in ping] for ping in twice], [[row[4:7] for row in ping] for ping in once])
+    for a, b in zip(self.sidescan('twicepp.mb57'), self.sidescan('oncep.mb57')):
+      self.assertAlmostEqual(a[2], b[2], delta=0.02)
+    # without the table in the second run the amplitudes are not marked as corrected with it, the sidescan is
+    self.assertEqual({tuple(row[5:7]) for ping in level_only for row in ping}, {(71, 327)})
 
   def testBrokenRawRangeRecord(self):
     """An f datagram with an impossible beam count leaves the level of its ping unknown."""

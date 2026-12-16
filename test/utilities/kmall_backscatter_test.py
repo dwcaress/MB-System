@@ -13,6 +13,7 @@ still be taken from their own place in the sample array.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -102,6 +103,46 @@ class KmallBackscatterTest(unittest.TestCase):
           lo, hi = min(b[1] for b in near), max(b[1] for b in near)
           self.assertTrue(lo - 0.01 <= v <= hi + 0.01,
                           'ping %s, pixel at %.1f m: %.3f dB outside %.3f..%.3f' % (t, x, v, lo, hi))
+
+  def testSidescanRecalculatedAfterReduction(self):
+    """Sidescan made anew from the seabed image samples is reduced, whatever was done to the one before;
+    the beam amplitudes, reduced already, are kept."""
+    def run(*args):
+      return subprocess.run([os.path.abspath('../../src/utilities/' + args[0])] + list(args[1:]), cwd=tmp,
+                            check=True, capture_output=True, text=True).stdout
+
+    def process(name, *parameters):
+      run('mbset', '-F261', '-I', name, '-PBSLEVELMODE:1', *['-P' + p for p in parameters])
+      run('mbprocess', '-F261', '-I', name)
+
+    def sidescan(name):
+      return [[float(v) for v in line.split()]
+              for line in run('mblist', '-I', name, '-F261', '-NA', '-OUdb').splitlines()]
+
+    def radiometry(name):
+      return [line.split('\t')[4:7] for line in run('mblist', '-I', name, '-F261', '-D6').splitlines()]
+
+    # whether the sonar's gain holds its angle model, and whether the model is removed
+    for applied, lambert in ((0, 0), (0, 1), (1, 0), (1, 1)):
+      with self.subTest(applied=applied, lambert=lambert):
+        tmp = os.path.join(self.tmp.name, 'recalculated%d%d' % (applied, lambert))
+        os.mkdir(tmp)
+        kmall, _ = S.write_line(tmp, seabed=True, installation=True, lamberts_law=applied)
+        run('mbpreprocess', '--input=' + kmall, '--format=261')
+        for name in ('once', 'twice'):
+          shutil.copy(kmall[:-len('.kmall')] + '.mb261', os.path.join(tmp, name + '.mb261'))
+        option = 'BSLEVELLAMBERT:%d' % lambert
+        process('once.mb261', 'SSRECALCMODE:1', option)
+        process('twice.mb261', option)
+        process('twicep.mb261', 'SSRECALCMODE:1', option)
+        original, once, twice = (sidescan(name) for name in ('once.mb261', 'oncep.mb261', 'twicepp.mb261'))
+        self.assertGreater(max(abs(new[2] - old[2]) for new, old in zip(once, original)), 1.0)
+        self.assertEqual(len(twice), len(once))
+        for new, expected in zip(twice, once):
+          for a, b in zip(new, expected):
+            self.assertAlmostEqual(a, b, delta=0.02)
+        self.assertEqual(radiometry('twicepp.mb261'), radiometry('twicep.mb261'))
+        self.assertEqual({tuple(row[1:]) for row in radiometry('twicepp.mb261')}, {('71', '71')})
 
 
 if __name__ == '__main__':

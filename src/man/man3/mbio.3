@@ -3093,6 +3093,9 @@ backscattering strength), \fBMB_RADIO_UNKNOWN\fP (the format does not
 record what was applied) and \fBMB_RADIO_BEAM_PATTERN\fP (the residual beam
 pattern of a reference-area table subtracted, set by \fBmbprocess\fP; see
 \fBmbbackpattern\fP(1)). No bit set means a raw level.
+\fBMB_RADIO_GAIN_MODEL\fP in \fI*amp_state\fP is no correction of the values: the
+gain in \fItvg\fP holds the manufacturer's angle model although the amplitudes
+have lost it in processing, while the sidescan is still to be reduced.
 Per ping, \fI*bs_normal\fP and \fI*bs_oblique\fP (dB),
 \fI*crossover_angle\fP (degrees from vertical) and \fI*range_normal\fP (m)
 describe the manufacturer's angular response model, and

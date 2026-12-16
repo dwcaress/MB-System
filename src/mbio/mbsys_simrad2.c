@@ -4928,6 +4928,12 @@ int mbsys_simrad2_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 		/* get pointer to raw data structure */
 		ping = (struct mbsys_simrad2_ping_struct *)store->ping;
 
+		/* the new sidescan is at the level of the seabed image samples, whatever MB-System
+		    processing did to the one it replaces */
+		ping->png_raw3_ss_state = 0;
+		if (store->ping2 != NULL)
+			store->ping2->png_raw3_ss_state = 0;
+
 		/* zero the sidescan */
 		for (int i = 0; i < MBSYS_SIMRAD2_MAXPIXELS; i++) {
 			ss[i] = 0.0;

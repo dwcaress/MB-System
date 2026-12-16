@@ -5189,7 +5189,9 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
    December 2026), for the beam amplitudes and the sidescan samples alike.
    Removing that gain removes the model, so it is not removed again; when
    remove_lambert is not set, the same terms are put back, so that the values
-   keep the sonar's flattening as those of pings without it in the gain do. With
+   keep the sonar's flattening as those of pings without it in the gain do. Once the
+   amplitudes are reduced their state has lost MB_RADIO_ANGLE_MODEL, and
+   MB_RADIO_GAIN_MODEL says the same for sidescan still to be reduced. With
    lambertsLawApplied 0 TVG_dB holds neither Lambert's law nor the area, and the
    seabed image samples (and ss_mean) carry the flattening on top. Values that cannot be
    reduced are left as they are and not counted; values whose state already has
@@ -5231,10 +5233,12 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 	const int gain_flat = MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_FLAT;
 	const bool amp_has_gain = (amp_state & gain_flat) == gain_flat && !(amp_state & MB_RADIO_AREA_TRUE);
 	const bool ss_has_gain = (ss_state & gain_flat) == gain_flat && !(ss_state & MB_RADIO_AREA_TRUE);
+	/* amplitudes already reduced are kept, also when the sidescan was made anew and is not reduced */
+	const bool amp_reduce = amp_has_gain || (ss_has_gain && !(amp_state & MB_RADIO_AREA_TRUE));
 
 	/* the sonar's angle model is in the recorded gain (see above) */
 	bool gain_has_model = false;
-	if ((amp_state & MB_RADIO_ANGLE_MODEL) && amp_has_gain)
+	if (((amp_state & MB_RADIO_ANGLE_MODEL) && amp_has_gain) || (amp_state & MB_RADIO_GAIN_MODEL))
 		for (int i = 0; i < nbeams && !gain_has_model; i++)
 			gain_has_model = isfinite(tvg[i]);
 
@@ -5282,7 +5286,7 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 
 
 	/* beam amplitudes */
-	if (beamwidth_along > 0.0 && beamwidth_across > 0.0 && (amp_has_gain || ss_has_gain)) {
+	if (beamwidth_along > 0.0 && beamwidth_across > 0.0 && amp_reduce) {
 		for (int i = 0; i < nbeams; i++) {
 			if (!mb_beam_ok(beamflag[i]))
 				continue;
@@ -5296,7 +5300,9 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			}
 		}
 		if (*namp_reduced > 0)
-			*amp_state_new = (amp_state & keep) | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE;
+			/* the mean samples have not had the beam pattern table subtracted */
+			*amp_state_new = (amp_state & (amp_has_gain ? keep : keep & ~MB_RADIO_BEAM_PATTERN)) | MB_RADIO_RANGE_LOSS |
+			                 MB_RADIO_AREA_TRUE;
 	}
 
 	/* sidescan pixels: gain and acquisition values of the beam nearest across track */

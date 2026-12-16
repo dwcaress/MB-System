@@ -4804,6 +4804,12 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 		/* get survey data structure */
 		struct mbsys_simrad3_ping_struct *ping = (struct mbsys_simrad3_ping_struct *)&(store->pings[store->ping_index]);
 	
+		/* the new sidescan is at the level of the seabed image samples, whatever MB-System processing
+		    did to the one it replaces: clear the sidescan state (see mbsys_simrad3_insert_radiometry();
+		    format 58 keeps Kongsberg's spare bytes there) */
+		if (((struct mb_io_struct *)mbio_ptr)->format == MBF_EM710MBA)
+			ping->png_spare = (int)((unsigned int)ping->png_spare & 0xFFFFFu);
+
 		/* zero the generated sidescan in the structure */
 		ping->png_pixels_ss = 0;
 		for (int i=0; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
