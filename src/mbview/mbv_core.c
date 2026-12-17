@@ -3865,6 +3865,7 @@ int mbview_destroy(int verbose, size_t instance, bool destroywidgets, int *error
 		if (data->profile.npoints_alloc > 0) {
 			status = mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&data->profile.points, error);
 			data->profile.npoints_alloc = 0;
+			data->profile.npoints = 0;
 		}
 
 		/* deallocate shared data if no more active instances */

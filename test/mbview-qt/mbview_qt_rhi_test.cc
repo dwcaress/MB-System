@@ -7759,6 +7759,44 @@ void model_profile_files() {
   mb3dsoundings_end(0, &error);
 }
 
+/* A map opened in the slot of a closed one has no profile: mbview_destroy()
+   frees the profile's points and clears their count. The first map gets its
+   profile as in the programs, from a left drag in the move mode through the
+   core's input, released away from the press. The second map's profile
+   window is shown before any pick; with the first map's count left, drawing
+   it would read the points through a null pointer, which ends the test. */
+void null_profile_slot() {
+  Grid grid;
+  size_t first = MBV_NO_WINDOW;
+  check(open_grid(grid, nullptr, &first), "Null: a map to pick a profile in");
+  const mbvq::RenderOptions options;
+  {
+    /* a frame gives the core the size and the camera of the picks */
+    mbvq::OffscreenRenderer map(mbvq::OffscreenRenderer::Api::Null);
+    map.render_map(first, 640, 480, options, nullptr);
+  }
+  core_drag(first, MBV_MOUSE_MOVE, 1, 8, 10);
+  const struct mbv_input_event release = {MBV_INPUT_RELEASE, 1, 200, 280, 0};
+  mbview_input(first, &release);
+  const bool two_point = data_of(first)->pick_type == MBV_PICK_TWOPOINT;
+  const int picked = data_of(first)->profile.npoints;
+  close_instance(first);
+
+  size_t second = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &second);
+  const struct mbview_struct *data = data_of(second);
+  check(two_point && picked > 2 && opened && second == first && data->profile.npoints == 0 &&
+            data->profile.points == nullptr,
+        "Null: a map opened in the slot of a closed one, whose two-point pick had a profile of " +
+            std::to_string(picked) + " points, has no profile (" + std::to_string(data->profile.npoints) + " points)");
+  mbvq_c_profile_show(second, true);
+  mbvq::OffscreenRenderer profile(mbvq::OffscreenRenderer::Api::Null);
+  const bool drawn = profile.render_profile(second, 600, 200, options, nullptr);
+  check(drawn && !profile.stats().failed, "Null: its profile window, shown before any pick, draws");
+  mbvq_c_profile_show(second, false);
+  close_instance(second);
+}
+
 /* 7a: each renderer times its create() into RenderStats::create_ms: -1
    before a renderer was made, set after the first frame of the map, profile
    and soundings renderers, and again by a renderer made anew after
@@ -7772,9 +7810,6 @@ void null_create_time() {
   Grid grid;
   size_t instance = MBV_NO_WINDOW;
   check(open_grid(grid, nullptr, &instance), "7a Null: a map for the renderers' create() times");
-  /* the map's slot may have held a profile: mbview_destroy frees its points
-     but leaves their count, so the picks go first, which clears it */
-  mbview_clearpicks(instance);
   mbvq_c_profile_show(instance, true);
   make_sdg(40, 25, 7);
   open_sdg();
@@ -11633,6 +11668,8 @@ int test_render_null() {
   null_meshes();
   null_soundings();
   null_failures();
+  /* a map in the slot of a closed one that had a profile */
+  null_profile_slot();
   /* 7a: the renderers' create() times */
   null_create_time();
   /* 7b: the profile mode after fills that hide it, and the profile lines
