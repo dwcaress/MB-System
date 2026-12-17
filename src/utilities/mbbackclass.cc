@@ -37,6 +37,14 @@
  * Several level grids per area (for instance mosaics from two processing
  * chains) are validated with the same samples and listed side by side.
  *
+ * The level grids of an area can also be used together (--combine, for
+ * instance mosaics of several sonar frequencies): a linear discriminant, the
+ * nearest class mean in the levels scaled by their scatter within the classes.
+ * Samples of one station (--group-column) are left out together in the
+ * validation. With polygons of known seafloor (--training-areas) the classes
+ * are also fitted to the grid cells inside them, and all samples outside the
+ * polygons test the result.
+ *
  * With a grid of acoustic themes (from mbbackara --theme-grid) each theme
  * of an area gets the class most common among its samples; themes from
  * different areas are different themes. The theme map holds each cell's
@@ -54,6 +62,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <getopt.h>
 #include <random>
 #include <string>
@@ -70,6 +79,8 @@ constexpr char help_message[] =
     "the class with the nearest mean. Leave-one-out validation reports the\n"
     "accuracy, kappa and confusion matrix of the classification. Several areas\n"
     "(--area) share one class fit; several level grids per area are compared.\n"
+    "With --combine the level grids of an area are also used together, and with\n"
+    "--training-areas the classes are also fitted to polygons of known seafloor.\n"
     "With a theme grid from mbbackara each acoustic theme gets the class most\n"
     "common among its samples.";
 constexpr char usage_message[] =
@@ -80,7 +91,9 @@ constexpr char usage_message[] =
     "\t--area=name {-Aname}\n"
     "\t--bootstrap=count {-Bcount}\n"
     "\t--class-map=file {-Cfile}\n"
+    "\t--combine {-M}\n"
     "\t--grain-rule=gravel/mud {-Qgravel/mud}\n"
+    "\t--group-column=name {-Kname}\n"
     "\t--help {-H}\n"
     "\t--id-column=name {-Dname}\n"
     "\t--output=root {-Oroot}\n"
@@ -88,6 +101,7 @@ constexpr char usage_message[] =
     "\t--radius=metres {-Rmetres}\n"
     "\t--smooth=cells {-Wcells}\n"
     "\t--theme-grid=file {-Tfile}\n"
+    "\t--training-areas=file {-Yfile}\n"
     "\t--verbose {-V}\n";
 
 /* most areas, level grids per area and classes */
@@ -122,6 +136,10 @@ constexpr const char *MBBC_GRAIN_COLORS[3] = {"123/93/58", "242/210/122", "217/8
 constexpr const char *MBBC_LABEL_COLORS[12] = {"31/119/180", "255/127/14",  "44/160/44",   "214/39/40",
                                                "148/103/189", "140/86/75",  "227/119/194", "127/127/127",
                                                "188/189/34",  "23/190/207", "0/0/128",     "128/128/0"};
+
+/* the variance (dB^2) added to each level of a discriminant, so that classes
+   without any scatter can be told apart */
+constexpr double MBBC_VARIANCE_MIN = 1.0e-6;
 
 /* the samples per class at least needed for a class in the map */
 constexpr int MBBC_MAP_MIN_SAMPLES = 2;
@@ -158,7 +176,28 @@ struct Sample {
 	std::vector<int> predicted; /* leave-one-out class per level grid, -1 if none */
 	int theme = -1;             /* theme of the sample's cell, -1 if none */
 	int predicted_theme = -1;   /* leave-one-out class from the theme, -1 if none */
+	int predicted_combined = -1; /* leave-one-out class from all level grids, -1 if none */
+	std::vector<int> trained;   /* class from the training areas per level grid, then from all, -1 if none */
+	bool in_training = false;   /* inside a training area */
+	std::string group;          /* station, empty if none */
 	std::string status;
+};
+
+/* a seafloor type of the training areas: its polygons and the sample class it
+   belongs to (several types may belong to one class) */
+struct Training {
+	std::string name;
+	std::string class_name;
+	int cls = -1;
+	std::vector<std::vector<std::pair<double, double>>> polygon;
+	std::vector<std::vector<double>> x; /* the levels of the cells inside */
+};
+
+/* a linear discriminant: the means of the types and the inverse of the
+   covariance within the types, shared by all */
+struct Discriminant {
+	std::vector<std::vector<double>> mean; /* empty for types without data */
+	std::vector<std::vector<double>> inverse;
 };
 
 /*--------------------------------------------------------------------*/
@@ -321,8 +360,10 @@ static double mbbc_level_at(const Grid &grid, double lon, double lat, double rad
 	std::vector<double> v;
 	for (int ii = std::max(0, i - ni); ii <= std::min(grid.n_columns - 1, i + ni); ii++)
 		for (int jj = std::max(0, j - nj); jj <= std::min(grid.n_rows - 1, j + nj); jj++) {
+			const double x = (grid.xmin + ii * grid.dx - lon) * MBBC_M_PER_DEG_LON * c;
+			const double y = (grid.ymin + jj * grid.dy - lat) * MBBC_M_PER_DEG_LAT;
 			const float z = grid.value[(size_t)ii * grid.n_rows + jj];
-			if (std::isfinite(z))
+			if (std::isfinite(z) && x * x + y * y <= radius * radius)
 				v.push_back(z);
 		}
 	if ((int)v.size() < MBBC_MIN_CELLS)
@@ -341,6 +382,181 @@ static int mbbc_nearest(double level, const std::vector<double> &mean) {
 		if (std::isfinite(mean[c]) && (best < 0 || fabs(level - mean[c]) < fabs(level - mean[best])))
 			best = (int)c;
 	return best;
+}
+/* fits a discriminant to the levels x of the types t, using the level grids in
+   use; false if there are too few data for the covariance */
+static bool mbbc_fit(const std::vector<std::vector<double>> &x, const std::vector<int> &t, int ntypes,
+                     const std::vector<int> &use, Discriminant *d) {
+	const int nf = (int)use.size();
+	std::vector<int> n(ntypes, 0);
+	d->mean.assign(ntypes, std::vector<double>());
+	for (size_t i = 0; i < x.size(); i++) {
+		if (n[t[i]]++ == 0)
+			d->mean[t[i]].assign(nf, 0.0);
+		for (int f = 0; f < nf; f++)
+			d->mean[t[i]][f] += x[i][use[f]];
+	}
+	int free = (int)x.size();
+	for (int k = 0; k < ntypes; k++)
+		if (n[k] > 0) {
+			free--;
+			for (int f = 0; f < nf; f++)
+				d->mean[k][f] /= n[k];
+		}
+	if (free < nf)
+		return false;
+	/* the covariance beside the unit matrix, for the inversion */
+	std::vector<std::vector<double>> a(nf, std::vector<double>(2 * nf, 0.0));
+	for (size_t i = 0; i < x.size(); i++)
+		for (int f = 0; f < nf; f++)
+			for (int g = 0; g < nf; g++)
+				a[f][g] += (x[i][use[f]] - d->mean[t[i]][f]) * (x[i][use[g]] - d->mean[t[i]][g]) / free;
+	for (int f = 0; f < nf; f++) {
+		a[f][f] += MBBC_VARIANCE_MIN;
+		a[f][nf + f] = 1.0;
+	}
+	for (int f = 0; f < nf; f++) {
+		int pivot = f;
+		for (int g = f + 1; g < nf; g++)
+			if (fabs(a[g][f]) > fabs(a[pivot][f]))
+				pivot = g;
+		if (!(fabs(a[pivot][f]) > 0.0))
+			return false;
+		std::swap(a[f], a[pivot]);
+		const double p = a[f][f];
+		for (double &v : a[f])
+			v /= p;
+		for (int g = 0; g < nf; g++)
+			if (g != f) {
+				const double q = a[g][f];
+				for (int h = 0; h < 2 * nf; h++)
+					a[g][h] -= q * a[f][h];
+			}
+	}
+	d->inverse.assign(nf, std::vector<double>(nf, 0.0));
+	for (int f = 0; f < nf; f++)
+		for (int g = 0; g < nf; g++)
+			d->inverse[f][g] = a[f][nf + g];
+	return true;
+}
+/* the type with the nearest mean in the discriminant */
+static int mbbc_classify(const Discriminant &d, const std::vector<double> &x, const std::vector<int> &use) {
+	const size_t nf = use.size();
+	int best = -1;
+	double dbest = 0.0;
+	for (size_t k = 0; k < d.mean.size(); k++) {
+		if (d.mean[k].empty())
+			continue;
+		double s = 0.0;
+		for (size_t f = 0; f < nf; f++)
+			for (size_t g = 0; g < nf; g++)
+				s += (x[use[f]] - d.mean[k][f]) * d.inverse[f][g] * (x[use[g]] - d.mean[k][g]);
+		if (best < 0 || s < dbest) {
+			best = (int)k;
+			dbest = s;
+		}
+	}
+	return best;
+}
+/* the levels of all level grids of an area at cell i, j of the first one (the
+   nearest cell of the others); false if one of the grids in use has no data */
+static bool mbbc_cell_levels(const Area &area, int i, int j, const std::vector<int> &use, std::vector<double> *x) {
+	const Grid &first = area.level[0];
+	const double lon = first.xmin + i * first.dx;
+	const double lat = first.ymin + j * first.dy;
+	x->assign(area.level.size(), NAN);
+	for (int g : use) {
+		const Grid &grid = area.level[g];
+		const int ii = g == 0 ? i : (int)nearbyint((lon - grid.xmin) / grid.dx);
+		const int jj = g == 0 ? j : (int)nearbyint((lat - grid.ymin) / grid.dy);
+		if (ii < 0 || ii >= grid.n_columns || jj < 0 || jj >= grid.n_rows)
+			return false;
+		(*x)[g] = grid.value[(size_t)ii * grid.n_rows + jj];
+		if (!std::isfinite((*x)[g]))
+			return false;
+	}
+	return true;
+}
+/* the first training type with a polygon around a position, -1 if none */
+static int mbbc_training_at(const std::vector<Training> &training, double lon, double lat) {
+	for (size_t k = 0; k < training.size(); k++)
+		for (const auto &p : training[k].polygon) {
+			bool inside = false;
+			for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++)
+				if ((p[i].second > lat) != (p[j].second > lat) &&
+				    lon < (p[j].first - p[i].first) * (lat - p[i].second) / (p[j].second - p[i].second) + p[i].first)
+					inside = !inside;
+			if (inside)
+				return (int)k;
+		}
+	return -1;
+}
+/* reads the training areas: polygons of longitude latitude lines, each after a
+   line "> type" or "> type = class" */
+static bool mbbc_read_training(const char *file, std::vector<Training> *training) {
+	FILE *fp = fopen(file, "r");
+	if (fp == nullptr) {
+		fprintf(stderr, "\nUnable to open the training areas %s\n", file);
+		return false;
+	}
+	char line[MB_PATH_MAXLINE];
+	int nline = 0;
+	int current = -1;
+	bool ok = true;
+	while (ok && fgets(line, sizeof(line), fp) != nullptr) {
+		nline++;
+		const std::string s = mbbc_trim(line);
+		if (s.empty() || s[0] == '#')
+			continue;
+		if (s[0] == '>') {
+			const size_t eq = s.find('=');
+			const std::string name = mbbc_trim(s.substr(1, eq == std::string::npos ? eq : eq - 1));
+			const std::string cls = eq == std::string::npos ? name : mbbc_trim(s.substr(eq + 1));
+			current = -1;
+			for (size_t k = 0; k < training->size(); k++)
+				if (mbbc_lower((*training)[k].name) == mbbc_lower(name))
+					current = (int)k;
+			if (name.empty() || cls.empty() ||
+			    (current >= 0 && mbbc_lower((*training)[current].class_name) != mbbc_lower(cls)) ||
+			    (current < 0 && (int)training->size() >= MBBC_CLASSES_MAX)) {
+				fprintf(stderr, "\nLine %d of the training areas %s names no type, gives a type a second class, or is "
+				                "the type number %d\n",
+				        nline, file, MBBC_CLASSES_MAX + 1);
+				ok = false;
+				break;
+			}
+			if (current < 0) {
+				Training t;
+				t.name = name;
+				t.class_name = cls;
+				training->push_back(t);
+				current = (int)training->size() - 1;
+			}
+			(*training)[current].polygon.push_back(std::vector<std::pair<double, double>>());
+			continue;
+		}
+		double lon, lat;
+		if (current < 0 || (sscanf(s.c_str(), "%lf %lf", &lon, &lat) != 2 && sscanf(s.c_str(), "%lf,%lf", &lon, &lat) != 2) ||
+		    !std::isfinite(lon) || !std::isfinite(lat)) {
+			fprintf(stderr, "\nLine %d of the training areas %s is not a position in a polygon started by \"> type = class\"\n",
+			        nline, file);
+			ok = false;
+			break;
+		}
+		(*training)[current].polygon.back().push_back(std::make_pair(lon, lat));
+	}
+	fclose(fp);
+	for (const Training &t : *training)
+		for (const auto &p : t.polygon)
+			if (ok && p.size() < 3) {
+				fprintf(stderr, "\nA polygon of %s in the training areas %s has fewer than 3 positions\n", t.name.c_str(), file);
+				ok = false;
+			}
+	if (ok && training->empty()) {
+		fprintf(stderr, "\nThe training areas %s hold no polygon\n", file);
+		ok = false;
+	}
+	return ok;
 }
 /* accuracy and Cohen's kappa of predictions (pairs of true and predicted class) */
 static void mbbc_agreement(const std::vector<int> &truth, const std::vector<int> &pred, int nclasses, double *accuracy,
@@ -377,10 +593,11 @@ static double mbbc_percentile(std::vector<double> v, double p) {
 	const size_t hi = std::min(lo + 1, v.size() - 1);
 	return v[lo] + (r - lo) * (v[hi] - v[lo]);
 }
-/* writes accuracy, kappa, their bootstrap intervals and the confusion matrix */
+/* writes accuracy, kappa, their bootstrap intervals (samples of one group
+   drawn together) and the confusion matrix */
 static void mbbc_report_agreement(FILE *fp, const char *what, const std::vector<int> &truth,
-                                  const std::vector<int> &pred, const std::vector<std::string> &classes, int nboot,
-                                  double *accuracy_out) {
+                                  const std::vector<int> &pred, const std::vector<int> &group,
+                                  const std::vector<std::string> &classes, int nboot, double *accuracy_out) {
 	const int nclasses = (int)classes.size();
 	double accuracy, kappa;
 	mbbc_agreement(truth, pred, nclasses, &accuracy, &kappa);
@@ -389,13 +606,25 @@ static void mbbc_report_agreement(FILE *fp, const char *what, const std::vector<
 	std::vector<double> ba, bk;
 	if (nboot > 0 && !truth.empty()) {
 		std::mt19937_64 rng(MBBC_BOOTSTRAP_SEED);
-		std::vector<int> t(truth.size()), p(truth.size());
-		for (int b = 0; b < nboot; b++) {
-			for (size_t i = 0; i < truth.size(); i++) {
-				const size_t k = (size_t)(rng() % truth.size());
-				t[i] = truth[k];
-				p[i] = pred[k];
+		std::vector<int> ids;
+		std::vector<std::vector<size_t>> members;
+		for (size_t i = 0; i < truth.size(); i++) {
+			const size_t k = (size_t)(std::find(ids.begin(), ids.end(), group[i]) - ids.begin());
+			if (k == ids.size()) {
+				ids.push_back(group[i]);
+				members.push_back(std::vector<size_t>());
 			}
+			members[k].push_back(i);
+		}
+		std::vector<int> t, p;
+		for (int b = 0; b < nboot; b++) {
+			t.clear();
+			p.clear();
+			for (size_t i = 0; i < members.size(); i++)
+				for (size_t k : members[(size_t)(rng() % members.size())]) {
+					t.push_back(truth[k]);
+					p.push_back(pred[k]);
+				}
 			double a, kk;
 			mbbc_agreement(t, p, nclasses, &a, &kk);
 			ba.push_back(a);
@@ -441,6 +670,9 @@ int main(int argc, char **argv) {
 	double grain_mud = 10.0;
 	std::string position_columns[2];
 	std::string id_column;
+	std::string group_column;
+	mb_path training_file = "";
+	bool combine = false;
 	double radius = MBBC_RADIUS_DEFAULT;
 	int smooth = MBBC_SMOOTH_DEFAULT;
 	int nboot = MBBC_BOOTSTRAP_DEFAULT;
@@ -449,8 +681,10 @@ int main(int argc, char **argv) {
 	static struct option options[] = {{"area", required_argument, nullptr, 0},
 	                                  {"bootstrap", required_argument, nullptr, 0},
 	                                  {"class-map", required_argument, nullptr, 0},
+	                                  {"combine", no_argument, nullptr, 0},
 	                                  {"grain-columns", required_argument, nullptr, 0},
 	                                  {"grain-rule", required_argument, nullptr, 0},
+	                                  {"group-column", required_argument, nullptr, 0},
 	                                  {"help", no_argument, nullptr, 0},
 	                                  {"id-column", required_argument, nullptr, 0},
 	                                  {"label-column", required_argument, nullptr, 0},
@@ -461,13 +695,14 @@ int main(int argc, char **argv) {
 	                                  {"samples", required_argument, nullptr, 0},
 	                                  {"smooth", required_argument, nullptr, 0},
 	                                  {"theme-grid", required_argument, nullptr, 0},
+	                                  {"training-areas", required_argument, nullptr, 0},
 	                                  {"verbose", no_argument, nullptr, 0},
 	                                  {nullptr, 0, nullptr, 0}};
 	bool help = false;
 	bool errflg = false;
 	int c;
 	int option_index;
-	while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:G:g:HhI:i:L:l:O:o:P:p:Q:q:R:r:S:s:T:t:VvW:w:", options,
+	while ((c = getopt_long(argc, argv, "A:a:B:b:C:c:D:d:G:g:HhI:i:K:k:L:l:MmO:o:P:p:Q:q:R:r:S:s:T:t:VvW:w:Y:y:", options,
 	                        &option_index)) != -1) {
 		const char *name = c == 0 ? options[option_index].name : nullptr;
 		if ((name != nullptr && strcmp(name, "area") == 0) || c == 'A' || c == 'a') {
@@ -485,6 +720,12 @@ int main(int argc, char **argv) {
 		}
 		else if ((name != nullptr && strcmp(name, "class-map") == 0) || c == 'C' || c == 'c')
 			snprintf(class_map_file, sizeof(class_map_file), "%s", optarg);
+		else if ((name != nullptr && strcmp(name, "combine") == 0) || c == 'M' || c == 'm')
+			combine = true;
+		else if ((name != nullptr && strcmp(name, "group-column") == 0) || c == 'K' || c == 'k')
+			group_column = optarg;
+		else if ((name != nullptr && strcmp(name, "training-areas") == 0) || c == 'Y' || c == 'y')
+			snprintf(training_file, sizeof(training_file), "%s", optarg);
 		else if ((name != nullptr && strcmp(name, "grain-columns") == 0) || c == 'G' || c == 'g') {
 			const std::vector<std::string> f = mbbc_split(optarg, ',');
 			if (f.size() == 3 && !f[0].empty() && !f[1].empty() && !f[2].empty()) {
@@ -577,6 +818,9 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "dbg2       label_column:     %s\n", label_column.c_str());
 		fprintf(stderr, "dbg2       grain:            %d %s,%s,%s %f/%f\n", grain, grain_columns[0].c_str(),
 		        grain_columns[1].c_str(), grain_columns[2].c_str(), grain_gravel, grain_mud);
+		fprintf(stderr, "dbg2       group_column:     %s\n", group_column.c_str());
+		fprintf(stderr, "dbg2       training_file:    %s\n", training_file);
+		fprintf(stderr, "dbg2       combine:          %d\n", combine);
 		fprintf(stderr, "dbg2       class_map_file:   %s\n", class_map_file);
 		fprintf(stderr, "dbg2       output_root:      %s\n", output_root);
 		fprintf(stderr, "dbg2       radius:           %f\n", radius);
@@ -598,6 +842,11 @@ int main(int argc, char **argv) {
 			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
 			exit(MB_ERROR_BAD_USAGE);
 		}
+	if (combine && nlevels < 2) {
+		fprintf(stderr, "\nUsing level grids together (--combine) needs at least two per area\n");
+		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_USAGE);
+	}
 	for (size_t a = 0; a < areas.size(); a++) {
 		if (areas[a].name.empty() && areas.size() > 1)
 			areas[a].name = "area" + std::to_string(a + 1);
@@ -679,7 +928,7 @@ int main(int argc, char **argv) {
 		std::vector<std::string> header;
 		char sep = ',';
 		bool sep_known = false;
-		int col_lon = -1, col_lat = -1, col_id = -1, col_label = -1, col_grain[3] = {-1, -1, -1};
+		int col_lon = -1, col_lat = -1, col_id = -1, col_group = -1, col_label = -1, col_grain[3] = {-1, -1, -1};
 		std::string line;
 		char buffer[4096];
 		bool bad = false;
@@ -713,15 +962,18 @@ int main(int argc, char **argv) {
 					}
 				}
 				col_id = id_column.empty() ? 0 : mbbc_column(header, id_column);
+				if (!group_column.empty())
+					col_group = mbbc_column(header, group_column);
 				if (grain)
 					for (int k = 0; k < 3; k++)
 						col_grain[k] = mbbc_column(header, grain_columns[k]);
 				else
 					col_label = mbbc_column(header, label_column);
-				if (col_lon < 0 || col_lat < 0 || col_id < 0 || (grain && (col_grain[0] < 0 || col_grain[2] < 0)) ||
+				if (col_lon < 0 || col_lat < 0 || col_id < 0 || (!group_column.empty() && col_group < 0) ||
+				    (grain && (col_grain[0] < 0 || col_grain[2] < 0)) ||
 				    (!grain && col_label < 0)) {
-					fprintf(stderr, "\nThe sample file %s lacks a column named in the options (position, id, %s)\n",
-					        samples_file, grain ? "grain sizes" : "label");
+					fprintf(stderr, "\nThe sample file %s lacks a column named in the options (position, id, %s%s)\n",
+					        samples_file, group_column.empty() ? "" : "group, ", grain ? "grain sizes" : "label");
 					bad = true;
 				}
 				continue;
@@ -731,6 +983,7 @@ int main(int argc, char **argv) {
 			auto field = [&f](int k) { return k >= 0 && k < (int)f.size() ? f[k] : std::string(); };
 			Sample s;
 			s.id = field(col_id);
+			s.group = field(col_group);
 			if (!mbbc_number(field(col_lon), &s.lon) || !mbbc_number(field(col_lat), &s.lat) || fabs(s.lat) > 90.0) {
 				nskip_position++;
 				continue;
@@ -788,6 +1041,39 @@ int main(int argc, char **argv) {
 		}
 	}
 	const int nclasses = (int)classes.size();
+
+	/* samples of one group (station) are left out together; a sample without a
+	   group is a group of its own */
+	std::vector<int> group(samples.size(), -1);
+	for (size_t i = 0; i < samples.size(); i++) {
+		group[i] = (int)i;
+		for (size_t k = 0; k < i && !samples[i].group.empty(); k++)
+			if (samples[k].group == samples[i].group) {
+				group[i] = group[k];
+				break;
+			}
+	}
+	const std::string loo = group_column.empty() ? "leave-one-out" : "leave-one-group-out";
+
+	/* the training areas */
+	std::vector<Training> training;
+	if (strlen(training_file) > 0) {
+		bool ok = mbbc_read_training(training_file, &training);
+		for (Training &t : training) {
+			for (int k = 0; k < nclasses; k++)
+				if (mbbc_lower(classes[k]) == mbbc_lower(t.class_name))
+					t.cls = k;
+			if (ok && t.cls < 0) {
+				fprintf(stderr, "\nThe training areas %s hold the class %s, which no sample can have\n", training_file,
+				        t.class_name.c_str());
+				ok = false;
+			}
+		}
+		if (!ok) {
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_BAD_FORMAT);
+		}
+	}
 	if (verbose > 0)
 		fprintf(stderr, "%d sample rows read from %s: %zu with a position and a class\n", nrows, samples_file,
 		        samples.size());
@@ -884,13 +1170,85 @@ int main(int argc, char **argv) {
 					sd[g][k] = sqrt(std::max(0.0, (sum2[k] - sum[k] * sum[k] / count[k]) / (count[k] - 1)));
 			}
 		for (int i : used) {
-			std::vector<double> m(nclasses, NAN);
-			for (int k = 0; k < nclasses; k++) {
-				const int n = count[k] - (samples[i].cls == k ? 1 : 0);
-				if (n > 0)
-					m[k] = (sum[k] - (samples[i].cls == k ? samples[i].level[g] : 0.0)) / n;
-			}
+			std::vector<double> m = sum;
+			std::vector<int> n = count;
+			for (int j : used)
+				if (group[j] == group[i]) {
+					m[samples[j].cls] -= samples[j].level[g];
+					n[samples[j].cls]--;
+				}
+			for (int k = 0; k < nclasses; k++)
+				m[k] = n[k] > 0 ? m[k] / n[k] : NAN;
 			samples[i].predicted[g] = mbbc_nearest(samples[i].level[g], m);
+		}
+	}
+
+	std::vector<int> all_levels;
+	for (int g = 0; g < nlevels; g++)
+		all_levels.push_back(g);
+
+	/* the same with all level grids together */
+	if (combine) {
+		for (int i : used) {
+			std::vector<std::vector<double>> x;
+			std::vector<int> t;
+			for (int j : used)
+				if (group[j] != group[i]) {
+					x.push_back(samples[j].level);
+					t.push_back(samples[j].cls);
+				}
+			Discriminant d;
+			if (mbbc_fit(x, t, nclasses, all_levels, &d))
+				samples[i].predicted_combined = mbbc_classify(d, samples[i].level, all_levels);
+		}
+	}
+
+	/* the types of the training areas, fitted to the cells inside them, and the
+	   class they give to the samples outside: per level grid, then all together */
+	std::vector<std::vector<int>> trained_use;
+	std::vector<Discriminant> trained_fit;
+	if (!training.empty()) {
+		std::vector<double> x;
+		for (const Area &area : areas)
+			for (int i = 0; i < area.level[0].n_columns; i++)
+				for (int j = 0; j < area.level[0].n_rows; j++) {
+					const int k = mbbc_training_at(training, area.level[0].xmin + i * area.level[0].dx,
+					                               area.level[0].ymin + j * area.level[0].dy);
+					if (k >= 0 && mbbc_cell_levels(area, i, j, all_levels, &x))
+						training[k].x.push_back(x);
+				}
+		std::vector<std::vector<double>> xs;
+		std::vector<int> t;
+		for (size_t k = 0; k < training.size(); k++) {
+			if ((int)training[k].x.size() < MBBC_MIN_CELLS) {
+				fprintf(stderr, "\nThe training areas of %s hold fewer than %d cells with data in every level grid\n",
+				        training[k].name.c_str(), MBBC_MIN_CELLS);
+				fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+				exit(MB_ERROR_NO_DATA_LOADED);
+			}
+			xs.insert(xs.end(), training[k].x.begin(), training[k].x.end());
+			t.insert(t.end(), training[k].x.size(), (int)k);
+		}
+		for (int g = 0; g < nlevels; g++)
+			trained_use.push_back(std::vector<int>(1, g));
+		if (combine)
+			trained_use.push_back(all_levels);
+		for (const std::vector<int> &use : trained_use) {
+			Discriminant d;
+			if (!mbbc_fit(xs, t, (int)training.size(), use, &d)) {
+				fprintf(stderr, "\nUnable to fit the classes to the training areas %s\n", training_file);
+				fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+				exit(MB_ERROR_NO_DATA_LOADED);
+			}
+			trained_fit.push_back(d);
+		}
+		for (int i : used) {
+			samples[i].in_training = mbbc_training_at(training, samples[i].lon, samples[i].lat) >= 0;
+			samples[i].trained.assign(trained_use.size(), -1);
+			if (!samples[i].in_training)
+				for (size_t u = 0; u < trained_use.size(); u++)
+					samples[i].trained[u] =
+					    training[mbbc_classify(trained_fit[u], samples[i].level, trained_use[u])].cls;
 		}
 	}
 
@@ -931,6 +1289,68 @@ int main(int argc, char **argv) {
 			exit(MB_ERROR_WRITE_FAIL);
 		}
 		map_files.push_back(file);
+	}
+
+	/* the class maps from all level grids together and from the training areas
+	   (the last fit: all level grids with --combine, else the first only) */
+	std::vector<std::string> more_files;
+	std::vector<std::vector<long>> more_cells;
+	std::string combined_note;
+	auto write_map = [&](const Area &area, const char *suffix, const char *title, const Discriminant &d,
+	                     const std::vector<int> &use, const std::vector<int> &type_class) {
+		const Grid &grid = area.level[0];
+		std::vector<float> cls(grid.value.size(), MB_DEFAULT_GRID_NODATA);
+		std::vector<long> cells(nclasses, 0);
+		std::vector<double> x;
+		for (int i = 0; i < grid.n_columns; i++)
+			for (int j = 0; j < grid.n_rows; j++)
+				if (mbbc_cell_levels(area, i, j, use, &x)) {
+					const int k = type_class[mbbc_classify(d, x, use)];
+					cls[(size_t)i * grid.n_rows + j] = (float)(k + 1);
+					cells[k]++;
+				}
+		const std::string file = std::string(output_root) + (area.name.empty() ? "" : "_" + area.name) + suffix;
+		mb_path path;
+		snprintf(path, sizeof(path), "%s", file.c_str());
+		mb_path projection = "Geographic";
+		int error = MB_ERROR_NO_ERROR;
+		if (mb_write_gmt_grd(verbose, path, cls.data(), MB_DEFAULT_GRID_NODATA, grid.n_columns, grid.n_rows, grid.xmin,
+		                     grid.xmax, grid.ymin, grid.ymax, 1.0, (double)nclasses, grid.dx, grid.dy,
+		                     "Longitude (degrees)", "Latitude (degrees)", "Class", title, projection, argc, argv,
+		                     &error) != MB_SUCCESS) {
+			fprintf(stderr, "\nUnable to write the class map %s\n", path);
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(MB_ERROR_WRITE_FAIL);
+		}
+		more_files.push_back(file);
+		more_cells.push_back(cells);
+	};
+	if (combine) {
+		std::vector<std::vector<double>> x;
+		std::vector<int> t;
+		std::vector<int> same;
+		for (int k = 0; k < nclasses; k++)
+			same.push_back(k);
+		for (int i : used)
+			if (count[samples[i].cls] >= MBBC_MAP_MIN_SAMPLES) {
+				x.push_back(samples[i].level);
+				t.push_back(samples[i].cls);
+			}
+		Discriminant d;
+		if (mbbc_fit(x, t, nclasses, all_levels, &d))
+			for (const Area &area : areas)
+				write_map(area, "_combined.grd", "Sediment classes from all level grids together", d, all_levels, same);
+		else
+			combined_note = "No class map from all level grids together: too few samples for the discriminant";
+	}
+	if (!training.empty()) {
+		std::vector<int> type_class;
+		for (const Training &t : training)
+			type_class.push_back(t.cls);
+		const size_t u = combine ? trained_use.size() - 1 : 0;
+		for (const Area &area : areas)
+			write_map(area, "_trained.grd", "Sediment classes from training areas", trained_fit[u], trained_use[u],
+			          type_class);
 	}
 
 	/* themes: each theme of an area gets the class most common among its
@@ -977,7 +1397,9 @@ int main(int argc, char **argv) {
 			if (s.theme < 1)
 				continue;
 			std::vector<int> n = theme_count[s.area][s.theme];
-			n[s.cls]--;
+			for (int j : used)
+				if (group[j] == group[i] && samples[j].area == s.area && samples[j].theme == s.theme)
+					n[samples[j].cls]--;
 			s.predicted_theme = majority(n);
 		}
 		for (size_t a = 0; a < areas.size(); a++) {
@@ -1047,6 +1469,15 @@ int main(int argc, char **argv) {
 	else
 		fprintf(rfp, "Classes from the labels in column %s%s%s\n", label_column.c_str(),
 		        strlen(class_map_file) > 0 ? ", merged by the class map " : "", class_map_file);
+	if (!group_column.empty()) {
+		std::vector<int> g;
+		for (int i : used)
+			if (std::find(g.begin(), g.end(), group[i]) == g.end())
+				g.push_back(group[i]);
+		fprintf(rfp, "Groups from column %s: %zu; the samples of a group are left out together, and drawn together for "
+		             "the intervals\n",
+		        group_column.c_str(), g.size());
+	}
 	fprintf(rfp, "Level at a sample: median of the grid, smoothed over %d x %d cells, within %.1f m\n\n", smooth > 1 ? smooth : 1,
 	        smooth > 1 ? smooth : 1, radius);
 	for (size_t a = 0; a < areas.size(); a++) {
@@ -1066,6 +1497,17 @@ int main(int argc, char **argv) {
 		             "mean little (merge classes with --class-map)\n",
 		        nclasses, used.size());
 	std::vector<double> accuracy(nlevels, NAN);
+	/* the samples with a prediction, against it */
+	auto report = [&](const std::string &what, const std::function<int(const Sample &)> &predicted, double *result) {
+		std::vector<int> truth, pred, grp;
+		for (int i : used)
+			if (predicted(samples[i]) >= 0) {
+				truth.push_back(samples[i].cls);
+				pred.push_back(predicted(samples[i]));
+				grp.push_back(group[i]);
+			}
+		mbbc_report_agreement(rfp, what.c_str(), truth, pred, grp, classes, nboot, result);
+	};
 	for (int g = 0; g < nlevels; g++) {
 		fprintf(rfp, "\nLevel grid %d\n", g + 1);
 		std::vector<int> order;
@@ -1085,13 +1527,12 @@ int main(int argc, char **argv) {
 				        classes[order[k]].c_str(), k + 1 < order.size() ? ";" : "");
 			fprintf(rfp, "\n");
 		}
-		std::vector<int> truth, pred;
-		for (int i : used)
-			if (samples[i].predicted[g] >= 0) {
-				truth.push_back(samples[i].cls);
-				pred.push_back(samples[i].predicted[g]);
-			}
-		mbbc_report_agreement(rfp, "  leave-one-out", truth, pred, classes, nboot, &accuracy[g]);
+		report("  " + loo, [g](const Sample &s) { return s.predicted[g]; }, &accuracy[g]);
+	}
+	double combined_accuracy = NAN;
+	if (combine) {
+		fprintf(rfp, "\nAll level grids together (linear discriminant)\n");
+		report("  " + loo, [](const Sample &s) { return s.predicted_combined; }, &combined_accuracy);
 	}
 	for (int g = 1; g < nlevels; g++) {
 		fprintf(rfp, "\nSamples predicted differently with level grid %d than with level grid 1:", g + 1);
@@ -1104,6 +1545,25 @@ int main(int argc, char **argv) {
 				n++;
 			}
 		fprintf(rfp, "%s\n", n == 0 ? " none" : "");
+	}
+	std::vector<double> trained_accuracy(trained_use.size(), NAN);
+	if (!training.empty()) {
+		int n = 0;
+		for (int i : used)
+			if (samples[i].in_training)
+				n++;
+		fprintf(rfp, "\nTraining areas: %s\n", training_file);
+		for (const Training &t : training) {
+			fprintf(rfp, "  %s (class %s): %zu cells, mean level", t.name.c_str(), classes[t.cls].c_str(), t.x.size());
+			for (int g = 0; g < nlevels; g++)
+				fprintf(rfp, " %.2f", trained_fit[g].mean[&t - &training[0]][0]);
+			fprintf(rfp, " dB\n");
+		}
+		fprintf(rfp, "  %d samples inside the training areas are left out below\n", n);
+		for (size_t u = 0; u < trained_use.size(); u++)
+			report(u < (size_t)nlevels ? "  samples against training areas, level grid " + std::to_string(u + 1)
+			                           : std::string("  samples against training areas, all level grids together"),
+			       [u](const Sample &s) { return s.trained[u]; }, &trained_accuracy[u]);
 	}
 	double theme_accuracy = NAN;
 	if (any_theme) {
@@ -1129,7 +1589,7 @@ int main(int argc, char **argv) {
 				        theme_class[a][th] >= 0 ? classes[theme_class[a][th]].c_str() : "none (no samples: sample here)");
 			}
 		}
-		std::vector<int> truth, pred;
+		std::vector<int> truth, pred, grp;
 		int nalone = 0;
 		int nnotheme = 0;
 		for (int i : used) {
@@ -1140,11 +1600,13 @@ int main(int argc, char **argv) {
 			else {
 				truth.push_back(samples[i].cls);
 				pred.push_back(samples[i].predicted_theme);
+				grp.push_back(group[i]);
 			}
 		}
 		fprintf(rfp, "\nThemes, all areas\n");
-		mbbc_report_agreement(rfp, "  leave-one-out", truth, pred, classes, nboot, &theme_accuracy);
-		fprintf(rfp, "  not predictable: %d samples alone in their theme, %d without a theme\n", nalone, nnotheme);
+		mbbc_report_agreement(rfp, ("  " + loo).c_str(), truth, pred, grp, classes, nboot, &theme_accuracy);
+		fprintf(rfp, "  not predictable: %d samples alone in their theme%s, %d without a theme\n", nalone,
+		        group_column.empty() ? "" : " (with their group)", nnotheme);
 	}
 	fprintf(rfp, "\nClass maps from level grid 1 (nearest class mean):\n");
 	if (!left_out.empty()) {
@@ -1160,6 +1622,21 @@ int main(int argc, char **argv) {
 		fprintf(rfp, "  %s:", map_files[a].c_str());
 		for (int k = 0; k < nclasses; k++)
 			fprintf(rfp, " %s %.1f %%%s", classes[k].c_str(), total > 0 ? 100.0 * map_cells[a][k] / total : 0.0,
+			        k + 1 < nclasses ? "," : "");
+		fprintf(rfp, "\n");
+	}
+	if (!more_files.empty())
+		fprintf(rfp, "Class maps from %s%s%s:\n", more_files.size() > areas.size() || training.empty() ? "all level grids together" : "",
+		        more_files.size() > areas.size() ? " and from " : "", training.empty() ? "" : "the training areas");
+	if (!combined_note.empty())
+		fprintf(rfp, "%s\n", combined_note.c_str());
+	for (size_t m = 0; m < more_files.size(); m++) {
+		long total = 0;
+		for (int k = 0; k < nclasses; k++)
+			total += more_cells[m][k];
+		fprintf(rfp, "  %s:", more_files[m].c_str());
+		for (int k = 0; k < nclasses; k++)
+			fprintf(rfp, " %s %.1f %%%s", classes[k].c_str(), total > 0 ? 100.0 * more_cells[m][k] / total : 0.0,
 			        k + 1 < nclasses ? "," : "");
 		fprintf(rfp, "\n");
 	}
@@ -1197,6 +1674,12 @@ int main(int argc, char **argv) {
 	fprintf(lfp, "# id\tarea\tlongitude\tlatitude\tclass");
 	for (int g = 0; g < nlevels; g++)
 		fprintf(lfp, "\tlevel_%d\tpredicted_%d", g + 1, g + 1);
+	if (!group_column.empty())
+		fprintf(lfp, "\tgroup");
+	if (combine)
+		fprintf(lfp, "\tpredicted_combined");
+	for (size_t u = 0; u < trained_use.size(); u++)
+		fprintf(lfp, "\ttrained_%s", u < (size_t)nlevels ? std::to_string(u + 1).c_str() : "combined");
 	if (any_theme)
 		fprintf(lfp, "\ttheme\tpredicted_theme");
 	fprintf(lfp, "\tstatus\n");
@@ -1211,6 +1694,12 @@ int main(int argc, char **argv) {
 				fprintf(lfp, "\tNaN");
 			fprintf(lfp, "\t%s", s.predicted[g] >= 0 ? classes[s.predicted[g]].c_str() : "-");
 		}
+		if (!group_column.empty())
+			fprintf(lfp, "\t%s", s.group.empty() ? "-" : s.group.c_str());
+		if (combine)
+			fprintf(lfp, "\t%s", s.predicted_combined >= 0 ? classes[s.predicted_combined].c_str() : "-");
+		for (size_t u = 0; u < trained_use.size(); u++)
+			fprintf(lfp, "\t%s", u < s.trained.size() && s.trained[u] >= 0 ? classes[s.trained[u]].c_str() : "-");
 		if (any_theme) {
 			if (s.theme >= 1)
 				fprintf(lfp, "\t%d", s.theme);
@@ -1260,6 +1749,7 @@ int main(int argc, char **argv) {
 	}
 	fprintf(stdout, "Plot the class maps with:\n");
 	std::vector<std::string> plot_maps = map_files;
+	plot_maps.insert(plot_maps.end(), more_files.begin(), more_files.end());
 	for (const std::string &f : theme_files)
 		if (!f.empty())
 			plot_maps.push_back(f);
@@ -1271,13 +1761,21 @@ int main(int argc, char **argv) {
 	}
 
 	if (verbose > 0) {
-		fprintf(stderr, "%zu samples used in %zu areas; leave-one-out accuracy:", used.size(), areas.size());
+		fprintf(stderr, "%zu samples used in %zu areas; %s accuracy:", used.size(), areas.size(), loo.c_str());
 		for (int g = 0; g < nlevels; g++)
 			fprintf(stderr, " %.2f", accuracy[g]);
+		if (combine)
+			fprintf(stderr, ", together %.2f", combined_accuracy);
+		if (!training.empty())
+			fprintf(stderr, "; from the training areas:");
+		for (double v : trained_accuracy)
+			fprintf(stderr, " %.2f", v);
 		if (any_theme)
 			fprintf(stderr, ", themes %.2f", theme_accuracy);
 		fprintf(stderr, "\nReport %s, sample list %s, class maps", report_file.c_str(), list_file.c_str());
 		for (const std::string &f : map_files)
+			fprintf(stderr, " %s", f.c_str());
+		for (const std::string &f : more_files)
 			fprintf(stderr, " %s", f.c_str());
 		for (const std::string &f : theme_files)
 			if (!f.empty())
