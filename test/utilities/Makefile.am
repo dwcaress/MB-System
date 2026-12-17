@@ -177,5 +177,8 @@ check_SCRIPTS += mbvoxelclean_test.py
 TESTS += r2sonic_format_test.py
 check_SCRIPTS += r2sonic_format_test.py
 
+TESTS += simrad2_dual_head_test.py
+check_SCRIPTS += simrad2_dual_head_test.py
+
 ## HAVE_PYTHON
 # endif
