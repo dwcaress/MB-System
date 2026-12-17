@@ -45,7 +45,8 @@
 #include "gsf.h"
 #endif
 #ifdef _WIN32
-#	include <rpc/xdr.h>			/* Don't understand why this is now need. It wasn't till recently. 26 Juin 2018 (JL)*/
+/* Windows lacks SunRPC/TIRPC, so use the mb_xdr_win32 replacement */
+#	include <mb_xdr_win32.h>
 #endif
 
 
@@ -177,6 +178,10 @@ int mb_write_init(int verbose, char *file, int format, void **mbio_ptr, int *bea
 	/* initialize projection parameters */
 	mb_io_ptr->projection_initialized = false;
 	mb_io_ptr->pjptr = NULL;
+  
+  /* initialize variables for embedded platform descriptions */
+  mb_io_ptr->platform_initialized = false;
+  mb_io_ptr->platformptr = NULL;
 
 	/* initialize ancillary variables used
 	    to save information in certain cases */
@@ -274,11 +279,8 @@ int mb_write_init(int verbose, char *file, int format, void **mbio_ptr, int *bea
 
 	/* deal with a memory allocation failure */
 	if (status == MB_FAILURE) {
-		status &= mb_deall_ioarrays(verbose, mbio_ptr, error);
-		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr, error);
-		mb_io_ptr->beams_bath_alloc = 0;
-		mb_io_ptr->beams_amp_alloc = 0;
-		mb_io_ptr->pixels_ss_alloc = 0;
+		status &= mb_deall_ioarrays(verbose, *mbio_ptr, error);
+		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)mbio_ptr, error);
 		status = MB_FAILURE;
 		*error = MB_ERROR_MEMORY_FAIL;
 		if (verbose >= 2) {

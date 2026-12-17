@@ -27,15 +27,106 @@ Version 5.0
 <A NAME="lbAD">&nbsp;</A>
 <H2>SYNOPSIS</H2>
 
-<B>mbclean</B> [<B>-A</B><I>max</I> <B>-B</B><I>low/high</I> <B>-C</B><I>slope/units</I>
-<B>-D</B><I>min/max</I> <B>-F</B><I>format</I>
-<B>-G</B><I>fraction_low/fraction_high</I>
-<B>-I</B><I>infile</I> <B>-K</B><I>range_min</I> <B>-L</B><I>lonflip</I>
-<B>-M</B><I>mode</I> <B>-N</B><I>tolerance</I> <B>-O</B><I>outfile</I>
-<B>-P</B><I>min_speed/max_speed</I> <B>-Q</B><I>backup</I>
-<B>-R</B><I>maxheadingrate</I> <B>-S</B><I>slope/mode/units</I>
-<B>-T</B><I>tolerance</I> <B>-U</B><I>nmin</I> <B>-W</B><I>west/east/south/north</I> <B>-X</B><I>beamsleft/beamsright</I>
-<B>-Y</B><I>distanceleft/distanceright</I> <B>-Z -V -H</B>]
+<B>mbclean</B>
+<BR>
+
+[--deviation-max=max {-Amax}
+<BR>
+
+--depth-range=low/high {-Blow/high}
+<BR>
+
+--max-slope=slope/unit {-Cslope/unit}
+<BR>
+
+--distance-range=min/max {-Dmin/max}
+<BR>
+
+--max-acrosstrack=max_acrosstrack {-Emax_acrosstrack}
+<BR>
+
+--format=format {-Fformat}
+<BR>
+
+--fraction-range=fraction_low/fraction_high {-Gfraction_low/fraction_high}
+<BR>
+
+--input=infile {-Iinfile}
+<BR>
+
+--range-min=range_min {-Krange_min}
+<BR>
+
+--lonflip=lonflip {-Llonflip}
+<BR>
+
+--mode=mode {-Mmode}
+<BR>
+
+--ping-deviation-tolerance=tolerance {-Ntolerance}
+<BR>
+
+--speed-range=min_speed/max_speed {-Pmin_speed/max_speed}
+<BR>
+
+--zap-rails=backup_dist {-Qbackup_dist}
+<BR>
+
+--max-heading-rate=maxheadingrate {-Rmaxheadingrate}
+<BR>
+
+--spike-max=spike_slope/mode/format {-Sspike_slope/mode/format}
+<BR>
+
+--timestamp-tolerance=tolerance {-Ttolerance}
+<BR>
+
+--min-good-beams=num_good_min {-Unum_good_min}
+<BR>
+
+--bounds=west/east/south/north {-Wwest/east/south/north}
+<BR>
+
+--zap-beams=beamsleft/beamsright {-Xbeamsleft/beamsright}
+<BR>
+
+--flag-distance-angle=distanceleft/distanceright[/mode] {-Ydistanceleft/distanceright[/mode]}
+<BR>
+
+--zero-position {-Z}
+<BR>
+
+--verbose {-V}
+<BR>
+
+--help {-H}]
+<BR>
+
+<B>mbclean</B> --input=infile --cube-spacing=dx[/dy]
+<BR>
+
+[--cube-region=west/east/south/north
+<BR>
+
+--cube-flag=hypothesis|outlier|both
+<BR>
+
+--cube-flag-threshold=threshold
+<BR>
+
+--cube-flag-nadir=angle/threshold[/shallow|both]
+<BR>
+
+--cube-flag-strength-max=strength
+<BR>
+
+--cube-prediction-topography
+<BR>
+
+--cube-* options of <B>mbgrid</B> -F9 (see below)
+<BR>
+
+--format=format {-Fformat} --lonflip=lonflip {-Llonflip} --verbose {-V}]
 <P>
 <A NAME="lbAE">&nbsp;</A>
 <H2>DESCRIPTION</H2>
@@ -51,6 +142,9 @@ If desired, <B>mbclean</B> will also flag beams
 associated with &quot;rails&quot; where
 outer beams have smaller acrosstrack distances
 than more inner beams (<B>-Q</B> option).
+Soundings can also be compared with a CUBE surface built from all of
+the input data, as in <B>mbgrid</B> -F9 (<B>--cube-spacing</B>
+option, see CUBE FLAGGING below).
 Low and high bounds on acceptable depth values can be set; depth values
 outside the acceptable range will be flagged. The acceptable depth
 ranges can either be absolute (<B>-B</B> option), relative to
@@ -81,7 +175,7 @@ as follows:
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>9.&nbsp;Zap&nbsp;&quot;rails&quot;&nbsp;(<B>-Q</B>&nbsp;option).<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>10.&nbsp;Flag&nbsp;soundings&nbsp;with&nbsp;acrosstrack&nbsp;distances<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>greater&nbsp;than&nbsp;specified&nbsp;maximum&nbsp;value<BR>
-<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>(<B>-B</B>&nbsp;option).<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>(<B>-E</B>&nbsp;option).<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>11.&nbsp;Flag&nbsp;soundings&nbsp;outside&nbsp;acceptable&nbsp;depth&nbsp;range<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>using&nbsp;fractions&nbsp;of&nbsp;local&nbsp;median&nbsp;depth<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>(<B>-G</B>&nbsp;option).<BR>
@@ -110,6 +204,115 @@ edited navigation, recalculate bathymetry, and apply
 other corrections to swath bathymetry data.
 <P>
 <A NAME="lbAF">&nbsp;</A>
+<H2>CUBE FLAGGING</H2>
+
+With the <B>--cube-spacing</B> option <B>mbclean</B> builds a CUBE
+(Combined Uncertainty and Bathymetric Estimator; Calder and Mayer, 2003)
+surface from all of the input data and flags the soundings that do not
+belong to it. This is the &quot;data cleaning&quot; use of CUBE described in the
+CUBE User's Manual (Calder and Wells, 2007): soundings that do not belong
+to the depth hypotheses selected by CUBE are flagged. The CUBE flagging
+cannot be combined with the other tests of <B>mbclean</B> in one run;
+run <B>mbclean</B> once with the other tests and once with CUBE flagging.
+<P>
+The CUBE grid is the one <B>mbgrid</B> -F9 builds with the same
+region (<B>--cube-region</B>, <B>mbgrid</B> -R), the same node spacing
+in meters (<B>--cube-spacing</B>, <B>mbgrid</B> -E<I>dx/dy</I>/meters)
+and the same <B>--cube-*</B> options on a geographic grid (no <B>-J</B>),
+so the surface the soundings are judged against can be seen by running
+<B>mbgrid</B>. The data are read as <B>mbgrid</B> reads them: processed
+files where the datalist asks for them (<B>$PROCESSED</B>), raw files
+otherwise, and alternative navigation where the datalist gives it. In
+addition the current edits of each raw file (its edit save file) are
+applied, so soundings already flagged are left out. If a processed file
+is older than its raw file, parameter file or edit save file, a warning
+asks for <B>mbprocess</B> to be run first. <B>mbgrid</B> sees these edits
+only in processed files: for edited files without processed versions, run
+<B>mbprocess</B> before comparing with <B>mbgrid</B>. The edit save file is
+registered in the parameter file only when edits are added, so a run
+that flags nothing leaves the processed files up to date.
+<P>
+The data are read twice: the first time to build the CUBE grid, the
+second time to compare every unflagged sounding with it. A median
+predicted surface (<B>--cube-prediction=median</B>) adds one more read.
+Only the CUBE grid is kept in memory. Each sounding is offered to the
+nodes as during the insertion into the grid (influence radius, capture
+distance, and the blunder test and slope correction of a predicted
+surface); the nearest of these nodes holding data decides. There the
+following criteria are applied (by default only <B>outlier</B> and
+<B>blunder</B>, see <B>--cube-flag</B>):
+<DL COMPACT>
+<DT><B>hypothesis</B>
+
+<DD>
+The sounding is flagged if the depth hypothesis it belongs to is not the
+one selected for the node. As in the CUBE estimator, a sounding belongs
+to the hypothesis with the smallest normalized error
+|z - d| / sqrt(v_d + v), where d and v_d are the predicted depth and
+variance of the hypothesis and v the variance of the sounding propagated
+to the node. This criterion never flags soundings at nodes with a single
+hypothesis.
+<DT><B>outlier</B>
+
+<DD>
+The sounding is flagged if its normalized error from the selected
+hypothesis exceeds a threshold. By default the threshold is the one at
+which the CUBE monitor rejects a single sample,
+(h^2 - 2 ln B) / (2 h) with h from <B>--cube-est-offset</B> and B from
+<B>--cube-bayes-factor</B>: 2.50 with the defaults. With
+<B>--cube-flag-nadir</B>, soundings in the nadir sector have their own
+threshold and, by default, are flagged only when they are shallower than
+the hypothesis (see below).
+<DT><B>blunder</B>
+
+<DD>
+With a predicted surface and the blunder test on, soundings that the
+blunder test rejects at the deciding node are always flagged.
+</DL>
+<P>
+
+Soundings that reach no node holding data (for example near the edges of
+the grid) are not tested and are counted as such. Only flags are added;
+nothing is unflagged. The flags are appended to the edit save file of
+the raw file as filter flags, as for the other <B>mbclean</B> tests; they
+cannot be told apart from other filter flags once <B>mbprocess</B> has
+applied them.
+<P>
+Deep water multibeam data can show a centre-beam artefact: near nadir,
+bottom detections that are too shallow, by a fraction of a percent to a
+few percent of the depth, often over several adjacent beams. These soundings are one-sided (almost
+all shallower than the seafloor) and many are small, so a symmetric
+threshold that catches them also flags many valid soundings in the outer
+beams and on slopes. <B>--cube-flag-nadir</B> gives the soundings in a
+sector around nadir their own outlier threshold, applied by default only to
+soundings shallower than the selected hypothesis; the soundings outside the
+sector keep the threshold of <B>--cube-flag-threshold</B>. The beam
+angle is the angle from the vertical between the sonar and the sounding,
+from the horizontal distance between the sonar position and the sounding
+and the depth of the sounding below the sonar. The CUBE surface itself is
+the same with and without this option.
+<P>
+The test depends on the sounding uncertainties as much as the CUBE
+surface does. The propagated variance v grows with the horizontal
+uncertainty of the sounding relative to the node spacing, so with the
+default IHO S-44 Order 2 model, whose horizontal uncertainty is 20 m plus
+10% of the depth, soundings in shallow water or on a fine grid are
+rarely flagged. Choose <B>--cube-order</B> or the <B>constant</B> or
+<B>depth</B> models (<B>--cube-model</B>) to match the survey, as
+described in the <B>mbgrid</B> manual page.
+<P>
+The node spacing must resolve the terrain. Each sounding is compared with
+the estimate at a node that can be up to 0.7 node spacings away, and the
+slope between them is not part of CUBE's variance propagation: with tight
+vertical uncertainties and a coarse grid over rough or sloping seafloor,
+many valid soundings exceed the outlier threshold. In a test on a deep
+water EM122 survey (1400 to 5300 m), the default model at 200 m flagged
+0.004% of the soundings, most of them gross blunders, whereas a vertical
+uncertainty of 0.14% of depth flagged 28% at 200 m and 4.7% at 50 m.
+Check the number of flagged soundings, and look at them in
+<B>mbeditviz</B>, before applying the edits with <B>mbprocess</B>.
+<P>
+<A NAME="lbAG">&nbsp;</A>
 <H2>MB-SYSTEM AUTHORSHIP</H2>
 
 David W. Caress
@@ -135,7 +338,7 @@ Christian do Santos Ferreira
 
 <BR>&nbsp;&nbsp;University&nbsp;of&nbsp;Bremen
 <P>
-<A NAME="lbAG">&nbsp;</A>
+<A NAME="lbAH">&nbsp;</A>
 <H2>ALSO CONTRIBUTED TO THIS PROGRAM</H2>
 
 Alberto Malinverno
@@ -149,16 +352,13 @@ Dana Yoerger
 
 <BR>&nbsp;&nbsp;Woods&nbsp;Hole&nbsp;Oceanographic&nbsp;Institution
 <P>
-<A NAME="lbAH">&nbsp;</A>
+<A NAME="lbAI">&nbsp;</A>
 <H2>OPTIONS</H2>
 
 <DL COMPACT>
-<DT><B>-A</B>
+<DT><B>--deviation-max=max -Amax</B>
 
 <DD>
-<I>max</I>
-<BR>
-
 This option sets the range of acceptable depth values relative to
 the local median depth. The median depth is obtained from the
 current ping and the pings immediately before and after that
@@ -167,22 +367,16 @@ than <I>max</I>, then it
 will be flagged. No deviation from the median depth checking is
 done if the <B>-A</B> option
 is not used.
-<DT><B>-B</B>
+<DT><B>--depth-range=low/high -Blow/high</B>
 
 <DD>
-<I>low/high</I>
-<BR>
-
 This option sets the range of acceptable depth values.  If a depth
 value is less than <I>low</I> or more than <I>high</I> then it
 will be flagged. No depth range checking is done if the <B>-B</B> option
 is not used.
-<DT><B>-C</B>
+<DT><B>--max-slope=slope/unit -Cslope/unit</B>
 
 <DD>
-<I>slope/unit</I>
-<BR>
-
 The value <I>slope</I> is the maximum acceptable slope. Beams associated
 with excessive slopes will be flagged or removed according to the
 operational mode specified using the <B>-M</B> option. This method will
@@ -192,12 +386,9 @@ specified but <B>-C</B> is not used then no slope checking will occur.
 0 (default) indicates the slope is in tangents, 1 slope is in radians,
 2 slope is in degrees.
 Default: <I>slope</I> = 1.0
-<DT><B>-D</B>
+<DT><B>--distance-range=min/max -Dmin/max</B>
 
 <DD>
-<I>min/max</I>
-<BR>
-
 Sets the minimum and maximum allowed distances between beams used for
 some of the flagging algorithms.  Both values are expressed in terms
 of fractions of the local median depth. Thus, <B>-D</B><I>0.01/0.25</I>
@@ -216,12 +407,17 @@ in evaluating the current beam. For instance, only beams within the
 maximum distance are used to calculate the local median depth, and only
 beams within the maximum distance are used to check for excessive slopes.
 Default: <I>min/max</I> = 0.01/0.25.
-<DT><B>-F</B>
+<DT><B>--max-acrosstrack=max_acrosstrack -Emax_acrosstrack</B>
 
 <DD>
-<I>format</I>
-<BR>
+This option sets the maximum acceptable acrosstrack distance for a
+sounding. If the absolute value of a beam's acrosstrack distance
+exceeds <I>max</I>, then it will be flagged. No acrosstrack distance
+checking is done if the <B>-E</B> option is not used.
+Default: <I>max</I> = 120.0 meters.
+<DT><B>--format=format -Fformat</B>
 
+<DD>
 Sets the data format used if the input is read from stdin
 or from a file. If <I>format</I> &lt; 0, then the input file specified
 with the <B>-I</B> option will actually contain a list of input swath sonar
@@ -230,12 +426,9 @@ and will read or write any swath sonar
 format supported by <B>MBIO</B>. A list of the swath sonar data formats
 currently supported by <B>MBIO</B> and their identifier values
 is given in the <B>MBIO</B> manual page. Default: <I>format</I> = 11.
-<DT><B>-G</B>
+<DT><B>--fraction-range=fraction_low/fraction_high -Gfraction_low/fraction_high</B>
 
 <DD>
-<I>fraction_low/fraction_high</I>
-<BR>
-
 This option sets the range of acceptable depth values relative to
 low and high fractions of the local median depth.
 The median depth is obtained from the
@@ -247,17 +440,14 @@ depth) or more than <I>fraction_high</I> times the median depth then it
 will be flagged. No fractional depth range checking is
 done if the <B>-G</B> option
 is not used.
-<DT><B>-H</B>
+<DT><B>--help -H</B>
 
 <DD>
 This &quot;help&quot; flag cause the program to print out a description
 of its operation and then exit immediately.
-<DT><B>-I</B>
+<DT><B>--input=infile -Iinfile</B>
 
 <DD>
-<I>infile</I>
-<BR>
-
 Sets the input filename. If <I>format</I> &gt; 0 (set with the
 <B>-F</B> option) then the swath sonar data contained in <I>infile</I>
 is read and processed. If <I>format</I> &lt; 0, then <I>infile</I>
@@ -275,21 +465,15 @@ This program uses the <B>MBIO</B> library and will read or write any swath sonar
 format supported by <B>MBIO</B>. A list of the swath sonar data formats
 currently supported by <B>MBIO</B> and their identifier values
 is given in the <B>MBIO</B> manual page. Default: <I>infile</I> = &quot;datalist.mb-1&quot;.
-<DT><B>-K</B>
+<DT><B>--range-min=range_min -Krange_min</B>
 
 <DD>
-<I>range_min</I>
-<BR>
-
 This option causes all unflagged beams with ranges less than
 <I>range_min</I> to be flagged as bad. The value <I>range_min</I>
 is specified in meters.
-<DT><B>-L</B>
+<DT><B>--lonflip=lonflip -Llonflip</B>
 
 <DD>
-<I>lonflip</I>
-<BR>
-
 Sets the range of the longitude values used.
 If <I>lonflip</I>=-1 then the longitude values will be in
 the range from -360 to 0 degrees. If <I>lonflip</I>=0
@@ -298,12 +482,9 @@ the range from -180 to 180 degrees. If <I>lonflip</I>=1
 then the longitude values will be in
 the range from 0 to 360 degrees.
 Default: <I>lonflip</I> = 0.
-<DT><B>-M</B>
+<DT><B>--mode=mode -Mmode</B>
 
 <DD>
-<I>mode</I>
-<BR>
-
 Sets the manner in which bad beams identified by excessive slope
 are handled.
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><I>mode</I>&nbsp;=&nbsp;1:<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>Flags&nbsp;one&nbsp;beam&nbsp;associated&nbsp;with&nbsp;each&nbsp;outlier&nbsp;slope.<BR>
@@ -311,54 +492,39 @@ are handled.
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>median&nbsp;depth.<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><I>mode</I>&nbsp;=&nbsp;2:<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>Flags&nbsp;both&nbsp;beams&nbsp;associated&nbsp;with&nbsp;each&nbsp;outlier&nbsp;slope.<BR>
 Default: <I>mode</I> = 1.
-<DT><B>-N</B>
+<DT><B>--ping-deviation-tolerance=tolerance -Ntolerance</B>
 
 <DD>
-<I>threshold</I>
-<BR>
-
 When specified <B>mbclean</B> calculates the rms deviation between each ping and
 the pings before and after. When the rms deviation exceeds the specified threshold,
 then all unflagged valid soundings in that ping are flagged as bad. This option is
 generally used to detect and remove data pings affected by interference from other
 active sonars.
-<DT><B>-P</B>
+<DT><B>--speed-range=min_speed/max_speed -Pmin_speed/max_speed</B>
 
 <DD>
-<I>speed_low/speed_high</I>
-<BR>
-
 This option causes <B>mbclean</B> to flag as bad all beams in pings
 associated with platform speed outside the acceptable range from
 <I>speed_low</I> to <I>speed_high</I>. The speed values are specified
 in km/hour.
-<DT><B>-Q</B>
+<DT><B>--zap-rails=backup_dist -Qbackup_dist</B>
 
 <DD>
-<I>backup</I>
-<BR>
-
 This flag causes <B>mbclean</B> to search for bad &quot;rails&quot; in the
 swath sonar swath; the &quot;rails&quot; refer to groups of outer beams which
 have crosstrack distances (and depths) much less than they should
 have.  These are identified when one or more outer beams lies
 more than <I>backup</I> meters inboard of a more inner beam; all beams
 meeting this criteria are flagged.
-<DT><B>-R</B>
+<DT><B>--max-heading-rate=maxheadingrate -Rmaxheadingrate</B>
 
 <DD>
-<I>maxheadingrate</I>
-<BR>
-
 The value <I>maxheadingrate</I> is the maximum acceptable rate of change in
 heading in degrees/second. All soundings associated with pings for which the
 heading was changing at a greater rate will be flagged.
-<DT><B>-S</B>
+<DT><B>--spike-max=spike_slope/mode/format -Sspike_slope/mode/format</B>
 
 <DD>
-<I>slope/mode/unit</I>
-<BR>
-
 The value <I>slope</I> is the maximum acceptable spike slope.
 If the slope from the preceding beam to this beam exceeds this value,
 and the slope from this beam to subsequent beam exceeds this value but
@@ -382,12 +548,9 @@ If <I>mode</I> is 3 both along track and across track slopes are checked.
 A beam is not considered a spike if either the preceding or subsequent beam
 has already been flagged.
 Default: <I>slope</I> = 1.0
-<DT><B>-T</B>
+<DT><B>--timestamp-tolerance=tolerance -Ttolerance</B>
 
 <DD>
-<I>tolerance</I>
-<BR>
-
 If requested this option will reset the timestamps of edit events from an
 existing esf file to exactly match the timestamps of the survey pings. The
 <I>tolerance</I> value sets how close timestamps must be in seconds to be
@@ -395,17 +558,14 @@ considered a match. This option handles the case where survey data have been
 processed using non-<B>MB-System</B> software and a user is extracting the
 edits from one set of files with <B>mbgetesf</B> and then applying them to
 another using <B>mbprocess</B>.
-<DT><B>-U</B>
+<DT><B>--min-good-beams=num_good_min -Unum_good_min</B>
 
 <DD>
-<I>nmin</I>
-<BR>
-
 This flag causes <B>mbclean</B> to search for port or starboard
 halves of pings which contain fewer than <I>nmin</I> good bathymetry
 values. All bathymetry values in the affected half-pings are
 flagged.
-<DT><B>-V</B>
+<DT><B>--verbose -V</B>
 
 <DD>
 Normally, <B>mbclean</B> works &quot;silently&quot; without outputting
@@ -413,29 +573,20 @@ anything to the stderr stream.  If the
 <B>-V</B> flag is given, then <B>mbclean</B> works in a &quot;verbose&quot; mode and
 outputs the program version being used, all error status messages,
 and the number of beams flagged as bad.
-<DT><B>-W</B>
+<DT><B>--bounds=west/east/south/north -Wwest/east/south/north</B>
 
 <DD>
-<I>west/east/south/north</I>
-<BR>
-
 This option causes <B>mbclean</B> to flag as bad all beams in pings
 with navigation outside the specified acceptable bounds.
-<DT><B>-X</B>
+<DT><B>--zap-beams=beamsleft/beamsright -Xbeamsleft/beamsright</B>
 
 <DD>
-<I>zap_beams</I>
-<BR>
-
 If this option is used, the outermost <I>zap_beams</I> at both ends
 of the swath are flagged as bad; this is useful if the outer beams
 are known to be unreliable. Default: <I>zap_beams</I> = 0.
-<DT><B>-Y</B>
+<DT><B>--flag-distance-angle=distanceleft/distanceright[/mode] -Ydistanceleft/distanceright[/mode]</B>
 
 <DD>
-<I>distanceleft/distanceright[/mode]</I>
-<BR>
-
 This option causes <B>mbclean</B> to flag and/or unflag beams according to
 acrosstrack distance. If <I>mode</I>=1 or is not specified, then all beams
 outside the specified range (acrosstrack distances more to port/left than <I>distanceleft</I>
@@ -445,16 +596,105 @@ If <I>mode</I>=2, then all beams inside the specified range
 and more to port/left than <I>distanceright</I>) will be flagged as good.
 The distances are defined in meters, and distances to port of nadir are
 negative.
-<DT><B>-Z</B>
+If <I>mode</I>=3, then all beams outside the specified range of beam
+angles (angles from vertical more to port/left than <I>distanceleft</I>
+or more to starboard/right than <I>distanceright</I>) will be flagged as
+bad; this is the angular equivalent of <I>mode</I>=1.
+If <I>mode</I>=4, then all beams inside the specified range of beam
+angles (angles from vertical more to starboard/right than
+<I>distanceleft</I> and more to port/left than <I>distanceright</I>)
+will be flagged as good; this is the angular equivalent of <I>mode</I>=2.
+For <I>mode</I>=3 and <I>mode</I>=4, <I>distanceleft</I> and
+<I>distanceright</I> are beam angles expressed in degrees rather than
+acrosstrack distances in meters, with angles to port of vertical
+negative.
+<DT><B>--zero-position -Z</B>
 
 <DD>
-<BR>
-
 This option causes <B>mbclean</B> to flag as bad all beams in pings
 with zero longitude and latitude values.
+<DT><B>--cube-spacing=dx[/dy]</B>
+
+<DD>
+Turns on CUBE flagging (see CUBE FLAGGING) with a CUBE grid of node
+spacing <I>dx</I> meters east and <I>dy</I> meters north (default
+<I>dy</I> = <I>dx</I>). CUBE flagging cannot be combined with the other
+tests.
+<DT><B>--cube-region=west/east/south/north</B>
+
+<DD>
+Sets the bounds of the CUBE grid in degrees. By default the bounds of
+the input data are used (from the &quot;.inf&quot; files, which are created if
+needed), as in <B>mbgrid</B>.
+<DT><B>--cube-flag=hypothesis|outlier|both</B>
+
+<DD>
+Selects the CUBE flagging criteria (see CUBE FLAGGING). Default: outlier.
+The <B>hypothesis</B> criterion, the literal rule of the CUBE User's
+Manual, also flags valid soundings where CUBE has split a sloping or
+rough seafloor into several hypotheses at a node; use it only with a node
+spacing that resolves the terrain, and preferably with
+<B>--cube-flag-strength-max</B>.
+<DT><B>--cube-flag-threshold=threshold</B>
+
+<DD>
+Sets the normalized error from the selected hypothesis above which the
+<B>outlier</B> criterion flags a sounding. Default: the single sample
+outlier threshold of the CUBE monitor, 2.50 with the default
+<B>--cube-est-offset</B> and <B>--cube-bayes-factor</B>.
+<DT><B>--cube-flag-nadir=angle/threshold[/shallow|both]</B>
+
+<DD>
+Gives the soundings whose beam angle from the vertical is less than
+<I>angle</I> degrees on either side of nadir their own <B>outlier</B>
+threshold <I>threshold</I> (a normalized error, see CUBE FLAGGING). With
+<B>shallow</B> (the default) only soundings shallower than the selected
+hypothesis by more than <I>threshold</I> are flagged there; with
+<B>both</B>, soundings deeper by more than <I>threshold</I> are flagged
+too. Soundings outside the sector keep the threshold of
+<B>--cube-flag-threshold</B>. Needs the <B>outlier</B> criterion. With
+<B>-V</B> the beam angle is added at the end of the lines listing the
+flagged soundings. Default: off.
+<DT><B>--cube-flag-strength-max=strength</B>
+
+<DD>
+Applies the <B>hypothesis</B> criterion only at nodes whose hypothesis
+strength (0 for a certain node, up to 5 for an ambiguous one) is at most
+<I>strength</I>, leaving soundings at ambiguous nodes for inspection, for
+example in <B>mbeditviz</B>. Default: 5 (no limit).
+<DT><B>--cube-prediction-topography</B>
+
+<DD>
+The predicted surface grid file (--cube-prediction=<I>gridfile</I>)
+holds heights (positive up), as a grid made with <B>mbgrid</B> -A2 or a
+global relief model, instead of depths (positive down).
+<DT><B>--cube-*</B>
+
+<DD>
+The CUBE algorithm, uncertainty model and predicted surface options of
+<B>mbgrid</B> -F9 are accepted with the same meanings and defaults:
+--cube-bayes-factor, --cube-blunder, --cube-capture-min,
+--cube-capture-scale, --cube-context, --cube-depth-reference,
+--cube-dist-exp, --cube-est-offset, --cube-extractor,
+--cube-horiz-scale, --cube-iho-ccom, --cube-iho-edition,
+--cube-influence-scale, --cube-median-length, --cube-memory-limit,
+--cube-model, --cube-model-a, --cube-model-b, --cube-model-c,
+--cube-order, --cube-prediction, --cube-prediction-hypotheses,
+--cube-prediction-uncertainty, --cube-quotient-limit,
+--cube-runlength, --cube-sigma-h and --cube-sigma-v.
+See the <B>mbgrid</B> manual page. A predicted surface grid file
+(--cube-prediction=<I>gridfile</I>) must be a geographic grid of
+depths (positive down), or of heights (positive up) with
+<B>--cube-prediction-topography</B>. If more of the soundings
+compared with it have the opposite sign than the same sign, <B>mbclean</B>
+stops after the first read of the data without flagging anything.
+With the likelihood and posterior selection rules, the
+--cube-context distances must reach at least one node spacing
+(--cube-spacing); otherwise the rules fall back to the prior rule and a
+warning is printed.
 <P>
 </DL>
-<A NAME="lbAI">&nbsp;</A>
+<A NAME="lbAJ">&nbsp;</A>
 <H2>EXAMPLES</H2>
 
 Suppose one wishes to do a first pass edit of
@@ -581,13 +821,108 @@ is flagged. Here is an example of the nonverbose output:
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>2702&nbsp;total&nbsp;beams&nbsp;flagged<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>0&nbsp;total&nbsp;beams&nbsp;unflagged<BR>
 <P>
-<A NAME="lbAJ">&nbsp;</A>
+To flag the soundings of the same data that do not belong to a CUBE
+surface with 50 m node spacing, for a deep water survey from a surface
+vessel (IHO S-44 Order 2, the default):
+<P>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbclean&nbsp;-Idatalist.mb-1&nbsp;--cube-spacing=50<BR>
+<P>
+and to see the surface the soundings were compared with:
+<P>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbgrid&nbsp;-Idatalist.mb-1&nbsp;-Ocube&nbsp;-F9&nbsp;-E50/50/meters&nbsp;-A1&nbsp;-M<BR>
+<P>
+Here <B>mbgrid</B> must use the same region as <B>mbclean</B>, which by
+default is the bounds of the data for both programs. If the processed
+files are out of date, run <B>mbprocess</B> first.
+<P>
+In deep water the horizontal uncertainties of the IHO S-44 orders (Order 2:
+20 m plus 10% of the depth; Orders 1a and 1b: 5 m plus 5%) leave only gross
+blunders flagged. To flag more, describe the sounding uncertainties with
+the <B>depth</B> model instead, here one standard deviation of 0.3% of the
+depth vertically and 1 m horizontally, and raise the outlier threshold
+(<B>--cube-order=special</B> then only sets the TVU bound of the
+influence radius):
+<P>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbclean&nbsp;-Idatalist.mb-1&nbsp;--cube-spacing=50&nbsp;--cube-order=special&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-model=depth&nbsp;--cube-model-a=0.13&nbsp;--cube-model-b=0.003&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-sigma-h=1&nbsp;--cube-model-c=0&nbsp;--cube-flag-threshold=3.5<BR>
+<P>
+On the EM122 survey described under CUBE FLAGGING this flagged 0.76% of
+the soundings. Compared with a manual cleaning of the same survey in
+<B>mbeditviz</B>, 34% of these flags agreed with manual flags and they
+covered 30% of the manual flags; most of the manual flags not found were
+small offsets near nadir. A 100 m node spacing flagged more valid soundings
+on steep slopes. Tune the vertical uncertainty and the threshold together
+(their product, here about 1% of the depth, sets the cutoff) and inspect
+the result in <B>mbeditviz</B> before running <B>mbprocess</B>.
+<P>
+To aim at the centre-beam artefact instead, flag soundings within 10
+degrees of nadir that are more than 1.5 normalized errors shallower than
+the CUBE surface, and elsewhere only those more than 5 normalized errors
+away:
+<P>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbclean&nbsp;-Idatalist.mb-1&nbsp;--cube-spacing=50&nbsp;--cube-order=special&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-flag-nadir=10/1.5&nbsp;--cube-flag-threshold=5<BR>
+<P>
+On the same EM122 survey, preprocessed and corrected for sound speed, this
+flagged 10,231 soundings (0.44%), of which 54% agreed with manual flags,
+covering 27% of the manual flags; a single threshold of 2.5 with the same
+grid and model flagged 19,759 soundings for 29% agreement and 29% coverage.
+The sector and the thresholds were chosen on this survey; check them on
+other systems and depths.
+<P>
+Surveys that combine steep slopes and flat plains may need more than one
+set of parameters. On the EM122 survey above, the centre-beam artefact was
+1 to 2% of the depth on the slopes but only about 0.2% (around 10 m at
+5000 m) on the abyssal plain, inside the scatter of the valid soundings
+there. A nadir threshold low enough for the plain flagged many valid
+soundings on the slopes, and one suited to the slopes left the plain
+almost untouched. Such a survey can be cleaned in two runs. The first run
+covers the whole survey; besides the slope and centre-beam settings it
+tightens the blunder test, because the nadir sector flags only shallow
+soundings by default and the default blunder test rejects only soundings
+more than 25% of the depth deeper than the predicted surface:
+<P>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbclean&nbsp;-Idatalist.mb-1&nbsp;--cube-spacing=50&nbsp;--cube-order=special&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-model=depth&nbsp;--cube-model-a=0.13&nbsp;--cube-model-b=0.003&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-sigma-h=1&nbsp;--cube-model-c=0&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-prediction=median/4&nbsp;--cube-extractor=predicted&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-flag=outlier&nbsp;--cube-flag-threshold=5&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-flag-nadir=10/2&nbsp;--cube-blunder=10/0.05/3<BR>
+<P>
+The second run is limited to the flat area with <B>--cube-region</B>,
+switches the general outlier test off with a very high threshold, and only
+removes the crest of shallow soundings at nadir with a low nadir
+threshold:
+<P>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbclean&nbsp;-Idatalist.mb-1&nbsp;--cube-spacing=50&nbsp;--cube-order=special&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-model=depth&nbsp;--cube-model-a=0.13&nbsp;--cube-model-b=0.003&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-sigma-h=1&nbsp;--cube-model-c=0&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-prediction=median/4&nbsp;--cube-extractor=predicted&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-region=-11.81/-11.50/36.86/37.14&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-flag=outlier&nbsp;--cube-flag-threshold=1000&nbsp;\<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;&nbsp;&nbsp;--cube-flag-nadir=5/0.1<BR>
+<P>
+The second run applies the edits of the first, so its CUBE surface is built
+without the soundings already flagged, and its flags are appended to the
+same edit save files. Run each step once: running the second step again
+adds more flags. On this survey the two runs flagged 17,953 soundings
+(0.78%), of which 43% agreed with the manual cleaning, covering 38% of the
+manual flags; the second run's threshold was chosen by inspecting the result
+in <B>mbeditviz</B>. The region, the sectors and the thresholds belong to
+this survey. The beam angle is measured from the sonar position of the
+ping; on this survey the nadir soundings lay several degrees from it along
+track, so a sector of 5 degrees covered about 3 degrees on either side of
+nadir. With <B>-V</B> the beam angle of each flagged sounding is listed,
+which shows how the sector falls on other data.
+<P>
+<A NAME="lbAK">&nbsp;</A>
 <H2>SEE ALSO</H2>
 
 <B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbedit.html">mbedit</A></B>(1),
-<B><A HREF="mbinfo.html">mbinfo</A></B>(1) <B><A HREF="mbprocess.html">mbprocess</A></B>(1),
+<B><A HREF="mbinfo.html">mbinfo</A></B>(1) <B><A HREF="mbprocess.html">mbprocess</A></B>(1), <B><A HREF="mbgrid.html">mbgrid</A></B>(1),
 <P>
-<A NAME="lbAK">&nbsp;</A>
+<A NAME="lbAL">&nbsp;</A>
 <H2>BUGS</H2>
 
 The algorithms implemented in <B>mbclean</B> simply
@@ -607,12 +942,13 @@ bathymetry data (e.g. <B>mbedit</B>).
 <DT><A HREF="#lbAC">VERSION</A><DD>
 <DT><A HREF="#lbAD">SYNOPSIS</A><DD>
 <DT><A HREF="#lbAE">DESCRIPTION</A><DD>
-<DT><A HREF="#lbAF">MB-SYSTEM AUTHORSHIP</A><DD>
-<DT><A HREF="#lbAG">ALSO CONTRIBUTED TO THIS PROGRAM</A><DD>
-<DT><A HREF="#lbAH">OPTIONS</A><DD>
-<DT><A HREF="#lbAI">EXAMPLES</A><DD>
-<DT><A HREF="#lbAJ">SEE ALSO</A><DD>
-<DT><A HREF="#lbAK">BUGS</A><DD>
+<DT><A HREF="#lbAF">CUBE FLAGGING</A><DD>
+<DT><A HREF="#lbAG">MB-SYSTEM AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAH">ALSO CONTRIBUTED TO THIS PROGRAM</A><DD>
+<DT><A HREF="#lbAI">OPTIONS</A><DD>
+<DT><A HREF="#lbAJ">EXAMPLES</A><DD>
+<DT><A HREF="#lbAK">SEE ALSO</A><DD>
+<DT><A HREF="#lbAL">BUGS</A><DD>
 </DL>
 <HR>
 </PRE>

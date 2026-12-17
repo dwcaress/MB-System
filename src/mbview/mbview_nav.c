@@ -45,6 +45,7 @@
 #include <windows.h>
 #endif
 
+#ifndef MBVIEW_NO_MOTIF
 #include <X11/StringDefs.h>
 #include <X11/cursorfont.h>
 #include <Xm/Xm.h>
@@ -58,22 +59,24 @@
 #include <Xm/PushB.h>
 #include <Xm/Separator.h>
 #include <Xm/List.h>
+#else
+#include "mbv_xtypes.h"
+#endif
 #include "MB3DView.h"
 #include "MB3DSiteList.h"
 #include "MB3DRouteList.h"
 #include "MB3DNavList.h"
 
-#include <GL/gl.h>
-#include <GL/glu.h>
-#ifndef WIN32
-#include <GL/glx.h>
-#endif
+#include "mbv_gl.h"
+#ifndef MBVIEW_NO_MOTIF
 #include "mb_glwdrawa.h"
+#endif
 
 #include "mbview.h"
 #include "mbviewprivate.h"
+#include "mbv_draw.h"
+#include "mbv_ui.h"
 
-static char value_string[2*MB_PATH_MAXLINE];
 
 /*------------------------------------------------------------------------------*/
 int mbview_getnavcount(int verbose, size_t instance, int *nnav, int *error) {
@@ -385,7 +388,9 @@ int mbview_addnav(int verbose, size_t instance, int npoint, double *time_d, doub
 		status = mb_reallocd(mbv_verbose, __FILE__, __LINE__, shared.shareddata.nnav_alloc * sizeof(struct mbview_nav_struct),
 		                     (void **)&(shared.shareddata.navs), error);
 		if (status == MB_FAILURE) {
+			shared.shareddata.nnav = 0;
 			shared.shareddata.nnav_alloc = 0;
+			inav = 0;
 		}
 		else {
 			for (int i = shared.shareddata.nnav; i < shared.shareddata.nnav_alloc; i++) {
@@ -412,16 +417,28 @@ int mbview_addnav(int verbose, size_t instance, int npoint, double *time_d, doub
 	}
 
 	/* allocate memory to for nav arrays */
-	if (shared.shareddata.navs[inav].npoints_alloc < npoint) {
+	if (status == MB_SUCCESS && shared.shareddata.navs[inav].npoints_alloc < npoint) {
+		/* release any draped segment points before the segments are cleared */
+		if (shared.shareddata.navs[inav].segments != NULL) {
+			for (int j = 0; j < shared.shareddata.navs[inav].npoints_alloc; j++) {
+				if (shared.shareddata.navs[inav].segments[j].lspoints != NULL)
+					mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(shared.shareddata.navs[inav].segments[j].lspoints), error);
+				shared.shareddata.navs[inav].segments[j].nls_alloc = 0;
+			}
+		}
 		shared.shareddata.navs[inav].npoints_alloc = npoint;
 		status = mb_reallocd(mbv_verbose, __FILE__, __LINE__,
 		                     shared.shareddata.navs[inav].npoints_alloc * sizeof(struct mbview_navpointw_struct),
 		                     (void **)&(shared.shareddata.navs[inav].navpts), error);
-		status = mb_reallocd(mbv_verbose, __FILE__, __LINE__,
-		                     shared.shareddata.navs[inav].npoints_alloc * sizeof(struct mbview_linesegmentw_struct),
-		                     (void **)&(shared.shareddata.navs[inav].segments), error);
-    memset((void *)shared.shareddata.navs[inav].segments, 0,
-            (size_t)shared.shareddata.navs[inav].npoints_alloc * sizeof(struct mbview_linesegmentw_struct));
+		if (status == MB_SUCCESS)
+			status = mb_reallocd(mbv_verbose, __FILE__, __LINE__,
+			                     shared.shareddata.navs[inav].npoints_alloc * sizeof(struct mbview_linesegmentw_struct),
+			                     (void **)&(shared.shareddata.navs[inav].segments), error);
+		if (status == MB_SUCCESS)
+			memset((void *)shared.shareddata.navs[inav].segments, 0,
+			       (size_t)shared.shareddata.navs[inav].npoints_alloc * sizeof(struct mbview_linesegmentw_struct));
+		else
+			shared.shareddata.navs[inav].npoints_alloc = 0;
 	}
 
 	/* add the new nav */
@@ -431,7 +448,10 @@ int mbview_addnav(int verbose, size_t instance, int npoint, double *time_d, doub
 
 		/* set color size and name for new nav */
 		shared.shareddata.navs[inav].active = true;
-		shared.shareddata.navs[inav].color = navcolor;
+		if (navcolor >= MBV_COLOR_BLACK && navcolor <= MBV_COLOR_PURPLE)
+			shared.shareddata.navs[inav].color = navcolor;
+		else
+			shared.shareddata.navs[inav].color = MBV_COLOR_RED;
 		shared.shareddata.navs[inav].size = navsize;
 		strcpy(shared.shareddata.navs[inav].name, navname);
 		shared.shareddata.navs[inav].pathstatus = navpathstatus;
@@ -829,8 +849,10 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
   						}
             }
 					}
+				}
 
-					/* set pick location */
+				/* set pick location, but only if an active nav point was actually found nearby */
+				if (found && shared.shareddata.nav_selected[0] != MBV_SELECT_NONE) {
 					data->pickinfo_mode = MBV_PICK_NAV;
 					shared.shareddata.navpick_type = MBV_PICK_ONEPOINT;
 					shared.shareddata.navpick.endpoints[0].xgrid[instance] =
@@ -870,12 +892,13 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
 					mbview_navpicksize(instance);
 				}
 				else {
-					/* unselect nav pick */
+					/* unselect nav pick - either no grid point found under the cursor,
+					    or no active nav point exists near the found grid point */
 					data->pickinfo_mode = data->pick_type;
 					shared.shareddata.navpick_type = MBV_PICK_NONE;
 					shared.shareddata.nav_selected[0] = MBV_SELECT_NONE;
 					shared.shareddata.nav_point_selected[0] = MBV_SELECT_NONE;
-					XBell(view->dpy, 100);
+					mbv_ui_bell(instance);
 				}
 			}
 
@@ -914,8 +937,10 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
   						}
             }
 					}
+				}
 
-					/* set pick location */
+				/* set pick location, but only if an active nav point was actually found nearby */
+				if (found && shared.shareddata.nav_selected[1] != MBV_SELECT_NONE) {
 					data->pickinfo_mode = MBV_PICK_NAV;
 					shared.shareddata.navpick_type = MBV_PICK_TWOPOINT;
 					shared.shareddata.navpick.endpoints[1].xgrid[instance] =
@@ -984,16 +1009,20 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
 
 						/* loop over the affected nav */
 						for (int inav = inav0; inav <= inav1; inav++) {
+							/* skip inactive nav and nav without points */
+							if (!shared.shareddata.navs[inav].active || shared.shareddata.navs[inav].npoints <= 0
+							    || shared.shareddata.navs[inav].navpts == NULL)
+								continue;
 							int jj0;
 							if (inav == inav0)
-								jj0 = MIN(jpt0, shared.shareddata.navs[inav].npoints - 1);
+								jj0 = MAX(MIN(jpt0, shared.shareddata.navs[inav].npoints - 1), 0);
 							else
 								jj0 = 0;
 							int jj1;
 							if (inav == inav1)
-								jj1 = MAX(jpt1, 0);
+								jj1 = MIN(MAX(jpt1, 0), shared.shareddata.navs[inav].npoints - 1);
 							else
-								jj1 = shared.shareddata.navs[inav].npoints;
+								jj1 = shared.shareddata.navs[inav].npoints - 1;
 							for (int jpt = jj0; jpt <= jj1; jpt++) {
 								shared.shareddata.navs[inav].navpts[jpt].selected = select;
 							}
@@ -1037,6 +1066,9 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
 
 						/* loop over the affected nav */
 						for (int inav = inav0; inav <= inav1; inav++) {
+							/* skip inactive nav */
+							if (!shared.shareddata.navs[inav].active)
+								continue;
 							for (int jpt = 0; jpt < shared.shareddata.navs[inav].npoints; jpt++) {
 								shared.shareddata.navs[inav].navpts[jpt].selected = select;
 							}
@@ -1101,8 +1133,10 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
   						}
             }
 					}
+				}
 
-					/* set pick location */
+				/* set pick location, but only if an active nav point was actually found nearby */
+				if (found && shared.shareddata.nav_selected[0] != MBV_SELECT_NONE) {
 					data->pickinfo_mode = MBV_PICK_NAV;
 					shared.shareddata.navpick_type = MBV_PICK_ONEPOINT;
 					shared.shareddata.navpick.endpoints[0].xgrid[instance] =
@@ -1142,12 +1176,13 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
 					mbview_navpicksize(instance);
 				}
 				else {
-					/* unselect nav pick */
+					/* unselect nav pick - either no grid point found under the cursor,
+					    or no active nav point exists near the found grid point */
 					data->pickinfo_mode = data->pick_type;
 					shared.shareddata.navpick_type = MBV_PICK_NONE;
 					shared.shareddata.nav_selected[0] = MBV_SELECT_NONE;
 					shared.shareddata.nav_point_selected[0] = MBV_SELECT_NONE;
-					XBell(view->dpy, 100);
+					mbv_ui_bell(instance);
 				}
 			}
 
@@ -1186,8 +1221,10 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
   						}
             }
 					}
+				}
 
-					/* set pick location */
+				/* set pick location, but only if an active nav point was actually found nearby */
+				if (found && shared.shareddata.nav_selected[1] != MBV_SELECT_NONE) {
 					data->pickinfo_mode = MBV_PICK_NAV;
 					shared.shareddata.navpick_type = MBV_PICK_TWOPOINT;
 					shared.shareddata.navpick.endpoints[1].xgrid[instance] =
@@ -1377,7 +1414,7 @@ int mbview_pick_nav_select(size_t instance, int select, int which, int xpixel, i
 		shared.shareddata.nav_point_selected[1] = MBV_SELECT_NONE;
 		shared.shareddata.nav_selected_mbnavadjust[0] = MBV_SELECT_NONE;
 		shared.shareddata.nav_selected_mbnavadjust[1] = MBV_SELECT_NONE;
-		XBell(view->dpy, 100);
+		mbv_ui_bell(instance);
 		for (int i = 0; i < shared.shareddata.nnav; i++) {
 			for (int j = 0; j < shared.shareddata.navs[i].npoints; j++) {
 				shared.shareddata.navs[i].navpts[j].selected = false;
@@ -1540,7 +1577,6 @@ int mbview_extract_nav_profile(size_t instance) {
 	if (shared.shareddata.nnav > 0) {
 		data->profile.source = MBV_PROFILE_NAV;
 		strcpy(data->profile.source_name, "Navigation");
-		data->profile.length = 0.0;
 
 		/* make sure enough memory is allocated for the profile */
 		int nprpoints = 0;
@@ -1563,7 +1599,7 @@ int mbview_extract_nav_profile(size_t instance) {
 		}
 
 		/* extract the profile */
-		if (nprpoints > 2 && data->profile.npoints_alloc >= nprpoints) {
+		if (nprpoints >= 2 && data->profile.npoints_alloc >= nprpoints) {
 			data->profile.npoints = 0;
 			int lasti = 0;
 			int lastj = 0;
@@ -1680,6 +1716,13 @@ int mbview_extract_nav_profile(size_t instance) {
 				else
 					data->profile.points[i].slope = 0.0;
 			}
+
+			/* leave out the points without grid data, mark the gaps */
+			mbview_profile_markgaps(instance);
+		}
+		else {
+			/* do not keep the points of an earlier profile */
+			data->profile.npoints = 0;
 		}
 	}
 
@@ -1711,6 +1754,14 @@ int mbview_nav_delete(size_t instance, int inav) {
 	if (inav >= 0 && inav < shared.shareddata.nnav) {
 		/* free memory for deleted nav */
 		int error = MB_ERROR_NO_ERROR;
+		for (int j = 0; j < shared.shareddata.navs[inav].npoints_alloc; j++) {
+			struct mbview_linesegmentw_struct *segment = &shared.shareddata.navs[inav].segments[j];
+			if (segment->nls_alloc > 0 && segment->lspoints != NULL) {
+				mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(segment->lspoints), &error);
+				segment->nls = 0;
+				segment->nls_alloc = 0;
+			}
+		}
 		mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(shared.shareddata.navs[inav].navpts), &error);
 		mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(shared.shareddata.navs[inav].segments), &error);
 
@@ -1908,51 +1959,51 @@ int mbview_drawnavpick(size_t instance) {
 		// 	xlength = 0.05 / view->size2d;
 
 		/* set color and linewidth */
-		glColor3f(1.0, 0.0, 0.0);
-		glLineWidth(3.0);
+		mbv_draw_color3f(1.0, 0.0, 0.0);
+		mbv_draw_line_width(3.0);
 
 		/* plot first navpick point draped */
 		if (data->display_mode == MBV_DISPLAY_3D && shared.shareddata.navpick.xsegments[0].nls > 0 &&
 		    shared.shareddata.navpick.xsegments[1].nls > 0) {
-			glBegin(GL_LINE_STRIP);
+			mbv_draw_begin(MBV_DRAW_LINE_STRIP);
 			for (int i = 0; i < shared.shareddata.navpick.xsegments[0].nls; i++) {
-				glVertex3f((float)(shared.shareddata.navpick.xsegments[0].lspoints[i].xdisplay[instance]),
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xsegments[0].lspoints[i].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xsegments[0].lspoints[i].ydisplay[instance]),
 				           (float)(shared.shareddata.navpick.xsegments[0].lspoints[i].zdisplay[instance]));
 			}
-			glEnd();
-			glBegin(GL_LINE_STRIP);
+			mbv_draw_end();
+			mbv_draw_begin(MBV_DRAW_LINE_STRIP);
 			for (int i = 0; i < shared.shareddata.navpick.xsegments[1].nls; i++) {
-				glVertex3f((float)(shared.shareddata.navpick.xsegments[1].lspoints[i].xdisplay[instance]),
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xsegments[1].lspoints[i].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xsegments[1].lspoints[i].ydisplay[instance]),
 				           (float)(shared.shareddata.navpick.xsegments[1].lspoints[i].zdisplay[instance]));
 			}
-			glEnd();
+			mbv_draw_end();
 		}
 		else if (data->display_mode == MBV_DISPLAY_3D) {
-			glBegin(GL_LINES);
+			mbv_draw_begin(MBV_DRAW_LINES);
 			for (int i = 0; i < 4; i++) {
-				glVertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[i].ydisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[i].zdisplay[instance]));
 			}
-			glEnd();
+			mbv_draw_end();
 		}
 		else {
-			glBegin(GL_LINES);
-			glVertex3f((float)(shared.shareddata.navpick.xpoints[0].xdisplay[instance]),
+			mbv_draw_begin(MBV_DRAW_LINES);
+			mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[0].xdisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[0].ydisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[0].zdisplay[instance]));
-			glVertex3f((float)(shared.shareddata.navpick.xpoints[1].xdisplay[instance]),
+			mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[1].xdisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[1].ydisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[1].zdisplay[instance]));
-			glVertex3f((float)(shared.shareddata.navpick.xpoints[2].xdisplay[instance]),
+			mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[2].xdisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[2].ydisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[2].zdisplay[instance]));
-			glVertex3f((float)(shared.shareddata.navpick.xpoints[3].xdisplay[instance]),
+			mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[3].xdisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[3].ydisplay[instance]),
 			           (float)(shared.shareddata.navpick.xpoints[3].zdisplay[instance]));
-			glEnd();
+			mbv_draw_end();
 		}
 
 		/* draw first navpick point undraped */
@@ -1960,58 +2011,58 @@ int mbview_drawnavpick(size_t instance) {
 			int inav = shared.shareddata.nav_selected[0];
 			int jpt = shared.shareddata.nav_point_selected[0];
 			const double zdisplay = shared.shareddata.navs[inav].navpts[jpt].point.zdisplay[instance];
-			glColor3f(1.0, 0.0, 0.0);
-			glBegin(GL_LINES);
+			mbv_draw_color3f(1.0, 0.0, 0.0);
+			mbv_draw_begin(MBV_DRAW_LINES);
 			for (int i = 0; i < 4; i++) {
-				glVertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[i].ydisplay[instance]), zdisplay);
 			}
-			glEnd();
+			mbv_draw_end();
 		}
 
 		if (shared.shareddata.navpick_type == MBV_PICK_TWOPOINT) {
 			/* plot second navpick point draped */
 			if (data->display_mode == MBV_DISPLAY_3D && shared.shareddata.navpick.xsegments[2].nls > 0 &&
 			    shared.shareddata.navpick.xsegments[3].nls > 0) {
-				glBegin(GL_LINE_STRIP);
+				mbv_draw_begin(MBV_DRAW_LINE_STRIP);
 				for (int i = 0; i < shared.shareddata.navpick.xsegments[2].nls; i++) {
-					glVertex3f((float)(shared.shareddata.navpick.xsegments[2].lspoints[i].xdisplay[instance]),
+					mbv_draw_vertex3f((float)(shared.shareddata.navpick.xsegments[2].lspoints[i].xdisplay[instance]),
 					           (float)(shared.shareddata.navpick.xsegments[2].lspoints[i].ydisplay[instance]),
 					           (float)(shared.shareddata.navpick.xsegments[2].lspoints[i].zdisplay[instance]));
 				}
-				glEnd();
-				glBegin(GL_LINE_STRIP);
+				mbv_draw_end();
+				mbv_draw_begin(MBV_DRAW_LINE_STRIP);
 				for (int i = 0; i < shared.shareddata.navpick.xsegments[3].nls; i++) {
-					glVertex3f((float)(shared.shareddata.navpick.xsegments[3].lspoints[i].xdisplay[instance]),
+					mbv_draw_vertex3f((float)(shared.shareddata.navpick.xsegments[3].lspoints[i].xdisplay[instance]),
 					           (float)(shared.shareddata.navpick.xsegments[3].lspoints[i].ydisplay[instance]),
 					           (float)(shared.shareddata.navpick.xsegments[3].lspoints[i].zdisplay[instance]));
 				}
-				glEnd();
+				mbv_draw_end();
 			}
 			else if (data->display_mode == MBV_DISPLAY_3D) {
-				glBegin(GL_LINES);
+				mbv_draw_begin(MBV_DRAW_LINES);
 				for (int i = 4; i < 8; i++) {
-					glVertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
+					mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
 					           (float)(shared.shareddata.navpick.xpoints[i].ydisplay[instance]),
 					           (float)(shared.shareddata.navpick.xpoints[i].zdisplay[instance]));
 				}
-				glEnd();
+				mbv_draw_end();
 			}
 			else {
-				glBegin(GL_LINES);
-				glVertex3f((float)(shared.shareddata.navpick.xpoints[4].xdisplay[instance]),
+				mbv_draw_begin(MBV_DRAW_LINES);
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[4].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[4].ydisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[4].zdisplay[instance]));
-				glVertex3f((float)(shared.shareddata.navpick.xpoints[5].xdisplay[instance]),
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[5].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[5].ydisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[5].zdisplay[instance]));
-				glVertex3f((float)(shared.shareddata.navpick.xpoints[6].xdisplay[instance]),
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[6].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[6].ydisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[6].zdisplay[instance]));
-				glVertex3f((float)(shared.shareddata.navpick.xpoints[7].xdisplay[instance]),
+				mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[7].xdisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[7].ydisplay[instance]),
 				           (float)(shared.shareddata.navpick.xpoints[7].zdisplay[instance]));
-				glEnd();
+				mbv_draw_end();
 			}
 
 			/* draw second navpick point undraped */
@@ -2019,12 +2070,12 @@ int mbview_drawnavpick(size_t instance) {
 				const int inav = shared.shareddata.nav_selected[1];
 				const int jpt = shared.shareddata.nav_point_selected[1];
 				const double zdisplay = shared.shareddata.navs[inav].navpts[jpt].point.zdisplay[instance];
-				glBegin(GL_LINES);
+				mbv_draw_begin(MBV_DRAW_LINES);
 				for (int i = 4; i < 8; i++) {
-					glVertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
+					mbv_draw_vertex3f((float)(shared.shareddata.navpick.xpoints[i].xdisplay[instance]),
 					           (float)(shared.shareddata.navpick.xpoints[i].ydisplay[instance]), zdisplay);
 				}
-				glEnd();
+				mbv_draw_end();
 			}
 		}
 	}
@@ -2071,26 +2122,26 @@ int mbview_drawnav(size_t instance, int rez) {
 		for (int inav = 0; inav < shared.shareddata.nnav; inav++) {
       if (shared.shareddata.navs[inav].active) {
   			int icolor = shared.shareddata.navs[inav].color;
-  			glLineWidth((float)(shared.shareddata.navs[inav].size));
-  			glBegin(GL_LINE_STRIP);
+  			mbv_draw_line_width((float)(shared.shareddata.navs[inav].size));
+  			mbv_draw_begin(MBV_DRAW_LINE_STRIP);
   			for (int jpoint = 0; jpoint < shared.shareddata.navs[inav].npoints; jpoint += stride) {
   				/* set size and color */
   				if (shared.shareddata.navs[inav].navpts[jpoint].selected ||
   				    (jpoint < shared.shareddata.navs[inav].npoints - 1 &&
   				     shared.shareddata.navs[inav].navpts[jpoint + 1].selected)) {
-  					glColor3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
+  					mbv_draw_color3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
   					          colortable_object_blue[MBV_COLOR_RED]);
   				}
   				else {
-  					glColor3f(colortable_object_red[icolor], colortable_object_green[icolor], colortable_object_blue[icolor]);
+  					mbv_draw_color3f(colortable_object_red[icolor], colortable_object_green[icolor], colortable_object_blue[icolor]);
   				}
 
   				/* draw points */
-  				glVertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].point.xdisplay[instance]),
+  				mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].point.xdisplay[instance]),
   				           (float)(shared.shareddata.navs[inav].navpts[jpoint].point.ydisplay[instance]),
   				           (float)(shared.shareddata.navs[inav].navpts[jpoint].point.zdisplay[instance]));
   			}
-  			glEnd();
+  			mbv_draw_end();
   		}
     }
 	}
@@ -2103,17 +2154,17 @@ int mbview_drawnav(size_t instance, int rez) {
 		for (int inav = 0; inav < shared.shareddata.nnav; inav++) {
       if (shared.shareddata.navs[inav].active) {
   			int icolor = shared.shareddata.navs[inav].color;
-  			glLineWidth((float)(shared.shareddata.navs[inav].size));
-  			glBegin(GL_LINE_STRIP);
+  			mbv_draw_line_width((float)(shared.shareddata.navs[inav].size));
+  			mbv_draw_begin(MBV_DRAW_LINE_STRIP);
   			for (int jpoint = 0; jpoint < shared.shareddata.navs[inav].npoints - stride; jpoint += stride) {
   				/* set size and color */
   				if (shared.shareddata.navs[inav].navpts[jpoint].selected ||
   				    shared.shareddata.navs[inav].navpts[jpoint + stride].selected) {
-  					glColor3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
+  					mbv_draw_color3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
   					          colortable_object_blue[MBV_COLOR_RED]);
   				}
   				else {
-  					glColor3f(colortable_object_red[icolor], colortable_object_green[icolor], colortable_object_blue[icolor]);
+  					mbv_draw_color3f(colortable_object_red[icolor], colortable_object_green[icolor], colortable_object_blue[icolor]);
   				}
 
   				/*fprintf(stderr,"inav:%d npoints:%d jpoint:%d nls:%d\n",
@@ -2122,7 +2173,7 @@ int mbview_drawnav(size_t instance, int rez) {
   				if (stride == 1)
   					for (int k = 0; k < shared.shareddata.navs[inav].segments[jpoint].nls; k++) {
   						/* draw points */
-  						glVertex3f((float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[k].xdisplay[instance]),
+  						mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[k].xdisplay[instance]),
   						           (float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[k].ydisplay[instance]),
   						           (float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[k].zdisplay[instance]));
   						/*fprintf(stderr,"inav:%d jpoint:%d k:%d zdata:%f zdisplay:%f\n",
@@ -2134,12 +2185,12 @@ int mbview_drawnav(size_t instance, int rez) {
   				/* else draw decimated draped nav */
   				else if (shared.shareddata.navs[inav].segments[jpoint].nls > 0) {
   					/* draw points */
-  					glVertex3f((float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[0].xdisplay[instance]),
+  					mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[0].xdisplay[instance]),
   					           (float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[0].ydisplay[instance]),
   					           (float)(shared.shareddata.navs[inav].segments[jpoint].lspoints[0].zdisplay[instance]));
   				}
   			}
-  			glEnd();
+  			mbv_draw_end();
   		}
     }
 	}
@@ -2160,9 +2211,9 @@ int mbview_drawnav(size_t instance, int rez) {
           if (shared.shareddata.navs[inav].active) {
   			const double timegapuse = 60.0 * shared.shareddata.navs[inav].decimation * view->timegap;
   			if (shared.shareddata.navs[inav].swathbounds && shared.shareddata.navs[inav].nselected > 0) {
-  				glColor3f(colortable_object_red[MBV_COLOR_YELLOW], colortable_object_green[MBV_COLOR_YELLOW],
+  				mbv_draw_color3f(colortable_object_red[MBV_COLOR_YELLOW], colortable_object_green[MBV_COLOR_YELLOW],
   				          colortable_object_blue[MBV_COLOR_YELLOW]);
-  				glLineWidth((float)(shared.shareddata.navs[inav].size));
+  				mbv_draw_line_width((float)(shared.shareddata.navs[inav].size));
 
   				/* draw port side of swath */
   				bool swathbounds_on = false;
@@ -2170,7 +2221,7 @@ int mbview_drawnav(size_t instance, int rez) {
   					/* draw from center at start of selected data */
   					if (!swathbounds_on && shared.shareddata.navs[inav].navpts[jpoint].selected) {
   						swathbounds_on = true;
-  						glBegin(GL_LINE_STRIP);
+  						mbv_draw_begin(MBV_DRAW_LINE_STRIP);
 
   						if (data->display_mode == MBV_DISPLAY_3D && stride == 1) {
   							/* drape segment on the fly */
@@ -2180,13 +2231,13 @@ int mbview_drawnav(size_t instance, int rez) {
 
   							/* draw the segment */
   							for (int i = 0; i < segment.nls; i++) {
-  								glVertex3f((float)(segment.lspoints[i].xdisplay[instance]),
+  								mbv_draw_vertex3f((float)(segment.lspoints[i].xdisplay[instance]),
   								           (float)(segment.lspoints[i].ydisplay[instance]),
   								           (float)(segment.lspoints[i].zdisplay[instance]));
   							}
   						}
   						else {
-  							glVertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
+  							mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.ydisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.zdisplay[instance]));
   						}
@@ -2194,7 +2245,7 @@ int mbview_drawnav(size_t instance, int rez) {
 
   					/* draw during selected data */
   					if (shared.shareddata.navs[inav].navpts[jpoint].selected) {
-  						glVertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointport.xdisplay[instance]),
+  						mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointport.xdisplay[instance]),
   						           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointport.ydisplay[instance]),
   						           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointport.zdisplay[instance]));
   					}
@@ -2213,19 +2264,19 @@ int mbview_drawnav(size_t instance, int rez) {
 
   							/* draw the segment */
   							for (int i = 0; i < segment.nls; i++) {
-  								glVertex3f((float)(segment.lspoints[i].xdisplay[instance]),
+  								mbv_draw_vertex3f((float)(segment.lspoints[i].xdisplay[instance]),
   								           (float)(segment.lspoints[i].ydisplay[instance]),
   								           (float)(segment.lspoints[i].zdisplay[instance]));
   							}
   						}
   						else {
-  							glVertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
+  							mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.ydisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.zdisplay[instance]));
   						}
 
   						swathbounds_on = false;
-  						glEnd();
+  						mbv_draw_end();
   					}
   				}
 
@@ -2235,7 +2286,7 @@ int mbview_drawnav(size_t instance, int rez) {
   					/* draw from center at start of selected data */
   					if (!swathbounds_on && shared.shareddata.navs[inav].navpts[jpoint].selected) {
   						swathbounds_on = true;
-  						glBegin(GL_LINE_STRIP);
+  						mbv_draw_begin(MBV_DRAW_LINE_STRIP);
 
   						if (data->display_mode == MBV_DISPLAY_3D && stride == 1) {
   							/* drape segment on the fly */
@@ -2245,13 +2296,13 @@ int mbview_drawnav(size_t instance, int rez) {
 
   							/* draw the segment */
   							for (int i = 0; i < segment.nls; i++) {
-  								glVertex3f((float)(segment.lspoints[i].xdisplay[instance]),
+  								mbv_draw_vertex3f((float)(segment.lspoints[i].xdisplay[instance]),
   								           (float)(segment.lspoints[i].ydisplay[instance]),
   								           (float)(segment.lspoints[i].zdisplay[instance]));
   							}
   						}
   						else {
-  							glVertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
+  							mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.ydisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.zdisplay[instance]));
   						}
@@ -2259,7 +2310,7 @@ int mbview_drawnav(size_t instance, int rez) {
 
   					/* draw during selected data */
   					if (shared.shareddata.navs[inav].navpts[jpoint].selected) {
-  						glVertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointstbd.xdisplay[instance]),
+  						mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointstbd.xdisplay[instance]),
   						           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointstbd.ydisplay[instance]),
   						           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointstbd.zdisplay[instance]));
   					}
@@ -2278,19 +2329,19 @@ int mbview_drawnav(size_t instance, int rez) {
 
   							/* draw the segment */
   							for (int i = 0; i < segment.nls; i++) {
-  								glVertex3f((float)(segment.lspoints[i].xdisplay[instance]),
+  								mbv_draw_vertex3f((float)(segment.lspoints[i].xdisplay[instance]),
   								           (float)(segment.lspoints[i].ydisplay[instance]),
   								           (float)(segment.lspoints[i].zdisplay[instance]));
   							}
   						}
   						else {
-  							glVertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
+  							mbv_draw_vertex3f((float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.xdisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.ydisplay[instance]),
   							           (float)(shared.shareddata.navs[inav].navpts[jpoint].pointcntr.zdisplay[instance]));
   						}
 
   						swathbounds_on = false;
-  						glEnd();
+  						mbv_draw_end();
   					}
   				}
   			}
@@ -2307,87 +2358,6 @@ int mbview_drawnav(size_t instance, int rez) {
 #ifdef MBV_GETERRORS
 	mbview_glerrorcheck(instance, 1, __func__);
 #endif
-
-	if (mbv_verbose >= 2) {
-		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
-		fprintf(stderr, "dbg2  Return status:\n");
-		fprintf(stderr, "dbg2       status:  %d\n", status);
-	}
-
-	return (status);
-}
-/*------------------------------------------------------------------------------*/
-int mbview_updatenavlist() {
-	if (mbv_verbose >= 2) {
-		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
-		fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
-		fprintf(stderr, "dbg2  Input arguments:\n");
-	}
-
-	/* update nav list */
-	if (shared.init_navlist == MBV_WINDOW_VISIBLE) {
-		/* remove all existing items */
-		XmListDeleteAllItems(shared.mb3d_navlist.mbview_list_navlist);
-
-		if (shared.shareddata.nnav > 0) {
-			/* get number of items */
-			int nitems = 0;
-			for (int inav = 0; inav < shared.shareddata.nnav; inav++) {
-        if (shared.shareddata.navs[inav].active) {
-				  nitems += 1;
-        }
-			}
-
-      if (nitems > 0) {
-
-  			/* allocate array of label XmStrings */
-  			XmString *xstr = (XmString *)malloc(nitems * sizeof(XmString));
-
-  			/* loop over the navs */
-  			nitems = 0;
-  			for (int inav = 0; inav < shared.shareddata.nnav; inav++) {
-          if (shared.shareddata.navs[inav].active) {
-    				/* add list item for each nav */
-    				sprintf(value_string, "%3d | %3d | %s | %d | %s", inav, shared.shareddata.navs[inav].npoints,
-    				        mbview_colorname[shared.shareddata.navs[inav].color], shared.shareddata.navs[inav].size,
-    				        shared.shareddata.navs[inav].name);
-    				xstr[nitems] = XmStringCreateLocalized(value_string);
-    				nitems++;
-          }
-  			}
-
-  			/* add list items */
-  			XmListAddItems(shared.mb3d_navlist.mbview_list_navlist, xstr, nitems, 0);
-
-  			/* deallocate memory no longer needed */
-  			for (int iitem = 0; iitem < nitems; iitem++) {
-  				XmStringFree(xstr[iitem]);
-  			}
-  			free(xstr);
-
-  			/* check for completely selected navs */
-  			int inavselect = MBV_SELECT_NONE;
-  			for (int inav = 0; inav < shared.shareddata.nnav; inav++) {
-          if (shared.shareddata.navs[inav].active) {
-    				if (inavselect == MBV_SELECT_NONE && shared.shareddata.navs[inav].npoints > 1 &&
-    				    shared.shareddata.navs[inav].nselected == shared.shareddata.navs[inav].npoints) {
-    					inavselect = inav;
-    				}
-          }
-  			}
-
-  			/* select first item with fully selected nav */
-  			if (inavselect != MBV_SELECT_NONE) {
-  				const int iitem = inavselect + 1;
-  				XmListSelectPos(shared.mb3d_navlist.mbview_list_navlist, iitem, 0);
-  				XmListSetPos(shared.mb3d_navlist.mbview_list_navlist, MAX(iitem - 5, 1));
-  			}
-
-      }
-		}
-	}
-
-	const int status = MB_SUCCESS;
 
 	if (mbv_verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -2447,7 +2417,7 @@ int mbview_picknavbyname(int verbose, size_t instance, char *name, int *error) {
 		shared.shareddata.nav_point_selected[1] = MBV_SELECT_NONE;
 		shared.shareddata.nav_selected_mbnavadjust[0] = MBV_SELECT_NONE;
 		shared.shareddata.nav_selected_mbnavadjust[1] = MBV_SELECT_NONE;
-		XBell(view->dpy, 100);
+		mbv_ui_bell(instance);
 		for (int i = 0; i < shared.shareddata.nnav; i++) {
 			for (int j = 0; j < shared.shareddata.navs[i].npoints; j++) {
 				shared.shareddata.navs[i].navpts[j].selected = false;

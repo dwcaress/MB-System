@@ -769,6 +769,11 @@ int mbsys_3ddwissl1_preprocess
     double time_d = store->time_d;
     mb_get_date(verbose, time_d, time_i);
 
+    /* start with the heading and attitude values in the record */
+    heading = store->heading;
+    roll = store->roll;
+    pitch = store->pitch;
+
     /* get nav sensordepth heading attitude values for record timestamp
        - this will generally conform to the first pulse of the scan */
     // int interp_status = MB_SUCCESS;
@@ -850,6 +855,17 @@ int mbsys_3ddwissl1_preprocess
       store->pitch = (float)pitch;
       }
 
+    /* save the platform navigation and attitude of the scan, which are the
+       starting values for each pulse below, so that the lever arm and
+       mount angle corrections are applied only once even when no
+       navigation, sensordepth, heading or attitude data are available */
+    const double scan_navlon = store->navlon;
+    const double scan_navlat = store->navlat;
+    const double scan_sensordepth = store->sensordepth;
+    const double scan_heading = heading;
+    const double scan_roll = roll;
+    const double scan_pitch = pitch;
+
     /* do lever arm correction */
     if (platform_ptr != NULL)
       {
@@ -902,12 +918,12 @@ int mbsys_3ddwissl1_preprocess
       pulse->time_d = store->time_d + (double)pulse->time_offset;
 
       /* initialize values */
-      navlon = store->navlon;
-      navlat = store->navlat;
-      sensordepth = store->sensordepth;
-      heading = store->heading;
-      roll = store->roll;
-      pitch = store->pitch;
+      navlon = scan_navlon;
+      navlat = scan_navlat;
+      sensordepth = scan_sensordepth;
+      heading = scan_heading;
+      roll = scan_roll;
+      pitch = scan_pitch;
       pulse->acrosstrack_offset = 0.0;
       pulse->alongtrack_offset = 0.0;
       pulse->sensordepth_offset = 0.0;

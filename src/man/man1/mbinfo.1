@@ -1,4 +1,4 @@
-.TH mbinfo 1 "10 September 2025" "MB-System 5.0" "MB-System 5.0"
+.TH mbinfo 1 "7 September 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbinfo\fP \- Output some basic statistics of swath sonar data files.
 
@@ -10,19 +10,21 @@ Version 5.0
 .br
 [
 .br
+\fB\-\-backscatter\fP
+.br
 \fB\-\-begin-time\fP=\fIyr/mo/da/hr/mn/sc\fP {\fB\-B\fP\fIyr/mo/da/hr/mn/sc\fP}
 .br
 \fB\-\-bounds\fP=\fIwest/east/south/north\fP {\fB\-R\fP\fIwest/east/south/north\fP}
 .br
 \fB\-\-comments\fP {\fB\-C\fP}
 .br
-\fB\-\-debug-record-types
+\fB\-\-debug-record-types\fP
 .br
 \fB\-\-debug-record-contents\fP=\fIidentifier\fP
 .br
 \fB\-\-end-time\fP=\fIyr/mo/da/hr/mn/sc\fP {\fB\-E\fP\fIyr/mo/da/hr/mn/sc\fP}
 .br
-\fB\-\-format\fP=\fIformat_id {-F\fP\fIformat_id\fP}
+\fB\-\-format\fP=\fIformat_id\fP {\fB\-F\fP\fIformat_id\fP}
 .br
 \fB\-\-good-nav\fP {\fB\-G\fP}
 .br
@@ -38,7 +40,7 @@ Version 5.0
 .br
 \fB\-\-output-file\fP {\fB\-O\fP}
 .br
-\fB\-\-output-format\fP=\fIformat_id {\fB\-X\fP\fIformat_id\fP}
+\fB\-\-output-format\fP=\fIformat_id\fP {\fB\-X\fP\fIformat_id\fP}
 .br
 \fB\-\-ping-variances\fP=\fInumber\fP {\fB\-P\fP\fIpings\fP}
 .br
@@ -148,6 +150,19 @@ Christian do Santos Ferreira
   University of Bremen
 
 .SH OPTIONS
+.TP
+.B \-\-backscatter
+Adds a Backscatter section to the output for formats that record how their
+backscatter was processed (Kongsberg formats 58, 59 and 261, and EM3002 data
+of formats 56 and 57): which corrections
+are already applied to the beam amplitude and to the sidescan (source level,
+receiver sensitivity, range loss, flat-seafloor area, the manufacturer's angle
+model, calibration, true-seafloor area, beam pattern table), with the number of pings for each combination, and the
+ranges of the transmit sector frequencies, pulse lengths, absorption
+coefficients, applied source levels and receiver sensitivities, the Kongsberg
+BSN and BSO levels and the calibration offset. The section is not written to
+the *.inf files made with \fB\-O\fP unless this option is given. For other
+formats it says that the information is not available.
 .TP
 .B \-\-begin-time=\fIyr/mo/da/hr/mn/sc\fP \fB\-B\fP\fIyr/mo/da/hr/mn/sc\fP
 .br

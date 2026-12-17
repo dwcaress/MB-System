@@ -271,9 +271,17 @@ constexpr char help_message[] =
     "model selection. The program uses mbset to turn on bathymetry\n"
     "recalculation by raytracing through the sound speed model selected\n"
     "for each swath file.";
-constexpr char usage_message[] =
+constexpr char usage_message_old[] =
     "mbsvpselect -H -N -Idatalist -Ssvplist "
     "[-P0, -P1, -P2/period, -P3/range, -P3/range/1]  -V";
+constexpr char usage_message[] =
+    "mbsvpselect\n"
+    "\t--check-zero-position {-N}\n"
+    "\t--help {-H}\n"
+    "\t--input=datalist {-Idatalist}\n"
+    "\t--method=mode[/period_or_range[/seasonal]] {-Pmode[/period_or_range[/seasonal]]}\n"
+    "\t--svplist=svplist {-Ssvplist}\n"
+    "\t--verbose {-V}\n";
 
 /* ---------------------------------------------------------------- */
 /* Is leap old */
@@ -518,6 +526,12 @@ void fill_struct_inf(inf *inf_hold, char *holder) {
 	inf_hold->flag = 0;
 	inf_hold->file_name = holder;
 
+	/* times are interpreted with mktime() and tm_isdst = 0 throughout, so
+	   that .inf and SVP times are converted the same way */
+	memset(&inf_hold->s_datum_time, 0, sizeof(struct tm));
+	memset(&inf_hold->e_datum_time, 0, sizeof(struct tm));
+	memset(&inf_hold->ave_datum_time, 0, sizeof(struct tm));
+
 	/* reading relative inf file */
 	FILE *fileName = fopen(inf_hold->file_name, "r");
 	if (fileName == nullptr) {
@@ -536,8 +550,12 @@ void fill_struct_inf(inf *inf_hold, char *holder) {
 	int mon;
 	int year;
 	double s_sec;
-	sscanf(buffer, "%*s %d %d %d %i:%i:%lf %*s %*s", &mon, &inf_hold->s_datum_time.tm_mday, &year,
-	       &inf_hold->s_datum_time.tm_hour, &inf_hold->s_datum_time.tm_min, &s_sec);
+	/* use %d, not %i: mbinfo zero-pads the fields and %i reads 08 and 09 as octal */
+	if (sscanf(buffer, "%*s %d %d %d %d:%d:%lf %*s %*s", &mon, &inf_hold->s_datum_time.tm_mday, &year,
+	       &inf_hold->s_datum_time.tm_hour, &inf_hold->s_datum_time.tm_min, &s_sec) != 6) {
+		printf("%s: could not parse the Start of Data time\n", inf_hold->file_name);
+		exit(1);
+	}
 	inf_hold->s_datum_time.tm_mon = mon - 1;
 	inf_hold->s_datum_time.tm_year = year - 1900;
 	s_sec = floor(s_sec);
@@ -562,8 +580,11 @@ void fill_struct_inf(inf *inf_hold, char *holder) {
 
 	fgets(buffer, sizeof buffer, fileName);
 
-	sscanf(buffer, "%*s %d %d %d %i:%i:%lf %*s %*s", &mon, &inf_hold->e_datum_time.tm_mday, &year,
-	       &inf_hold->e_datum_time.tm_hour, &inf_hold->e_datum_time.tm_min, &s_sec);
+	if (sscanf(buffer, "%*s %d %d %d %d:%d:%lf %*s %*s", &mon, &inf_hold->e_datum_time.tm_mday, &year,
+	       &inf_hold->e_datum_time.tm_hour, &inf_hold->e_datum_time.tm_min, &s_sec) != 6) {
+		printf("%s: could not parse the End of Data time\n", inf_hold->file_name);
+		exit(1);
+	}
 
 	inf_hold->e_datum_time.tm_mon = mon - 1;
 	inf_hold->e_datum_time.tm_year = year - 1900;
@@ -620,6 +641,7 @@ double convert_decimal(int deg, int min, int sec) {
 /* ------------------------------------------------------------------- */
 void fill_struct_svp(svp *svp_hold, char *holder) {
 	svp_hold->file_name = holder;
+	memset(&svp_hold->svp_datum_time, 0, sizeof(struct tm));
 
 	/* reading relative svp file */
 	FILE *fileName = fopen(svp_hold->file_name, "r");
@@ -652,9 +674,13 @@ void fill_struct_svp(svp *svp_hold, char *holder) {
 		ptr_mb2 = strstr(buffer, mb2_str);
 		if (ptr_caris != nullptr) {
 			printf("\n%s\n", buffer);
-			sscanf(buffer, "%*s %d-%d  %i:%i:%i %d:%d:%d %d:%d:%d", &year, &yearDay, &svp_hold->svp_datum_time.tm_hour,
+			/* %d, not %i: zero-padded 08 and 09 would be read as octal */
+			if (sscanf(buffer, "%*s %d-%d  %d:%d:%d %d:%d:%d %d:%d:%d", &year, &yearDay, &svp_hold->svp_datum_time.tm_hour,
 			       &svp_hold->svp_datum_time.tm_min, &svp_hold->svp_datum_time.tm_sec, &s_lat_deg, &s_lat_min, &s_lat_sec,
-			       &s_lon_deg, &s_lon_min, &s_lon_sec);
+			       &s_lon_deg, &s_lon_min, &s_lon_sec) < 5) {
+				printf("%s: could not parse the SVP time\n", svp_hold->file_name);
+				exit(1);
+			}
 			svp_hold->svp_datum_time.tm_year = year - 1900;
 			svp_hold->svp_datum_time.tm_yday = yearDay;
 			JulianToGregorian(year, yearDay, &svp_hold->svp_datum_time.tm_year, &svp_hold->svp_datum_time.tm_mon,
@@ -736,6 +762,11 @@ int read_recursive2(char *fname) {
 	strcat(fname, ".inf");
 	FILE *dataFile = fopen(fname, "r");
 	if (dataFile != nullptr) {
+		if (surveyLines_total >= 1000) {
+			fprintf(stderr, "\nToo many survey files referenced (max 1000) - ignoring: %s\n", fname);
+			fclose(dataFile);
+			return counter;
+		}
 		my_strcpy(holder[surveyLines_total], fname);
 		counter += 1;
 		surveyLines_total += 1;
@@ -804,8 +835,12 @@ int read_recursive(char *fileName) {
 
 	int counter = 0;
 	if ((ptr_caris != nullptr) || (ptr_mb1 != nullptr) || (ptr_mb2 != nullptr)) {
-		my_strcpy(svps[svp_total], fileName);
-		counter += 1;
+		if (svp_total >= 1000) {
+			fprintf(stderr, "\nToo many SVP files referenced (max 1000) - ignoring: %s\n", fileName);
+		} else {
+			my_strcpy(svps[svp_total], fileName);
+			counter += 1;
+		}
 	} else {
 		read_recursive(str);
 	}
@@ -1465,11 +1500,94 @@ int main(int argc, char **argv) {
 	char svplist[BUFSIZ] = "svplist.mb-1";
 
 	{
+		static struct option options[] = {{"check-zero-position", no_argument, nullptr, 0},
+		                                   {"help", no_argument, nullptr, 0},
+		                                   {"input", required_argument, nullptr, 0},
+		                                   {"method", required_argument, nullptr, 0},
+		                                   {"svplist", required_argument, nullptr, 0},
+		                                   {"verbose", no_argument, nullptr, 0},
+		                                   {nullptr, 0, nullptr, 0}};
+
+		int option_index;
 		bool errflg = false;
 		int c;
 		bool help = false;
-		while ((c = getopt(argc, argv, "HhI:i:S:s:P:p:VvNn")) != -1)
+		while ((c = getopt_long(argc, argv, "HhI:i:S:s:P:p:VvNn", options, &option_index)) != -1)
 			switch (c) {
+			case 0:
+				if (strcmp("check-zero-position", options[option_index].name) == 0) {
+					zero_test += 1;
+				}
+				else if (strcmp("help", options[option_index].name) == 0) {
+					help = true;
+				}
+				else if (strcmp("input", options[option_index].name) == 0) {
+					sscanf(optarg, "%1023s", datalist);
+				}
+				else if (strcmp("method", options[option_index].name) == 0) {
+					int n1;
+					int n2;
+					int n3;
+					const int n = sscanf(optarg, "%d/%d/%d", &n1, &n2, &n3);
+					n_p2 = n;
+					/* printf("\nthis is n %d \n", n); */
+					if ((n1 != 0) && (n1 != 1) && (n1 != 2) && (n1 != 3)) {
+						puts("Only four options are available: 0 for nearest position, 1 for nearest in time, 2 for both, 3 for nearest "
+						     "in time within range");
+						puts("The default is svp_nearest in position");
+						puts("If option 2 is chosen without specifying time period, 10 hours is the default value");
+						puts("If option 3 is chosen without specifying range, 10000 meters is the default value");
+						puts("If option 3 is chosen two options are available : nearest in time and nearest in month");
+						pause_screen();
+						exit(0);
+					}
+					else {
+						if (n == 0)
+							p_flag = 0;
+						if (n == 1) {
+							p_flag = n1;
+							if (p_flag == 2) {
+								p_3_time = 10;
+								n2 = p_3_time;
+							}
+							if (p_flag == 3) {
+								p_4_range = 10000;
+								n2 = p_4_range;
+							}
+						}
+						if (n == 2) {
+							p_flag = n1;
+							if ((p_flag == 0) || (p_flag == 1))
+								puts("The options -P0 for nearest in position or -P1 for nearest in time do not need further arguments");
+
+							if (p_flag == 2)
+								p_3_time = n2;
+							if (p_flag == 3)
+								p_4_range = n2;
+						}
+						if (n == 3) {
+							p_flag = n1;
+							p_4_range = n2;
+							p_4_flage = n3;
+							if ((p_flag == 0) || (p_flag == 1))
+								puts("The options -P0 for nearest in position or -P1 for nearest in time do not need further arguments");
+
+							if ((p_4_flage != 0) && (p_4_flage != 1)) {
+								puts("If option 3 is chosen two options are available : nearest in time with -P3/0 and nearest in month "
+								     "with -P3/1");
+								pause_screen();
+								exit(0);
+							}
+						}
+					}
+				}
+				else if (strcmp("svplist", options[option_index].name) == 0) {
+					sscanf(optarg, "%1023s", svplist);
+				}
+				else if (strcmp("verbose", options[option_index].name) == 0) {
+					verbose++;
+				}
+				break;
 			case 'H':
 			case 'h':
 				help = true;

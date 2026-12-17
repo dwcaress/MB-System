@@ -35,6 +35,7 @@
 
 // TODO(schwehr): useprevious int boolean -> bool
 
+#include <getopt.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -63,6 +64,7 @@
 #include "mb_process.h"
 #include "mb_status.h"
 #include "mb_xgraphics.h"
+#include "mb_xmutil.h"
 
 #include "mbnavedit.h"
 
@@ -138,7 +140,19 @@ struct mbnavedit_plot_struct {
 static char program_name[] = "MBNAVEDIT";
 static char help_message[] = "MBNAVEDIT is an interactive navigation editor for swath sonar data.\n\tIt can work with any data "
                              "format supported by the MBIO library.\n";
-static char usage_message[] = "mbnavedit [-Byr/mo/da/hr/mn/sc -D  -Eyr/mo/da/hr/mn/sc \n\t-Fformat -Ifile -Ooutfile -X -V -H]";
+static char usage_message[] =
+    "mbnavedit\n"
+    "\t--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}\n"
+    "\t--browse {-D}\n"
+    "\t--end-time=yr/mo/da/hr/mn/sc {-Eyr/mo/da/hr/mn/sc}\n"
+    "\t--format=format_id {-Fformat_id}\n"
+    "\t--gui-mode {-G}\n"
+    "\t--help {-H}\n"
+    "\t--input=file {-Ifile}\n"
+    "\t--strip-comments {-N}\n"
+    "\t--use-ping-data {-P}\n"
+    "\t--run-mbprocess {-X}\n"
+    "\t--verbose {-V}\n\n";
 
 /* status variables */
 static int error = MB_ERROR_NO_ERROR;
@@ -333,9 +347,63 @@ int mbnavedit_init(int argc, char **argv, int *startup_file) {
 	int c;
 	int help = 0;
 
+	static struct option options[] = {{"verbose", no_argument, NULL, 0},
+	                                   {"help", no_argument, NULL, 0},
+	                                   {"begin-time", required_argument, NULL, 0},
+	                                   {"browse", no_argument, NULL, 0},
+	                                   {"end-time", required_argument, NULL, 0},
+	                                   {"format", required_argument, NULL, 0},
+	                                   {"gui-mode", no_argument, NULL, 0},
+	                                   {"input", required_argument, NULL, 0},
+	                                   {"strip-comments", no_argument, NULL, 0},
+	                                   {"use-ping-data", no_argument, NULL, 0},
+	                                   {"run-mbprocess", no_argument, NULL, 0},
+	                                   {NULL, 0, NULL, 0}};
+	int option_index;
+
 	/* process argument list */
-	while ((c = getopt(argc, argv, "VvHhB:b:DdE:e:F:f:GgI:i:NnPpXx")) != -1)
+	while ((c = getopt_long(argc, argv, "VvHhB:b:DdE:e:F:f:GgI:i:NnPpXx", options, &option_index)) != -1)
 		switch (c) {
+		/* long options all return c=0 */
+		case 0:
+			if (strcmp("verbose", options[option_index].name) == 0) {
+				verbose++;
+			}
+			else if (strcmp("help", options[option_index].name) == 0) {
+				help++;
+			}
+			else if (strcmp("begin-time", options[option_index].name) == 0) {
+				sscanf(optarg, "%d/%d/%d/%d/%d/%d", &btime_i[0], &btime_i[1], &btime_i[2], &btime_i[3], &btime_i[4], &btime_i[5]);
+				btime_i[6] = 0;
+			}
+			else if (strcmp("browse", options[option_index].name) == 0) {
+				output_mode = OUTPUT_MODE_BROWSE;
+			}
+			else if (strcmp("end-time", options[option_index].name) == 0) {
+				sscanf(optarg, "%d/%d/%d/%d/%d/%d", &etime_i[0], &etime_i[1], &etime_i[2], &etime_i[3], &etime_i[4], &etime_i[5]);
+				etime_i[6] = 0;
+			}
+			else if (strcmp("format", options[option_index].name) == 0) {
+				sscanf(optarg, "%d", &format);
+			}
+			else if (strcmp("gui-mode", options[option_index].name) == 0) {
+				gui_mode = true;
+			}
+			else if (strcmp("input", options[option_index].name) == 0) {
+				sscanf(optarg, "%1023s", ifile);
+				do_parse_datalist(ifile, format);
+				fileflag++;
+			}
+			else if (strcmp("strip-comments", options[option_index].name) == 0) {
+				strip_comments = true;
+			}
+			else if (strcmp("use-ping-data", options[option_index].name) == 0) {
+				use_ping_data = true;
+			}
+			else if (strcmp("run-mbprocess", options[option_index].name) == 0) {
+				run_mbprocess = true;
+			}
+			break;
 		case 'H':
 		case 'h':
 			help++;
@@ -368,7 +436,7 @@ int mbnavedit_init(int argc, char **argv, int *startup_file) {
 			break;
 		case 'I':
 		case 'i':
-			sscanf(optarg, "%s", ifile);
+			sscanf(optarg, "%1023s", ifile);
 			do_parse_datalist(ifile, format);
 			fileflag++;
 			break;
@@ -663,7 +731,8 @@ int mbnavedit_open_file(int useprevious) {
 			fprintf(stderr, "\nMBIO Error returned from function <mb_read_init>:\n%s\n", message);
 			fprintf(stderr, "\nMultibeam File <%s> not initialized for reading\n", ifile);
 			status = MB_FAILURE;
-			do_error_dialog("Unable to open input file.", "You may not have read", "permission in this directory!");
+			mb_file_open_error_message(ifile_use, error1, error2, error3, sizeof(error1));
+			do_error_dialog(error1, error2, error3);
 			return (status);
 		}
 
@@ -855,6 +924,12 @@ int mbnavedit_dump_data(int hold) {
 		fprintf(stderr, "dbg2       hold:       %d\n", hold);
 	}
 
+	/* cannot hold more records than are in the buffer */
+	if (hold > nbuff)
+		hold = nbuff;
+	if (hold < 0)
+		hold = 0;
+
 	/* write out edited data */
 	if (nfile_open) {
 		for (int iping = 0; iping < nbuff - hold; iping++) {
@@ -1039,7 +1114,7 @@ int mbnavedit_load_data() {
 		ping[0].tint_org = ping[1].tint_org;
 		ping[0].time_d_org = ping[0].time_d;
 	}
-	else if (nbuff == 0) {
+	else if (nbuff == 1) {
 		ping[0].tint = 0.0;
 		ping[0].tint_org = 0.0;
 		ping[0].time_d_org = ping[0].time_d;
@@ -1363,7 +1438,7 @@ int mbnavedit_action_step(int step) {
 		/* get current start of plotting data */
 		bool set = false;
 		const int old_id = current_id;
-		int new_id;
+		int new_id = nbuff - 1;
 		for (int i = 0; i < nbuff; i++) {
 			if (!set && ping[i].file_time_d >= plot_start_time) {
 				new_id = i;
@@ -1583,7 +1658,7 @@ int mbnavedit_action_mouse_pick(int xx, int yy) {
 		int iping;
 		int ix;
 		int iy;
-		for (int i = current_id + 1; i < current_id + nplot; i++) {
+		for (int i = current_id; i < current_id + nplot; i++) {
 			// TODO(schwehr): Why not a switch?
 			if (mbnavplot[active_plot].type == PLOT_TINT) {
 				ix = xx - ping[i].tint_x;
@@ -1609,7 +1684,8 @@ int mbnavedit_action_mouse_pick(int xx, int yy) {
 				ix = xx - ping[i].draft_x;
 				iy = yy - ping[i].draft_y;
 			}
-			// TODO(schwehr): What about else?  It might get a prior value.
+			else
+				continue; /* roll, pitch and heave plots are not pickable */
 			const int range = (int)sqrt((double)(ix * ix + iy * iy));
 			if (range < range_min) {
 				range_min = range;
@@ -1752,6 +1828,8 @@ int mbnavedit_action_mouse_select(int xx, int yy) {
 				ix = xx - ping[i].draft_x;
 				iy = yy - ping[i].draft_y;
 			}
+			else
+				continue; /* roll, pitch and heave plots are not pickable */
 			const int range = (int)sqrt((double)(ix * ix + iy * iy));
 
 			/* if it is close enough select the value
@@ -1870,6 +1948,8 @@ int mbnavedit_action_mouse_deselect(int xx, int yy) {
 				ix = xx - ping[i].draft_x;
 				iy = yy - ping[i].draft_y;
 			}
+			else
+				continue; /* roll, pitch and heave plots are not pickable */
 			const int range = (int)sqrt((double)(ix * ix + iy * iy));
 
 			/* if it is close enough deselect the value
@@ -2140,7 +2220,7 @@ int mbnavedit_action_set_interval(int xx, int yy, int which) {
 		/* if which = 1 set second bound and draw dashed lines */
 		else if (which == 1) {
 			/* unplot old line on all plots */
-			if (interval_set1)
+			if (interval_set2)
 				for (int i = 0; i < number_plots; i++) {
 					xg_drawline(mbnavedit_xgid, interval_bound2, mbnavplot[i].iymin, interval_bound2, mbnavplot[i].iymax,
 					            pixel_values[MB_COLOR_WHITE], XG_DASHLINE);
@@ -2447,7 +2527,7 @@ int mbnavedit_action_interpolate() {
 				}
 				else if (iafter > iping) {
 					ping[iping].time_d = ping[iafter].time_d;
-					ping[iping].tint = ping[iping].time_d - ping[iping - 1].time_d;
+					ping[iping].tint = iping > 0 ? ping[iping].time_d - ping[iping - 1].time_d : 0.0;
 					ping[iping].lonlat_flag = true;
 					timelonlat_change = true;
 				}
@@ -2484,7 +2564,7 @@ int mbnavedit_action_interpolate() {
 					timelonlat_change = true;
 				}
 				else if (ibefore < iping && ibefore > 0) {
-          dtime = ping[iafter].time_d - ping[ibefore - 1].time_d;
+          dtime = ping[ibefore].time_d - ping[ibefore - 1].time_d;
 					if (dtime > 0.0)
 					  ping[iping].lon = ping[ibefore].lon + (ping[ibefore].lon - ping[ibefore - 1].lon) *
 					                                          (ping[iping].time_d - ping[ibefore].time_d) /
@@ -2543,7 +2623,7 @@ int mbnavedit_action_interpolate() {
 					timelonlat_change = true;
 				}
 				else if (ibefore < iping && ibefore > 0) {
-					dtime = ping[iafter].time_d - ping[ibefore - 1].time_d;
+					dtime = ping[ibefore].time_d - ping[ibefore - 1].time_d;
 					if (dtime > 0.0)
 					  ping[iping].lat = ping[ibefore].lat + (ping[ibefore].lat - ping[ibefore - 1].lat) *
 					                                          (ping[iping].time_d - ping[ibefore].time_d) /
@@ -2726,6 +2806,7 @@ int mbnavedit_action_interpolaterepeats() {
 				/* find next changed value */
 				bool found = false;
 				int ibefore = iping - 1;
+				iafter = iping;
 				for (int j = iping + 1; j < nbuff && !found; j++) {
 					if (ping[iping].time_d != ping[j].time_d) {
 						found = true;
@@ -2735,7 +2816,11 @@ int mbnavedit_action_interpolaterepeats() {
 				for (int j = iping; j < iafter; j++) {
 					if (ping[j].tint_select) {
 						ping[j].time_d = ping[ibefore].time_d + (ping[iafter].time_d - ping[ibefore].time_d) *
-						                                            ((double)(iping - ibefore)) / ((double)(iafter - ibefore));
+						                                            ((double)(j - ibefore)) / ((double)(iafter - ibefore));
+						ping[j].file_time_d = ping[j].time_d - file_start_time_d;
+						mb_get_date(verbose, ping[j].time_d, ping[j].time_i);
+						ping[j].tint = ping[j].time_d - ping[j - 1].time_d;
+						ping[j + 1].tint = ping[j + 1].time_d - ping[j].time_d;
 						timelonlat_change = true;
 					}
 				}
@@ -2748,6 +2833,7 @@ int mbnavedit_action_interpolaterepeats() {
 				/* find next changed value */
 				bool found = false;
 				int ibefore = iping - 1;
+				iafter = iping;
 				for (int j = iping + 1; j < nbuff && !found; j++) {
 					if (ping[iping].lon != ping[j].lon) {
 						found = true;
@@ -2755,7 +2841,8 @@ int mbnavedit_action_interpolaterepeats() {
 					}
 				}
 				for (int j = iping; j < iafter; j++) {
-					if (ping[j].lon_select) {
+					if (ping[j].lon_select
+					    && ping[iafter].time_d != ping[ibefore].time_d) {
 						ping[j].lon = ping[ibefore].lon + (ping[iafter].lon - ping[ibefore].lon) *
 						                                      (ping[j].time_d - ping[ibefore].time_d) /
 						                                      (ping[iafter].time_d - ping[ibefore].time_d);
@@ -2771,6 +2858,7 @@ int mbnavedit_action_interpolaterepeats() {
 				/* find next changed value */
 				bool found = false;
 				int ibefore = iping - 1;
+				iafter = iping;
 				for (int j = iping + 1; j < nbuff && !found; j++) {
 					if (ping[iping].lat != ping[j].lat) {
 						found = true;
@@ -2778,7 +2866,8 @@ int mbnavedit_action_interpolaterepeats() {
 					}
 				}
 				for (int j = iping; j < iafter; j++) {
-					if (ping[j].lat_select) {
+					if (ping[j].lat_select
+					    && ping[iafter].time_d != ping[ibefore].time_d) {
 						ping[j].lat = ping[ibefore].lat + (ping[iafter].lat - ping[ibefore].lat) *
 						                                      (ping[j].time_d - ping[ibefore].time_d) /
 						                                      (ping[iafter].time_d - ping[ibefore].time_d);
@@ -2794,6 +2883,7 @@ int mbnavedit_action_interpolaterepeats() {
 				/* find next changed value */
 				bool found = false;
 				int ibefore = iping - 1;
+				iafter = iping;
 				for (int j = iping + 1; j < nbuff && !found; j++) {
 					if (ping[iping].speed != ping[j].speed) {
 						found = true;
@@ -2801,7 +2891,8 @@ int mbnavedit_action_interpolaterepeats() {
 					}
 				}
 				for (int j = iping; j < iafter; j++) {
-					if (ping[j].speed_select) {
+					if (ping[j].speed_select
+					    && ping[iafter].time_d != ping[ibefore].time_d) {
 						ping[j].speed = ping[ibefore].speed + (ping[iafter].speed - ping[ibefore].speed) *
 						                                          (ping[j].time_d - ping[ibefore].time_d) /
 						                                          (ping[iafter].time_d - ping[ibefore].time_d);
@@ -2817,6 +2908,7 @@ int mbnavedit_action_interpolaterepeats() {
 				/* find next changed value */
 				bool found = false;
 				int ibefore = iping - 1;
+				iafter = iping;
 				for (int j = iping + 1; j < nbuff && !found; j++) {
 					if (ping[iping].heading != ping[j].heading) {
 						found = true;
@@ -2824,7 +2916,8 @@ int mbnavedit_action_interpolaterepeats() {
 					}
 				}
 				for (int j = iping; j < iafter; j++) {
-					if (ping[j].heading_select) {
+					if (ping[j].heading_select
+					    && ping[iafter].time_d != ping[ibefore].time_d) {
 						ping[j].heading = ping[ibefore].heading + (ping[iafter].heading - ping[ibefore].heading) *
 						                                              (ping[j].time_d - ping[ibefore].time_d) /
 						                                              (ping[iafter].time_d - ping[ibefore].time_d);
@@ -2840,6 +2933,7 @@ int mbnavedit_action_interpolaterepeats() {
 				/* find next changed value */
 				bool found = false;
 				int ibefore = iping - 1;
+				iafter = iping;
 				for (int j = iping + 1; j < nbuff && !found; j++) {
 					if (ping[iping].draft != ping[j].draft) {
 						found = true;
@@ -2847,7 +2941,8 @@ int mbnavedit_action_interpolaterepeats() {
 					}
 				}
 				for (int j = iping; j < iafter; j++) {
-					if (ping[j].draft_select) {
+					if (ping[j].draft_select
+					    && ping[iafter].time_d != ping[ibefore].time_d) {
 						ping[j].draft = ping[ibefore].draft + (ping[iafter].draft - ping[ibefore].draft) *
 						                                          (ping[j].time_d - ping[ibefore].time_d) /
 						                                          (ping[iafter].time_d - ping[ibefore].time_d);
@@ -2902,7 +2997,7 @@ int mbnavedit_action_revert() {
 					if (ping[i].tint_select) {
 						ping[i].time_d = ping[i].time_d_org;
 						ping[i].file_time_d = ping[i].time_d - file_start_time_d;
-						ping[i].tint = ping[i].time_d - ping[i - 1].time_d;
+						ping[i].tint = i > 0 ? ping[i].time_d - ping[i - 1].time_d : 0.0;
 						timelonlat_change = true;
 						if (i < nbuff - 1)
 							ping[i + 1].tint = ping[i + 1].time_d - ping[i].time_d;
@@ -3146,17 +3241,27 @@ int mbnavedit_action_deletebadtime() {
 			for (int j = i; j < nbuffnew - 1; j++) {
 				ping[j] = ping[j + 1];
 			}
-			if (i > 0)
-				ping[i - 1].tint = ping[i].time_d - ping[i - 1].time_d;
-			if (i == nbuffnew - 2 && i > 0)
-				ping[i].tint = ping[i - 1].tint;
-			else if (i == nbuffnew - 2 && i == 0)
-				ping[i].tint = 0.0;
 			nbuffnew--;
 		}
 	}
 	fprintf(stderr, "Data deleted: nbuff:%d nbuffnew:%d\n", nbuff, nbuffnew);
 	nbuff = nbuffnew;
+	if (current_id > nbuff - 1)
+		current_id = nbuff - 1;
+	if (current_id < 0)
+		current_id = 0;
+
+	/* recompute tint for the compacted buffer -- patching it up incrementally
+	   during the deletion loop above was unreliable when multiple points were
+	   removed in one pass (stale nbuffnew comparisons, tint taken from a point
+	   being deleted), so just recompute cleanly the same way the initial load does */
+	for (int i = 1; i < nbuff; i++) {
+		ping[i].tint = ping[i].time_d - ping[i - 1].time_d;
+	}
+	if (nbuff > 1)
+		ping[0].tint = ping[1].tint;
+	else if (nbuff == 1)
+		ping[0].tint = 0.0;
 
 	const int status = MB_SUCCESS;
 
@@ -3208,7 +3313,13 @@ int mbnavedit_get_smgcmg(int i) {
 	int status = MB_SUCCESS;
 
 	/* calculate speed made good and course made for ping i */
-	if (i < nbuff) {
+	if (i < nbuff && nbuff == 1) {
+		/* only one point in the buffer -- no neighbor exists to compute motion from */
+		ping[i].speed_made_good = 0.0;
+		ping[i].course_made_good = ping[i].heading;
+		status = MB_SUCCESS;
+	}
+	else if (i < nbuff) {
 		double time_d1, lon1, lat1;
 		double time_d2, lon2, lat2;
 		if (i == 0) {
@@ -3352,14 +3463,15 @@ int mbnavedit_get_gaussianmean() {
 		if (!ping[i].mean_ok) {
 			/* find valid points before and after */
 			int jafter = i;
-			for (int j = jbefore; j < nbuff && jafter == i; j++) {
+			for (int j = (jbefore >= 0 ? jbefore : 0); j < nbuff && jafter == i; j++) {
 				if (j < i && !ping[j].lonlat_flag)
 					jbefore = j;
 				if (j > i && !ping[j].lonlat_flag)
 					jafter = j;
 			}
 			if (jbefore >= 0 && jafter > i) {
-				const double dt = (ping[i].time_d - ping[jbefore].time_d) / (ping[jafter].time_d - ping[jbefore].time_d);
+				const double dtime = ping[jafter].time_d - ping[jbefore].time_d;
+				const double dt = dtime > 0.0 ? (ping[i].time_d - ping[jbefore].time_d) / dtime : 0.5;
 				ping[i].lon_dr = ping[jbefore].lon + dt * (ping[jafter].lon - ping[jbefore].lon);
 				ping[i].lat_dr = ping[jbefore].lat + dt * (ping[jafter].lat - ping[jbefore].lat);
 			}
@@ -3444,8 +3556,20 @@ int mbnavedit_get_inversion() {
 		fprintf(stderr, "dbg2  Input arguments:\n");
 	}
 
-	/* set maximum dimensions of the inverse problem */
-	const int nrows = nplot + (nplot - 1) + (nplot - 2);
+	/* nothing to invert with fewer than one point */
+	if (nplot < 1) {
+		if (verbose >= 2) {
+			fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+			fprintf(stderr, "dbg2  Return values:\n");
+			fprintf(stderr, "dbg2       error:       %d\n", error);
+		}
+		return (MB_SUCCESS);
+	}
+
+	/* set maximum dimensions of the inverse problem
+	   (one row per point constrains lon/lat; up to nplot-1 rows constrain speed;
+	   up to nplot-2 rows constrain acceleration -- clamp both to zero for small nplot) */
+	const int nrows = nplot + MAX(nplot - 1, 0) + MAX(nplot - 2, 0);
 	const int ncols = nplot;
 	const int nnz = 3;
 	const int ncycle = 512;
@@ -3480,28 +3604,39 @@ int mbnavedit_get_inversion() {
 	double mtodeglat;
 	mb_coor_scale(verbose, lat_avg, &mtodeglon, &mtodeglat);
 
-	/* allocate space for the inverse problem */
-	double *a;
+	/* allocate space for the inverse problem
+	   (check status after every call -- mb_mallocd() resets *error to
+	   MB_ERROR_NO_ERROR on each successful call, so a later success would
+	   otherwise silently mask an earlier allocation failure) */
+	double *a = NULL;
+	int *ia = NULL;
+	int *nia = NULL;
+	double *d = NULL;
+	double *x = NULL;
+	int *nx = NULL;
+	double *dx = NULL;
+	double *sigma = NULL;
+	double *work = NULL;
 	int status = mb_mallocd(verbose, __FILE__, __LINE__, nnz * nrows * sizeof(double), (void **)&a, &error);
-	int *ia;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, nnz * nrows * sizeof(int), (void **)&ia, &error);
-	int *nia;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, nrows * sizeof(int), (void **)&nia, &error);
-	double *d;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, nrows * sizeof(double), (void **)&d, &error);
-	double *x;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, ncols * sizeof(double), (void **)&x, &error);
-	int *nx;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, ncols * sizeof(int), (void **)&nx, &error);
-	double *dx;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, ncols * sizeof(double), (void **)&dx, &error);
-	double *sigma;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, ncycle * sizeof(double), (void **)&sigma, &error);
-	double *work;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, ncycle * sizeof(double), (void **)&work, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, nnz * nrows * sizeof(int), (void **)&ia, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, nrows * sizeof(int), (void **)&nia, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, nrows * sizeof(double), (void **)&d, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, ncols * sizeof(double), (void **)&x, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, ncols * sizeof(int), (void **)&nx, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, ncols * sizeof(double), (void **)&dx, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, ncycle * sizeof(double), (void **)&sigma, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, ncycle * sizeof(double), (void **)&work, &error);
 
 	/* do inversion */
-	if (error == MB_ERROR_NO_ERROR) {
+	if (status == MB_SUCCESS) {
 		/* set message */
 		char string[MB_PATH_MAXLINE];
 		sprintf(string, "Setting up inversion of %d longitude points", nplot);
@@ -3787,7 +3922,18 @@ int mbnavedit_get_inversion() {
 	}
 
 	/* if error initializing memory then don't invert */
-	else if (error != MB_ERROR_NO_ERROR) {
+	else if (status != MB_SUCCESS) {
+		/* free whatever was allocated before the failure */
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&a, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&ia, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&nia, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&d, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&x, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&nx, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&dx, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&sigma, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&work, &error);
+
 		mb_error(verbose, error, &message);
 		fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
 		do_error_dialog("Unable to invert for smooth", "navigation due to a memory", "allocation error!");
@@ -3984,6 +4130,11 @@ int mbnavedit_plot_all() {
 		}
 
 		/* make sure min max values aren't too small */
+		if ((time_max - time_min) < 1.0e-6) {
+			center = 0.5 * (time_min + time_max);
+			time_min = center - 0.5;
+			time_max = center + 0.5;
+		}
 		if ((tint_max - tint_min) < 0.01) {
 			center = 0.5 * (tint_min + tint_max);
 			tint_min = center - 0.005;

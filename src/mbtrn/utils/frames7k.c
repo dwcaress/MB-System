@@ -548,7 +548,7 @@ void parse_args(int argc, char **argv, app_cfg_t *cfg)
         }
     }
     if(cfg->file_paths != NULL && mlist_size(cfg->file_paths) > 0) {
-        fprintf(stderr,"files specified, using FILE mode\n", optind);
+        fprintf(stderr,"files specified, using FILE mode\n");
         cfg->mode = IMODE_FILE;
     }
 

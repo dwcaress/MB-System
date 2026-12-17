@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbinfo</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  10 September 2025 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  7 September 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -33,6 +33,9 @@ Version 5.0
 [
 <BR>
 
+<B>--backscatter</B>
+<BR>
+
 <B>--begin-time</B>=<I>yr/mo/da/hr/mn/sc</I> {<B>-B</B><I>yr/mo/da/hr/mn/sc</I>}
 <BR>
 
@@ -42,16 +45,16 @@ Version 5.0
 <B>--comments</B> {<B>-C</B>}
 <BR>
 
-<B>--debug-record-types
+<B>--debug-record-types</B>
 <BR>
 
---debug-record-contents</B>=<I>identifier</I>
+<B>--debug-record-contents</B>=<I>identifier</I>
 <BR>
 
 <B>--end-time</B>=<I>yr/mo/da/hr/mn/sc</I> {<B>-E</B><I>yr/mo/da/hr/mn/sc</I>}
 <BR>
 
-<B>--format</B>=<I>format_id {-F</I><I>format_id</I>}
+<B>--format</B>=<I>format_id</I> {<B>-F</B><I>format_id</I>}
 <BR>
 
 <B>--good-nav</B> {<B>-G</B>}
@@ -75,7 +78,7 @@ Version 5.0
 <B>--output-file</B> {<B>-O</B>}
 <BR>
 
-<B>--output-format</B>=<I>format_id {</I><B>-X</B><I>format_id</I>}
+<B>--output-format</B>=<I>format_id</I> {<B>-X</B><I>format_id</I>}
 <BR>
 
 <B>--ping-variances</B>=<I>number</I> {<B>-P</B><I>pings</I>}
@@ -205,6 +208,19 @@ Christian do Santos Ferreira
 <H2>OPTIONS</H2>
 
 <DL COMPACT>
+<DT><B>--backscatter</B>
+
+<DD>
+Adds a Backscatter section to the output for formats that record how their
+backscatter was processed (Kongsberg formats 58, 59 and 261): which corrections
+are already applied to the beam amplitude and to the sidescan (source level,
+receiver sensitivity, range loss, flat-seafloor area, the manufacturer's angle
+model, calibration, true-seafloor area, beam pattern table), with the number of pings for each combination, and the
+ranges of the transmit sector frequencies, pulse lengths, absorption
+coefficients, applied source levels and receiver sensitivities, the Kongsberg
+BSN and BSO levels and the calibration offset. The section is not written to
+the *.inf files made with <B>-O</B> unless this option is given. For other
+formats it says that the information is not available.
 <DT><B>--begin-time=</B><I>yr/mo/da/hr/mn/sc</I> <B>-B</B><I>yr/mo/da/hr/mn/sc</I>
 
 <DD>
@@ -645,7 +661,7 @@ No currently known bugs.
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 10 September 2025</P></CENTER>
+Last Updated: 7 September 2026</P></CENTER>
 
 <HR>
 <center>

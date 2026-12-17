@@ -50,6 +50,7 @@ set(SRC
     mb_get.c
     mb_get_all.c
     mb_get_value.c
+    mb_history.c
     mb_mem.c
     mb_navint.c
     mb_platform.c
@@ -89,6 +90,7 @@ set(SRC
     mbr_em710raw.c
     mbr_emoldraw.c
     mbr_hir2rnav.c
+    mbr_hisasall.c
     mbr_hs10jams.c
     mbr_hsatlraw.c
     mbr_hsds2lam.c
@@ -126,6 +128,8 @@ set(SRC
     mbr_oicmbari.c
     mbr_omghdcsj.c
     mbr_photgram.c
+    mbr_r2sonicp.c
+    mbr_r2sonicr.c
     mbr_reson7k3.c
     mbr_reson7kr.c
     mbr_samesurf.c
@@ -141,6 +145,7 @@ set(SRC
     mbr_sburicen.c
     mbr_sburivax.c
     mbr_segysegy.c
+    mbr_simekraw.c
     mbr_soirovnv.c
     mbr_soiusbln.c
     mbr_swplssxi.c
@@ -157,6 +162,7 @@ set(SRC
     mbsys_elac.c
     mbsys_elacmk2.c
     mbsys_hdcs.c
+    mbsys_hisas.c
     mbsys_hs10.c
     mbsys_hsds.c
     mbsys_hsmd.c
@@ -172,6 +178,7 @@ set(SRC
     mbsys_navnetcdf.c
     mbsys_netcdf.c
     mbsys_oic.c
+    mbsys_r2sonic.c
     mbsys_reson.c
     mbsys_reson7k.c
     mbsys_reson7k3.c
@@ -182,6 +189,7 @@ set(SRC
     mbsys_simrad.c
     mbsys_simrad2.c
     mbsys_simrad3.c
+    mbsys_simradek.c
     mbsys_singlebeam.c
     mbsys_stereopair.c
     mbsys_surf.c
@@ -193,10 +201,9 @@ if(buildGSF)
   set(SRC ${SRC} mbsys_gsf.c mbr_gsfgenmb.c)
 endif()
 
-set(HEADERS 
+set(HEADERS
     mb_define.h
     mb_format.h
-    mb_info.h
     mb_io.h
     mb_process.h
     mb_segy.h
@@ -220,7 +227,17 @@ endif()
 target_link_libraries(
   mbio
   PRIVATE NetCDF::NetCDF mbbitpack mbbsio mbsapi LibPROJ::LibPROJ
-  PUBLIC TIRPC::TIRPC m)
+  PUBLIC TIRPC::TIRPC ${MB_SYSLIBS})
+if(WIN32)
+  # mb_define.h includes mb_xdr_win32.h, so every user of mbio needs its
+  # include directory; mb_defaults.c uses gethostname() from Winsock
+  target_link_libraries(mbio PUBLIC mb_xdr_win32 PRIVATE ws2_32)
+endif()
+# mb_io.h marks exported data with __declspec(dllexport/dllimport) for MSVC
+# DLL builds; a static mbio library must not get those markers.
+if(MSVC AND NOT BUILD_SHARED_LIBS)
+  target_compile_definitions(mbio PUBLIC MBIO_STATIC)
+endif()
 if (buildTRN)
   target_link_libraries(
     mbio

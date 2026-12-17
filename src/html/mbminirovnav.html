@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbminirovnav</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  7 September 2019 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  7 September 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -55,10 +55,10 @@ Version 5.0
 <B>--output</B>=<I>file</I>
 <BR>
 
-<B>--rov-dive-start</B>=<I>yyyymmddhhmmss</I>
+<B>--rov-dive-start</B>=<I>yyyy/mo/da/hr/mn/sc</I>
 <BR>
 
-<B>--rov-dive-end</B>=<I>yyyymmddhhmmss</I>
+<B>--rov-dive-end</B>=<I>yyyy/mo/da/hr/mn/sc</I>
 <BR>
 
 <B>--utm-zone</B>=<I>zone_id/NorS</I>
@@ -157,9 +157,9 @@ This option causes repeated position values to be replaced with
 values linearly interpolated between the occasional changed (new) values.
 See the discussion in the example section section below for why this option
 is not recommended.
-TP
-<B>--interval</B>=<I>seconds</I>
+<DT><B>--interval</B>=<I>seconds</I>
 
+<DD>
 <BR>
 
 This option sets the time interval in seconds of the output format 165 ROV
@@ -170,13 +170,13 @@ navigation data. The default is 1.0 seconds.
 <BR>
 
 Specifies the filename for the output format 165 ROV navigation data.
-<DT><B>--rov-dive-start</B>=<I>yyyymmddhhmmss</I>
+<DT><B>--rov-dive-start</B>=<I>yyyy/mo/da/hr/mn/sc</I>
 
 <DD>
 <BR>
 
 Specifies the start time of the output format 165 ROV navigation data.
-<DT><B>--rov-dive-end</B>=<I>yyyymmddhhmmss</I>
+<DT><B>--rov-dive-end</B>=<I>yyyy/mo/da/hr/mn/sc</I>
 
 <DD>
 <BR>
@@ -191,10 +191,10 @@ Specifies the UTM zone used to calculate UTM eastings and northings from the
 longitude and latitude values derived from the NAV log file. By default,
 <B>mbminirovnav</B> calculates the UTM zone based on the average longitude and
 latitude contained in the input NAV log file.
-<DT><B>--verbose</B> ]
+<DT><B>--verbose</B>
 
 <DD>
-The --verbose option causes the program to be verbose.
+The <B>--verbose</B> option causes the program to be verbose.
 <P>
 </DL>
 <A NAME="lbAH">&nbsp;</A>
@@ -743,7 +743,7 @@ Da.
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 7 September 2019</P></CENTER>
+Last Updated: 7 September 2026</P></CENTER>
 
 <HR>
 <center>

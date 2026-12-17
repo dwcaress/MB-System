@@ -48,7 +48,9 @@
 #include "mb_io.h"
 #include "mb_process.h"
 #include "mb_status.h"
+#include "mbsys_kmbes.h"
 #include "mbsys_ldeoih.h"
+#include "mbsys_simrad2.h"
 
 constexpr int MBPREPROCESS_ALLOC_CHUNK = 1000;
 
@@ -69,6 +71,41 @@ constexpr mb_u_char MBPREPROCESS_TIME_LATENCY_APPLY_UNUSED = 0x40;
 constexpr mb_u_char MBPREPROCESS_TIME_LATENCY_APPLY_ALL_ANCILLIARY = 0x7F;
 constexpr mb_u_char MBPREPROCESS_TIME_LATENCY_APPLY_SURVEY = 0x80;
 constexpr mb_u_char MBPREPROCESS_TIME_LATENCY_APPLY_ALL = 0xFF;
+
+/* Reson 7k (format 89) asynchronous data sources, highest priority first,
+   following the order the format 89 reader uses itself (mbr_reson7k3.c):
+   position 1015 Navigation, 1003 Position; sensor depth 1015 Navigation
+   (the earlier default of this program), 1008 Depth; heading 1015
+   Navigation, 1016 Attitude, 1013 Heading, 1004 Custom Attitude; roll,
+   pitch and heave 1016 Attitude, 1012 Roll Pitch Heave, 1004 Custom Attitude. */
+constexpr int MBPREPROCESS_RESON7K3_NAV_SOURCES[] = {MB_DATA_NAV, MB_DATA_NAV1};
+constexpr int MBPREPROCESS_RESON7K3_SENSORDEPTH_SOURCES[] = {MB_DATA_NAV, MB_DATA_SENSORDEPTH};
+constexpr int MBPREPROCESS_RESON7K3_HEADING_SOURCES[] = {MB_DATA_NAV, MB_DATA_ATTITUDE, MB_DATA_HEADING,
+                                                         MB_DATA_ATTITUDE2};
+constexpr int MBPREPROCESS_RESON7K3_ATTITUDE_SOURCES[] = {MB_DATA_ATTITUDE, MB_DATA_ATTITUDE1, MB_DATA_ATTITUDE2};
+
+/* Choose the asynchronous source automatically from the record kinds found in
+   the data: switch *async to kind if kind is one of the sources and either no
+   data have been taken from the current source yet or kind has a higher
+   priority. Data already taken from a lower priority source are discarded
+   (*n = 0), so the values are never a mixture of two sources. */
+template <size_t N>
+static void mbpreprocess_auto_source(int kind, const int (&sources)[N], int *async, int *n) {
+  if (kind == *async)
+    return;
+  size_t rank_kind = N;
+  size_t rank_async = N;
+  for (size_t i = 0; i < N; i++) {
+    if (sources[i] == kind)
+      rank_kind = i;
+    if (sources[i] == *async)
+      rank_async = i;
+  }
+  if (rank_kind < N && (*n == 0 || rank_kind < rank_async)) {
+    *async = kind;
+    *n = 0;
+  }
+}
 
 // #define DEBUG_MBPREPROCESS 1
 
@@ -156,8 +193,9 @@ constexpr char usage_message[] =
     "\t--kluge-ignore-duplicate-pings\n"
     "\t--kluge-xducer-depth-from-heave\n"
     "\t--kluge-xducer-depth-from-sensordepth\n"
-    "\t--kluge-xducer-depth-from-heave-and-sensordepth\n";
-    
+    "\t--kluge-xducer-depth-from-heave-and-sensordepth\n"
+    "\t--kluge-rangescale\n"
+    "\t--kluge-fix-wissl2-ranges\n";
 /*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
@@ -207,6 +245,9 @@ int main(int argc, char **argv) {
   bool kluge_xducer_depth_from_heave = false;
   bool kluge_xducer_depth_from_sensordepth = false;
   bool kluge_xducer_depth_from_heaveandsensordepth = false;
+  bool kluge_rangescale = false;
+  double kluge_rangescale_factor = 1.0;
+  bool kluge_fix_wissl2_ranges = false;
 
   mb_path sensordepth_file;
   memset(sensordepth_file, 0, sizeof(mb_path));
@@ -252,6 +293,28 @@ int main(int argc, char **argv) {
   int attitude_file_format = 0;
   int attitude_async = MB_DATA_DATA;
   int attitude_sensor = -1;
+  /* Kongsberg kmall (format 261) data can carry #SKM attitude/heading/navigation
+      samples from two sensor systems (kinds MB_DATA_NAV1 and MB_DATA_NAV2), only
+      one of which the sonar's own real-time processing actually uses - see
+      mbsys_kmbes_active_attitude_system(). When the user has not explicitly
+      chosen a kind via --nav-async/--heading-async/--attitude-async (or a
+      --nav-file/--heading-file/--attitude-file), these flags mark that
+      nav_async/heading_async/attitude_async should each be resolved dynamically,
+      once the file's own #IIP installation record has been read, to whichever
+      of MB_DATA_NAV1/MB_DATA_NAV2 it marks active - falling back to
+      MB_DATA_NAV1 if that is never determined. */
+  bool nav_async_kmall_auto = false;
+  bool heading_async_kmall_auto = false;
+  bool attitude_async_kmall_auto = false;
+  /* Reson 7k (format 89) data carry position, heading and attitude in different
+      records depending on the installation (e.g. 1015/1016, or 1003, 1012 and
+      1013 for a T50 without a navigation system feeding the sonar). When the user
+      has not chosen a source, these flags mark that each is chosen from the
+      records found, by the priorities in MBPREPROCESS_RESON7K3_*_SOURCES. */
+  bool nav_async_reson7k3_auto = false;
+  bool sensordepth_async_reson7k3_auto = false;
+  bool heading_async_reson7k3_auto = false;
+  bool attitude_async_reson7k3_auto = false;
   bool zero_heave = false;
   merge_t soundspeed_mode = MBPREPROCESS_MERGE_OFF;
   int soundspeed_file_format = 0;
@@ -309,12 +372,13 @@ int main(int argc, char **argv) {
                                       {"time-latency-apply-all-ancilliary", no_argument, nullptr, 0},
                                       {"time-latency-apply-survey", no_argument, nullptr, 0},
                                       {"time-latency-apply-all", no_argument, nullptr, 0},
-                                      {"time-latency-apply-nav", no_argument, nullptr, 0},
+                                      {"time-latency-apply-altitude", no_argument, nullptr, 0},
                                       {"filter", required_argument, nullptr, 0},
                                       {"filter-apply-nav", no_argument, nullptr, 0},
                                       {"filter-apply-sensordepth", no_argument, nullptr, 0},
                                       {"filter-apply-heading", no_argument, nullptr, 0},
                                       {"filter-apply-attitude", no_argument, nullptr, 0},
+                                      {"filter-apply-altitude", no_argument, nullptr, 0},
                                       {"filter-apply-all-ancilliary", no_argument, nullptr, 0},
                                       {"recalculate-bathymetry", no_argument, nullptr, 0},
                                       {"no-change-survey", no_argument, nullptr, 0},
@@ -346,6 +410,8 @@ int main(int argc, char **argv) {
                                       {"kluge-xducer-depth-from-heave", no_argument, nullptr, 0},
                                       {"kluge-xducer-depth-from-sensordepth", no_argument, nullptr, 0},
                                       {"kluge-xducer-depth-from-heave-and-sensordepth", no_argument, nullptr, 0},
+                                      {"kluge-rangescale", required_argument, nullptr, 0},
+                                      {"kluge-fix-wissl2-ranges", no_argument, nullptr, 0},
                                       {nullptr, 0, nullptr, 0}};
 
     int option_index;
@@ -365,7 +431,7 @@ int main(int argc, char **argv) {
         /*-------------------------------------------------------
          * Define input file and format (usually a datalist) */
         else if (strcmp("input", options[option_index].name) == 0) {
-          strcpy(read_file, optarg);
+          snprintf(read_file, sizeof(read_file), "%s", optarg);
         }
         else if (strcmp("format", options[option_index].name) == 0) {
           /* n = */ sscanf(optarg, "%d", &format);
@@ -398,7 +464,7 @@ int main(int argc, char **argv) {
          * Define source of navigation - could be an external file
          * or an internal asynchronous record */
         else if (strcmp("nav-file", options[option_index].name) == 0) {
-          strcpy(nav_file, optarg);
+          snprintf(nav_file, sizeof(nav_file), "%s", optarg);
           nav_mode = MBPREPROCESS_MERGE_FILE;
           preprocess_pars.recalculate_bathymetry = true;
         }
@@ -419,7 +485,7 @@ int main(int argc, char **argv) {
          * Define source of sensordepth - could be an external file
          * or an internal asynchronous record */
         else if (strcmp("sensordepth-file", options[option_index].name) == 0) {
-          strcpy(sensordepth_file, optarg);
+          snprintf(sensordepth_file, sizeof(sensordepth_file), "%s", optarg);
           sensordepth_mode = MBPREPROCESS_MERGE_FILE;
           preprocess_pars.recalculate_bathymetry = true;
         }
@@ -440,7 +506,7 @@ int main(int argc, char **argv) {
          * Define source of heading - could be an external file
          * or an internal asynchronous record */
         else if (strcmp("heading-file", options[option_index].name) == 0) {
-          strcpy(heading_file, optarg);
+          snprintf(heading_file, sizeof(heading_file), "%s", optarg);
           heading_mode = MBPREPROCESS_MERGE_FILE;
           preprocess_pars.recalculate_bathymetry = true;
         }
@@ -461,7 +527,7 @@ int main(int argc, char **argv) {
          * Define source of altitude - could be an external file
          * or an internal asynchronous record */
         else if (strcmp("altitude-file", options[option_index].name) == 0) {
-          strcpy(altitude_file, optarg);
+          snprintf(altitude_file, sizeof(altitude_file), "%s", optarg);
           altitude_mode = MBPREPROCESS_MERGE_FILE;
         }
         else if (strcmp("altitude-file-format", options[option_index].name) == 0) {
@@ -479,7 +545,7 @@ int main(int argc, char **argv) {
          * Define source of attitude - could be an external file
          * or an internal asynchronous record */
         else if (strcmp("attitude-file", options[option_index].name) == 0) {
-          strcpy(attitude_file, optarg);
+          snprintf(attitude_file, sizeof(attitude_file), "%s", optarg);
           attitude_mode = MBPREPROCESS_MERGE_FILE;
           preprocess_pars.recalculate_bathymetry = true;
         }
@@ -503,7 +569,7 @@ int main(int argc, char **argv) {
          * Define source of soundspeed - could be an external file
          * or an internal asynchronous record */
         else if (strcmp("soundspeed-file", options[option_index].name) == 0) {
-          strcpy(soundspeed_file, optarg);
+          snprintf(soundspeed_file, sizeof(soundspeed_file), "%s", optarg);
           soundspeed_mode = MBPREPROCESS_MERGE_FILE;
           preprocess_pars.modify_soundspeed = true;
           preprocess_pars.recalculate_bathymetry = true;
@@ -529,7 +595,7 @@ int main(int argc, char **argv) {
          * will be applied to - nav, sensordepth, heading, attitude,
          * or all. */
         else if (strcmp("time-latency-file", options[option_index].name) == 0) {
-          strcpy(time_latency_file, optarg);
+          snprintf(time_latency_file, sizeof(time_latency_file), "%s", optarg);
           time_latency_mode = MB_SENSOR_TIME_LATENCY_MODEL;
         }
         else if (strcmp("time-latency-file-format", options[option_index].name) == 0) {
@@ -557,7 +623,7 @@ int main(int argc, char **argv) {
           preprocess_pars.recalculate_bathymetry = true;
         }
         else if (strcmp("time-latency-apply-altitude", options[option_index].name) == 0) {
-          time_latency_apply = time_latency_apply | MBPREPROCESS_TIME_LATENCY_APPLY_ATTITUDE;
+          time_latency_apply = time_latency_apply | MBPREPROCESS_TIME_LATENCY_APPLY_ALTITUDE;
           preprocess_pars.recalculate_bathymetry = true;
         }
         else if (strcmp("time-latency-apply-all-ancilliary", options[option_index].name) == 0) {
@@ -595,7 +661,7 @@ int main(int argc, char **argv) {
           preprocess_pars.recalculate_bathymetry = true;
         }
         else if (strcmp("filter-apply-altitude", options[option_index].name) == 0) {
-          filter_apply = filter_apply | MBPREPROCESS_TIME_LATENCY_APPLY_ATTITUDE;
+          filter_apply = filter_apply | MBPREPROCESS_TIME_LATENCY_APPLY_ALTITUDE;
           preprocess_pars.recalculate_bathymetry = true;
         }
         else if (strcmp("filter-apply-all-ancilliary", options[option_index].name) == 0) {
@@ -809,6 +875,21 @@ int main(int argc, char **argv) {
           preprocess_pars.n_kluge++;
         	kluge_xducer_depth_from_heaveandsensordepth = true;
         }
+        else if (strcmp("kluge-rangescale", options[option_index].name) == 0) {
+          const int n = sscanf(optarg, "%lf", &	kluge_rangescale_factor);
+          if (n == 1) {
+            preprocess_pars.kluge_id[preprocess_pars.n_kluge] = MB_PR_KLUGE_RANGESCALE;
+            double *dptr = (double *)&preprocess_pars.kluge_pars[preprocess_pars.n_kluge * MB_PR_KLUGE_PAR_SIZE];
+            *dptr = kluge_rangescale_factor;
+            preprocess_pars.n_kluge++;
+            kluge_rangescale = true;
+          }
+        }
+        else if (strcmp("kluge-fix-wissl2-ranges", options[option_index].name) == 0) {
+          preprocess_pars.kluge_id[preprocess_pars.n_kluge] = MB_PR_KLUGE_FIXWISSL2RANGES;
+          preprocess_pars.n_kluge++;
+          kluge_fix_wissl2_ranges = true;
+        }
 
         break;
       case '?':
@@ -846,7 +927,7 @@ int main(int argc, char **argv) {
     mb_path fileroot;
     int testformat = 0;
     int formaterror = MB_ERROR_NO_ERROR;
-    mb_get_format(verbose, read_file, fileroot, &format, &formaterror);
+    mb_get_format(verbose, read_file, fileroot, &testformat, &formaterror);
     if (format == 0)
       format = testformat;
 
@@ -1000,6 +1081,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "dbg2       kluge_xducer_depth_from_heave        %d\n", kluge_xducer_depth_from_heave);
     fprintf(stderr, "dbg2       kluge_xducer_depth_from_sensordepth  %d\n", kluge_xducer_depth_from_sensordepth);
     fprintf(stderr, "dbg2       kluge_xducer_depth_from_heaveandsensordepth  %d\n", kluge_xducer_depth_from_heaveandsensordepth);
+    fprintf(stderr, "dbg2       kluge_rangescale                     %d\n", kluge_rangescale);
+    fprintf(stderr, "dbg2       kluge_rangescale_factor              %f\n", kluge_rangescale_factor);
+    fprintf(stderr, "dbg2       kluge_fix_wissl2_ranges              %d\n", kluge_fix_wissl2_ranges);
     fprintf(stderr, "dbg2  Additional output:\n");
     fprintf(stderr, "dbg2       output_sensor_fnv:            %d\n", output_sensor_fnv);
     fprintf(stderr, "dbg2  Skip existing output files:\n");
@@ -1122,6 +1206,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "     kluge_xducer_depth_from_heave        %d\n", kluge_xducer_depth_from_heave);
     fprintf(stderr, "     kluge_xducer_depth_from_sensordepth  %d\n", kluge_xducer_depth_from_sensordepth);
     fprintf(stderr, "     kluge_xducer_depth_from_heaveandsensordepth  %d\n", kluge_xducer_depth_from_heaveandsensordepth);
+    fprintf(stderr, "     kluge_rangescale                     %d\n", kluge_rangescale);
+    fprintf(stderr, "     kluge_rangescale_factor              %f\n", kluge_rangescale_factor);
+    fprintf(stderr, "     kluge_fix_wissl2_ranges              %d\n", kluge_fix_wissl2_ranges);
     fprintf(stderr, "Additional output:\n");
     fprintf(stderr, "     output_sensor_fnv:            %d\n", output_sensor_fnv);
     fprintf(stderr, "Skip existing output files:\n");
@@ -1139,16 +1226,8 @@ int main(int argc, char **argv) {
   struct mb_sensor_struct *sensor_rollpitch = nullptr;
   struct mb_sensor_struct *sensor_target = nullptr;
 
-  /*-------------------------------------------------------------------*/
-  /* load platform definition if specified */
-  if (use_platform_file) {
-    status = mb_platform_read(verbose, platform_file, (void **)&platform, &error);
-    if (status == MB_FAILURE) {
-      fprintf(stderr, "\nUnable to open and parse platform file: %s\n", platform_file);
-      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-      exit(MB_ERROR_OPEN_FAIL);
-    }
-
+  /* apply the command line sensor choices to a platform model, and get its sensor structures */
+  auto apply_platform_sources = [&]() {
     /* reset data sources according to commands */
     if (nav_sensor >= 0)
       platform->source_position = nav_sensor;
@@ -1180,6 +1259,18 @@ int main(int argc, char **argv) {
       target_sensor = platform->source_bathymetry;
     if (target_sensor >= 0)
       sensor_target = &(platform->sensors[target_sensor]);
+  };
+
+  /*-------------------------------------------------------------------*/
+  /* load platform definition if specified */
+  if (use_platform_file) {
+    status = mb_platform_read(verbose, platform_file, (void **)&platform, &error);
+    if (status == MB_FAILURE) {
+      fprintf(stderr, "\nUnable to open and parse platform file: %s\n", platform_file);
+      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+      exit(MB_ERROR_OPEN_FAIL);
+    }
+    apply_platform_sources();
   }
 
   /* asynchronous navigation, heading, altitude, attitude, soundspeed data */
@@ -1296,10 +1387,9 @@ int main(int argc, char **argv) {
   double altitude_org;
   double sensordepth_org;
   double draft_org;
-  double roll_org, roll_delta;
-  double pitch_org, pitch_delta;
+  double roll_org;
+  double pitch_org;
   double heave_org;
-  double depth_offset_change;
 
   /* arrays for asynchronous data accessed using mb_extract_nnav() */
   int nanavmax = MB_NAV_MAX;
@@ -1328,6 +1418,7 @@ int main(int argc, char **argv) {
   int n_rt_att3 = 0;
   int n_rt_files = 0;
   int n_rt_dup_timestamp = 0;
+  int n_rt_data_missing = 0;
 
   int n_wt_data = 0;
   int n_wt_comment = 0;
@@ -1522,6 +1613,8 @@ int main(int argc, char **argv) {
       oformat = MBF_IMAGEMBA;
     else if (iformat == MBF_3DWISSLR)
       oformat = MBF_3DWISSLP;
+    else if (iformat == MBF_R2SONICR)
+      oformat = MBF_R2SONICP;
     else if (iformat == MBF_OICGEODA)
       oformat = MBF_OICMBARI;
     else if (iformat == MBF_SB2100RW)
@@ -1537,17 +1630,15 @@ int main(int argc, char **argv) {
 
     /* if a different output directory was set by user, reset file path */
     if (output_directory_set) {
-      char buffer[MB_PATH_MAXLINE] = "";
-      strcpy(buffer, output_directory);
-      if (buffer[strlen(output_directory) - 1] != '/')
-        strcat(buffer, "/");
-      char *filenameptr;
-      if (strrchr(ofile, '/') != nullptr)
-        filenameptr = strrchr(ofile, '/') + 1;
+      char filenameptr_buf[MB_PATH_MAXLINE];
+      const char *filenameptr = strrchr(ofile, '/');
+      filenameptr = (filenameptr != nullptr) ? filenameptr + 1 : ofile;
+      snprintf(filenameptr_buf, sizeof(filenameptr_buf), "%s", filenameptr);
+      const size_t dirlen = strlen(output_directory);
+      if (dirlen > 0 && output_directory[dirlen - 1] == '/')
+        snprintf(ofile, sizeof(ofile), "%s%s", output_directory, filenameptr_buf);
       else
-        filenameptr = ofile;
-      strcat(buffer, filenameptr);
-      strcpy(ofile, buffer);
+        snprintf(ofile, sizeof(ofile), "%s/%s", output_directory, filenameptr_buf);
     }
 
     /* Figure out if the file should be preprocessed - don't if it looks like
@@ -1595,6 +1686,11 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_KEMKMALL) {
 					nav_mode = MBPREPROCESS_MERGE_ASYNC;
 					nav_async = MB_DATA_NAV1;
+					nav_async_kmall_auto = true;
+				}
+				else if (iformat == MBF_R2SONICP) {
+					nav_mode = MBPREPROCESS_MERGE_ASYNC;
+					nav_async = MB_DATA_NAV1;
 				}
 				else if (iformat == MBF_RESON7KR) {
 					nav_mode = MBPREPROCESS_MERGE_ASYNC;
@@ -1603,6 +1699,7 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_RESON7K3) {
 					nav_mode = MBPREPROCESS_MERGE_ASYNC;
 					nav_async = MB_DATA_NAV;
+					nav_async_reson7k3_auto = true;
 				}
 			}
 			if (sensordepth_mode == MBPREPROCESS_MERGE_OFF) {
@@ -1614,6 +1711,10 @@ int main(int argc, char **argv) {
 					sensordepth_mode = MBPREPROCESS_MERGE_ASYNC;
 					sensordepth_async = MB_DATA_SENSORDEPTH;
 				}
+				else if (iformat == MBF_R2SONICP) {
+					sensordepth_mode = MBPREPROCESS_MERGE_ASYNC;
+					sensordepth_async = MB_DATA_NAV1;
+				}
 				else if (iformat == MBF_RESON7KR) {
 					sensordepth_mode = MBPREPROCESS_MERGE_ASYNC;
 					sensordepth_async = MB_DATA_SENSORDEPTH;
@@ -1621,6 +1722,7 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_RESON7K3) {
 					sensordepth_mode = MBPREPROCESS_MERGE_ASYNC;
 					sensordepth_async = MB_DATA_NAV;
+					sensordepth_async_reson7k3_auto = true;
 				}
 			}
 			if (heading_mode == MBPREPROCESS_MERGE_OFF) {
@@ -1631,6 +1733,11 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_KEMKMALL) {
 					heading_mode = MBPREPROCESS_MERGE_ASYNC;
 					heading_async = MB_DATA_NAV1;
+					heading_async_kmall_auto = true;
+				}
+				else if (iformat == MBF_R2SONICP) {
+					heading_mode = MBPREPROCESS_MERGE_ASYNC;
+					heading_async = MB_DATA_NAV1;
 				}
 				else if (iformat == MBF_RESON7KR) {
 					heading_mode = MBPREPROCESS_MERGE_ASYNC;
@@ -1639,6 +1746,7 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_RESON7K3) {
 					heading_mode = MBPREPROCESS_MERGE_ASYNC;
 					heading_async = MB_DATA_NAV;
+					heading_async_reson7k3_auto = true;
 				}
 			}
 			if (attitude_mode == MBPREPROCESS_MERGE_OFF) {
@@ -1649,6 +1757,11 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_KEMKMALL) {
 					attitude_mode = MBPREPROCESS_MERGE_ASYNC;
 					attitude_async = MB_DATA_NAV1;
+					attitude_async_kmall_auto = true;
+				}
+				else if (iformat == MBF_R2SONICP) {
+					attitude_mode = MBPREPROCESS_MERGE_ASYNC;
+					attitude_async = MB_DATA_NAV1;
 				}
 				else if (iformat == MBF_RESON7KR) {
 					attitude_mode = MBPREPROCESS_MERGE_ASYNC;
@@ -1657,8 +1770,17 @@ int main(int argc, char **argv) {
 				else if (iformat == MBF_RESON7K3) {
 					attitude_mode = MBPREPROCESS_MERGE_ASYNC;
 					attitude_async = MB_DATA_ATTITUDE;
+					attitude_async_reson7k3_auto = true;
 				}
 			}
+	
+			/* Reson 7k data: when reading, the format 89 reader already calculates
+				 bathymetry for pings without it, using the ancillary data read so far
+				 (with a file catalog these end before the ping). As with sources chosen
+				 by the --*-async options, recalculate it from the merged ancillary data. */
+			if (nav_async_reson7k3_auto || sensordepth_async_reson7k3_auto || heading_async_reson7k3_auto
+			    || attitude_async_reson7k3_auto)
+				preprocess_pars.recalculate_bathymetry = true;
 	
 			if (verbose > 0)
 				fprintf(stderr, "\nPass 1: Opening file %s %d\n", ifile, iformat);
@@ -1678,8 +1800,8 @@ int main(int argc, char **argv) {
 			/* call preprocess function with pars settings before reading any data
 					- for some formats this can set special read behavior
 					- passing store_ptr == NULL indicates this is the pre-reading call
-					- if a preprocess function does not exist for this format then
-						standard preprocessing will be done - reset the error */
+					- if this format has no preprocess function of its own then this
+						call does nothing - reset the error on any failure */
 			if (mb_preprocess(verbose, imbio_ptr, NULL, NULL, (void *)&preprocess_pars, &error) == MB_FAILURE) {
 				status = MB_SUCCESS;
 				error = MB_ERROR_NO_ERROR;
@@ -1746,6 +1868,24 @@ int main(int argc, char **argv) {
 					error = MB_ERROR_NO_ERROR;
 					status = MB_SUCCESS;
 				}
+
+				/* If no platform file was specified, kmall data carry the installation parameters
+				   in the #IIP datagram that starts each file, so extract the platform model from
+				   the first file's installation datagram. */
+				if (status == MB_SUCCESS && kind == MB_DATA_INSTALLATION && platform == nullptr && !use_platform_file
+						&& iformat == MBF_KEMKMALL) {
+					int platform_kind = kind;
+					int platform_error = MB_ERROR_NO_ERROR;
+					if (mb_extract_platform(verbose, imbio_ptr, istore_ptr, &platform_kind, (void **)&platform,
+																	&platform_error) == MB_SUCCESS && platform != nullptr) {
+						apply_platform_sources();
+						fprintf(stderr, "Platform model extracted from the installation datagram of %s\n", ifile);
+					}
+					else if (platform != nullptr) {
+						mb_platform_deall(verbose, (void **)&platform, &platform_error);
+						platform = nullptr;
+					}
+				}
 	
 				if (verbose >= 2) {
 					fprintf(stderr, "\ndbg2  Data record read in program <%s>\n", program_name);
@@ -1797,6 +1937,13 @@ int main(int argc, char **argv) {
 				}
 	
 				/* look for nav if not externally defined */
+				if (nav_async_kmall_auto) {
+					const int active_system = mbsys_kmbes_active_attitude_system(istore_ptr);
+					if (active_system > 0)
+						nav_async = active_system;
+				}
+				if (status == MB_SUCCESS && nav_async_reson7k3_auto)
+					mbpreprocess_auto_source(kind, MBPREPROCESS_RESON7K3_NAV_SOURCES, &nav_async, &n_nav);
 				if (status == MB_SUCCESS && nav_mode == MBPREPROCESS_MERGE_ASYNC && kind == nav_async) {
 					/* extract nav data */
 					int extract_status = mb_extract_nnav(verbose, imbio_ptr, istore_ptr, nanavmax, &kind, &nanav, atime_i, atime_d, alon, alat,
@@ -1835,6 +1982,9 @@ int main(int argc, char **argv) {
 				}
 	
 				/* look for sensordepth if not externally defined */
+				if (status == MB_SUCCESS && sensordepth_async_reson7k3_auto)
+					mbpreprocess_auto_source(kind, MBPREPROCESS_RESON7K3_SENSORDEPTH_SOURCES, &sensordepth_async,
+					                         &n_sensordepth);
 				if (status == MB_SUCCESS && sensordepth_mode == MBPREPROCESS_MERGE_ASYNC && kind == sensordepth_async) {
 					/* extract sensordepth data */
 					int extract_status = status = mb_extract_nnav(verbose, imbio_ptr, istore_ptr, nanavmax, &kind, &nanav, atime_i, atime_d, alon, alat,
@@ -1869,6 +2019,13 @@ int main(int argc, char **argv) {
 				}
 	
 				/* look for heading if not externally defined */
+				if (heading_async_kmall_auto) {
+					const int active_system = mbsys_kmbes_active_attitude_system(istore_ptr);
+					if (active_system > 0)
+						heading_async = active_system;
+				}
+				if (status == MB_SUCCESS && heading_async_reson7k3_auto)
+					mbpreprocess_auto_source(kind, MBPREPROCESS_RESON7K3_HEADING_SOURCES, &heading_async, &n_heading);
 				if (status == MB_SUCCESS && heading_mode == MBPREPROCESS_MERGE_ASYNC && kind == heading_async) {
 					/* extract heading data */
 					int extract_status = mb_extract_nnav(verbose, imbio_ptr, istore_ptr, nanavmax, &kind, &nanav, atime_i, atime_d, alon, alat,
@@ -1934,6 +2091,13 @@ int main(int argc, char **argv) {
 				}
 	
 				/* look for attitude if not externally defined */
+				if (attitude_async_kmall_auto) {
+					const int active_system = mbsys_kmbes_active_attitude_system(istore_ptr);
+					if (active_system > 0)
+						attitude_async = active_system;
+				}
+				if (status == MB_SUCCESS && attitude_async_reson7k3_auto)
+					mbpreprocess_auto_source(kind, MBPREPROCESS_RESON7K3_ATTITUDE_SOURCES, &attitude_async, &n_attitude);
 				if (status == MB_SUCCESS && attitude_mode == MBPREPROCESS_MERGE_ASYNC && kind == attitude_async) {
 					/* extract attitude data */
 					int extract_status = mb_extract_nnav(verbose, imbio_ptr, istore_ptr, nanavmax, &kind, &nanav, atime_i, atime_d, alon, alat,
@@ -2059,7 +2223,26 @@ int main(int argc, char **argv) {
     fprintf(stderr, "     %d altitude data (mode:%d)\n", n_altitude, altitude_mode);
     fprintf(stderr, "     %d attitude data (mode:%d)\n", n_attitude, attitude_mode);
     fprintf(stderr, "     %d time_latency data (mode:%d)\n", time_latency_num, time_latency_mode);
+    if (nav_async_reson7k3_auto || sensordepth_async_reson7k3_auto || heading_async_reson7k3_auto
+        || attitude_async_reson7k3_auto)
+      fprintf(stderr, "Record kinds chosen as sources: navigation:%d sensordepth:%d heading:%d attitude:%d\n",
+              nav_async, sensordepth_async, heading_async, attitude_async);
     fprintf(stderr, "-----------------------------------------------\n");
+  }
+
+  /* Reson 7k data: warn if none of the records searched for a value were found */
+  if ((nav_async_reson7k3_auto && n_nav == 0) || (sensordepth_async_reson7k3_auto && n_sensordepth == 0)
+      || (heading_async_reson7k3_auto && n_heading == 0) || (attitude_async_reson7k3_auto && n_attitude == 0)) {
+    fprintf(stderr, "\nWarning: no asynchronous");
+    if (nav_async_reson7k3_auto && n_nav == 0)
+      fprintf(stderr, " navigation (records 1015, 1003)");
+    if (sensordepth_async_reson7k3_auto && n_sensordepth == 0)
+      fprintf(stderr, " sensordepth (records 1015, 1008)");
+    if (heading_async_reson7k3_auto && n_heading == 0)
+      fprintf(stderr, " heading (records 1015, 1016, 1013, 1004)");
+    if (attitude_async_reson7k3_auto && n_attitude == 0)
+      fprintf(stderr, " attitude (records 1016, 1012, 1004)");
+    fprintf(stderr, "\nfound in the input; give these data with the --*-file options\n");
   }
 
   /* end first pass through data */
@@ -2536,34 +2719,67 @@ int main(int argc, char **argv) {
 
   /*-------------------------------------------------------------------*/
 
-  /* deal with flipping the sign of roll and/or pitch */
-  if ((kluge_flipsign_roll || kluge_flipsign_pitch) && n_attitude > 0 && n_attitude_alloc >= n_attitude) {
-    if (verbose > 0) {
-      fprintf(stderr, "\n-----------------------------------------------\n");
-      if (kluge_flipsign_roll)
-        fprintf(stderr, "Flipping sign of roll\n");
-      if (kluge_flipsign_pitch)
-        fprintf(stderr, "Flipping sign of pitch\n");
-    }
+  /* deal with flipping the sign of heading */
+  bool flipsign_heading = false;
+  if (n_heading_alloc >= n_heading) {
+  	if (sensor_heading != nullptr && sensor_heading->heading_flipsign_heading)
+  		flipsign_heading = true;
+		if (verbose > 0 && flipsign_heading) {
+			fprintf(stderr, "\n-----------------------------------------------\n");
+			if (flipsign_heading)
+				fprintf(stderr, "Flipping sign of heading\n");
+		}
 
-	/* roll */
-	if (kluge_flipsign_roll && n_attitude > 0 && n_attitude_alloc >= n_attitude) {
-	  for (int i = 0;i<n_attitude;i++) {
-		attitude_roll[i] *= -1.0;
-	  }
+		/* heading */
+		if (flipsign_heading) {
+			for (int i = 0;i<n_heading;i++) {
+				heading_heading[i] = -heading_heading[i];
+			}
+		}
 	}
-  
-	/* roll */
-	if (kluge_flipsign_pitch && n_attitude > 0 && n_attitude_alloc >= n_attitude) {
-	  for (int i = 0;i<n_attitude;i++) {
-		attitude_pitch[i] *= -1.0;
-	  }
+
+  /* deal with flipping the sign of roll and/or pitch */
+  bool flipsign_roll = false;
+  bool flipsign_pitch = false;
+  if (n_attitude_alloc >= n_attitude) {
+  	if (kluge_flipsign_roll)
+  		flipsign_roll = true;
+  	if (kluge_flipsign_pitch)
+  		flipsign_pitch = true;
+  	if (sensor_rollpitch != nullptr && sensor_rollpitch->attitude_flipsign_roll)
+  		flipsign_roll = true;
+  	if (sensor_rollpitch != nullptr && sensor_rollpitch->attitude_flipsign_pitch)
+  		flipsign_pitch = true;
+		if (verbose > 0) {
+			fprintf(stderr, "\n-----------------------------------------------\n");
+			if (flipsign_roll)
+				fprintf(stderr, "Roll sign flipped\n");
+			else
+				fprintf(stderr, "Roll sign unchanged\n");
+			if (flipsign_pitch)
+				fprintf(stderr, "Pitch sign flipped\n");
+			else
+				fprintf(stderr, "Pitch sign unchanged\n");
+		}
+
+		/* roll */
+		if (flipsign_roll) {
+			for (int i = 0;i<n_attitude;i++) {
+				attitude_roll[i] = -attitude_roll[i];
+			}
+		}
+
+		/* pitch */
+		if (flipsign_pitch) {
+			for (int i = 0;i<n_attitude;i++) {
+				attitude_pitch[i] = -attitude_pitch[i];
+			}
+		}
 	}
 
 	if (verbose > 0) {
 	  fprintf(stderr, "-----------------------------------------------\n");
 	}
-  }
 
   /*-------------------------------------------------------------------*/
 
@@ -2582,9 +2798,20 @@ int main(int argc, char **argv) {
   int n_rf_att2 = 0;
   int n_rf_att3 = 0;
   int n_rf_dup_timestamp = 0;
+  int n_rf_data_missing = 0;
   n_rt_data = 0;
+  n_rt_comment = 0;
+  n_rt_nav = 0;
+  n_rt_nav1 = 0;
+  n_rt_nav2 = 0;
+  n_rt_nav3 = 0;
+  n_rt_att = 0;
+  n_rt_att1 = 0;
+  n_rt_att2 = 0;
+  n_rt_att3 = 0;
   n_rt_files = 0;
   n_rt_dup_timestamp = 0;
+  n_rt_data_missing = 0;
 
   int n_wf_data = 0;
   int n_wf_comment = 0;
@@ -2664,6 +2891,8 @@ int main(int argc, char **argv) {
       oformat = MBF_IMAGEMBA;
     else if (iformat == MBF_3DWISSLR)
       oformat = MBF_3DWISSLP;
+    else if (iformat == MBF_R2SONICR)
+      oformat = MBF_R2SONICP;
     else if (iformat == MBF_OICGEODA)
       oformat = MBF_OICMBARI;
     else if (iformat == MBF_SB2100RW)
@@ -2679,17 +2908,15 @@ int main(int argc, char **argv) {
 
     /* if a different output directory was set by user, reset file path */
     if (output_directory_set) {
-      char buffer[MB_PATH_MAXLINE] = "";
-      strcpy(buffer, output_directory);
-      if (buffer[strlen(output_directory) - 1] != '/')
-        strcat(buffer, "/");
-      char *filenameptr;
-      if (strrchr(ofile, '/') != nullptr)
-        filenameptr = strrchr(ofile, '/') + 1;
+      char filenameptr_buf[MB_PATH_MAXLINE];
+      const char *filenameptr = strrchr(ofile, '/');
+      filenameptr = (filenameptr != nullptr) ? filenameptr + 1 : ofile;
+      snprintf(filenameptr_buf, sizeof(filenameptr_buf), "%s", filenameptr);
+      const size_t dirlen = strlen(output_directory);
+      if (dirlen > 0 && output_directory[dirlen - 1] == '/')
+        snprintf(ofile, sizeof(ofile), "%s%s", output_directory, filenameptr_buf);
       else
-        filenameptr = ofile;
-      strcat(buffer, filenameptr);
-      strcpy(ofile, buffer);
+        snprintf(ofile, sizeof(ofile), "%s/%s", output_directory, filenameptr_buf);
     }
 
     /* Figure out if the file should be preprocessed - don't if it looks like
@@ -2744,8 +2971,8 @@ int main(int argc, char **argv) {
       /* call preprocess function with pars settings before reading any data
           - for some formats this can set special read behavior
           - passing store_ptr == NULL indicates this is the pre-reading call
-          - if a preprocess function does not exist for this format then
-            standard preprocessing will be done - reset the error */
+          - if this format has no preprocess function of its own then this
+            call does nothing - reset the error on any failure */
       if (mb_preprocess(verbose, imbio_ptr, NULL, NULL, (void *)&preprocess_pars, &error) == MB_FAILURE) {
         status = MB_SUCCESS;
         error = MB_ERROR_NO_ERROR;
@@ -2765,6 +2992,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
         exit(error);
       }
+
+      /* data from the old Simrad formats (51, 53, 54: mbsys_simrad) are written
+         in format 57 (MBF_EM300MBA: mbsys_simrad2), so each record must be
+         translated into the output store before writing */
+      struct mb_io_struct *omb_io_ptr = (struct mb_io_struct *)ombio_ptr;
+      const bool translate_simrad_to_simrad2 =
+        ((struct mb_io_struct *)imbio_ptr)->system == MB_SYS_SIMRAD && omb_io_ptr->system == MB_SYS_SIMRAD2;
 
       /* initialize writing the output fast bathymetry *fbt file */
       bool make_fbt = false;
@@ -2846,6 +3080,12 @@ int main(int argc, char **argv) {
       if (error == MB_ERROR_NO_ERROR)
         status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssalongtrack, &error);
 
+      /* these arrays are also used to extract records from the output file
+         (e.g. format 57 with up to 256 beams written from format 51 with
+         121 beams), so make sure they are large enough for the output format */
+      if (error == MB_ERROR_NO_ERROR)
+        status = mb_update_arrays(verbose, imbio_ptr, obeams_bath, obeams_amp, opixels_ss, &error);
+
       /* if error initializing memory then quit */
       if (error != MB_ERROR_NO_ERROR) {
         char *message;
@@ -2926,6 +3166,7 @@ int main(int argc, char **argv) {
       n_rf_att2 = 0;
       n_rf_att3 = 0;
 	    n_rf_dup_timestamp = 0;
+      n_rf_data_missing = 0;
       n_wf_data = 0;
       n_wf_comment = 0;
       n_wf_nav = 0;
@@ -3210,95 +3451,20 @@ int main(int argc, char **argv) {
           preprocess_pars.soundspeed_time_d = soundspeed_time_d;
           preprocess_pars.soundspeed_soundspeed = soundspeed_soundspeed;
 
-          /* attempt to execute a preprocess function for these data */
+          /* Execute a preprocess function for these data - mb_preprocess()
+           * dispatches to this format's own mb_io_preprocess function if one
+           * is registered, and otherwise falls back to mb_preprocess_generic()
+           * (lever arm repositioning plus attitude-driven rigid rotation of
+           * the already-extracted bathymetry), so platform-based preprocessing
+           * is applied here regardless of whether this format has a dedicated
+           * implementation. */
           status = mb_preprocess(verbose, imbio_ptr, istore_ptr, (void *)platform, (void *)&preprocess_pars, &error);
 
-          /* If a predefined preprocess function does not exist for
-           * this format then standard preprocessing will be done
-           *      1) Replace time tag, nav, attitude
-           *   2) if attitude values changed rotate bathymetry accordingly
-           *   3) if any values changed reinsert the data */
-          if (status == MB_FAILURE) {
-            /* reset status and error */
-            status = MB_SUCCESS;
-            error = MB_ERROR_NO_ERROR;
-
-            /* if platform defined, do lever arm correction */
-            if (platform != nullptr) {
-              /* calculate target sensor position */
-              status = mb_platform_position(verbose, (void *)platform, target_sensor, 0, navlon, navlat, sensordepth,
-                              heading, roll, pitch, &navlon, &navlat, &sensordepth, &error);
-              draft = sensordepth - heave;
-              nav_changed = true;
-              sensordepth_changed = true;
-
-              /* calculate target sensor attitude */
-              status = mb_platform_orientation_target(verbose, (void *)platform, target_sensor, 0, heading, roll, pitch,
-                                  &heading, &roll, &pitch, &error);
-              roll_delta = roll - roll_org;
-              pitch_delta = pitch - pitch_org;
-              if (roll_delta != 0.0 || pitch_delta != 0.0)
-                attitude_changed = true;
-            }
-
-            /* if attitude changed apply rigid rotations to any bathymetry */
-            if (attitude_changed) {
-              /* loop over the beams */
-              for (int i = 0; i < beams_bath; i++) {
-                if (beamflag[i] != MB_FLAG_NULL) {
-                  /* strip off original heave + draft */
-                  bath[i] -= sensordepth_org;
-                  /* rotate beam by
-                     rolldelta:  Roll relative to previous correction and bias included
-                     pitchdelta: Pitch relative to previous correction and bias included
-                     heading:    Heading absolute (bias included) */
-                  mb_platform_math_attitude_rotate_beam(verbose, bathacrosstrack[i], bathalongtrack[i], bath[i],
-                                      roll_delta, pitch_delta, 0.0, &(bathacrosstrack[i]),
-                                      &(bathalongtrack[i]), &(bath[i]), &error);
-
-                  /* add heave and draft back in */
-                  bath[i] += sensordepth_org;
-                }
-              }
-            }
-
-            /* recalculate bathymetry by changes to sensor depth  */
-            if (sensordepth_changed) {
-              /* get draft change */
-              depth_offset_change = draft - draft_org;
-
-              /* loop over the beams */
-              for (int i = 0; i < beams_bath; i++) {
-                if (beamflag[i] != MB_FLAG_NULL) {
-                  /* apply transducer depth change to depths */
-                  bath[i] += depth_offset_change;
-                }
-              }
-            }
-
-            /* insert navigation */
-            if (timestamp_changed || nav_changed || heading_changed ||
-              sensordepth_changed || attitude_changed) {
-              status = mb_insert_nav(verbose, imbio_ptr, istore_ptr, time_i, time_d, navlon, navlat, speed, heading,
-                           draft, roll, pitch, heave, &error);
-            }
-
-            /* insert altitude */
-            if (altitude_changed) {
-              status = mb_insert_altitude(verbose, imbio_ptr, istore_ptr, sensordepth, altitude, &error);
-              if (status == MB_FAILURE) {
-                status = MB_SUCCESS;
-                error = MB_ERROR_NO_ERROR;
-              }
-            }
-
-            /* if attitude changed apply rigid rotations to the bathymetry */
-            if (!preprocess_pars.no_change_survey &&
-              (attitude_changed || sensordepth_changed)) {
-              status = mb_insert(verbose, imbio_ptr, istore_ptr, kind, time_i, time_d, navlon, navlat, speed, heading,
-                         beams_bath, beams_amp, pixels_ss, beamflag, bath, amp, bathacrosstrack, bathalongtrack,
-                         ss, ssacrosstrack, ssalongtrack, comment, &error);
-            }
+          /* count survey records left out because navigation, heading or attitude
+              are missing at the ping time */
+          if (kind == MB_DATA_DATA && error == MB_ERROR_MISSING_NAVATTITUDE) {
+            n_rf_data_missing++;
+            n_rt_data_missing++;
           }
         }
         
@@ -3311,9 +3477,17 @@ int main(int argc, char **argv) {
         if (kind == MB_DATA_DATA)
         	time_prior_d = time_d;
 
+        /* translate the record into the output data structure if needed */
+        void *ostore_ptr = istore_ptr;
+        if (translate_simrad_to_simrad2 && error == MB_ERROR_NO_ERROR && output_ok) {
+          ostore_ptr = omb_io_ptr->store_data;
+          status = mbsys_simrad2_from_simrad(verbose, static_cast<mbsys_simrad_struct *>(istore_ptr),
+                                             static_cast<mbsys_simrad2_struct *>(ostore_ptr), &error);
+        }
+
         /* write some data */
         if (error == MB_ERROR_NO_ERROR && output_ok) {
-          status = mb_put_all(verbose, ombio_ptr, istore_ptr, false, kind, time_i, time_d, navlon, navlat, speed, heading,
+          status = mb_put_all(verbose, ombio_ptr, ostore_ptr, false, kind, time_i, time_d, navlon, navlat, speed, heading,
                     obeams_bath, obeams_amp, opixels_ss, beamflag, bath, amp, bathacrosstrack, bathalongtrack, ss,
                     ssacrosstrack, ssalongtrack, comment, &error);
           if (status != MB_SUCCESS) {
@@ -3329,15 +3503,15 @@ int main(int argc, char **argv) {
           // output ancilliary files
           if (kind == MB_DATA_DATA) {
 
-            status = mb_extract(verbose, ombio_ptr, istore_ptr, &kind, time_i, &time_d,
+            status = mb_extract(verbose, ombio_ptr, ostore_ptr, &kind, time_i, &time_d,
                                 &navlon, &navlat, &speed, &heading,
                                 &obeams_bath, &obeams_amp, &opixels_ss,
                                 beamflag, bath, amp, bathacrosstrack, bathalongtrack,
                                 ss, ssacrosstrack, ssalongtrack, comment, &error);
-            status = mb_extract_nav(verbose, ombio_ptr, istore_ptr, &kind, time_i, &time_d,
+            status = mb_extract_nav(verbose, ombio_ptr, ostore_ptr, &kind, time_i, &time_d,
                                 &navlon, &navlat, &speed, &heading, &draft,
                                 &roll, &pitch, &heave, &error);
-            status = mb_extract_altitude(verbose, ombio_ptr, istore_ptr, &kind,
+            status = mb_extract_altitude(verbose, ombio_ptr, ostore_ptr, &kind,
                                 &sensordepth, &altitude, &error);
 
 
@@ -3539,6 +3713,14 @@ int main(int argc, char **argv) {
       /* end read+process+output data loop */
       /* --------------------------------- */
 
+      /* warn about survey records left out for lack of ancillary data */
+      if (n_rf_data_missing > 0) {
+        fprintf(stderr, "\nWarning: %d of %d survey records of %s not written: navigation, heading\n"
+                "or attitude missing (choose their sources with --nav-async, --heading-async\n"
+                "and --attitude-async, or give them with the --*-file options)\n",
+                n_rf_data_missing, n_rf_data, ifile);
+      }
+
       /* output data counts */
       if (verbose > 0) {
         fprintf(stderr, "Pass 2: Records read from input file %d: %s\n", n_rt_files, ifile);
@@ -3728,6 +3910,12 @@ int main(int argc, char **argv) {
   }
   if (read_datalist)
     mb_datalist_close(verbose, &datalist, &error);
+
+  /* warn about survey records left out for lack of ancillary data */
+  if (n_rt_data_missing > 0 && n_rt_files > 1) {
+    fprintf(stderr, "\nWarning: %d of %d survey records in total not written: navigation, heading\n"
+            "or attitude missing\n", n_rt_data_missing, n_rt_data);
+  }
 
   /* output data counts */
   if (verbose > 0) {

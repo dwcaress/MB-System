@@ -1,4 +1,4 @@
-.TH mbgrid 1 "31 October 2021" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrid 1 "26 October 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrid\fP \- Grid bathymetry, amplitude, or sidescan data
 from swath sonar data files.
@@ -7,26 +7,131 @@ from swath sonar data files.
 Version 5.0
 
 .SH SYNOPSIS
-\fBmbgrid\fP \fB\-I\fIfilelist\fP \fB\-O\fIroot\fP
-[\fB\-A\fIdatatype\fP
-\fB\-B\fIborder\fP \-C\fIclip\fP[\fI/mode\fP] \fB\-D\fIxdim/ydim\fP
-\fB\-E\fIdx/dy/units[!]\fP \fB\-F\fImode[/threshold]\fP
-\fB\-G\fIgridkind\fP \fB\-J\fIprojection\fP \fB\-K\fIbackground\fP
-\fB\-L\fIlonflip\fP \fB\-M \-N \-P\fIpings\fP \fB\-Q\fP
-\fB\-R\fIwest/east/south/north\fP \fB\-R\fIfactor\fP
-\fB\-S\fIspeed\fP \fB\-T\fItension\fP \fB\-U\fItime\fP
-\fB\-V\fP \-W\fIscale\fP \fB\-X\fIextend\fP \fB\-Y\fIshiftx/shifty\fP]
+.nf
+\fBmbgrid\fP
+.br
+--input=filelist {-Ifilelist}
+.br
+--output=root {-Oroot}
+.br
+[--data-type=datatype {-Adatatype}
+.br
+--border=border {-Bborder}
+.br
+--clip=clip[/mode] {-Cclip[/mode]}
+.br
+--dimensions=xdim/ydim {-Dxdim/ydim}
+.br
+--spacing=dx/dy/units[!] {-Edx/dy/units[!]}
+.br
+--algorithm=mode[/threshold] {-Fmode[/threshold]}
+.br
+--output-format=gridkind {-Ggridkind}
+.br
+--help {-H}
+.br
+--projection=projection {-Jprojection}
+.br
+--background-data=background {-Kbackground}
+.br
+--longitude-domain=lonflip {-Llonflip}
+.br
+--extra-grids {-M}
+.br
+--use-nan {-N}
+.br
+--pings=pings {-Ppings}
+.br
+--use-feet {-Q}
+.br
+--bounds=west/east/south/north {-Rwest/east/south/north}
+.br
+--bounds=factor {-Rfactor}
+.br
+--speed-minimum=speed {-Sspeed}
+.br
+--tension=tension {-Ttension}
+.br
+--time-difference=time {-Utime}
+.br
+--verbose {-V}
+.br
+--gaussian-scale=scale {-Wscale}
+.br
+--extend=extend {-Xextend}
+.br
+--shift=shiftx/shifty[/mode] {-Yshiftx/shifty[/mode]}
+.br
+--cube-bayes-factor=threshold
+.br
+--cube-blunder=min/fraction/scalar|off
+.br
+--cube-capture-min=distance
+.br
+--cube-capture-scale=fraction
+.br
+--cube-context=min/max
+.br
+--cube-depth-reference=sonar|surface
+.br
+--cube-dist-exp=exponent
+.br
+--cube-est-offset=offset
+.br
+--cube-extractor=prior|likelihood|posterior|predicted
+.br
+--cube-horiz-scale=scale
+.br
+--cube-iho-ccom
+.br
+--cube-iho-edition=4|5|6
+.br
+--cube-influence-scale=scale
+.br
+--cube-median-length=length
+.br
+--cube-memory-limit=gigabytes
+.br
+--cube-model=iho|constant|depth
+.br
+--cube-model-a=sigma
+.br
+--cube-model-b=fraction
+.br
+--cube-model-c=fraction
+.br
+--cube-order=exclusive|special|1a|1b|2|1|3
+.br
+--cube-prediction=median[/factor]|gridfile
+.br
+--cube-prediction-hypotheses=on|off
+.br
+--cube-prediction-uncertainty=percent
+.br
+--cube-quotient-limit=limit
+.br
+--cube-runlength=count
+.br
+--cube-sigma-h=sigma
+.br
+--cube-sigma-v=sigma
+.br
+--cube-uncertainty=sample|posterior|max
+.br
+--cube-uncertainty-scale=scale]
+.fi
 
 .SH DESCRIPTION
 \fBmbgrid\fP is a utility used to grid bathymetry, amplitude, or sidescan
 data contained in a set of swath sonar data files. This program uses
-one of eight algorithms to grid regions covered by swath sonar
+one of nine algorithms to grid regions covered by swath sonar
 swaths and then can fill in gaps between the swaths (to the degree
 specified by the user) using a thin plate spline interpolation.
 The gridding algorithms include gaussian weighted mean,
 median filter, minimum filter, maximum filter, beam footprint considering local
-slope, beam footprint ignoring local slope, weighted mean near the minimum, and
-weighted mean near the maximum. The specifics of these algorithms are explained
+slope, beam footprint ignoring local slope, weighted mean near the minimum,
+weighted mean near the maximum, and CUBE (Combined Uncertainty and
+Bathymetric Estimator). The specifics of these algorithms are explained
 below.
 
 The user must specify a file containing a list of the data files to
@@ -38,7 +143,11 @@ either the dimensions (\fB\-D\fP) or node spacing \fB\-E\fP of the grid,
 If the bounds and grid dimensions (or spacing) are not specified, the
 program will select the region encompassing all of the data in the
 input files and a grid spacing equivalent to 0.02 times the maximum
-sonar altitude. The automatically calculated grid bounds will exactly
+sonar altitude. This automatic bounds calculation reads each input
+file's ".inf" file (see below); any ".inf" (and ".fbt"/".fnv") file that
+is missing or older than its swath data file is generated automatically
+first, the same as running \fBmbdatalist\fP(1) with its \fB\-N\fP option.
+The automatically calculated grid bounds will exactly
 correspond to the smallest rectangular region including the data unless
 the user specifies a larger region using \fB\-R\fP\fIfactor\fP. The value
 \fIfactor\fP must be greater than one; if \fIfactor\fP = 1.1 then the
@@ -102,9 +211,10 @@ The available gridding algorithms specified with the \fB-F\fP option are:
      6. Beam footprint
      7. Minimum weighted mean
      8. Maximum weighted mean
+     9. CUBE (Combined Uncertainty and Bathymetric Estimator)
 .br
-Algorithms 5 and 6 can only be used to grid bathymetry data, and are
-not available for gridding amplitude or sidescan data.
+Algorithms 5, 6 and 9 can only be used to grid bathymetry (or topography)
+data, and are not available for gridding amplitude or sidescan data.
 
 If the default weighted average gridding scheme (\fB\-F\fP\fI1\fP)
 is being used, each data point's contribution to a Gaussian weighted
@@ -184,6 +294,111 @@ weighted mean value is calculated using only the valid soundings that are within
 allows for sensible gridding when the soundings include three dimensional features
 such as overhangs or vertical walls, and the desired result is to represent the
 maximum or deepest surface.
+
+The \fB\-F\fP\fI9\fP option grids bathymetry (or topography) with CUBE
+(Combined Uncertainty and Bathymetric Estimator; Calder and Mayer, 2003).
+Each grid node is an estimation point. Every sounding is offered to the
+nodes within an influence radius set by its horizontal uncertainty, and
+at each node its vertical uncertainty is increased with the distance
+from the sounding to the node. At each node the soundings pass through a
+median pre-filter queue and update the closest of the node's depth
+hypotheses with a Kalman filter step. When a sounding is not consistent
+with any existing hypothesis (Bayes factor monitoring), it starts a new
+hypothesis instead. After all data have been read, one hypothesis is
+selected at each node (see \fB\-\-cube\-extractor\fP). CUBE thus keeps
+outliers, fish and other mid-water returns, and data from systematically
+offset swaths in separate hypotheses instead of averaging them into the
+surface. The output grid holds the depth of the selected hypothesis. With
+\fB\-M\fP, four more grids are written: \fIroot\fP_num with the number of
+soundings in the selected hypothesis, \fIroot\fP_sd with the CUBE
+uncertainty (by default a 95% confidence interval, 1.96 sigma, unlike the
+1 sigma standard deviation written by the other algorithms),
+\fIroot\fP_nhyp with the number of hypotheses, and \fIroot\fP_strength with
+the hypothesis strength, from 0 (no competing hypothesis) to 5 (the
+selected hypothesis has little more support than its competitor).
+Nodes with more than one hypothesis, and nodes with a high strength value,
+are the places to inspect when editing.
+
+CUBE needs the vertical and horizontal uncertainty of each sounding. MBIO
+does not provide per-beam uncertainties, so they are computed from a
+model (see \fB\-\-cube\-model\fP). The default model takes the maximum
+allowed total vertical and horizontal uncertainties (TVU and THU) of an
+IHO S-44 survey order (Edition 6.1.0 unless \fB\-\-cube\-iho\-edition\fP
+selects another) as 95% limits:
+TVU = sqrt(a^2 + (b * d)^2) and THU = fixed + fraction * d, where d is
+the depth. The default order is Order 2 (a = 1.0 m, b = 0.023,
+THU = 20 m + 10% of depth), meant for surface vessel surveys in water
+deeper than 200 m. Suggested orders (\fB\-\-cube\-order\fP) are:
+.br
+     deep water from a surface vessel (> 200 m): 2 (default)
+     shelf and coastal surveys (< 200 m): 1b (1a to detect features)
+     harbours and critical shallow areas: special or exclusive
+     AUV and ROV surveys near the seafloor: special
+.PP
+The order limits of the earlier S-44 editions can be selected with
+\fB\-\-cube\-iho\-edition\fP, for example to check older surveys
+against the standard that applied at the time:
+.br
+     edition 4 (April 1998): special, 1, 2, 3
+     edition 5 (February 2008): special, 1a, 1b, 2
+     edition 6 (6.0.0 2020, 6.1.0 2022): exclusive, special, 1a, 1b, 2
+.br
+Edition 4 has a THU of 5% of depth for Order 2, editions 5 and 6 of 10%;
+edition 6 added Exclusive Order. \fB\-\-cube\-iho\-ccom\fP selects
+instead the table of the errmod_iho module of the CCOM/JHC reference CUBE
+implementation, which is based on edition 4 but uses a = 0.2 m for
+Special Order and a constant THU without the depth term.
+.PP
+The IHO limits are envelopes rather than the actual performance of a
+survey system. Where the sonar and navigation performance is known, the
+constant or depth models with realistic sigmas give better results; for
+AUV data with adjusted navigation a horizontal sigma of 1 to 2 m is
+typical. Overly large horizontal uncertainties inflate the propagated
+vertical uncertainties so much that outliers are no longer recognized.
+
+By default the depth d used by the uncertainty models, the capture
+distance and the influence radius is the depth below the sonar (the
+sounding depth minus the sonar depth), not the depth below the sea
+surface. For surface vessels the two differ only by the transducer
+depth; for AUVs and ROVs flying near the seafloor in deep water the
+depth below the sea surface would give uncertainties, capture distances
+and influence radii that smooth away the detail the vehicle collected.
+\fB\-\-cube\-depth\-reference\fP=\fIsurface\fP gives the behaviour of
+the reference CUBE implementation. Lon, lat, value triples (format 0)
+have no sonar depth; their values are used as depths below the sonar.
+
+CUBE results depend on the order in which soundings arrive, which is the
+order of the files in the datalist and of the pings in the files.
+Datalist weights are not used by CUBE, and the \fB\-U\fP option cannot be
+combined with it. Gaps can be filled with the \fB\-C\fP interpolation as
+for the other algorithms; interpolated nodes have no hypotheses. The whole
+CUBE grid is held in memory (about 200 bytes per node with data); the
+program stops if its estimate exceeds \fB\-\-cube\-memory\-limit\fP. For
+geographic grids, CUBE distances use the longitude scale of the grid
+center; a projected grid (\fB\-J\fP) is recommended for large areas.
+The algorithm parameters follow the CUBE User's Manual (Calder and Wells,
+2007) and the reference implementation of the Center for Coastal and Ocean
+Mapping and NOAA/UNH Joint Hydrographic Center (CCOM/JHC). The implementation
+in \fBMB-System\fP is independent and was checked against the reference;
+it differs in using the depth below the sonar, in computing the outlier test
+of the median queue in double precision, and in the variance of the guide
+node used by the likelihood and posterior selection rules.
+
+A predicted (initialization) surface (\fB\-\-cube\-prediction\fP) gives
+every node a predicted depth with an uncertainty (by default 5% of depth at
+95% confidence, as in the reference CUBE workflow, with the depth measured
+below the sonar like the sounding uncertainties). As in the reference
+implementation, each node then starts with a hypothesis at the predicted
+depth that acts as a prior, the capture distance is computed from the
+predicted depth, soundings much deeper than predicted are rejected as
+blunders (\fB\-\-cube\-blunder\fP), soundings are moved to each node along
+the predicted surface (slope correction), and the predicted selection rule
+reports the hypothesis closest to the predicted depth. The surface is either
+an external GMT grid (for example from an earlier survey or a lower
+resolution grid) or the median of the soundings nearest to each node,
+computed in a first pass over the data as the reference median gridding
+does. A median surface made from the same data counts the soundings twice,
+once in the initial hypotheses and once as data, as the reference does.
 
 Normally, all of the data which falls into the region of interest
 is used to construct the gridded data set. This means that the
@@ -295,9 +510,7 @@ Christian do Santos Ferreira
 
 .SH OPTIONS
 .TP
-.B \-A
-\fIdatatype\fP
-.br
+.B \-\-data\-type=datatype \-Adatatype
 Sets the type of data to be read and gridded. If \fIdatatype\fP = 1,
 bathymetry data will be gridded (positive downwards). If \fIdatatype\fP = 2,
 bathymetry data will be gridded as topography (positive upwards).
@@ -305,16 +518,12 @@ If \fIdatatype\fP = 3,
 amplitude data will be gridded.  If \fIdatatype\fP = 4,
 sidescan data will be gridded. Default: \fIdatatype\fP = 1 (bathymetry).
 .TP
-.B \-B
-\fIborder\fP
-.br
+.B \-\-border=border \-Bborder
 Sets the border of a smoothly interpolated grid to the value \fIborder\fP
 wherever no data exist, provided \fIborder\fP > 0.0.
 Default: \fIborder\fP = 0.0
 .TP
-.B \-C
-\fIclip[/mode]\fP
-.br
+.B \-\-clip=clip[/mode] \-Cclip[/mode]
 Controls the use of spline interpolation to fill grid cells not
 filled by swath data. The \fIclip\fP value sets the distance from
 swath data (in grid cells) that the spline interpolation may be
@@ -327,16 +536,12 @@ set to a value greater than both dimensions of the output grid, then
 all grid cells not set by swath data will be filled by interpolation.
 Default: \fIclip\fP = 0 and \fImode\fP = 1.
 .TP
-.B \-D
-\fIxdim/ydim\fP
-.br
+.B \-\-dimensions=xdim/ydim \-Dxdim/ydim
 Sets the dimensions of the output grid.  This option is superceded
 if the user specifies the grid spacing with the \fB\-E\fP option.
 Default:  \fIxdim\fP = \fIydim\fP = 101.
 .TP
-.B \-E
-\fIdx/dy/units[!]\fP
-.br
+.B \-\-spacing=dx/dy/units[!] \-Edx/dy/units[!]
 Sets the grid cell spacing to \fIdx\fP in longitude and \fIdy\fP
 in latitude. If \fIunits\fP is not specified, the \fIdx\fP
 and \fIdy\fP values are assumed to be in meters. Valid values
@@ -360,9 +565,7 @@ Default: If neither the \fB\-E\fP or \fB\-D\fP options are specified,
 the program sets the grid cell spacing to be 0.02 times the maximum
 sonar altitude in the input files.
 .TP
-.B \-F
-\fImode[/threshold]\fP
-.br
+.B \-\-algorithm=mode[/threshold] \-Fmode[/threshold]
 Sets the gridding algorithm to be used.
  	\fImode\fP = 1:               Gaussian Weighted Mean
  	\fImode\fP = 2:               Median Filter
@@ -372,13 +575,12 @@ Sets the gridding algorithm to be used.
  	\fImode\fP = 6:               Weighted Sonar Footprint
  	\fImode\fP = 3 + \fIthreshold\fP: Minimum Weighted Mean
  	\fImode\fP = 4 + \fIthreshold\fP: Maximum Weighted Mean
+ 	\fImode\fP = 9:               CUBE
 .br
 When used, the \fIthreshold\fP value is defined in meters. The default gridding
 algorithm is \fImode\fP = 1 (Gaussian Weighted Mean).
 .TP
-.B \-G
-\fIgridkind\fP
-.br
+.B \-\-output\-format=gridkind \-Ggridkind
 This option sets the format of the output grid file.
 The default is to output a current generation GMT COARDS-compliant netCDF 4-byte
 float grid.  To output a different grid format, specify a two-letter \fBGMT\fP grid
@@ -475,13 +677,11 @@ ensures equal grid cell spacings (see the \fB\-E\fP documentation
 above).
 Default: \fIgridkind\fP = "=nf".
 .TP
-.B \-H
+.B \-\-help \-H
 This "help" flag cause the program to print out a description
 of its operation and then exit immediately.
 .TP
-.B \-I
-\fIdatalist\fP
-.br
+.B \-\-input=filelist \-Ifilelist
 Sets the filename of the file containing a list of the input swath sonar
 data files and their formats.  In the \fIdatalist\fP file, each
 data file should be followed by a data format identifier, e.g.:
@@ -504,8 +704,7 @@ event that a bathymetry or topography grid is being generated, \fBmbgrid\fP
 will attempt to read an "fbt" file in lieu of the original data.
 Default: \fIdatalist\fP = datalist.mb-1
 .TP
-.B \-J
-\fIprojection\fP
+.B \-\-projection=projection \-Jprojection
 By default, \fBmbgrid\fP generates grids in Geographic coordinates,
 meaning that position is defined in longitude and latitude using
 the WGS84 geographic coordinate system.
@@ -558,9 +757,7 @@ the GeoTIFF images it generates. As a result, images generated by
 into GIS software.
 
 .TP
-.B \-K
-\fIbackground\fP
-.br
+.B \-\-background\-data=background \-Kbackground
 Enables filling in all undefined grid cells with bathymetry or topography
 from a global or regional database. If raster data have been locally made
 available through the \fBGMT\fP program \fBgrdraster\fP, these can be
@@ -570,11 +767,14 @@ datasets are numbered starting at 1).
 Users can also use data in GMT grids as a background (including grids
 generated by \fBmbgrid\fP) by specifying \fIbackground\fP as the file path
 to the desired grid (e.g. \fB\-K\fP\fI/usr/local/share/globaltopo.grd\fP).
+The background grid may be geographic or projected. A projected grid
+must name its projection in the grid remark as \fBmbgrid\fP \fB\-J\fP
+does (e.g. "Projection: UTM11N" or "Projection: EPSG:32611"); it is
+used directly if the output grid has the same projection, and is
+otherwise converted to the output grid coordinates.
 
 .TP
-.B \-L
-\fIlonflip\fP
-.br
+.B \-\-longitude\-domain=lonflip \-Llonflip
 Sets the range of the longitude values returned.
 If \fIlonflip\fP=\-1 then the longitude values will be in
 the range from \-360 to 0 degrees. If \fIlonflip\fP=0
@@ -584,21 +784,22 @@ then the longitude values will be in
 the range from 0 to 360 degrees.
 Default: \fIlonflip\fP = 0.
 .TP
-.B \-M
+.B \-\-extra\-grids \-M
 Causes two additional grids to be output. One is a grid containing
 the standard deviation of the data within each grid cell relative
 to the grid value, the other contains the number of data
 points in each grid cell. This option is ignored when the minimum
 or maximum filter gridding algorithms are used (see the \fP-F\fP option).
+With CUBE gridding (\fB\-F\fP\fI9\fP) four grids are output: the number
+of soundings in the selected hypothesis (_num), the CUBE uncertainty (_sd),
+the number of hypotheses (_nhyp) and the hypothesis strength (_strength).
 .TP
-.B \-N
+.B \-\-use\-nan \-N
 Causes grid cells with no data and no interpolation to be set to a
 value of NaN instead of the default value of 99999.9.  The NaN value
 is expected by \fBGMT\fP programs such \fBgrdview\fP.
 .TP
-.B \-O
-\fIroot\fP
-.br
+.B \-\-output=root \-Oroot
 Sets the character string to be used as the root of the
 output filenames. For example, if the grid is output as a \fBGMT\fP
 version 2 GRD format (netCDF) file (the default),
@@ -612,24 +813,20 @@ in the \fBGMT\fP version 2 GRD format, a shellscript
 which will allow the contents of the grid to viewed using \fBGMT\fP programs
 is also output with the filename "root.grd.cmd".
 .TP
-.B \-P
-\fIpings\fP
+.B \-\-pings=pings \-Ppings
 Sets the ping averaging of the input data. If \fIpings\fP > 0, then
 that number of input pings will be averaged to produce one output
 ping.  If \fIpings\fP = 0, then the ping averaging will automatically
 be done so that the along-track ping spacing is equal to the across-track
 beam spacing. Default: \fIpings\fP = 1.
 .TP
-.B \-Q
+.B \-\-use\-feet \-Q
 Normally, bathymetry or topography data is gridded in meters. If
 this option is used, bathymetry or topography data is gridded
 in feet.
 .TP
-.B \-R
-\fIwest/east/south/north\fP
-.br
-\fIfactor\fP
-.br
+.B \-\-bounds=west/east/south/north \-Rwest/east/south/north
+.B \-\-bounds=factor \-Rfactor
 The first form sets the longitude and latitude bounds of the output grid.
 By default (if the \fB\-R\fP\fIwest/east/south/north\fP
 option is not specified) the program will set
@@ -650,16 +847,12 @@ option is not specified, the program will set
 the grid bounds to be the area encompassing all of the data in the
 input files.
 .TP
-.B \-S
-\fIspeed\fP
-.br
+.B \-\-speed\-minimum=speed \-Sspeed
 Sets the minimum speed in km/hr (5.5 kts ~ 10 km/hr) allowed in
 the input data; pings associated with a smaller ship speed will not be
 output. Default: \fIspeed\fP = 0.
 .TP
-.B \-T
-\fItension\fP
-.br
+.B \-\-tension=tension \-Ttension
 Sets the \fItension\fP value used in the thin plate spline interpolation.
 
 A \fItension\fP of 0 gives a minimum curvature surface with free edges;
@@ -670,9 +863,7 @@ yields a pure thin plate spline solution. The \fItension\fP must be zero or
 greater.
 Default: \fItension\fP = 0.0 (minimum curvature solution).
 .TP
-.B \-U
-\fItime\fP
-.br
+.B \-\-time\-difference=time \-Utime
 Forces \fBmbgrid\fP to avoid averaging overlapping swaths by
 ignoring the data from later swaths. "Later" data is identified
 using the \fItime\fP value. The time of the first data point
@@ -681,24 +872,21 @@ are more than \fItime\fP minutes before or after the initial
 data point in the relevant bin are ignored. If \fItime\fP is
 negative, the last data in a bin (within the time lag criterea)
 will be saved and used instead of the first data.
+This option cannot be used with CUBE gridding (\fB\-F\fP\fI9\fP).
 .TP
-.B \-V-
+.B \-\-verbose \-V
 Normally, \fBmbgrid\fP prints out information regarding its
 controlling parameters during execution; the
 \fB\-V\fP option causes the program to also print out statements
 indicating its progress.
 .TP
-.B \-W
-\fIscale\fP
-.br
+.B \-\-gaussian\-scale=scale \-Wscale
 Sets the width of the gaussian weighting function in terms of
 the grid spacing.  The distance to the 1/e point of the weighting
 function is given by half of the grid spacing times \fIscale\fP.
 Default: \fIscale\fP = 1.0
 .TP
-.B \-X
-\fIextend\fP
-.br
+.B \-\-extend=extend \-Xextend
 Extends the size of the internal grid so that the output grid is a
 subset from the center of a larger grid.   This allows data outside
 the output grid to guide the spline interpolation of data gaps which
@@ -708,12 +896,197 @@ Thus, if \fIextend\fP=1.0, then the internal grid will have dimensions
 three times the output grid.
 Default: \fIextend\fP = 0.0
 .TP
-.B \-Y
-\fIshiftx/shifty\fP
-.br
-This option shifts the location of the output grid bounds by \fIshiftx\fP
-meters east and \fIshifty\fP meters north.
+.B \-\-shift=shiftx/shifty[/mode] \-Yshiftx/shifty[/mode]
+This option applies lateral shifts in two modes. If \fImode\fP = 1 or is unspecified
+then the location of the output grid bounds is shifted by \fIshiftx\fP
+meters east and \fIshifty\fP meters north. If \fImode\fP = 2 then the locations
+of all input data are shifted by \fIshiftx\fP meters east and \fIshifty\fP meters north. 
 Default: \fIshiftx\fP = \fIshifty\fP = 0.0
+.TP
+.B \-\-cube\-blunder=min/fraction/scalar|off
+CUBE: blunder test of soundings at nodes with a predicted depth: a sounding is
+rejected if it is deeper than the predicted depth by more than the largest of
+\fImin\fP meters, \fIfraction\fP times the depth, and \fIscalar\fP times the
+predicted surface sigma. Shallow soundings are never rejected.
+Default: 10/0.25/3 (on).
+.TP
+.B \-\-cube\-bayes\-factor=threshold
+CUBE: Bayes factor threshold (0.001 to 10 as in the reference implementation;
+the CUBE manual recommends values below 1) below which a sounding, or a
+sequence of soundings, is taken as evidence for a new hypothesis. It must
+also be below exp(h^2/2), the largest Bayes factor of a single sounding,
+with h the estimate offset (\fB\-\-cube\-est\-offset\fP; 2981 with the
+default offset of 4): from there on every sounding would be an outlier.
+Default: 0.135.
+.TP
+.B \-\-cube\-capture\-min=distance
+CUBE: minimum capture distance in meters (0 to 100), the largest distance
+from a node to a sounding it accepts. Default: 0.5.
+.TP
+.B \-\-cube\-capture\-scale=fraction
+CUBE: capture distance as a fraction of the depth (0 to 1); the capture
+distance is the larger of this and \fB\-\-cube\-capture\-min\fP, so a
+fraction of 0 gives a fixed capture distance.
+Default: 0.05 (5% of depth).
+.TP
+.B \-\-cube\-context=min/max
+CUBE: minimum and maximum distances in meters searched for a guide node with
+a single hypothesis by the likelihood and posterior selection rules.
+As in the reference CUBE implementation, the distances are divided by the
+node spacing and truncated to whole square rings of nodes, ring 0 being the
+node itself. The defaults suit grids of about a meter: when the maximum is
+shorter than the node spacing no neighbouring node is searched, the
+likelihood and posterior rules fall back to the prior rule, and a warning
+is printed. For deep water grids give the distances as multiples of the
+node spacing, for example \-\-cube\-context=50/250 (1 to 5 nodes) with
+\-E50/50/meters.
+Default: 5/10.
+.TP
+.B \-\-cube\-depth\-reference=sonar|surface
+CUBE: depth used by the uncertainty models, the capture distance and the
+influence radius: the depth below the sonar (\fIsonar\fP) or below the sea
+surface (\fIsurface\fP, as the reference CUBE implementation).
+Default: sonar.
+.TP
+.B \-\-cube\-dist\-exp=exponent
+CUBE: exponent (1 to 10) of the growth of a sounding's vertical variance with
+its distance to the node. Default: 2.
+.TP
+.B \-\-cube\-est\-offset=offset
+CUBE: offset (0.1 to 10, in units of the forecast standard deviation)
+considered a significant change of depth by the Bayes factor monitoring.
+Default: 4.
+.TP
+.B \-\-cube\-extractor=prior|likelihood|posterior
+CUBE: rule selecting the hypothesis reported at nodes with more than one.
+\fIprior\fP takes the hypothesis with the most soundings (the oldest one on
+ties); \fIlikelihood\fP takes the hypothesis closest to the depth of the
+nearest node with a single hypothesis (see \fB\-\-cube\-context\fP);
+\fIposterior\fP combines the two; \fIpredicted\fP takes the hypothesis
+closest to the predicted surface (see \fB\-\-cube\-prediction\fP). Without a
+guide node or a prediction the other rules fall back to the prior rule.
+Default: prior.
+.TP
+.B \-\-cube\-horiz\-scale=scale
+CUBE: multiple (0 to 10) of a sounding's horizontal sigma added to its
+distance to the node when its vertical variance is propagated. Default: 1.96.
+.TP
+.B \-\-cube\-iho\-ccom
+CUBE: use the survey order limits of the errmod_iho module of the CCOM/JHC
+reference CUBE implementation instead of an IHO S-44 edition, with the
+orders special, 1, 2 and 3 (the edition 4 orders it is based on):
+a = 0.2, 0.5, 1.0 and 1.0 m, b = 0.0075, 0.013, 0.023 and 0.023, and a
+constant THU of 2, 5, 20 and 150 m. Cannot be combined with
+\fB\-\-cube\-iho\-edition\fP.
+.TP
+.B \-\-cube\-iho\-edition=4|5|6
+CUBE: IHO S-44 edition whose survey order limits are used by the iho
+uncertainty model and to bound the influence radius of soundings: 4
+(April 1998), 5 (February 2008) or 6 (Editions 6.0.0 of 2020 and 6.1.0 of
+2022, which have the same limits). The edition determines the valid
+orders of \fB\-\-cube\-order\fP. With the iho uncertainty model the
+edition and order are appended to the grid title. Default: 6.
+.TP
+.B \-\-cube\-influence\-scale=scale
+CUBE: multiple (0 to 10) of a sounding's horizontal sigma limiting its
+radius of influence (the CUBE Horizontal Error Scalar). The radius is never
+smaller than the node spacing. Default: 2.95.
+.TP
+.B \-\-cube\-median\-length=length
+CUBE: length of the median pre-filter queue of each node, an odd number
+from 3 to 101. Default: 11.
+.TP
+.B \-\-cube\-memory\-limit=gigabytes
+CUBE: largest memory estimate in gigabytes for which the program runs; it
+includes the median predicted surface (8 bytes per sounding), which is
+checked while the data are read. Default: 16.
+.TP
+.B \-\-cube\-model=iho|constant|depth
+CUBE: model of the sounding uncertainties. \fIiho\fP uses the IHO S-44
+limits of \fB\-\-cube\-order\fP as 95% values; \fIconstant\fP uses the
+vertical and horizontal sigmas \fB\-\-cube\-sigma\-v\fP and
+\fB\-\-cube\-sigma\-h\fP; \fIdepth\fP uses a vertical sigma
+sqrt(a^2 + (b * d)^2) from \fB\-\-cube\-model\-a\fP and
+\fB\-\-cube\-model\-b\fP and a horizontal sigma
+sqrt(sigma_h^2 + (c * d)^2) from \fB\-\-cube\-sigma\-h\fP and
+\fB\-\-cube\-model\-c\fP.
+Default: iho.
+.TP
+.B \-\-cube\-model\-a=sigma
+CUBE: fixed vertical sigma in meters of the depth model. Default: 0.25.
+.TP
+.B \-\-cube\-model\-b=fraction
+CUBE: depth dependent vertical sigma of the depth model, as a fraction of
+the depth. Default: 0.0066.
+.TP
+.B \-\-cube\-model\-c=fraction
+CUBE: depth dependent horizontal sigma of the depth model, as a fraction of
+the depth; the horizontal sigma is sqrt(sigma_h^2 + (c * d)^2) with sigma_h
+from \fB\-\-cube\-sigma\-h\fP. Default: 0.
+.TP
+.B \-\-cube\-order=exclusive|special|1a|1b|2|1|3
+CUBE: IHO S-44 survey order used by the iho uncertainty model and to bound
+the influence radius of soundings (see the DESCRIPTION section for suggested
+orders). The order must exist in the selected edition
+(\fB\-\-cube\-iho\-edition\fP): exclusive, special, 1a, 1b or 2 in
+edition 6; special, 1a, 1b or 2 in edition 5; special, 1, 2 or 3 in
+edition 4 and with \fB\-\-cube\-iho\-ccom\fP. Default: 2.
+.TP
+.B \-\-cube\-prediction=median[/factor]|gridfile
+CUBE: predicted (initialization) surface. \fImedian\fP computes it in a first
+pass over the data as the median of the soundings nearest to each node of a
+grid \fIfactor\fP times coarser than the output grid (default 1), interpolated
+bilinearly to the nodes (nodes without surrounding medians get no
+prediction). With dense data (many soundings per node) the default works
+well; with sparse data the median of one or two soundings is not robust, and
+a single outlier would become the prediction for its node and, through the
+slope correction, its neighbours: use a factor of 2 to 4 there. Otherwise the argument is a GMT
+grid in the same coordinates as the output grid (geographic, or projected with
+\fB\-J\fP; a warning is printed if the projection names differ), gridline
+or pixel registered, sampled bilinearly at the nodes; its values are depths in meters,
+positive down (topography with \fB\-A\fP\fI2\fP).
+If more of the soundings compared with the grid have the opposite sign than
+the same sign, the grid does not match \fB\-A\fP and \fBmbgrid\fP stops after
+reading the data; a grid that covers no node gives a warning.
+Default: no prediction.
+.TP
+.B \-\-cube\-prediction\-hypotheses=on|off
+CUBE: whether each node with a prediction starts with a hypothesis at the
+predicted depth. Default: on, as in the reference implementation.
+.TP
+.B \-\-cube\-prediction\-uncertainty=percent
+CUBE: uncertainty of the predicted surface as a percentage of depth at 95%
+confidence. With the default depth reference the depth is the predicted depth
+below the sonar of the first sounding that reaches each node, so that AUV and
+ROV surveys get realistic initial hypotheses and blunder margins; with
+\fB\-\-cube\-depth\-reference\fP=\fIsurface\fP it is the predicted depth
+itself, as in the reference implementation. Default: 5.
+.TP
+.B \-\-cube\-quotient\-limit=limit
+CUBE: outlier quotient limit (0.1 to 255) of the median pre-filter queue;
+higher values remove fewer soundings. Default: 30.
+.TP
+.B \-\-cube\-runlength=count
+CUBE: number of consecutive soundings (1 to 10) favouring a change of depth
+after which a new hypothesis is started. Default: 5.
+.TP
+.B \-\-cube\-sigma\-h=sigma
+CUBE: horizontal sigma in meters of the constant and depth models.
+Default: 1.0.
+.TP
+.B \-\-cube\-sigma\-v=sigma
+CUBE: vertical sigma in meters of the constant model. Default: 0.25.
+.TP
+.B \-\-cube\-uncertainty=sample|posterior|max
+CUBE: variance reported as the uncertainty of the selected hypothesis: the
+variance of its soundings (\fIsample\fP, as the reference CUBE
+implementation), the posterior variance of its depth estimate
+(\fIposterior\fP), or the larger of the two (\fImax\fP). The sample variance
+of a hypothesis with a single sounding is zero. Default: sample.
+.TP
+.B \-\-cube\-uncertainty\-scale=scale
+CUBE: multiple (up to 10) of the sigma written to the _sd grid; 1.96 gives
+a 95% confidence interval and 1 the standard deviation. Default: 1.96.
 .SH EXAMPLES
 Suppose you want to grid some Hydrosweep data in six data files over
 a region with longitude bounds of 139.9W to 139.65W and latitude bounds
@@ -880,8 +1253,37 @@ standard deviation values. The following will suffice:
  		-L1 \-C251 \-N \\
  		-Idatalist \-Ourville_int \-F2 \-M \-V
 
+To grid the same data with CUBE, using the default IHO Order 2
+uncertainty model for deep water, and to output the uncertainty, number
+of hypotheses and hypothesis strength grids:
+ 	mbgrid \-R220.1/220.35/-9.7/-9.45 \-D251/251 \\
+ 		-Idatalist \-Ourville_cube \-F9 \-M \-V
+
+For an AUV survey with adjusted navigation, gridded at 1 m in UTM
+coordinates with constant uncertainties of 0.1 m vertical and 1 m
+horizontal:
+ 	mbgrid \-Idatalist \-Oauv_cube \-JU \-E1/1/meters \-F9 \-M \\
+ 		--cube-model=constant --cube-sigma-v=0.1 --cube-sigma-h=1
+
 .SH SEE ALSO
 \fBmbsystem\fP(1), \fBmbmosaic\fP(1), \fBmbm_grid\fP(1), \fBmbm_grd2arc\fP(1)
+
+Calder, B. R., and L. A. Mayer, 2003, Automatic processing of high-rate,
+high-density multibeam echosounder data, Geochem. Geophys. Geosyst., 4(6),
+1048, doi:10.1029/2002GC000486.
+
+Calder, B. R., and D. Wells, 2007, CUBE User's Manual, version 1.13,
+Center for Coastal and Ocean Mapping & NOAA/UNH Joint Hydrographic Center,
+University of New Hampshire.
+
+International Hydrographic Organization, 1998, IHO Standards for
+Hydrographic Surveys, Special Publication No. 44, 4th Edition.
+
+International Hydrographic Organization, 2008, IHO Standards for
+Hydrographic Surveys, Special Publication No. 44, 5th Edition.
+
+International Hydrographic Organization, 2022, IHO Standards for
+Hydrographic Surveys, S-44 Edition 6.1.0.
 
 .SH BUGS
 The options for this program have grown a bit complicated.

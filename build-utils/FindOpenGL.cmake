@@ -241,10 +241,21 @@ elseif (APPLE)
 		# Set OpenGL include directory and libraries directly when installed via Homebrew
 		elseif(MACOS_USE_HOMEBREW)
 			# message("FindOpenGL: MacOS: Homebrew detected")
-			set(OPENGL_gl_LIBRARY /opt/homebrew/lib/libGL.dylib)
-			set(OPENGL_glu_LIBRARY /opt/homebrew/lib/libGLU.dylib)
-			set(OPENGL_INCLUDE_DIR /opt/homebrew/include)
-	
+			if(macosUseMbMesa)
+				# Use the private mb-mesa/mb-mesa-glu kegs (pinned Mesa version) - GL and
+				# GLU must be taken from this same pair, since mb-mesa-glu's libGLU is
+				# built against mb-mesa's libGL specifically (see CMakeLists.txt).
+				set(OPENGL_gl_LIBRARY ${MBMESA_PREFIX}/lib/libGL.dylib)
+				# mb-mesa and mb-mesa-glu are keg-only, so glu.h is not linked into
+				# /opt/homebrew/include - add the GLU keg include directory explicitly.
+				set(OPENGL_INCLUDE_DIR ${MBMESA_PREFIX}/include ${MBMESAGLU_PREFIX}/include)
+				set(OPENGL_glu_LIBRARY ${MBMESAGLU_PREFIX}/lib/libGLU.dylib)
+			else()
+				set(OPENGL_gl_LIBRARY /opt/homebrew/lib/libGL.dylib)
+				set(OPENGL_INCLUDE_DIR /opt/homebrew/include)
+				set(OPENGL_glu_LIBRARY /opt/homebrew/lib/libGLU.dylib)
+			endif()
+
 		# Else try the default, but it probably will not work
 		else()
 			# message("FindOpenGL: MacOS: Neither MacPorts nor Homebrew installed, trying the default method...")
@@ -255,13 +266,24 @@ elseif (APPLE)
 
 	# If MacOs version is Tahoe or later prefer Homebrew
 	else()
-	
+
 		# Set OpenGL include directory and libraries directly when installed via Homebrew
 		if(MACOS_USE_HOMEBREW)
 			# message("FindOpenGL: MacOS: Homebrew detected")
-			set(OPENGL_gl_LIBRARY /opt/homebrew/lib/libGL.dylib)
-			set(OPENGL_glu_LIBRARY /opt/homebrew/lib/libGLU.dylib)
-			set(OPENGL_INCLUDE_DIR /opt/homebrew/include)
+			if(macosUseMbMesa)
+				# Use the private mb-mesa/mb-mesa-glu kegs (pinned Mesa version) - GL and
+				# GLU must be taken from this same pair, since mb-mesa-glu's libGLU is
+				# built against mb-mesa's libGL specifically (see CMakeLists.txt).
+				set(OPENGL_gl_LIBRARY ${MBMESA_PREFIX}/lib/libGL.dylib)
+				# mb-mesa and mb-mesa-glu are keg-only, so glu.h is not linked into
+				# /opt/homebrew/include - add the GLU keg include directory explicitly.
+				set(OPENGL_INCLUDE_DIR ${MBMESA_PREFIX}/include ${MBMESAGLU_PREFIX}/include)
+				set(OPENGL_glu_LIBRARY ${MBMESAGLU_PREFIX}/lib/libGLU.dylib)
+			else()
+				set(OPENGL_gl_LIBRARY /opt/homebrew/lib/libGL.dylib)
+				set(OPENGL_INCLUDE_DIR /opt/homebrew/include)
+				set(OPENGL_glu_LIBRARY /opt/homebrew/lib/libGLU.dylib)
+			endif()
 
 		# Set OpenGL include directory and libraries directly when installed via MacPorts
 		elseif(MACOS_USE_MACPORTS)
@@ -278,6 +300,44 @@ elseif (APPLE)
 			find_path(OPENGL_INCLUDE_DIR OpenGL/gl.h DOC "Include for OpenGL on OS X")
 		endif()
 
+	endif()
+
+	# The Homebrew and MacPorts paths above are set without checking that they
+	# exist. The Motif mbview code includes GL/gl.h, GL/glu.h and GL/glx.h, so
+	# stop here, rather than in the middle of make, if any of them or the
+	# libraries are missing.
+	if(MACOS_USE_HOMEBREW OR MACOS_USE_MACPORTS)
+		set(_mb_gl_missing "")
+		foreach(_mb_gl_header GL/gl.h GL/glu.h GL/glx.h)
+			set(_mb_gl_header_found FALSE)
+			foreach(_mb_gl_dir ${OPENGL_INCLUDE_DIR})
+				if(EXISTS "${_mb_gl_dir}/${_mb_gl_header}")
+					set(_mb_gl_header_found TRUE)
+				endif()
+			endforeach()
+			if(NOT _mb_gl_header_found)
+				list(APPEND _mb_gl_missing "${_mb_gl_header} (looked in ${OPENGL_INCLUDE_DIR})")
+			endif()
+		endforeach()
+		foreach(_mb_gl_lib ${OPENGL_gl_LIBRARY} ${OPENGL_glu_LIBRARY})
+			if(NOT EXISTS "${_mb_gl_lib}")
+				list(APPEND _mb_gl_missing "${_mb_gl_lib}")
+			endif()
+		endforeach()
+		if(_mb_gl_missing)
+			string(REPLACE ";" "\n    " _mb_gl_missing_text "${_mb_gl_missing}")
+			if(MACOS_USE_HOMEBREW AND macosUseMbMesa)
+				set(_mb_gl_advice "Reinstall the dwcaress/mbsystem kegs mb-mesa and mb-mesa-glu.")
+			elseif(MACOS_USE_HOMEBREW)
+				set(_mb_gl_advice "Either configure with -DmacosUseMbMesa=ON (needs the dwcaress/mbsystem kegs mb-mesa and mb-mesa-glu, which are keg-only), or install the standard Homebrew formulae mesa and mesa-glu. Do not mix the two Mesa pairs.")
+			else()
+				set(_mb_gl_advice "Install the MacPorts Mesa and GLU ports (mesa, libGLU).")
+			endif()
+			message(FATAL_ERROR "OpenGL files needed by the Motif graphical programs (mbview) are missing:\n"
+				"    ${_mb_gl_missing_text}\n"
+				"${_mb_gl_advice}\n"
+				"To build without the graphical programs, configure with -DbuildGUIs=OFF.")
+		endif()
 	endif()
 
   list(APPEND _OpenGL_REQUIRED_VARS OPENGL_INCLUDE_DIR)

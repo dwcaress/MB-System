@@ -238,7 +238,7 @@ int mbr_em710raw_chk_label(int verbose, void *mbio_ptr, char *label, short *type
 	databyteswapped = (int *)&mb_io_ptr->save1;
 
 #ifdef MBR_EM710RAW_DEBUG
-	fprintf(stderr, "Check label: %x|%x|%x|%x\n", label[0], label[1], label[2], label[3]);
+	fprintf(stderr, "Check label: %x|%x|%x|%x   databyteswapped:%d\n", label[0], label[1], label[2], label[3], *databyteswapped);
 #endif
 
 	/* check for valid start byte and type */
@@ -253,8 +253,9 @@ int mbr_em710raw_chk_label(int verbose, void *mbio_ptr, char *label, short *type
 	     typebyte == EM3_ID_RUN_PARAMETER || typebyte == EM3_ID_SS || typebyte == EM3_ID_TIDE || typebyte == EM3_ID_SVP2 ||
 	     typebyte == EM3_ID_SVP || typebyte == EM3_ID_SSPINPUT || typebyte == EM3_ID_BATH2 || typebyte == EM3_ID_SS2 ||
 	     typebyte == EM3_ID_RAWBEAM2 || typebyte == EM3_ID_RAWBEAM3 || typebyte == EM3_ID_HEIGHT || typebyte == EM3_ID_STOP ||
-	     typebyte == EM3_ID_WATERCOLUMN || typebyte == EM3_ID_REMOTE || typebyte == EM3_ID_SSP || typebyte == EM3_ID_BATH_MBA ||
-	     typebyte == EM3_ID_SS_MBA || typebyte == EM3_ID_BATH2_MBA || typebyte == EM3_ID_SS2_MBA)) {
+	     typebyte == EM3_ID_WATERCOLUMN || typebyte == EM3_ID_REMOTE || 
+	     typebyte == EM3_ID_0x72 || typebyte == EM3_ID_SSP || typebyte == EM3_ID_0x7B ||
+	     typebyte == EM3_ID_BATH_MBA || typebyte == EM3_ID_SS_MBA || typebyte == EM3_ID_BATH2_MBA || typebyte == EM3_ID_SS2_MBA)) {
 		typegood = true;
 	}
 	else {
@@ -292,7 +293,8 @@ int mbr_em710raw_chk_label(int verbose, void *mbio_ptr, char *label, short *type
 		    || sonarunswap == MBSYS_SIMRAD3_EM3000D_6
 		    || sonarunswap == MBSYS_SIMRAD3_EM3000D_7
 		    || sonarunswap == MBSYS_SIMRAD3_EM3000D_8
-		    || sonarunswap == MBSYS_SIMRAD3_EM3002) {
+		    || sonarunswap == MBSYS_SIMRAD3_EM3002
+		    || MBSYS_SIMRAD3_IS_HISAS(sonarunswap)) {
 			sonarunswapgood = true;
 		}
 		else {
@@ -323,7 +325,8 @@ int mbr_em710raw_chk_label(int verbose, void *mbio_ptr, char *label, short *type
 		    || sonarswap == MBSYS_SIMRAD3_EM3000D_6
 		    || sonarswap == MBSYS_SIMRAD3_EM3000D_7
 		    || sonarswap == MBSYS_SIMRAD3_EM3000D_8
-		    || sonarswap == MBSYS_SIMRAD3_EM3002) {
+		    || sonarswap == MBSYS_SIMRAD3_EM3002
+		    || MBSYS_SIMRAD3_IS_HISAS(sonarswap)) {
 			sonarswapgood = true;
 		}
 		else {
@@ -384,7 +387,8 @@ int mbr_em710raw_chk_label(int verbose, void *mbio_ptr, char *label, short *type
 	    || *sonar == MBSYS_SIMRAD3_EM3000D_6
 	    || *sonar == MBSYS_SIMRAD3_EM3000D_7
 	    || *sonar == MBSYS_SIMRAD3_EM3000D_8
-	    || *sonar == MBSYS_SIMRAD3_EM3002) {
+	    || *sonar == MBSYS_SIMRAD3_EM3002
+	    || MBSYS_SIMRAD3_IS_HISAS(*sonar)) {
 		sonargood = true;
 	}
 	else {
@@ -897,6 +901,44 @@ int mbr_em710raw_rd_start(int verbose, void *mbio_ptr, int swap, struct mbsys_si
 			else if (strncmp("S3P=", line, 4) == 0)
 				mb_get_double(&(store->par_s3p), &line[4], len - 5);
 
+			/* HISAS transmit and receive array locations */
+			else if (strncmp("S11X=", line, 5) == 0)
+				mb_get_double(&(store->par_s11x), &line[5], len - 6);
+			else if (strncmp("S11Y=", line, 5) == 0)
+				mb_get_double(&(store->par_s11y), &line[5], len - 6);
+			else if (strncmp("S11Z=", line, 5) == 0)
+				mb_get_double(&(store->par_s11z), &line[5], len - 6);
+			else if (strncmp("S12X=", line, 5) == 0)
+				mb_get_double(&(store->par_s12x), &line[5], len - 6);
+			else if (strncmp("S12Y=", line, 5) == 0)
+				mb_get_double(&(store->par_s12y), &line[5], len - 6);
+			else if (strncmp("S12Z=", line, 5) == 0)
+				mb_get_double(&(store->par_s12z), &line[5], len - 6);
+			else if (strncmp("S13X=", line, 5) == 0)
+				mb_get_double(&(store->par_s13x), &line[5], len - 6);
+			else if (strncmp("S13Y=", line, 5) == 0)
+				mb_get_double(&(store->par_s13y), &line[5], len - 6);
+			else if (strncmp("S13Z=", line, 5) == 0)
+				mb_get_double(&(store->par_s13z), &line[5], len - 6);
+			else if (strncmp("S21X=", line, 5) == 0)
+				mb_get_double(&(store->par_s21x), &line[5], len - 6);
+			else if (strncmp("S21Y=", line, 5) == 0)
+				mb_get_double(&(store->par_s21y), &line[5], len - 6);
+			else if (strncmp("S21Z=", line, 5) == 0)
+				mb_get_double(&(store->par_s21z), &line[5], len - 6);
+			else if (strncmp("S22X=", line, 5) == 0)
+				mb_get_double(&(store->par_s22x), &line[5], len - 6);
+			else if (strncmp("S22Y=", line, 5) == 0)
+				mb_get_double(&(store->par_s22y), &line[5], len - 6);
+			else if (strncmp("S22Z=", line, 5) == 0)
+				mb_get_double(&(store->par_s22z), &line[5], len - 6);
+			else if (strncmp("S23X=", line, 5) == 0)
+				mb_get_double(&(store->par_s23x), &line[5], len - 6);
+			else if (strncmp("S23Y=", line, 5) == 0)
+				mb_get_double(&(store->par_s23y), &line[5], len - 6);
+			else if (strncmp("S23Z=", line, 5) == 0)
+				mb_get_double(&(store->par_s23z), &line[5], len - 6);
+
 			else if (strncmp("S1S=", line, 4) == 0)
 				mb_get_int(&(store->par_s1s), &line[4], len - 5);
 			else if (strncmp("S2S=", line, 4) == 0)
@@ -1270,6 +1312,12 @@ file will return error */
 		fprintf(stderr, "dbg5       par_s3h:         %f\n", store->par_s3h);
 		fprintf(stderr, "dbg5       par_s3r:         %f\n", store->par_s3r);
 		fprintf(stderr, "dbg5       par_s3p:         %f\n", store->par_s3p);
+		fprintf(stderr, "dbg5       par_s11x/y/z:   %f %f %f\n", store->par_s11x, store->par_s11y, store->par_s11z);
+		fprintf(stderr, "dbg5       par_s12x/y/z:   %f %f %f\n", store->par_s12x, store->par_s12y, store->par_s12z);
+		fprintf(stderr, "dbg5       par_s13x/y/z:   %f %f %f\n", store->par_s13x, store->par_s13y, store->par_s13z);
+		fprintf(stderr, "dbg5       par_s21x/y/z:   %f %f %f\n", store->par_s21x, store->par_s21y, store->par_s21z);
+		fprintf(stderr, "dbg5       par_s22x/y/z:   %f %f %f\n", store->par_s22x, store->par_s22y, store->par_s22z);
+		fprintf(stderr, "dbg5       par_s23x/y/z:   %f %f %f\n", store->par_s23x, store->par_s23y, store->par_s23z);
 		fprintf(stderr, "dbg5       par_s1s:         %d\n", store->par_s1s);
 		fprintf(stderr, "dbg5       par_s2s:         %d\n", store->par_s2s);
 		fprintf(stderr, "dbg5       par_go1:         %f\n", store->par_go1);
@@ -3541,6 +3589,241 @@ int mbr_em710raw_rd_rawbeam4(int verbose, void *mbio_ptr, int swap, struct mbsys
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* read and discard nbytes bytes */
+static int mbr_em710raw_rd_skip(int verbose, void *mbio_ptr, int nbytes, int *error) {
+	char junk[256];
+	int status = MB_SUCCESS;
+	while (nbytes > 0 && status == MB_SUCCESS) {
+		size_t read_len = (size_t)MIN(nbytes, (int)sizeof(junk));
+		status = mb_fileio_get(verbose, mbio_ptr, junk, &read_len, error);
+		nbytes -= (int)sizeof(junk);
+	}
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Read a HISAS raw range and angle 123 datagram ('{'). Only version 1 with one or more arrays
+    of the same side and no more than MBSYS_SIMRAD3_MAXBEAMS beams is stored (in memory only);
+    any other content is read over with a warning, and the ping is then completed from the XYZ88
+    datagram alone. The array and beam entry sizes in the header are used as strides, and the
+    sizes are checked against the datagram length. */
+int mbr_em710raw_rd_ra123(int verbose, void *mbio_ptr, int swap, struct mbsys_simrad3_struct *store, short sonar,
+                          int record_size, bool *stored, int *goodend, int *error) {
+	char line[EM3_RA123_ARRAY_SIZE];
+	short short_val = 0;
+	float float_val = 0.0;
+	size_t read_len;
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:     %d\n", verbose);
+		fprintf(stderr, "dbg2       mbio_ptr:    %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       swap:        %d\n", swap);
+		fprintf(stderr, "dbg2       store:       %p\n", (void *)store);
+		fprintf(stderr, "dbg2       sonar:       %d\n", sonar);
+		fprintf(stderr, "dbg2       record_size: %d\n", record_size);
+	}
+
+	/* set goodend false until a good end is found */
+	*goodend = false;
+	*stored = false;
+
+	/* number of bytes after the four byte label (start byte, type and model) */
+	const int nbytes_body = record_size - 4;
+	int nbytes_read = 0;
+	int status = MB_SUCCESS;
+
+	/* read binary header values into char array */
+	int png_count = 0;
+	int serial = 0;
+	int narrays = 0;
+	int nbeams = 0;
+	int version = 0;
+	int bytes_array = 0;
+	int bytes_beam = 0;
+	bool valid = false;
+	if (nbytes_body >= EM3_RA123_HEADER_SIZE + 4) {
+		read_len = (size_t)EM3_RA123_HEADER_SIZE;
+		status = mb_fileio_get(verbose, mbio_ptr, line, &read_len, error);
+		nbytes_read = EM3_RA123_HEADER_SIZE;
+		if (status == MB_SUCCESS) {
+			mb_get_binary_short(swap, &line[8], &short_val);
+			png_count = (int)((unsigned short)short_val);
+			mb_get_binary_short(swap, &line[10], &short_val);
+			serial = (int)((unsigned short)short_val);
+			mb_get_binary_short(swap, &line[12], &short_val);
+			narrays = (int)((unsigned short)short_val);
+			mb_get_binary_short(swap, &line[14], &short_val);
+			nbeams = (int)((unsigned short)short_val);
+			version = (int)((mb_u_char)line[18]);
+			mb_get_binary_short(swap, &line[28], &short_val);
+			bytes_array = (int)((unsigned short)short_val);
+			mb_get_binary_short(swap, &line[30], &short_val);
+			bytes_beam = (int)((unsigned short)short_val);
+			valid = version == 1 && narrays >= 1 && narrays <= MBSYS_SIMRAD3_RA123_MAXARRAYS && nbeams >= 1 &&
+			        nbeams <= MBSYS_SIMRAD3_MAXBEAMS && bytes_array >= EM3_RA123_ARRAY_SIZE && bytes_beam >= EM3_RA123_BEAM_SIZE &&
+			        EM3_RA123_HEADER_SIZE + narrays * bytes_array + nbeams * bytes_beam + 4 <= nbytes_body;
+		}
+	}
+
+	/* read the array entries - the arrays must all be on the same side */
+	int side = 0;
+	float ssv = 0.0;
+	if (status == MB_SUCCESS && valid) {
+		for (int i = 0; i < narrays && status == MB_SUCCESS; i++) {
+			read_len = (size_t)EM3_RA123_ARRAY_SIZE;
+			status = mb_fileio_get(verbose, mbio_ptr, line, &read_len, error);
+			if (status == MB_SUCCESS)
+				status = mbr_em710raw_rd_skip(verbose, mbio_ptr, bytes_array - EM3_RA123_ARRAY_SIZE, error);
+			nbytes_read += bytes_array;
+			if (status == MB_SUCCESS && i == 0) {
+				side = (int)((mb_u_char)line[0]);
+				mb_get_binary_float(swap, &line[16], &float_val);
+				ssv = float_val;
+			}
+			else if (status == MB_SUCCESS && ((side ^ (int)((mb_u_char)line[0])) & 1) != 0) {
+				valid = false;
+			}
+		}
+	}
+
+	/* the HISAS reader returns a ping as soon as its XYZ88 datagram is read, so a raw range
+	   and angle 123 datagram that comes after the XYZ88 datagram of its ping (a ping already
+	   returned, whose structure has been emptied but still holds its counter) cannot be used:
+	   warn once per file (mb_io_ptr->save12) instead of dropping it silently. In the data seen
+	   the raw range and angle 123 datagram always comes first. */
+	bool late = false;
+	if (status == MB_SUCCESS && valid) {
+		for (int i = 0; i < MBSYS_SIMRAD3_NUM_PING_STRUCTURES && !late; i++) {
+			if (store->pings[i].read_status == MBSYS_SIMRAD3_PING_NO_DATA && store->pings[i].png_nbeams > 0 &&
+			    png_count == store->pings[i].count && serial == store->pings[i].serial)
+				late = true;
+		}
+		if (late) {
+			struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+			if (mb_io_ptr->save12 == 0)
+				fprintf(stderr,
+				        "MBF_EM710RAW: HISAS raw range and angle 123 datagram after the XYZ88 datagram of ping %d: not "
+				        "used; travel times and angles of such pings come from the XYZ88 data\n",
+				        png_count);
+			mb_io_ptr->save12 = 1;
+			valid = false;
+		}
+	}
+
+	/* figure out which storage structure to use */
+	struct mbsys_simrad3_ping_struct *ping = NULL;
+	if (status == MB_SUCCESS && valid) {
+		bool found = false;
+		int oldest_ping = 999999999;
+		int oldest_ping_index = -1;
+		for (int i = 0; i < MBSYS_SIMRAD3_NUM_PING_STRUCTURES && !found; i++) {
+			/* look for this ping by ping number and sonar serial number - if we already read
+			 * a record from this ping it has to be stored in one of the structures */
+			if (store->pings[i].read_status > 0 && png_count == store->pings[i].count && serial == store->pings[i].serial) {
+				found = true;
+				store->ping_index = i;
+			}
+
+			/* figure out which structure is holding the oldest ping in case we need to drop one
+			 * from memory to make room for the new ping. */
+			else if (store->pings[i].read_status > 0) {
+				if (png_count < oldest_ping) {
+					oldest_ping = png_count;
+					oldest_ping_index = i;
+				}
+			}
+
+			/* if one of the ping structures is unused, set it to be used if we need to store
+			 * this ping */
+			else if (oldest_ping > 0) {
+				oldest_ping = 0;
+				oldest_ping_index = i;
+			}
+		}
+		if (!found) {
+			store->ping_index = oldest_ping_index;
+		}
+		ping = (struct mbsys_simrad3_ping_struct *)&store->pings[store->ping_index];
+		ping->count = png_count;
+		ping->serial = serial;
+		ping->png_ra_count = png_count;
+		ping->png_ra_serial = serial;
+		ping->png_ra_side = side;
+		ping->png_ra_ssv = ssv;
+		ping->png_ra_nbeams = nbeams;
+	}
+
+	/* read the beam entries */
+	if (status == MB_SUCCESS && valid) {
+		for (int i = 0; i < nbeams && status == MB_SUCCESS; i++) {
+			read_len = (size_t)EM3_RA123_BEAM_SIZE;
+			status = mb_fileio_get(verbose, mbio_ptr, line, &read_len, error);
+			if (status == MB_SUCCESS)
+				status = mbr_em710raw_rd_skip(verbose, mbio_ptr, bytes_beam - EM3_RA123_BEAM_SIZE, error);
+			nbytes_read += bytes_beam;
+			if (status == MB_SUCCESS) {
+				mb_get_binary_float(swap, &line[4], &float_val);
+				ping->png_ra_twtt[i] = check_fnan(float_val) ? 0.0 : float_val;
+				mb_get_binary_float(swap, &line[8], &float_val);
+				ping->png_ra_depression[i] = float_val;
+				mb_get_binary_float(swap, &line[12], &float_val);
+				ping->png_ra_azimuth[i] = float_val;
+				ping->png_ra_detection[i] = (int)((mb_u_char)line[29]);
+			}
+		}
+		if (status == MB_SUCCESS)
+			*stored = true;
+	}
+	else if (status == MB_SUCCESS && !late && verbose > 0) {
+		fprintf(stderr, "MBF_EM710RAW: HISAS raw range and angle 123 datagram not used (ping %d: version %d, %d arrays, "
+		        "%d beams, entry sizes %d and %d bytes, datagram %d bytes)\n",
+		        png_count, version, narrays, nbeams, bytes_array, bytes_beam, record_size);
+	}
+
+	/* read over the rest of the datagram, then get the last bytes of the record */
+	if (status == MB_SUCCESS) {
+		if (nbytes_body - nbytes_read >= 4) {
+			status = mbr_em710raw_rd_skip(verbose, mbio_ptr, nbytes_body - nbytes_read - 4, error);
+			if (status == MB_SUCCESS) {
+				read_len = (size_t)4;
+				status = mb_fileio_get(verbose, mbio_ptr, line, &read_len, error);
+				if (status == MB_SUCCESS && line[1] == EM3_END)
+					*goodend = true;
+			}
+		}
+		else {
+			status = mbr_em710raw_rd_skip(verbose, mbio_ptr, nbytes_body - nbytes_read, error);
+		}
+	}
+
+	if (verbose >= 5 && *stored) {
+		fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
+		fprintf(stderr, "dbg5       png_ra_count:    %d\n", ping->png_ra_count);
+		fprintf(stderr, "dbg5       png_ra_serial:   %d\n", ping->png_ra_serial);
+		fprintf(stderr, "dbg5       png_ra_side:     %d\n", ping->png_ra_side);
+		fprintf(stderr, "dbg5       png_ra_ssv:      %f\n", ping->png_ra_ssv);
+		fprintf(stderr, "dbg5       png_ra_nbeams:   %d\n", ping->png_ra_nbeams);
+		fprintf(stderr, "dbg5       beam twtt depression azimuth detection\n");
+		fprintf(stderr, "dbg5       ------------------------------------------------------------\n");
+		for (int i = 0; i < ping->png_ra_nbeams; i++)
+			fprintf(stderr, "dbg5       %3d %f %f %f %3d\n", i, ping->png_ra_twtt[i], ping->png_ra_depression[i],
+			        ping->png_ra_azimuth[i], ping->png_ra_detection[i]);
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       stored:     %d\n", *stored);
+		fprintf(stderr, "dbg2       goodend:    %d\n", *goodend);
+		fprintf(stderr, "dbg2       error:      %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:  %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
 int mbr_em710raw_rd_quality(int verbose, void *mbio_ptr, int swap, struct mbsys_simrad3_struct *store, short sonar, int *goodend,
                             int *error) {
 	struct mbsys_simrad3_ping_struct *ping;
@@ -4112,12 +4395,32 @@ int mbr_em710raw_makenull_ss2(int verbose, void *mbio_ptr, struct mbsys_simrad3_
 }
 
 /*--------------------------------------------------------------------*/
+/* the water column ping in the store is complete, or as complete as it will get */
+static void mbr_em710raw_wc_ping_done(struct mbsys_simrad3_struct *store) {
+	store->kind = MB_DATA_WATER_COLUMN;
+	store->type = EM3_WATERCOLUMN;
+	store->date = store->wc->wtc_date;
+	store->msec = store->wc->wtc_msec;
+	store->wc->wtc_in_progress = false;
+}
+/*--------------------------------------------------------------------*/
+/* read one water column datagram into the ping in the store - *ping_done is set when
+   the ping can be returned: it ends with its last datagram, with a datagram of another
+   ping (whose header is saved for the next call) or with the end of the file */
 int mbr_em710raw_rd_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simrad3_struct *store, short sonar, int *goodend,
-                       int *error) {
+                       bool *ping_done, int *error) {
 	struct mbsys_simrad3_watercolumn_struct *wc;
 	char line[EM3_WC_HEADER_SIZE];
 	short short_val = 0;
 	size_t read_len;
+	int date = 0;
+	int msec = 0;
+	int count = 0;
+	int serial = 0;
+	int datagram = 0;
+	int ntx = 0;
+	int nbeam = 0;
+	bool other_ping = false;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -4129,99 +4432,153 @@ int mbr_em710raw_rd_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 		fprintf(stderr, "dbg2       sonar:      %d\n", sonar);
 	}
 
+	struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *) mbio_ptr;
+
 	/* set goodend false until a good end is found */
 	*goodend = false;
+	*ping_done = false;
 
 	/* get  storage structure */
 	wc = (struct mbsys_simrad3_watercolumn_struct *)store->wc;
 
-	/* set kind and type values */
-	store->kind = MB_DATA_WATER_COLUMN;
-	store->type = EM3_WATERCOLUMN;
+	/* this is not a water column record until the ping is complete */
+	store->kind = MB_DATA_NONE;
 	store->sonar = sonar;
 
-	/* read binary header values into char array */
-	read_len = (size_t)EM3_WC_HEADER_SIZE;
-	int status = mb_fileio_get(verbose, mbio_ptr, (char *)line, &read_len, error);
+	/* read binary header values into char array, unless already read */
+	int status = MB_SUCCESS;
+	if (wc->wtc_header_saved) {
+		memcpy(line, wc->wtc_header, EM3_WC_HEADER_SIZE);
+		wc->wtc_header_saved = false;
+	}
+	else {
+		read_len = (size_t)EM3_WC_HEADER_SIZE;
+		status = mb_fileio_get(verbose, mbio_ptr, (char *)line, &read_len, error);
+	}
 
-	/* get binary header data */
+	/* find out which ping this datagram belongs to */
 	if (status == MB_SUCCESS) {
-		mb_get_binary_int(swap, &line[0], &wc->wtc_date);
-		store->date = wc->wtc_date;
-		mb_get_binary_int(swap, &line[4], &wc->wtc_msec);
-		store->msec = wc->wtc_msec;
+		mb_get_binary_int(swap, &line[0], &date);
+		mb_get_binary_int(swap, &line[4], &msec);
 		mb_get_binary_short(swap, &line[8], &short_val);
-		wc->wtc_count = (int)((unsigned short)short_val);
+		count = (int)((unsigned short)short_val);
 		mb_get_binary_short(swap, &line[10], &short_val);
-		wc->wtc_serial = (int)((unsigned short)short_val);
-		mb_get_binary_short(swap, &line[12], &short_val);
-		wc->wtc_ndatagrams = (int)((unsigned short)short_val);
+		serial = (int)((unsigned short)short_val);
 		mb_get_binary_short(swap, &line[14], &short_val);
-		wc->wtc_datagram = (int)((unsigned short)short_val);
+		datagram = (int)((unsigned short)short_val);
 		mb_get_binary_short(swap, &line[16], &short_val);
-		wc->wtc_ntx = (int)((unsigned short)short_val);
-		mb_get_binary_short(swap, &line[18], &short_val);
-		wc->wtc_nrx = (int)((unsigned short)short_val);
+		ntx = (int)((unsigned short)short_val);
 		mb_get_binary_short(swap, &line[20], &short_val);
-		wc->wtc_nbeam = (int)((unsigned short)short_val);
-		mb_get_binary_short(swap, &line[22], &short_val);
-		wc->wtc_ssv = (int)((unsigned short)short_val);
-		mb_get_binary_int(swap, &line[24], &(wc->wtc_sfreq));
-		mb_get_binary_short(swap, &line[28], &short_val);
-		wc->wtc_heave = (int)((short)short_val);
-		mb_get_binary_short(swap, &line[30], &short_val);
-		wc->wtc_spare1 = (int)((unsigned short)short_val);
-		mb_get_binary_short(swap, &line[32], &short_val);
-		wc->wtc_spare2 = (int)((unsigned short)short_val);
-		mb_get_binary_short(swap, &line[34], &short_val);
-		wc->wtc_spare3 = (int)((unsigned short)short_val);
+		nbeam = (int)((unsigned short)short_val);
+		other_ping = wc->wtc_in_progress && (count != wc->wtc_count || serial != wc->wtc_serial || datagram <= wc->wtc_datagram);
+	}
+
+	/* a datagram of another ping ends this ping - keep the header, the rest
+	    of the datagram is read by the next call */
+	if (status == MB_SUCCESS && other_ping) {
+		if (wc->wtc_nbeam > 0) {
+			memcpy(wc->wtc_header, line, EM3_WC_HEADER_SIZE);
+			wc->wtc_header_saved = true;
+			mb_io_ptr->save_label_flag = true;
+			mbr_em710raw_wc_ping_done(store);
+			*goodend = true;
+			*ping_done = true;
+		}
+		else
+			wc->wtc_in_progress = false;
 	}
 
 	/* check for some indicators of a broken record
 	    - these do happen!!!! */
-	if (status == MB_SUCCESS) {
-		if (wc->wtc_nbeam < 0 || wc->wtc_nbeam > MBSYS_SIMRAD3_MAXBEAMS || wc->wtc_ntx < 0 || wc->wtc_ntx > MBSYS_SIMRAD3_MAXTX) {
+	if (status == MB_SUCCESS && !*ping_done) {
+		const int nbeam_read = wc->wtc_in_progress ? wc->wtc_nbeam : 0;
+		const int nread = wc->wtc_in_progress ? wc->wtc_nread : 0;
+		if (nbeam_read + nbeam > MBSYS_SIMRAD3_MAXBEAMS || ntx > MBSYS_SIMRAD3_MAXTX || nread >= MBSYS_SIMRAD3_MAXWCDATAGRAMS) {
 			status = MB_FAILURE;
 			*error = MB_ERROR_UNINTELLIGIBLE;
 		}
 	}
 
-	/* read binary beam values */
-	if (status == MB_SUCCESS) {
-		for (int i = 0; i < wc->wtc_ntx && status == MB_SUCCESS; i++) {
+	/* get binary header data */
+	if (status == MB_SUCCESS && !*ping_done) {
+		if (!wc->wtc_in_progress) {
+			wc->wtc_date = date;
+			wc->wtc_msec = msec;
+			wc->wtc_count = count;
+			wc->wtc_serial = serial;
+			mb_get_binary_short(swap, &line[12], &short_val);
+			wc->wtc_ndatagrams = (int)((unsigned short)short_val);
+			wc->wtc_ntx = ntx;
+			mb_get_binary_short(swap, &line[18], &short_val);
+			wc->wtc_nrx = (int)((unsigned short)short_val);
+			mb_get_binary_short(swap, &line[22], &short_val);
+			wc->wtc_ssv = (int)((unsigned short)short_val);
+			mb_get_binary_int(swap, &line[24], &(wc->wtc_sfreq));
+			mb_get_binary_short(swap, &line[28], &short_val);
+			wc->wtc_heave = (int)((short)short_val);
+			wc->wtc_tvg_function = (int)((mb_u_char)line[30]);
+			wc->wtc_tvg_offset = (int)((mb_s_char)line[31]);
+			wc->wtc_scanning_info = (int)((mb_u_char)line[32]);
+			wc->wtc_spare1 = (int)((mb_u_char)line[33]);
+			wc->wtc_spare2 = (int)((mb_u_char)line[34]);
+			wc->wtc_spare3 = (int)((mb_u_char)line[35]);
+			wc->wtc_nbeam = 0;
+			wc->wtc_nread = 0;
+			wc->wtc_in_progress = true;
+		}
+		wc->wtc_datagram = datagram;
+	}
+
+	/* read binary beam values - a beam counts only when all of it was read */
+	if (status == MB_SUCCESS && !*ping_done) {
+		for (int i = 0; i < ntx && status == MB_SUCCESS; i++) {
 			read_len = (size_t)EM3_WC_TX_SIZE;
 			status = mb_fileio_get(verbose, mbio_ptr, (char *)line, &read_len, error);
-			if (status == MB_SUCCESS && i < MBSYS_SIMRAD3_MAXTX) {
+			if (status == MB_SUCCESS) {
 				mb_get_binary_short(swap, &line[0], &short_val);
 				wc->wtc_txtiltangle[i] = (int)(short_val);
 				mb_get_binary_short(swap, &line[2], &short_val);
-				wc->wtc_txcenter[i] = (int)(short_val);
+				wc->wtc_txcenter[i] = (int)((unsigned short)short_val);
 				wc->wtc_txsector[i] = (int)((mb_u_char)line[4]);
 			}
 		}
-		for (int i = 0; i < wc->wtc_nbeam && status == MB_SUCCESS; i++) {
+		int nbeam_done = 0;
+		for (int i = 0; i < nbeam && status == MB_SUCCESS; i++) {
+			struct mbsys_simrad3_wcbeam_struct *beam = &wc->beam[wc->wtc_nbeam + i];
 			read_len = (size_t)EM3_WC_BEAM_SIZE;
 			status = mb_fileio_get(verbose, mbio_ptr, (char *)line, &read_len, error);
-			if (status == MB_SUCCESS && i < MBSYS_SIMRAD3_MAXBEAMS) {
+			if (status == MB_SUCCESS) {
 				mb_get_binary_short(swap, &line[0], &short_val);
-				wc->beam[i].wtc_rxpointangle = (int)(short_val);
+				beam->wtc_rxpointangle = (int)(short_val);
 				mb_get_binary_short(swap, &line[2], &short_val);
-				wc->beam[i].wtc_start_sample = (int)(short_val);
+				beam->wtc_start_sample = (int)(unsigned short)(short_val);
 				mb_get_binary_short(swap, &line[4], &short_val);
-				wc->beam[i].wtc_beam_samples = (int)(unsigned short)(short_val);
+				beam->wtc_beam_samples = (int)(unsigned short)(short_val);
 				mb_get_binary_short(swap, &line[6], &short_val);
-				wc->beam[i].wtc_beam_spare = (int)(unsigned short)(short_val);
-				wc->beam[i].wtc_sector = (int)(mb_u_char)(line[8]);
-				wc->beam[i].wtc_beam = (int)(mb_u_char)(line[9]);
+				beam->wtc_detected_range = (int)(unsigned short)(short_val);
+				beam->wtc_sector = (int)(mb_u_char)(line[8]);
+				beam->wtc_beam = (int)(mb_u_char)(line[9]);
+				read_len = (size_t)beam->wtc_beam_samples;
+				status = mb_fileio_get(verbose, mbio_ptr, (char *)beam->wtc_amp, &read_len, error);
 			}
-			read_len = (size_t)wc->beam[i].wtc_beam_samples;
-			status = mb_fileio_get(verbose, mbio_ptr, (char *)wc->beam[i].wtc_amp, &read_len, error);
+			if (status == MB_SUCCESS)
+				nbeam_done++;
+		}
+
+		/* keep what is needed to write this datagram again */
+		if (status == MB_SUCCESS || nbeam_done > 0) {
+			wc->wtc_read[wc->wtc_nread].wtc_date = date;
+			wc->wtc_read[wc->wtc_nread].wtc_msec = msec;
+			wc->wtc_read[wc->wtc_nread].wtc_datagram = datagram;
+			wc->wtc_read[wc->wtc_nread].wtc_nbeam = nbeam_done;
+			wc->wtc_nread++;
+			wc->wtc_nbeam += nbeam_done;
 		}
 	}
 
 	/* now loop over reading individual characters to
 	    get last bytes of record */
-	if (status == MB_SUCCESS) {
+	if (status == MB_SUCCESS && !*ping_done) {
 		bool done = false;
 		while (!done) {
 			read_len = (size_t)1;
@@ -4246,15 +4603,21 @@ int mbr_em710raw_rd_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 				    file will return error */
 				status = MB_SUCCESS;
 				*error = MB_ERROR_NO_ERROR;
+				*goodend = true;
 			}
 		}
 #ifdef MBR_EM710RAW_DEBUG
 		fprintf(stderr, "\n");
 #endif
+
+		/* that was the last datagram of the ping */
+		if (status == MB_SUCCESS && wc->wtc_datagram >= wc->wtc_ndatagrams) {
+			mbr_em710raw_wc_ping_done(store);
+			*ping_done = true;
+		}
 	}
 
 	/* print debug info if set in mbinfo */
-	struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *) mbio_ptr;
   if (status == MB_SUCCESS  
     		&& (mb_io_ptr->enable_debug_record_type_listing 
     				|| mb_io_ptr->num_debug_record_identifiers > 0)) {
@@ -4286,6 +4649,9 @@ int mbr_em710raw_rd_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 		fprintf(stderr, "dbg5       wtc_ssv:         %d\n", wc->wtc_ssv);
 		fprintf(stderr, "dbg5       wtc_sfreq:       %d\n", wc->wtc_sfreq);
 		fprintf(stderr, "dbg5       wtc_heave:       %d\n", wc->wtc_heave);
+		fprintf(stderr, "dbg5       wtc_tvg_function:  %d\n", wc->wtc_tvg_function);
+		fprintf(stderr, "dbg5       wtc_tvg_offset:    %d\n", wc->wtc_tvg_offset);
+		fprintf(stderr, "dbg5       wtc_scanning_info: %d\n", wc->wtc_scanning_info);
 		fprintf(stderr, "dbg5       wtc_spare1:      %d\n", wc->wtc_spare1);
 		fprintf(stderr, "dbg5       wtc_spare2:      %d\n", wc->wtc_spare2);
 		fprintf(stderr, "dbg5       wtc_spare3:      %d\n", wc->wtc_spare3);
@@ -4296,10 +4662,10 @@ int mbr_em710raw_rd_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 			fprintf(stderr, "dbg5       %3d %6d %6d %6d\n", i, wc->wtc_txtiltangle[i], wc->wtc_txcenter[i], wc->wtc_txsector[i]);
 		for (int i = 0; i < wc->wtc_nbeam; i++) {
 			fprintf(stderr, "dbg5       --------------------------------------------------\n");
-			fprintf(stderr, "dbg5       cnt  angle start samples unknown sector beam\n");
+			fprintf(stderr, "dbg5       cnt  angle start samples detected_range sector beam\n");
 			fprintf(stderr, "dbg5       --------------------------------------------------\n");
 			fprintf(stderr, "dbg5        %4d %3d %2d %4d %4d %4d %4d\n", i, wc->beam[i].wtc_rxpointangle,
-			        wc->beam[i].wtc_start_sample, wc->beam[i].wtc_beam_samples, wc->beam[i].wtc_beam_spare,
+			        wc->beam[i].wtc_start_sample, wc->beam[i].wtc_beam_samples, wc->beam[i].wtc_detected_range,
 			        wc->beam[i].wtc_sector, wc->beam[i].wtc_beam);
 			/*			fprintf(stderr,"dbg5       --------------------------------------------------\n");
 			            fprintf(stderr,"dbg5       beam[%d]: sample amplitude\n",i);
@@ -4314,6 +4680,7 @@ int mbr_em710raw_rd_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2  Return values:\n");
 		fprintf(stderr, "dbg2       goodend:    %d\n", *goodend);
+		fprintf(stderr, "dbg2       ping_done:  %d\n", *ping_done);
 		fprintf(stderr, "dbg2       error:      %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:  %d\n", status);
@@ -4339,6 +4706,7 @@ int mbr_em710raw_rd_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 	short *sonarlast;
 	int *nbadrec;
 	int good_end_bytes;
+	bool ping_done;
 	size_t read_len;
 	int skip = 0;
 	int *num_sonars;
@@ -4385,6 +4753,7 @@ int mbr_em710raw_rd_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 			store->pings[i].read_status = MBSYS_SIMRAD3_PING_NO_DATA;
 			store->pings[i].png_bath_read = false;
 			store->pings[i].png_raw_read = false;
+			store->pings[i].png_ra_read = false;
 			store->pings[i].png_quality_read = false;
 			store->pings[i].png_ss_read = false;
 		}
@@ -4542,7 +4911,8 @@ Have a nice day...\n");
 		         type != EM3_RAWBEAM4 && type != EM3_QUALITY && type != EM3_POS && type != EM3_RUN_PARAMETER && type != EM3_SS &&
 		         type != EM3_TIDE && type != EM3_SVP2 && type != EM3_SVP && type != EM3_SSPINPUT && type != EM3_BATH2 &&
 		         type != EM3_SS2 && type != EM3_RAWBEAM2 && type != EM3_RAWBEAM3 && type != EM3_HEIGHT && type != EM3_STOP &&
-		         type != EM3_WATERCOLUMN && type != EM3_NETATTITUDE && type != EM3_REMOTE && type != EM3_SSP &&
+		         type != EM3_WATERCOLUMN && type != EM3_NETATTITUDE && type != EM3_REMOTE && 
+		         type != EM3_0x0272 && type != EM3_SSP && type != EM3_0x027B &&
 		         type != EM3_BATH_MBA && type != EM3_SS_MBA && type != EM3_BATH2_MBA && type != EM3_SS2_MBA &&
 		         type != EM3_BATH3_MBA) {
 #ifdef MBR_EM710RAW_DEBUG
@@ -4755,10 +5125,11 @@ Have a nice day...\n");
 				store->pings[store->ping_index].png_bath_read = true;
 				done = false;
 			}
+
 /*
-fprintf(stderr, "%s:%d:%s: ignore_snippets:%d index:%d    %d %d %d    %d %d %d\n",
+fprintf(stderr, "%s:%d:%s: ignore_snippets:%d sonar:%d index:%d    %d %d %d    %d %d %d\n",
 __FILE__, __LINE__, __FUNCTION__,
-*ignore_snippets, store->ping_index,
+*ignore_snippets, sonar, store->ping_index,
 store->pings[store->ping_index].png_bath_read,
 store->pings[store->ping_index].png_raw_read,
 store->pings[store->ping_index].png_ss_read,
@@ -4771,6 +5142,12 @@ store->pings[store->ping_index].png_ss_count);
 				if (store->pings[store->ping_index].png_bath_read &&
 				    store->pings[store->ping_index].png_raw_read &&
 				    store->pings[store->ping_index].png_count == store->pings[store->ping_index].png_raw_count) {
+					store->pings[store->ping_index].read_status = MBSYS_SIMRAD3_PING_COMPLETE;
+					done = true;
+				}
+			}
+			else if (status == MB_SUCCESS && MBSYS_SIMRAD3_IS_HISAS(sonar)) {
+				if (store->pings[store->ping_index].png_bath_read) {
 					store->pings[store->ping_index].read_status = MBSYS_SIMRAD3_PING_COMPLETE;
 					done = true;
 				}
@@ -4812,6 +5189,19 @@ store->pings[store->ping_index].png_ss_count);
 			fprintf(stderr, "mbr_em710raw_rd_rawbeam4: ping_index:%d ping:%d serial:%d\n", store->ping_index,
 			        store->pings[store->ping_index].png_raw_count, store->pings[store->ping_index].png_raw_serial);
 #endif
+		}
+		else if (type == EM3_0x027B) {
+#ifdef MBR_EM710RAW_DEBUG
+			fprintf(stderr, "call mbr_em710raw_rd_ra123 type %x\n", type);
+#endif
+			bool ra123_stored = false;
+			status = mbr_em710raw_rd_ra123(verbose, mbio_ptr, swap, store, sonar, *record_size_save, &ra123_stored,
+			                               &good_end_bytes, error);
+			if (status == MB_SUCCESS && ra123_stored) {
+				store->pings[store->ping_index].read_status = MBSYS_SIMRAD3_PING_PARTIAL;
+				store->pings[store->ping_index].png_ra_read = true;
+			}
+			done = false;
 		}
 		else if (type == EM3_QUALITY) {
 #ifdef MBR_EM710RAW_DEBUG
@@ -4857,8 +5247,8 @@ store->pings[store->ping_index].png_ss_count);
 #ifdef MBR_EM710RAW_DEBUG
 			fprintf(stderr, "call mbr_em710raw_rd_wc type %x\n", type);
 #endif
-			status = mbr_em710raw_rd_wc(verbose, mbio_ptr, swap, store, sonar, &good_end_bytes, error);
-			if (status == MB_SUCCESS) {
+			status = mbr_em710raw_rd_wc(verbose, mbio_ptr, swap, store, sonar, &good_end_bytes, &ping_done, error);
+			if (status == MB_SUCCESS && ping_done) {
 				done = true;
 			}
 #ifdef MBR_EM710RAW_DEBUG3
@@ -4912,6 +5302,18 @@ store->pings[store->ping_index].png_ss_count);
 			}
 		}
 
+		/* the file ended while a water column ping was being assembled - return what
+		    was read, the next attempt to read the file will return the end of file */
+		if (status == MB_FAILURE && *error == MB_ERROR_EOF && store->wc != NULL && store->wc->wtc_in_progress) {
+			if (store->wc->wtc_nbeam > 0) {
+				mbr_em710raw_wc_ping_done(store);
+				status = MB_SUCCESS;
+				*error = MB_ERROR_NO_ERROR;
+			}
+			else
+				store->wc->wtc_in_progress = false;
+		}
+
 #ifdef MBR_EM710RAW_DEBUG
         if(mbfp != NULL)
             fprintf(stderr, "record_size:%d bytes read:%ld file_pos old:%ld new:%ld\n", record_size, ftell(mbfp) - mb_io_ptr->file_bytes, mb_io_ptr->file_bytes, ftell(mbfp));
@@ -4926,7 +5328,8 @@ store->pings[store->ping_index].png_ss_count);
 		/* get file position */
         if (*label_save_flag) {
             if(mbfp != NULL) {
-                mb_io_ptr->file_bytes = ftell(mbfp) - 2;
+                /* the saved label is that of a water column datagram whose header was read too */
+                mb_io_ptr->file_bytes = ftell(mbfp) - EM3_WC_HEADER_SIZE - 8;
             }
         } else {
             if(mbfp != NULL){
@@ -5094,7 +5497,8 @@ int mbr_rt_em710raw(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 			netattitude->nat_ndata = MIN(netattitude->nat_ndata, MBSYS_SIMRAD3_MAXATTITUDE);
 			for (int i = 0; i < netattitude->nat_ndata; i++) {
 				att_time_d[i] = (double)(atime_d + 0.001 * netattitude->nat_time[i]);
-				att_heave[i] = (double)(0.01 * netattitude->nat_heave[i]);
+				/* HISAS: the heave field holds minus the vehicle depth, not heave */
+				att_heave[i] = MBSYS_SIMRAD3_IS_HISAS(store->sonar) ? 0.0 : (double)(0.01 * netattitude->nat_heave[i]);
 				att_roll[i] = (double)(0.01 * netattitude->nat_roll[i]);
 				att_pitch[i] = (double)(0.01 * netattitude->nat_pitch[i]);
 			}
@@ -5202,10 +5606,10 @@ int mbr_rt_em710raw(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 
 	// transmit and receive array offsets
 	// double tx_x, tx_y, tx_z;
-	double tx_h, tx_r, tx_p;
+	double tx_h = 0.0, tx_r = 0.0, tx_p = 0.0;
 
 	// double rx_x, rx_y, rx_z;
-	double rx_h, rx_r, rx_p;
+	double rx_h = 0.0, rx_r = 0.0, rx_p = 0.0;
 	/* add some calculated data to survey records */
 	if (status == MB_SUCCESS && store->kind == MB_DATA_DATA) {
 		/* get transducer offsets */
@@ -5223,7 +5627,7 @@ int mbr_rt_em710raw(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 			rx_r = store->par_s2r;
 			rx_p = store->par_s2p;
 		}
-		else if (store->par_stc == 1) {
+		else if (store->par_stc == 1 || store->par_stc == 5 || store->par_stc == 6 || store->par_stc == 9) {
 			// tx_x = store->par_s1x;
 			// tx_y = store->par_s1y;
 			// tx_z = store->par_s1z;
@@ -5458,6 +5862,9 @@ int mbr_rt_em710raw(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		/* calculate corrected ranges, angles, and bathymetry */
 		// const double theta_nadir = 90.0;
 		// int inadir = 0;
+		/* HISAS writes no raw beam datagram: its travel times and beam angles are set
+		   after this loop from the raw range and angle 123 datagram or the XYZ88 data */
+		const bool hisas = MBSYS_SIMRAD3_IS_HISAS(store->sonar);
 		for (int i = 0; i < ping->png_nbeams; i++) {
 			/* calculate time of transmit and receive */
 			transmit_time_d = ptime_d + (double)ping->png_raw_txoffset[ping->png_raw_rxsector[i]];
@@ -5477,11 +5884,12 @@ int mbr_rt_em710raw(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 			if (ping->png_ssv <= 0)
 				ping->png_ssv = 150;
 			// const double soundspeed = 0.1 * ((double)ping->png_ssv);
-			ping->png_range[i] = ping->png_raw_rxrange[i];
+			ping->png_range[i] = hisas ? 0.0 : ping->png_raw_rxrange[i];
 			/* ping->png_bheave[i] is the difference between the heave at the ping timestamp time that is factored
 			 * into the ping->png_xducer_depth value and the average heave at the sector transmit time and the beam receive time
 			 */
-			ping->png_bheave[i] = 0.5 * (receive_heave + transmit_heave) - heave;
+			if (!hisas)
+				ping->png_bheave[i] = 0.5 * (receive_heave + transmit_heave) - heave;
 
 			/* calculate beam angles for raytracing using Jon Beaudoin's code based on:
 			    Beaudoin, J., Hughes Clarke, J., and Bartlett, J. Application of
@@ -5529,18 +5937,29 @@ int mbr_rt_em710raw(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 			rx_orientation.heading = receive_heading;
 			reference_heading = pheading;
 
-			status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
-			                     reference_heading, &beamAzimuth, &beamDepression, error);
-			ping->png_depression[i] = 90.0 - beamDepression;
-			ping->png_azimuth[i] = 90.0 + beamAzimuth;
-			if (ping->png_azimuth[i] < 0.0)
-				ping->png_azimuth[i] += 360.0;
+			if (!hisas) {
+				status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
+				                     reference_heading, &beamAzimuth, &beamDepression, error);
+				ping->png_depression[i] = 90.0 - beamDepression;
+				ping->png_azimuth[i] = 90.0 + beamAzimuth;
+				if (ping->png_azimuth[i] < 0.0)
+					ping->png_azimuth[i] += 360.0;
+			}
 
 			/* calculate beamflag */
 			detection_mask = (mb_u_char)ping->png_raw_rxdetection[i];
 			if (store->sonar == MBSYS_SIMRAD3_M3 && (ping->png_detection[i] & 128) == 128) {
 				ping->png_beamflag[i] = MB_FLAG_NULL;
 				ping->png_raw_rxdetection[i] = ping->png_raw_rxdetection[i] | 128;
+			}
+			else if (MBSYS_SIMRAD3_IS_HISAS(store->sonar)) {
+				/* HISAS writes no raw beam datagram; soundings marked invalid in
+				   the XYZ88 detection byte (bit 7) still carry positions: flag
+				   them so that they can be restored in editing */
+				if ((ping->png_detection[i] & 128) == 128)
+					ping->png_beamflag[i] = MB_FLAG_FLAG + MB_FLAG_SONAR;
+				else
+					ping->png_beamflag[i] = MB_FLAG_NONE;
 			}
 			else if ((detection_mask & 128) == 128) {
 				if ((detection_mask & 15) == 0) {
@@ -5573,6 +5992,14 @@ int mbr_rt_em710raw(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
           || isnan(ping->png_alongtrack[i])) {
 				ping->png_beamflag[i] = MB_FLAG_NULL;
 			}
+		}
+
+		/* HISAS: travel times and beam angles for raytracing from the raw range and
+		   angle 123 datagram if it was read for this ping, otherwise from the XYZ88 data */
+		if (hisas) {
+			bool ra123_applied = false;
+			int ra_error = MB_ERROR_NO_ERROR;
+			mbsys_simrad3_hisas_ra123_angles(verbose, store, ping, &ra123_applied, &ra_error);
 		}
 
 		/* generate processed sidescan */
@@ -5660,6 +6087,12 @@ int mbr_em710raw_wr_start(int verbose, void *mbio_ptr, int swap, struct mbsys_si
 		fprintf(stderr, "dbg5       par_s3h:         %f\n", store->par_s3h);
 		fprintf(stderr, "dbg5       par_s3r:         %f\n", store->par_s3r);
 		fprintf(stderr, "dbg5       par_s3p:         %f\n", store->par_s3p);
+		fprintf(stderr, "dbg5       par_s11x/y/z:   %f %f %f\n", store->par_s11x, store->par_s11y, store->par_s11z);
+		fprintf(stderr, "dbg5       par_s12x/y/z:   %f %f %f\n", store->par_s12x, store->par_s12y, store->par_s12z);
+		fprintf(stderr, "dbg5       par_s13x/y/z:   %f %f %f\n", store->par_s13x, store->par_s13y, store->par_s13z);
+		fprintf(stderr, "dbg5       par_s21x/y/z:   %f %f %f\n", store->par_s21x, store->par_s21y, store->par_s21z);
+		fprintf(stderr, "dbg5       par_s22x/y/z:   %f %f %f\n", store->par_s22x, store->par_s22y, store->par_s22z);
+		fprintf(stderr, "dbg5       par_s23x/y/z:   %f %f %f\n", store->par_s23x, store->par_s23y, store->par_s23z);
 		fprintf(stderr, "dbg5       par_s1s:         %d\n", store->par_s1s);
 		fprintf(stderr, "dbg5       par_s2s:         %d\n", store->par_s2s);
 		fprintf(stderr, "dbg5       par_go1:         %f\n", store->par_go1);
@@ -5885,6 +6318,24 @@ int mbr_em710raw_wr_start(int verbose, void *mbio_ptr, int swap, struct mbsys_si
 		sprintf(&buff[buff_len], "S3P=%.3f,", store->par_s3p);
 		buff_len = strlen(buff);
 	}
+	/* HISAS transmit and receive array locations; each key is appended only if it
+	   fits whole in the buffer (leaving the 22 bytes reserved at its end) */
+	if (MBSYS_SIMRAD3_IS_HISAS(store->sonar)) {
+		const char *hisas_keys[18] = {"S11X", "S11Y", "S11Z", "S12X", "S12Y", "S12Z", "S13X", "S13Y", "S13Z",
+		                              "S21X", "S21Y", "S21Z", "S22X", "S22Y", "S22Z", "S23X", "S23Y", "S23Z"};
+		const double hisas_values[18] = {store->par_s11x, store->par_s11y, store->par_s11z, store->par_s12x, store->par_s12y,
+		                                 store->par_s12z, store->par_s13x, store->par_s13y, store->par_s13z, store->par_s21x,
+		                                 store->par_s21y, store->par_s21z, store->par_s22x, store->par_s22y, store->par_s22z,
+		                                 store->par_s23x, store->par_s23y, store->par_s23z};
+		for (int k = 0; k < 18; k++) {
+			char entry[64];
+			const int entry_len = snprintf(entry, sizeof(entry), "%s=%.3f,", hisas_keys[k], hisas_values[k]);
+			const size_t used = strlen(buff);
+			if (entry_len > 0 && entry_len < (int)sizeof(entry) && used + (size_t)entry_len < MBSYS_SIMRAD3_BUFFER_SIZE - 22)
+				memcpy(&buff[used], entry, (size_t)entry_len + 1);
+		}
+		buff_len = strlen(buff);
+	}
 	if (store->par_go1 != 0.0) {
 		sprintf(&buff[buff_len], "GO1=%.3f,", store->par_go1);
 		buff_len = strlen(buff);
@@ -5942,8 +6393,10 @@ int mbr_em710raw_wr_start(int verbose, void *mbio_ptr, int swap, struct mbsys_si
 	buff_len = strlen(buff);
 	sprintf(&buff[buff_len], "DSF=%.6f,", store->par_dsf);
 	buff_len = strlen(buff);
-	sprintf(&buff[buff_len], "DSH=%c%c,", store->par_dsh[0], store->par_dsh[1]);
-	buff_len = strlen(buff);
+	if (store->par_dsh[0] != '\0' && store->par_dsh[1] != '\0') {
+		sprintf(&buff[buff_len], "DSH=%c%c,", store->par_dsh[0], store->par_dsh[1]);
+		buff_len = strlen(buff);
+	}
 	sprintf(&buff[buff_len], "APS=%d,", store->par_aps);
 	buff_len = strlen(buff);
 
@@ -6010,8 +6463,10 @@ int mbr_em710raw_wr_start(int verbose, void *mbio_ptr, int swap, struct mbsys_si
 	buff_len = strlen(buff);
 	sprintf(&buff[buff_len], "MSY=%.3f,", store->par_msy);
 	buff_len = strlen(buff);
-	sprintf(&buff[buff_len], "MRP=%c%c,", store->par_mrp[0], store->par_mrp[1]);
-	buff_len = strlen(buff);
+	if (store->par_mrp[0] != '\0' && store->par_mrp[1] != '\0') {
+		sprintf(&buff[buff_len], "MRP=%c%c,", store->par_mrp[0], store->par_mrp[1]);
+		buff_len = strlen(buff);
+	}
 	sprintf(&buff[buff_len], "MSD=%.3f,", store->par_msd);
 	buff_len = strlen(buff);
 	sprintf(&buff[buff_len], "MSR=%.3f,", store->par_msr);
@@ -6026,8 +6481,10 @@ int mbr_em710raw_wr_start(int verbose, void *mbio_ptr, int swap, struct mbsys_si
 	buff_len = strlen(buff);
 	sprintf(&buff[buff_len], "NSY=%.3f,", store->par_nsy);
 	buff_len = strlen(buff);
-	sprintf(&buff[buff_len], "NRP=%c%c,", store->par_nrp[0], store->par_nrp[1]);
-	buff_len = strlen(buff);
+	if (store->par_nrp[0] != '\0' && store->par_nrp[1] != '\0') {
+		sprintf(&buff[buff_len], "NRP=%c%c,", store->par_nrp[0], store->par_nrp[1]);
+		buff_len = strlen(buff);
+	}
 	sprintf(&buff[buff_len], "NSD=%.3f,", store->par_nsd);
 	buff_len = strlen(buff);
 	sprintf(&buff[buff_len], "NSR=%.3f,", store->par_nsr);
@@ -8941,7 +9398,10 @@ int mbr_em710raw_wr_ss2(int verbose, void *mbio_ptr, int swap, struct mbsys_simr
 	return (status);
 }
 /*--------------------------------------------------------------------*/
-int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simrad3_struct *store, int *error) {
+/* write one of the datagrams read for the water column ping in the store, with beams
+   starting at firstbeam */
+int mbr_em710raw_wr_wc_datagram(int verbose, void *mbio_ptr, int swap, struct mbsys_simrad3_struct *store, int idatagram,
+                                int firstbeam, int *error) {
 	struct mbsys_simrad3_watercolumn_struct *wc;
 	char line[EM3_WC_HEADER_SIZE];
 	short label;
@@ -8960,10 +9420,14 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 		fprintf(stderr, "dbg2       mbio_ptr:   %p\n", (void *)mbio_ptr);
 		fprintf(stderr, "dbg2       swap:       %d\n", swap);
 		fprintf(stderr, "dbg2       store:      %p\n", (void *)store);
+		fprintf(stderr, "dbg2       idatagram:  %d\n", idatagram);
+		fprintf(stderr, "dbg2       firstbeam:  %d\n", firstbeam);
 	}
 
 	/* get storage structure */
 	wc = (struct mbsys_simrad3_watercolumn_struct *)store->wc;
+	const struct mbsys_simrad3_wcdatagram_struct *datagram = &wc->wtc_read[idatagram];
+	const struct mbsys_simrad3_wcbeam_struct *beam = &wc->beam[firstbeam];
 
 	if (verbose >= 5) {
 		fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
@@ -8971,19 +9435,22 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 		fprintf(stderr, "dbg5       sonar:           %d\n", store->sonar);
 		fprintf(stderr, "dbg5       date:            %d\n", store->date);
 		fprintf(stderr, "dbg5       msec:            %d\n", store->msec);
-		fprintf(stderr, "dbg5       wtc_date:        %d\n", wc->wtc_date);
-		fprintf(stderr, "dbg5       wtc_msec:        %d\n", wc->wtc_msec);
+		fprintf(stderr, "dbg5       wtc_date:        %d\n", datagram->wtc_date);
+		fprintf(stderr, "dbg5       wtc_msec:        %d\n", datagram->wtc_msec);
 		fprintf(stderr, "dbg5       wtc_count:       %d\n", wc->wtc_count);
 		fprintf(stderr, "dbg5       wtc_serial:      %d\n", wc->wtc_serial);
 
 		fprintf(stderr, "dbg5       wtc_ndatagrams:  %d\n", wc->wtc_ndatagrams);
-		fprintf(stderr, "dbg5       wtc_datagram:    %d\n", wc->wtc_datagram);
+		fprintf(stderr, "dbg5       wtc_datagram:    %d\n", datagram->wtc_datagram);
 		fprintf(stderr, "dbg5       wtc_ntx:         %d\n", wc->wtc_ntx);
 		fprintf(stderr, "dbg5       wtc_nrx:         %d\n", wc->wtc_nrx);
-		fprintf(stderr, "dbg5       wtc_nbeam:       %d\n", wc->wtc_nbeam);
+		fprintf(stderr, "dbg5       wtc_nbeam:       %d\n", datagram->wtc_nbeam);
 		fprintf(stderr, "dbg5       wtc_ssv:         %d\n", wc->wtc_ssv);
 		fprintf(stderr, "dbg5       wtc_sfreq:       %d\n", wc->wtc_sfreq);
 		fprintf(stderr, "dbg5       wtc_heave:       %d\n", wc->wtc_heave);
+		fprintf(stderr, "dbg5       wtc_tvg_function:  %d\n", wc->wtc_tvg_function);
+		fprintf(stderr, "dbg5       wtc_tvg_offset:    %d\n", wc->wtc_tvg_offset);
+		fprintf(stderr, "dbg5       wtc_scanning_info: %d\n", wc->wtc_scanning_info);
 		fprintf(stderr, "dbg5       wtc_spare1:      %d\n", wc->wtc_spare1);
 		fprintf(stderr, "dbg5       wtc_spare2:      %d\n", wc->wtc_spare2);
 		fprintf(stderr, "dbg5       wtc_spare3:      %d\n", wc->wtc_spare3);
@@ -8992,19 +9459,19 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 		fprintf(stderr, "dbg5       ---------------------------\n");
 		for (int i = 0; i < wc->wtc_ntx; i++)
 			fprintf(stderr, "dbg5       %3d %6d %6d %6d\n", i, wc->wtc_txtiltangle[i], wc->wtc_txcenter[i], wc->wtc_txsector[i]);
-		for (int i = 0; i < wc->wtc_nbeam; i++) {
+		for (int i = 0; i < datagram->wtc_nbeam; i++) {
 			fprintf(stderr, "dbg5       --------------------------------------------------\n");
-			fprintf(stderr, "dbg5       cnt  angle start samples unknown sector beam\n");
+			fprintf(stderr, "dbg5       cnt  angle start samples detected_range sector beam\n");
 			fprintf(stderr, "dbg5       --------------------------------------------------\n");
-			fprintf(stderr, "dbg5        %4d %3d %2d %4d %4d %4d %4d\n", i, wc->beam[i].wtc_rxpointangle,
-			        wc->beam[i].wtc_start_sample, wc->beam[i].wtc_beam_samples, wc->beam[i].wtc_beam_spare,
-			        wc->beam[i].wtc_sector, wc->beam[i].wtc_beam);
+			fprintf(stderr, "dbg5        %4d %3d %2d %4d %4d %4d %4d\n", i, beam[i].wtc_rxpointangle,
+			        beam[i].wtc_start_sample, beam[i].wtc_beam_samples, beam[i].wtc_detected_range,
+			        beam[i].wtc_sector, beam[i].wtc_beam);
 			/*			fprintf(stderr,"dbg5       --------------------------------------------------\n");
 			            fprintf(stderr,"dbg5       beam[%d]: sample amplitude\n",i);
 			            fprintf(stderr,"dbg5       --------------------------------------------------\n");
-			            for (j=0;j<wc->beam[i].wtc_beam_samples;j++)
+			            for (j=0;j<beam[i].wtc_beam_samples;j++)
 			                fprintf(stderr,"dbg5        %4d %4d\n",
-			                    j, wc->beam[i].wtc_amp[j]);*/
+			                    j, beam[i].wtc_amp[j]);*/
 		}
 	}
 
@@ -9012,9 +9479,10 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 	checksum = 0;
 
 	/* write the record size */
-	record_size = EM3_WC_HEADER_SIZE + EM3_WC_BEAM_SIZE * wc->wtc_nbeam + EM3_WC_TX_SIZE * wc->wtc_ntx + 8;
-	for (int i = 0; i < wc->wtc_nbeam; i++) {
-		record_size += wc->beam[i].wtc_beam_samples;
+	/* the size counts the label (4 bytes), the end identifier (1) and the checksum (2) but not itself */
+	record_size = EM3_WC_HEADER_SIZE + EM3_WC_BEAM_SIZE * datagram->wtc_nbeam + EM3_WC_TX_SIZE * wc->wtc_ntx + 7;
+	for (int i = 0; i < datagram->wtc_nbeam; i++) {
+		record_size += beam[i].wtc_beam_samples;
 	}
 	pad = (record_size % 2);
 	record_size += pad;
@@ -9055,21 +9523,24 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 
 	/* output binary header data */
 	if (status == MB_SUCCESS) {
-		mb_put_binary_int(swap, (int)wc->wtc_date, (void *)&line[0]);
-		mb_put_binary_int(swap, (int)wc->wtc_msec, (void *)&line[4]);
+		mb_put_binary_int(swap, (int)datagram->wtc_date, (void *)&line[0]);
+		mb_put_binary_int(swap, (int)datagram->wtc_msec, (void *)&line[4]);
 		mb_put_binary_short(swap, (unsigned short)wc->wtc_count, (void *)&line[8]);
 		mb_put_binary_short(swap, (unsigned short)wc->wtc_serial, (void *)&line[10]);
 		mb_put_binary_short(swap, (unsigned short)wc->wtc_ndatagrams, (void *)&line[12]);
-		mb_put_binary_short(swap, (unsigned short)wc->wtc_datagram, (void *)&line[14]);
+		mb_put_binary_short(swap, (unsigned short)datagram->wtc_datagram, (void *)&line[14]);
 		mb_put_binary_short(swap, (unsigned short)wc->wtc_ntx, (void *)&line[16]);
 		mb_put_binary_short(swap, (unsigned short)wc->wtc_nrx, (void *)&line[18]);
-		mb_put_binary_short(swap, (unsigned short)wc->wtc_nbeam, (void *)&line[20]);
+		mb_put_binary_short(swap, (unsigned short)datagram->wtc_nbeam, (void *)&line[20]);
 		mb_put_binary_short(swap, (unsigned short)wc->wtc_ssv, (void *)&line[22]);
 		mb_put_binary_int(swap, (int)wc->wtc_sfreq, (void *)&line[24]);
 		mb_put_binary_short(swap, (short)wc->wtc_heave, (void *)&line[28]);
-		mb_put_binary_short(swap, (unsigned short)wc->wtc_spare1, (void *)&line[30]);
-		mb_put_binary_short(swap, (unsigned short)wc->wtc_spare2, (void *)&line[32]);
-		mb_put_binary_short(swap, (unsigned short)wc->wtc_spare3, (void *)&line[34]);
+		line[30] = (mb_u_char)wc->wtc_tvg_function;
+		line[31] = (mb_s_char)wc->wtc_tvg_offset;
+		line[32] = (mb_u_char)wc->wtc_scanning_info;
+		line[33] = (mb_u_char)wc->wtc_spare1;
+		line[34] = (mb_u_char)wc->wtc_spare2;
+		line[35] = (mb_u_char)wc->wtc_spare3;
 
 		/* compute checksum */
 		uchar_ptr = (mb_u_char *)line;
@@ -9098,13 +9569,13 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 			write_len = EM3_WC_TX_SIZE;
 			status = mb_fileio_put(verbose, mbio_ptr, line, &write_len, error);
 		}
-		for (int i = 0; i < wc->wtc_nbeam; i++) {
-			mb_put_binary_short(swap, (short)wc->beam[i].wtc_rxpointangle, (void *)&line[0]);
-			mb_put_binary_short(swap, (unsigned short)wc->beam[i].wtc_start_sample, (void *)&line[2]);
-			mb_put_binary_short(swap, (unsigned short)wc->beam[i].wtc_beam_samples, (void *)&line[4]);
-			mb_put_binary_short(swap, (unsigned short)wc->beam[i].wtc_beam_spare, (void *)&line[6]);
-			line[8] = (mb_u_char)wc->beam[i].wtc_sector;
-			line[9] = (mb_u_char)wc->beam[i].wtc_beam;
+		for (int i = 0; i < datagram->wtc_nbeam; i++) {
+			mb_put_binary_short(swap, (short)beam[i].wtc_rxpointangle, (void *)&line[0]);
+			mb_put_binary_short(swap, (unsigned short)beam[i].wtc_start_sample, (void *)&line[2]);
+			mb_put_binary_short(swap, (unsigned short)beam[i].wtc_beam_samples, (void *)&line[4]);
+			mb_put_binary_short(swap, (unsigned short)beam[i].wtc_detected_range, (void *)&line[6]);
+			line[8] = (mb_u_char)beam[i].wtc_sector;
+			line[9] = (mb_u_char)beam[i].wtc_beam;
 
 			/* compute checksum */
 			uchar_ptr = (mb_u_char *)line;
@@ -9116,13 +9587,13 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 			status = mb_fileio_put(verbose, mbio_ptr, line, &write_len, error);
 
 			/* compute checksum */
-			uchar_ptr = (mb_u_char *)wc->beam[i].wtc_amp;
-			for (int j = 0; j < wc->beam[i].wtc_beam_samples; j++)
+			uchar_ptr = (mb_u_char *)beam[i].wtc_amp;
+			for (int j = 0; j < beam[i].wtc_beam_samples; j++)
 				checksum += uchar_ptr[j];
 
 			/* write out data */
-			write_len = wc->beam[i].wtc_beam_samples;
-			status = mb_fileio_put(verbose, mbio_ptr, (char *)wc->beam[i].wtc_amp, &write_len, error);
+			write_len = beam[i].wtc_beam_samples;
+			status = mb_fileio_put(verbose, mbio_ptr, (char *)beam[i].wtc_amp, &write_len, error);
 		}
 	}
 
@@ -9148,6 +9619,35 @@ int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simra
 		fprintf(stderr, "dbg2       error:      %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:  %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* write the water column ping in the store, as the datagrams it was read from */
+int mbr_em710raw_wr_wc(int verbose, void *mbio_ptr, int swap, struct mbsys_simrad3_struct *store, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       mbio_ptr:   %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       swap:       %d\n", swap);
+		fprintf(stderr, "dbg2       store:      %p\n", (void *)store);
+	}
+
+	int status = MB_SUCCESS;
+	int firstbeam = 0;
+	for (int i = 0; i < store->wc->wtc_nread && status == MB_SUCCESS; i++) {
+		status = mbr_em710raw_wr_wc_datagram(verbose, mbio_ptr, swap, store, i, firstbeam, error);
+		firstbeam += store->wc->wtc_read[i].wtc_nbeam;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       error:      %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:     %d\n", status);
 	}
 
 	return (status);
@@ -9510,6 +10010,9 @@ int mbr_register_em710raw(int verbose, void *mbio_ptr, int *error) {
 	mb_io_ptr->mb_io_insert_nav = &mbsys_simrad3_insert_nav;
 	mb_io_ptr->mb_io_extract_altitude = &mbsys_simrad3_extract_altitude;
 	mb_io_ptr->mb_io_insert_altitude = NULL;
+	mb_io_ptr->mb_io_extract_wcdimensions = &mbsys_simrad3_extract_wcdimensions;
+	mb_io_ptr->mb_io_extract_wc = &mbsys_simrad3_extract_wc;
+	mb_io_ptr->mb_io_extract_radiometry = &mbsys_simrad3_extract_radiometry;
 	mb_io_ptr->mb_io_extract_svp = &mbsys_simrad3_extract_svp;
 	mb_io_ptr->mb_io_insert_svp = &mbsys_simrad3_insert_svp;
 	mb_io_ptr->mb_io_ttimes = &mbsys_simrad3_ttimes;

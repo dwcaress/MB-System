@@ -1,0 +1,38 @@
+<!-- MB-System application icon for mbwcdview, vintage style (after the MB-System logo; Haxby colours). -->
+<!-- Source of icons/vintage/<size>x<size>/mbwcdview.png, made by render_icons.sh. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>mbwcdview</title>
+  <defs>
+    <clipPath id="clip"><rect x="24" y="24" width="208" height="208"/></clipPath>
+    <clipPath id="fan"><path d="M150,58 L4.2,160.1 A178,178 0 0 0 295.8,160.1 Z"/></clipPath>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" fill="#000000"/>
+  <rect x="19" y="19" width="218" height="218" fill="#7ce2fb"/>
+  <path d="M19,237 L19,19 L237,19 L232,24 L24,24 L24,232 Z" fill="#d8f7ff"/>
+  <path d="M237,19 L237,237 L19,237 L24,232 L232,232 L232,24 Z" fill="#2a8fb0"/>
+  <g clip-path="url(#clip)">
+    <g clip-path="url(#fan)">
+      <circle cx="150" cy="58" r="178" fill="#2896d2"/>
+      <circle cx="150" cy="58" r="148" fill="#2889cd"/>
+      <circle cx="150" cy="58" r="118" fill="#277cc8"/>
+      <circle cx="150" cy="58" r="88" fill="#276fc3"/>
+      <circle cx="150" cy="58" r="58" fill="#2662be"/>
+      <circle cx="150" cy="58" r="28" fill="#2655ba"/>
+      <path d="M0,186 C60,180 110,192 150,188 S220,180 256,190 L256,256 L0,256 Z" fill="#ff7a4a" stroke="#000000" stroke-width="1.2"/>
+      <path d="M0,196 C60,190 110,202 150,198 S220,190 256,200 L256,256 L0,256 Z" fill="#ffbd57" stroke="#000000" stroke-width="1.2"/>
+      <path d="M0,206 C60,200 110,212 150,208 S220,200 256,210 L256,256 L0,256 Z" fill="#f0ec79" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="176.0" cy="182.0" r="7.0" fill="#ff904e" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="181.3" cy="168.3" r="6.5" fill="#ffa352" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="182.9" cy="154.6" r="6.0" fill="#ffb756" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="179.8" cy="140.9" r="5.5" fill="#fcc65d" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="174.0" cy="127.1" r="5.0" fill="#f8d367" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="169.6" cy="113.4" r="4.5" fill="#f4e171" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="169.6" cy="99.7" r="4.0" fill="#ebec79" stroke="#000000" stroke-width="1.2"/>
+      <circle cx="174.0" cy="86.0" r="3.5" fill="#cfea79" stroke="#000000" stroke-width="1.2"/>
+    </g>
+    <path d="M150,58 L4.2,160.1 A178,178 0 0 0 295.8,160.1 Z" fill="none" stroke="#000000" stroke-width="3"/>
+    <circle cx="150" cy="58" r="6" fill="#000000"/>
+  </g>
+  <text x="30" y="66" font-family="Times New Roman, Times, serif" font-weight="bold"
+        font-style="italic" font-size="50" fill="#000000" letter-spacing="-2">MB</text>
+</svg>

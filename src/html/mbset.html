@@ -27,8 +27,31 @@ Version 5.0
 <A NAME="lbAD">&nbsp;</A>
 <H2>SYNOPSIS</H2>
 
-<B>mbset</B> <B>-I</B><I>infile</I>
-[<B>-E -L</B> <B>-P</B><I>PARAMETER:value</I> -V -H]
+<B>mbset</B>
+<BR>
+
+--input=file {-Ifile}
+<BR>
+
+[--explicit {-E}
+<BR>
+
+--format=format_id {-Fformat_id}
+<BR>
+
+--look-for-files {-L}
+<BR>
+
+--remove-nav-adjust {-N}
+<BR>
+
+--parameter=PARAMETER:value {-PPARAMETER:value}
+<BR>
+
+--verbose {-V}
+<BR>
+
+--help {-H}]
 <P>
 <A NAME="lbAE">&nbsp;</A>
 <H2>DESCRIPTION</H2>
@@ -548,6 +571,23 @@ The <B>mbprocess</B> parameter file commands modified by <B>mbset</B> are:
 <BR>&nbsp;&nbsp;&nbsp;AMPCORRANGLE&nbsp;constant
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;amplitude&nbsp;correction&nbsp;reference&nbsp;angle
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(deg)&nbsp;[30.0]
+<BR>&nbsp;&nbsp;&nbsp;AMPCORRREFERENCE&nbsp;min/max
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;a&nbsp;reference&nbsp;interval&nbsp;(deg):&nbsp;the&nbsp;reference
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;level&nbsp;is&nbsp;then&nbsp;the&nbsp;mean&nbsp;of&nbsp;the&nbsp;correction&nbsp;table
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;from&nbsp;min&nbsp;to&nbsp;max&nbsp;on&nbsp;both&nbsp;sides&nbsp;instead&nbsp;of&nbsp;its
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;value&nbsp;at&nbsp;the&nbsp;reference&nbsp;angle;&nbsp;written&nbsp;only&nbsp;when
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;set&nbsp;[not&nbsp;set]
+<BR>&nbsp;&nbsp;&nbsp;AMPCORRTHEMEFILE&nbsp;filename
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;a&nbsp;theme&nbsp;correction&nbsp;file&nbsp;written&nbsp;by
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;mbbackara&nbsp;--correction:&nbsp;where&nbsp;the&nbsp;amplitude
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;lies&nbsp;in&nbsp;a&nbsp;cell&nbsp;of&nbsp;its&nbsp;theme&nbsp;grid,&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;correction&nbsp;blends&nbsp;the&nbsp;table&nbsp;of&nbsp;the&nbsp;cell's
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;acoustic&nbsp;theme&nbsp;with&nbsp;the&nbsp;AMPCORRFILE&nbsp;table&nbsp;by
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the&nbsp;cell's&nbsp;confidence&nbsp;w&nbsp;(0&nbsp;to&nbsp;1);&nbsp;elsewhere,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;and&nbsp;where&nbsp;w&nbsp;is&nbsp;0,&nbsp;the&nbsp;correction&nbsp;is&nbsp;that&nbsp;of
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the&nbsp;AMPCORRFILE&nbsp;table&nbsp;alone;&nbsp;grids&nbsp;that&nbsp;do
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;not&nbsp;match&nbsp;the&nbsp;file's&nbsp;grid&nbsp;check&nbsp;are&nbsp;refused;
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;written&nbsp;only&nbsp;when&nbsp;set&nbsp;[not&nbsp;set]
 <BR>&nbsp;&nbsp;&nbsp;AMPCORRSLOPE&nbsp;mode
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;amplitude&nbsp;correction&nbsp;slope&nbsp;mode&nbsp;[0]
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0:&nbsp;local&nbsp;slope&nbsp;ignored&nbsp;in&nbsp;calculating&nbsp;correction
@@ -575,6 +615,23 @@ The <B>mbprocess</B> parameter file commands modified by <B>mbset</B> are:
 <BR>&nbsp;&nbsp;&nbsp;SSCORRANGLE&nbsp;constant
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;sidescan&nbsp;correction&nbsp;reference&nbsp;angle
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(deg)&nbsp;[30.0]
+<BR>&nbsp;&nbsp;&nbsp;SSCORRREFERENCE&nbsp;min/max
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;a&nbsp;reference&nbsp;interval&nbsp;(deg):&nbsp;the&nbsp;reference
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;level&nbsp;is&nbsp;then&nbsp;the&nbsp;mean&nbsp;of&nbsp;the&nbsp;correction&nbsp;table
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;from&nbsp;min&nbsp;to&nbsp;max&nbsp;on&nbsp;both&nbsp;sides&nbsp;instead&nbsp;of&nbsp;its
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;value&nbsp;at&nbsp;the&nbsp;reference&nbsp;angle;&nbsp;written&nbsp;only&nbsp;when
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;set&nbsp;[not&nbsp;set]
+<BR>&nbsp;&nbsp;&nbsp;SSCORRTHEMEFILE&nbsp;filename
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;a&nbsp;theme&nbsp;correction&nbsp;file&nbsp;written&nbsp;by
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;mbbackara&nbsp;--correction:&nbsp;where&nbsp;the&nbsp;sidescan
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;lies&nbsp;in&nbsp;a&nbsp;cell&nbsp;of&nbsp;its&nbsp;theme&nbsp;grid,&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;correction&nbsp;blends&nbsp;the&nbsp;table&nbsp;of&nbsp;the&nbsp;cell's
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;acoustic&nbsp;theme&nbsp;with&nbsp;the&nbsp;SSCORRFILE&nbsp;table&nbsp;by
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the&nbsp;cell's&nbsp;confidence&nbsp;w&nbsp;(0&nbsp;to&nbsp;1);&nbsp;elsewhere,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;and&nbsp;where&nbsp;w&nbsp;is&nbsp;0,&nbsp;the&nbsp;correction&nbsp;is&nbsp;that&nbsp;of
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the&nbsp;SSCORRFILE&nbsp;table&nbsp;alone;&nbsp;grids&nbsp;that&nbsp;do
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;not&nbsp;match&nbsp;the&nbsp;file's&nbsp;grid&nbsp;check&nbsp;are&nbsp;refused;
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;written&nbsp;only&nbsp;when&nbsp;set&nbsp;[not&nbsp;set]
 <BR>&nbsp;&nbsp;&nbsp;SSCORRSLOPE&nbsp;mode
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;sidescan&nbsp;correction&nbsp;slope&nbsp;mode&nbsp;[0]
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0:&nbsp;local&nbsp;slope&nbsp;ignored&nbsp;in&nbsp;calculating&nbsp;correction
@@ -586,6 +643,75 @@ The <B>mbprocess</B> parameter file commands modified by <B>mbset</B> are:
 <BR>&nbsp;&nbsp;&nbsp;AMPSSCORRTOPOFILE
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Sets&nbsp;topography&nbsp;grid&nbsp;used&nbsp;for&nbsp;correcting&nbsp;amplitude
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;and&nbsp;sidescan
+<P>
+<BR>&nbsp;BACKSCATTER&nbsp;LEVEL&nbsp;REDUCTION&nbsp;(written&nbsp;to&nbsp;the&nbsp;parameter&nbsp;file&nbsp;only&nbsp;when&nbsp;on):
+<BR>&nbsp;&nbsp;&nbsp;BSLEVELMODE&nbsp;boolean
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;reduces&nbsp;the&nbsp;amplitude&nbsp;and&nbsp;sidescan&nbsp;to&nbsp;backscattering
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;strength&nbsp;with&nbsp;the&nbsp;insonified&nbsp;area&nbsp;of&nbsp;the&nbsp;actual
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;seafloor,&nbsp;before&nbsp;any&nbsp;amplitude&nbsp;or&nbsp;sidescan&nbsp;correction,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;for&nbsp;formats&nbsp;recording&nbsp;the&nbsp;sonar&nbsp;gain&nbsp;per&nbsp;beam
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(Kongsberg&nbsp;kmall)&nbsp;or&nbsp;using&nbsp;the&nbsp;sonar's&nbsp;flat
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;seafloor&nbsp;gain&nbsp;with&nbsp;the&nbsp;range&nbsp;to&nbsp;normal&nbsp;incidence
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(Kongsberg&nbsp;.all,&nbsp;formats&nbsp;58&nbsp;and&nbsp;59)&nbsp;[0]
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0:&nbsp;off
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;1:&nbsp;on
+<BR>&nbsp;&nbsp;&nbsp;BSLEVELSLOPE&nbsp;mode
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;the&nbsp;seafloor&nbsp;used&nbsp;for&nbsp;incidence&nbsp;angles&nbsp;and
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;insonified&nbsp;area&nbsp;[0]
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0:&nbsp;flat&nbsp;seafloor&nbsp;at&nbsp;the&nbsp;swath&nbsp;depth
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;1:&nbsp;across&nbsp;track&nbsp;slope&nbsp;from&nbsp;the&nbsp;swath
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2:&nbsp;topography&nbsp;grid&nbsp;(AMPSSCORRTOPOFILE),
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;slope&nbsp;ignored
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;3:&nbsp;slopes&nbsp;from&nbsp;the&nbsp;topography&nbsp;grid
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;With&nbsp;BSLEVELMODE&nbsp;1,&nbsp;mbprocess&nbsp;warns&nbsp;when&nbsp;the&nbsp;grazing
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;angle&nbsp;corrections&nbsp;(AMPCORRSLOPE,&nbsp;SSCORRSLOPE)&nbsp;use
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;another&nbsp;mode.
+<BR>&nbsp;&nbsp;&nbsp;BSLEVELBEAMWIDTH&nbsp;along/across
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;the&nbsp;transmit&nbsp;(along&nbsp;track)&nbsp;and&nbsp;receive&nbsp;(across
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;track)&nbsp;beamwidths&nbsp;(deg);&nbsp;0&nbsp;takes&nbsp;them&nbsp;from&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;data&nbsp;[0.0/0.0]
+<BR>&nbsp;&nbsp;&nbsp;BSLEVELLAMBERT&nbsp;boolean
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;removes&nbsp;the&nbsp;sonar's&nbsp;Lambert's&nbsp;law&nbsp;flattening&nbsp;from
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;values&nbsp;carrying&nbsp;its&nbsp;angle&nbsp;model&nbsp;[0];&nbsp;with&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sonar's&nbsp;BSN,&nbsp;BSO&nbsp;and&nbsp;crossover&nbsp;angle&nbsp;(Kongsberg)
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;its&nbsp;normal&nbsp;incidence&nbsp;correction&nbsp;is&nbsp;removed&nbsp;too.
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Kongsberg&nbsp;kmall&nbsp;pings&nbsp;with&nbsp;lambertsLawApplied
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;record&nbsp;the&nbsp;model&nbsp;in&nbsp;their&nbsp;gain&nbsp;(TVG_dB),&nbsp;whose
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;removal&nbsp;takes&nbsp;it&nbsp;out;&nbsp;with&nbsp;0&nbsp;it&nbsp;is&nbsp;put&nbsp;back,&nbsp;so
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;both&nbsp;kinds&nbsp;of&nbsp;ping&nbsp;keep&nbsp;the&nbsp;flattening
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0:&nbsp;off,&nbsp;for&nbsp;imagery:&nbsp;angle&nbsp;tables&nbsp;then&nbsp;flatten
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;what&nbsp;is&nbsp;left,&nbsp;while&nbsp;restoring&nbsp;the&nbsp;specular
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;peak&nbsp;would&nbsp;leave&nbsp;part&nbsp;of&nbsp;it&nbsp;at&nbsp;nadir
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;1:&nbsp;on,&nbsp;for&nbsp;backscattering&nbsp;strength&nbsp;and&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;angular&nbsp;response&nbsp;(mbbackangle&nbsp;--response)
+<BR>&nbsp;&nbsp;&nbsp;BSLEVELABSORPTION&nbsp;mode
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;the&nbsp;absorption&nbsp;of&nbsp;the&nbsp;range&nbsp;loss&nbsp;[0]
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0:&nbsp;as&nbsp;logged&nbsp;by&nbsp;the&nbsp;sonar
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;1:&nbsp;from&nbsp;the&nbsp;CTD&nbsp;cast&nbsp;of&nbsp;BSLEVELABSORPTIONFILE
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(Francois&nbsp;and&nbsp;Garrison,&nbsp;pH&nbsp;8),&nbsp;averaged
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;from&nbsp;the&nbsp;sonar&nbsp;down&nbsp;to&nbsp;each&nbsp;beam's&nbsp;depth;
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;for&nbsp;formats&nbsp;that&nbsp;log&nbsp;their&nbsp;absorption
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(Kongsberg&nbsp;kmall&nbsp;and&nbsp;.all:&nbsp;261,&nbsp;58,&nbsp;59);
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the&nbsp;logged&nbsp;absorption&nbsp;still&nbsp;rebuilds&nbsp;a
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;gain&nbsp;the&nbsp;data&nbsp;do&nbsp;not&nbsp;record
+<BR>&nbsp;&nbsp;&nbsp;BSLEVELABSORPTIONFILE&nbsp;filename
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;the&nbsp;CTD&nbsp;cast:&nbsp;a&nbsp;text&nbsp;file&nbsp;of&nbsp;lines
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&quot;depth&nbsp;temperature&nbsp;salinity&quot;&nbsp;(m,&nbsp;deg&nbsp;C,&nbsp;psu),
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;'#'&nbsp;comment&nbsp;lines;&nbsp;the&nbsp;shallowest&nbsp;and&nbsp;deepest
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;samples&nbsp;are&nbsp;held&nbsp;above&nbsp;and&nbsp;below&nbsp;the&nbsp;cast;
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;also&nbsp;turns&nbsp;BSLEVELABSORPTION&nbsp;on
+<P>
+<BR>&nbsp;BACKSCATTER&nbsp;BEAM&nbsp;PATTERN&nbsp;CALIBRATION:
+<BR>&nbsp;&nbsp;&nbsp;BSPATTERNMODE&nbsp;boolean
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;subtracts&nbsp;the&nbsp;residual&nbsp;beam&nbsp;pattern&nbsp;per&nbsp;transmit
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sector&nbsp;and&nbsp;beam&nbsp;angle,&nbsp;made&nbsp;by&nbsp;mbbackpattern,
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;after&nbsp;the&nbsp;level&nbsp;reduction&nbsp;and&nbsp;before&nbsp;the
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;grazing&nbsp;angle&nbsp;tables&nbsp;[0]
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0:&nbsp;off
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;1:&nbsp;on
+<BR>&nbsp;&nbsp;&nbsp;BSPATTERNFILE&nbsp;filename
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sets&nbsp;the&nbsp;beam&nbsp;pattern&nbsp;table&nbsp;file&nbsp;written&nbsp;by
+<BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;mbbackpattern;&nbsp;also&nbsp;turns&nbsp;BSPATTERNMODE&nbsp;on
 <P>
 <BR>&nbsp;SIDESCAN&nbsp;RECALCULATION:
 <BR>&nbsp;&nbsp;&nbsp;SSRECALCMODE&nbsp;&nbsp;boolean
@@ -838,7 +964,7 @@ Christian do Santos Ferreira
 <H2>OPTIONS</H2>
 
 <DL COMPACT>
-<DT><B>-E</B>
+<DT><B>--explicit -E</B>
 
 <DD>
 <BR>
@@ -850,12 +976,17 @@ some modes based on the parameters applied. For example,
 if a user applies <B>-P</B><I>SVPFILE:best.svp</I>, <B>mbset</B>
 would normally set the bathymetry recalculation mode
 on so that the SVP file specified actually gets used.
-<DT><B>-I</B>
+<DT><B>--format=format_id -Fformat_id</B>
 
 <DD>
-<I>infile</I>
-<BR>
+Sets the data format id used to read the swath data file(s) specified with
+the <B>-I</B> option, overriding the default automatic format detection
+based on the <I>infile</I> name (or the &quot;.mbio_defaults&quot; file). See the
+<B>MBIO</B> manual page for a list of the supported data formats and their
+id numbers.
+<DT><B>--input=file -Ifile</B>
 
+<DD>
 Swath data file for which an <B>mbprocess</B> parameter file
 will be created or updated, or
 a datalist file containing a list of input swath data files
@@ -864,41 +995,37 @@ datalist file, then <B>mbset</B> will attempt to
 update or create the parameter files for all swath data
 files identified by recursively reading <I>infile</I>.
 Default <I>infile</I>: datalist.mb-1
-<DT><B>-L</B>
+<DT><B>--look-for-files -L</B>
 
 <DD>
 <BR>
 
-If given once, this option causes <B>mbset</B> to look for any edit save
-files and navigation files with expected names
-and set the <B>mbprocess</B> parameters so that these files
-are used. If multiple navigation files are available
-(reflecting use of <B>mbnavedit</B> and one or more
-uses of <B>mbnavadjust</B>), then the latest (highest numbered)
-<B>mbnavadjust</B> solution is used.
-If <B>-L</B> is given twice, <B>mbset</B> will also look
-for any SVP files with expected names
-and set the <B>mbprocess</B> parameters so that these files
-are used for recalculating bathymetry by raytracing.
-If multiple SVP files are available
-(reflecting use of <B>mbsvplist</B> and <B>mbvelocitytool</B>),
-then the file derived from <B>mbvelocitytool</B>
-is used.
-If <B>-L</B> is given three times or more, then <B>mbset</B> will
-not look for any ancillary files, but instead reset
-the paths to all output files to be &quot;local&quot;, meaning located
-in the same directory as the input file. This special option
-allows users to fix parameter files containing full paths for
-output files (as generated by early versions of this program).
-<DT><B>-H</B>
+This option causes <B>mbset</B> to look for any edit save file and
+navigation file with expected names (based on the input file name)
+and, if found, set the <B>mbprocess</B> parameters so that these files
+are used. This is a simple on/off flag; it has no additional effect
+if given more than once. By default (i.e. without <B>-L</B>), <B>mbset</B>
+does not search for these ancillary files and only uses parameter
+values already present in the existing <B>mbprocess</B> parameter file
+or explicitly set with the <B>-P</B> option.
+<DT><B>--remove-nav-adjust -N</B>
+
+<DD>
+<BR>
+
+This option causes <B>mbset</B> to remove any reference to an adjusted
+navigation file generated by <B>mbnavadjust</B>. If an <B>mbnavadjust</B>
+navigation adjustment file (NAVADJFILE) is referenced in the
+<B>mbprocess</B> parameter file, that file is deleted and the NAVADJFILE
+and NAVADJMODE parameters are reset to their off/empty defaults.
+<DT><B>--help -H</B>
 
 <DD>
 This &quot;help&quot; flag causes the program to print out a description
 of its operation and then exit immediately.
-<DT><B>-P</B>
+<DT><B>--parameter=PARAMETER:value -PPARAMETER:value</B>
 
 <DD>
-<I>PARAMETER:value</I>
 The <B>-P</B> option of <B>mbset</B> is used to modify a single
 <B>mbprocess</B> parameter command. Here <I>PARAMETER</I> may be
 any of the processing parameter names listed above, and <I>value</I>
@@ -908,7 +1035,7 @@ to set multiple <B>mbprocess</B> processing parameters and modes.
 The separater between <I>PARAMETER</I> and <I>value</I> can be
 either ':' or '='. Only the first ':' or '=' acts as a separater;
 later instances of these characters are taken as part of <I>value</I>.
-<DT><B>-V</B>
+<DT><B>--verbose -V</B>
 
 <DD>
 Normally, <B>mbset</B> works &quot;silently&quot; without outputting

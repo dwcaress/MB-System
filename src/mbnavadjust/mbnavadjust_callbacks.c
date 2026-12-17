@@ -69,6 +69,7 @@
 #include "mb_define.h"
 #include "mb_status.h"
 #include "mb_xgraphics.h"
+#include "mb_xmutil.h"
 #include "mbnavadjust.h"
 #include "mbnavadjust_creation.h"
 #include "mbnavadjust_extrawidgets.h"
@@ -109,8 +110,12 @@ Cursor myCursor;
 
 /* Set these to the dimensions of your canvas drawing */
 /* areas, minus 1, located in the uil file       */
-static int cont_borders[4] = {0, 600, 0, 600};
-static int corr_borders[4] = {0, 301, 0, 301};
+/* local_cont_borders/local_corr_borders hold the widget-derived canvas
+    dimensions just long enough to seed the shared cont_borders/corr_borders
+    (declared in mbnavadjust_core.h) via mbnavadjust_set_borders() below;
+    named distinctly from the shared globals to avoid colliding with them. */
+static int local_cont_borders[4] = {0, 600, 0, 600};
+static int local_corr_borders[4] = {0, 301, 0, 301};
 static int zoff_borders[4] = {0, 300, 0, 60};
 static int modp_borders[4];
 
@@ -118,8 +123,9 @@ static int modp_borders[4];
 #define FILE_MODE_NONE 0
 #define FILE_MODE_NEW 1
 #define FILE_MODE_OPEN 2
-#define FILE_MODE_IMPORT 3
-#define FILE_MODE_REFERENCE 4
+#define FILE_MODE_IMPORTDATA 3
+#define FILE_MODE_IMPORTSURVEY 4
+#define FILE_MODE_REFERENCE 5
 size_t file_mode = FILE_MODE_NONE;
 int format = 0;
 int selected = 0; /* indicates an input file is selected */
@@ -414,11 +420,11 @@ void do_mbnavadjust_init(int argc, char **argv) {
        <KeyUp>:    DrawingAreaInput() ManagerGadgetKeyInput()";
 
   /* get additional widgets */
-  fileSelectionBox_list = (Widget)XmFileSelectionBoxGetChild(fileSelectionBox, XmDIALOG_LIST);
-  fileSelectionBox_text = (Widget)XmFileSelectionBoxGetChild(fileSelectionBox, XmDIALOG_TEXT);
-  XtAddCallback(fileSelectionBox_list, XmNbrowseSelectionCallback, do_fileselection_list, NULL);
-
-  XtUnmanageChild((Widget)XmFileSelectionBoxGetChild(fileSelectionBox, XmDIALOG_HELP_BUTTON));
+  fileSelectionBox_list = (Widget)XtNameToWidget(fileSelectionBox, "*ItemsList");
+  fileSelectionBox_text = (Widget)XtNameToWidget(fileSelectionBox, "Text");
+  XtUnmanageChild((Widget)XtNameToWidget(fileSelectionBox, "Help"));
+	XtAddCallback(fileSelectionBox_list, XmNbrowseSelectionCallback, do_fileselection_list, NULL);
+  
   ac = 0;
   tmp0 = (XmString)BX_CONVERT(fileSelectionBox, "*.nvh", XmRXmString, 0, &argok);
   XtSetArg(args[ac], XmNpattern, tmp0);
@@ -593,7 +599,7 @@ void do_mbnavadjust_init(int argc, char **argv) {
 	mpixel_values[j] = screen_color.pixel;
 
   status = mbnavadjust_set_colors(MB_NDrawingColors + 16 * 5 + 1, (int *)mpixel_values);
-  status = mbnavadjust_set_borders(cont_borders, corr_borders, zoff_borders);
+  status = mbnavadjust_set_borders(local_cont_borders, local_corr_borders, zoff_borders);
 
   /* set verbose */
   mbna_verbose = 0;
@@ -740,19 +746,21 @@ void do_update_status() {
       fprintf(stderr, "%s\n", string);
     if (project.num_refgrids > 0) {
       XmString *xstr = (XmString *)malloc((project.num_refgrids + 1) * sizeof(XmString));
-      xstr[0] = XmStringCreateLocalized("<Previously Selected Grid>");
-      if (mbna_verbose > 0)
-        fprintf(stderr, "<Previously Selected Grid>\n");
-      for (int i = 0; i < project.num_refgrids; i++) {
-        xstr[i+1] = XmStringCreateLocalized(project.refgrid_names[i]);
+      if (xstr != NULL) {
+        xstr[0] = XmStringCreateLocalized("<Previously Selected Grid>");
         if (mbna_verbose > 0)
-          fprintf(stderr, "%s\n", project.refgrid_names[i]);
+          fprintf(stderr, "<Previously Selected Grid>\n");
+        for (int i = 0; i < project.num_refgrids; i++) {
+          xstr[i+1] = XmStringCreateLocalized(project.refgrid_names[i]);
+          if (mbna_verbose > 0)
+            fprintf(stderr, "%s\n", project.refgrid_names[i]);
+        }
+        XmListAddItems(list_data, xstr, project.num_refgrids + 1, 0);
+        for (int i = 0; i < project.num_refgrids + 1; i++) {
+          XmStringFree(xstr[i]);
+        }
+        free(xstr);
       }
-      XmListAddItems(list_data, xstr, project.num_refgrids + 1, 0);
-      for (int i = 0; i < project.num_refgrids + 1; i++) {
-        XmStringFree(xstr[i]);
-      }
-      free(xstr);
     }
     XmListSelectPos(list_data, project.refgrid_select + 2, 0);
     XmListSetPos(list_data, MAX(project.refgrid_select + 2 - 5, 1));
@@ -762,87 +770,65 @@ void do_update_status() {
     set_label_string(label_listdata, string);
     if (mbna_verbose > 0)
       fprintf(stderr, "%s\n", string);
-    if (project.num_files > 0) {
-      /* count the number of surveys */
-      int num_surveys = 0;
-      int num_files = 0;
-      for (int i = 0; i < project.num_files; i++) {
-        struct mbna_file *file = &(project.files[i]);
-        if (file->block == num_surveys) {
-          num_surveys++;
-          num_files = 1;
+    if (project.num_surveys > 0 && project.num_files > 0) {
+      XmString *xstr = (XmString *)malloc(project.num_surveys * sizeof(XmString));
+      if (xstr != NULL) {
+    	for (int isurvey = 0; isurvey < project.num_surveys; isurvey++) {
+    		int num_files_survey = 0;
+    		int num_global_ties_survey = 0;
+				bool first = true;
+				double btime_d = 0.0;
+				double etime_d = 0.0;
+				filestatus = filestatus_unknown;
+    		for (int ifile=0; ifile < project.num_files; ifile++) {
+					struct mbna_file *file = &(project.files[ifile]);
+	
+					if (file->survey == isurvey) {
+						if (first) {
+							btime_d = file->sections[0].btime_d;
+							first = false;
+							if (file->status == MBNA_FILE_POORNAV)
+								filestatus = filestatus_poor;
+							else if (file->status == MBNA_FILE_GOODNAV)
+								filestatus = filestatus_good;
+							else if (file->status == MBNA_FILE_FIXEDNAV)
+								filestatus = filestatus_fixed;
+							else if (file->status == MBNA_FILE_FIXEDXYNAV)
+								filestatus = filestatus_fixedxy;
+							else if (file->status == MBNA_FILE_FIXEDZNAV)
+								filestatus = filestatus_fixedz;
+							else
+								filestatus = filestatus_unknown;
+						}
+						num_files_survey++;
+						etime_d = file->sections[file->num_sections-1].etime_d;
+						for (int isection=0; isection < file->num_sections; isection++) {
+							struct mbna_section *section = &file->sections[isection];
+							if (section->globaltie.status != MBNA_TIE_NONE) {
+								num_global_ties_survey++;
+							}
+						}
+					}
         }
-        else
-          num_files++;
+			int btime_i[7], etime_i[7];
+			mb_get_date(mbna_verbose, btime_d, btime_i);
+			mb_get_date(mbna_verbose, etime_d, etime_i);
+			mb_path string = "";
+			snprintf(string, sizeof(string), 
+				"%3d %3d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %s g-ties:%d",
+				isurvey, num_files_survey, btime_i[0], btime_i[1], btime_i[2], btime_i[3], btime_i[4], btime_i[5],
+				btime_i[6], etime_i[0], etime_i[1], etime_i[2], etime_i[3], etime_i[4], etime_i[5], etime_i[6],
+				filestatus, num_global_ties_survey);
+			xstr[isurvey] = XmStringCreateLocalized(string);
+			if (mbna_verbose > 0)
+				fprintf(stderr, "%s\n", string);
       }
-      XmString *xstr = (XmString *)malloc(num_surveys * sizeof(XmString));
-
-      /* generate list */
-      num_surveys = 0;
-      num_files = 0;
-      int num_global_ties = 0;
-      for (int i = 0; i < project.num_files; i++) {
-        struct mbna_file *file = &(project.files[i]);
-
-        double btime_d = 0.0;
-        double etime_d = 0.0;
-        if (i == 0) {
-          btime_d = file->sections[0].btime_d;
-        }
-        if (file->block == num_surveys) {
-          /* find end time for this block */
-          num_files = 0;
-          num_global_ties = 0;
-          btime_d = file->sections[0].etime_d;
-          for (int ii = i; ii < project.num_files; ii++) {
-            struct mbna_file *file2 = &(project.files[ii]);
-            if (file2->block == file->block) {
-              etime_d = file2->sections[file2->num_sections - 1].etime_d;
-              num_files++;
-              for (int isection=0; isection < file2->num_sections; isection++) {
-                struct mbna_section *section = &file2->sections[isection];
-                if (section->globaltie.status != MBNA_TIE_NONE) {
-                  num_global_ties++;
-                }
-              }
-            }
-          }
-
-          /* make survey list item */
-          if (file->status == MBNA_FILE_POORNAV)
-            filestatus = filestatus_poor;
-          else if (file->status == MBNA_FILE_GOODNAV)
-            filestatus = filestatus_good;
-          else if (file->status == MBNA_FILE_FIXEDNAV)
-            filestatus = filestatus_fixed;
-          else if (file->status == MBNA_FILE_FIXEDXYNAV)
-            filestatus = filestatus_fixedxy;
-          else if (file->status == MBNA_FILE_FIXEDZNAV)
-            filestatus = filestatus_fixedz;
-          else
-            filestatus = filestatus_unknown;
-          int btime_i[7], etime_i[7];
-          mb_get_date(mbna_verbose, btime_d, btime_i);
-          mb_get_date(mbna_verbose, etime_d, etime_i);
-          mb_path string = "";
-          snprintf(string, sizeof(string), 
-            "%3d %3d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %s g-ties:%d",
-            num_surveys, num_files, btime_i[0], btime_i[1], btime_i[2], btime_i[3], btime_i[4], btime_i[5],
-            btime_i[6], etime_i[0], etime_i[1], etime_i[2], etime_i[3], etime_i[4], etime_i[5], etime_i[6],
-            filestatus, num_global_ties);
-          xstr[num_surveys] = XmStringCreateLocalized(string);
-          if (mbna_verbose > 0)
-            fprintf(stderr, "%s\n", string);
-
-          /* increment counter */
-          num_surveys++;
-        }
-      }
-      XmListAddItems(list_data, xstr, num_surveys, 0);
-      for (int i = 0; i < num_surveys; i++) {
+      XmListAddItems(list_data, xstr, project.num_surveys, 0);
+      for (int i = 0; i < project.num_surveys; i++) {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (mbna_survey_select != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, mbna_survey_select + 1, 0);
@@ -865,6 +851,17 @@ void do_update_status() {
       int *n_25crossing = (int *)malloc(num_blocks * sizeof(int));
       int *n_allcrossing = (int *)malloc(num_blocks * sizeof(int));
       int *n_tie = (int *)malloc(num_blocks * sizeof(int));
+      if (xstr == NULL || survey1 == NULL || survey2 == NULL || n_tcrossing == NULL
+          || n_50crossing == NULL || n_25crossing == NULL || n_allcrossing == NULL || n_tie == NULL) {
+        free(xstr);
+        free(survey1);
+        free(survey2);
+        free(n_tcrossing);
+        free(n_50crossing);
+        free(n_25crossing);
+        free(n_allcrossing);
+        free(n_tie);
+      } else {
       memset(survey1, 0, (num_blocks * sizeof(int)));
       memset(survey2, 0, (num_blocks * sizeof(int)));
       memset(n_tcrossing, 0, (num_blocks * sizeof(int)));
@@ -883,8 +880,8 @@ void do_update_status() {
       /* generate list */
       for (int k = 0; k < project.num_crossings; k++) {
         struct mbna_crossing *crossing = &project.crossings[k];
-        int iblock = project.files[crossing->file_id_1].block
-               + (project.files[crossing->file_id_2].block * (project.files[crossing->file_id_2].block + 1) / 2);
+        int iblock = project.files[crossing->file_id_1].survey
+               + (project.files[crossing->file_id_2].survey * (project.files[crossing->file_id_2].survey + 1) / 2);
         if (crossing->truecrossing)
           n_tcrossing[iblock]++;
         if (crossing->overlap >= 50)
@@ -897,24 +894,25 @@ void do_update_status() {
 
       int nblocklist = 0;
       int iblocklist_select = MBNA_SELECT_NONE;
+      const bool file_select_ok = mbna_file_select >= 0 && mbna_file_select < project.num_files;
       for (int iblock=0; iblock < num_blocks; iblock++) {
         if (mbna_view_mode == MBNA_VIEW_MODE_ALL
             || (mbna_view_mode == MBNA_VIEW_MODE_SURVEY
           && survey1[iblock] == mbna_survey_select
           && survey2[iblock] == mbna_survey_select)
             || (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-            || (mbna_view_mode == MBNA_VIEW_MODE_FILE
-          && survey1[iblock] == project.files[mbna_file_select].block
-          && survey2[iblock] == project.files[mbna_file_select].block)
+            || (mbna_view_mode == MBNA_VIEW_MODE_FILE && file_select_ok
+          && survey1[iblock] == project.files[mbna_file_select].survey
+          && survey2[iblock] == project.files[mbna_file_select].survey)
             || (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY
           && (survey1[iblock] == mbna_survey_select
               || survey2[iblock] == mbna_survey_select))
-            || (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE
-          && (survey1[iblock] == project.files[mbna_file_select].block
-              || survey2[iblock] == project.files[mbna_file_select].block))
-            || (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION
-          && (survey1[iblock] == project.files[mbna_file_select].block
-              || survey2[iblock] == project.files[mbna_file_select].block))) {
+            || (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && file_select_ok
+          && (survey1[iblock] == project.files[mbna_file_select].survey
+              || survey2[iblock] == project.files[mbna_file_select].survey))
+            || (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && file_select_ok
+          && (survey1[iblock] == project.files[mbna_file_select].survey
+              || survey2[iblock] == project.files[mbna_file_select].survey))) {
           snprintf(string, sizeof(string), "block %4.4d: Survey %2.2d vs Survey %2.2d : Crossings: %4d %4d %4d %4d : Ties: %4d",
             iblock, survey1[iblock], survey2[iblock],
             n_tcrossing[iblock], n_50crossing[iblock], n_25crossing[iblock],
@@ -922,12 +920,11 @@ void do_update_status() {
           xstr[nblocklist] = XmStringCreateLocalized(string);
           if (mbna_verbose > 0)
             fprintf(stderr, "%s\n", string);
-          if (iblock == mbna_block_select)
+          if (iblock == mbna_survey_select)
             iblocklist_select = nblocklist;
           nblocklist++;
         }
       }
-
       XmListAddItems(list_data, xstr, nblocklist, 0);
       for (int iblocklist = 0; iblocklist < nblocklist; iblocklist++) {
         XmStringFree(xstr[iblocklist]);
@@ -940,9 +937,10 @@ void do_update_status() {
       free(n_25crossing);
       free(n_allcrossing);
       free(n_tie);
-      if (mbna_block_select != MBNA_SELECT_NONE && iblocklist_select != MBNA_SELECT_NONE) {
+      if (mbna_survey_select != MBNA_SELECT_NONE && iblocklist_select != MBNA_SELECT_NONE) {
         XmListSelectPos(list_data, iblocklist_select + 1, 0);
         XmListSetPos(list_data, MAX(iblocklist_select + 1 - 5, 1));
+      }
       }
     }
   }
@@ -952,7 +950,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "Data Files of Survey %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "Data Files of Survey-vs-Survey Block %d:", mbna_block_select);
+      snprintf(string, sizeof(string), "Data Files of Survey-vs-Survey Block %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "Data File %d:%d:", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -972,13 +970,15 @@ void do_update_status() {
       for (int i = 0; i < project.num_files; i++) {
         struct mbna_file *file = &(project.files[i]);
         if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-            (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+            (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
+            (mbna_view_mode == MBNA_VIEW_MODE_BLOCK && (mbna_survey_select1 == file->survey || mbna_survey_select2 == file->survey)) ||
             (mbna_view_mode == MBNA_VIEW_MODE_FILE) ||
-            (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+            (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
             (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE) || (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION))
           num_files++;
       }
       XmString *xstr = (XmString *)malloc(num_files * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_files = 0;
@@ -986,9 +986,9 @@ void do_update_status() {
       for (int i = 0; i < project.num_files; i++) {
         struct mbna_file *file = &(project.files[i]);
         if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-            (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+            (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
             (mbna_view_mode == MBNA_VIEW_MODE_FILE) ||
-            (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+            (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
             (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE) || (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION)) {
           if (file->status == MBNA_FILE_POORNAV)
             filestatus = filestatus_poor;
@@ -1009,7 +1009,8 @@ void do_update_status() {
               num_global_ties++;
             }
           }
-          snprintf(string, sizeof(string), "%4.4d:%2.2d %s %4d %4.1f %4.1f g-ties:%d  %s", file->id, file->block, filestatus, file->num_sections,
+          snprintf(string, sizeof(string), "%2.2d:%4.4d %s %4d %4.1f %4.1f g-ties:%d  %s", 
+          	file->survey, file->id, filestatus, file->num_sections,
             file->heading_bias, file->roll_bias, num_global_ties, file->file);
           xstr[num_files] = XmStringCreateLocalized(string);
           if (mbna_verbose > 0)
@@ -1024,6 +1025,7 @@ void do_update_status() {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1036,7 +1038,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "Data File Sections of Survey %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "Data Files Sections of Survey-vs-Survey Block %d:", mbna_block_select);
+      snprintf(string, sizeof(string), "Data Files Sections of Survey-vs-Survey Block %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "Data File Sections of File %d:%d:", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1057,9 +1059,10 @@ void do_update_status() {
         struct mbna_file *file = &(project.files[i]);
         for (int j = 0; j < file->num_sections; j++) {
           if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-              (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_BLOCK && (mbna_survey_select1 == file->survey || mbna_survey_select2 == file->survey)) ||
               (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == i) ||
-              (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
               (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == i) ||
               (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == i)) {
             num_sections++;
@@ -1067,6 +1070,7 @@ void do_update_status() {
         }
       }
       XmString *xstr = (XmString *)malloc(num_sections * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_sections = 0;
@@ -1076,9 +1080,10 @@ void do_update_status() {
         for (int j = 0; j < file->num_sections; j++) {
           struct mbna_section *section = &(file->sections[j]);
           if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-              (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_BLOCK && (mbna_survey_select1 == file->survey || mbna_survey_select2 == file->survey)) ||
               (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == i) ||
-              (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
               (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == i) ||
               (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == i)) {
             int btime_i[7], etime_i[7];
@@ -1095,7 +1100,7 @@ void do_update_status() {
               snprintf(string, sizeof(string), 
                 "%c %2.2d:%4.4d:%2.2d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %4.4d/%2.2d/%2.2d "
                 "%2.2d:%2.2d:%2.2d.%6.6d",
-                status_char, file->block, file->id, j, btime_i[0], btime_i[1], btime_i[2], btime_i[3], btime_i[4], btime_i[5],
+                status_char, file->survey, file->id, j, btime_i[0], btime_i[1], btime_i[2], btime_i[3], btime_i[4], btime_i[5],
                 btime_i[6], etime_i[0], etime_i[1], etime_i[2], etime_i[3], etime_i[4], etime_i[5], etime_i[6]);
             else {
               char *tiestatus = NULL;
@@ -1116,14 +1121,14 @@ void do_update_status() {
 							if (section->globaltie.refgrid_id >= 0 && project.refgrid_select < 0) {
 								refgrid_id = section->globaltie.refgrid_id;
 							}
-							if (refgrid_id >= 0) {
+							if (refgrid_id >= 0 && refgrid_id < project.num_refgrids) {
 								strncpy(refgrid_name, project.refgrid_names[refgrid_id], sizeof(refgrid_name));
 							}
               if (section->globaltie.inversion_status == MBNA_INVERSION_CURRENT)
                 snprintf(string, sizeof(string), 
                   "%c %2.2d:%4.4d:%2.2d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d"
                   " | %2.2d %s %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f | %s",
-                  status_char, file->block, file->id, j,
+                  status_char, file->survey, file->id, j,
                   btime_i[0], btime_i[1], btime_i[2], btime_i[3], btime_i[4], btime_i[5], btime_i[6],
                   etime_i[0], etime_i[1], etime_i[2], etime_i[3], etime_i[4], etime_i[5], etime_i[6],
                   section->globaltie.snav, tiestatus,
@@ -1136,7 +1141,7 @@ void do_update_status() {
                 snprintf(string, sizeof(string), 
                   "%c %2.2d:%4.4d:%2.2d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d"
                   " | %2.2d %s %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f *** | %s",
-                  status_char, file->block, file->id, j,
+                  status_char, file->survey, file->id, j,
                   btime_i[0], btime_i[1], btime_i[2], btime_i[3], btime_i[4], btime_i[5], btime_i[6],
                   etime_i[0], etime_i[1], etime_i[2], etime_i[3], etime_i[4], etime_i[5], etime_i[6],
                   section->globaltie.snav, tiestatus,
@@ -1149,7 +1154,7 @@ void do_update_status() {
                 snprintf(string, sizeof(string), 
                   "%c %2.2d:%4.4d:%2.2d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d"
                   " | %2.2d %s %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f",
-                  status_char, file->block, file->id, j,
+                  status_char, file->survey, file->id, j,
                   btime_i[0], btime_i[1], btime_i[2], btime_i[3], btime_i[4], btime_i[5], btime_i[6],
                   etime_i[0], etime_i[1], etime_i[2], etime_i[3], etime_i[4], etime_i[5], etime_i[6],
                   section->globaltie.snav, tiestatus,
@@ -1171,6 +1176,7 @@ void do_update_status() {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1183,7 +1189,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "Crossings of Survey %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "Crossings of Survey-vs-Survey Block %d:", mbna_block_select);
+      snprintf(string, sizeof(string), "Crossings of Survey-vs-Survey Block %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "Crossings of File %d:%d:", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1205,6 +1211,7 @@ void do_update_status() {
           num_crossings++;
       }
       XmString *xstr = (XmString *)malloc(num_crossings * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_crossings = 0;
@@ -1225,8 +1232,8 @@ void do_update_status() {
           else
             truecrossing = 'X';
           snprintf(string, sizeof(string), "%c%c %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d %3d %2d", status_char, truecrossing, i,
-            project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-            project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, crossing->overlap,
+            project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+            project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, crossing->overlap,
             crossing->num_ties);
           xstr[num_crossings] = XmStringCreateLocalized(string);
           if (mbna_verbose > 0)
@@ -1241,6 +1248,7 @@ void do_update_status() {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1253,7 +1261,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), ">10%% Overlap Crossings of Survey %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), ">10%% Overlap Crossings of Survey-vs-Survey Block %d:", mbna_block_select);
+      snprintf(string, sizeof(string), ">10%% Overlap Crossings of Survey-vs-Survey Block %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), ">10%% Overlap Crossings of File %d:%d:", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1276,6 +1284,7 @@ void do_update_status() {
           num_crossings++;
       }
       XmString *xstr = (XmString *)malloc(num_crossings * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_crossings = 0;
@@ -1296,8 +1305,8 @@ void do_update_status() {
           else
             truecrossing = 'X';
           snprintf(string, sizeof(string), "%c%c %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d %3d %2d", status_char, truecrossing, i,
-            project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-            project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, crossing->overlap,
+            project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+            project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, crossing->overlap,
             crossing->num_ties);
           xstr[num_crossings] = XmStringCreateLocalized(string);
           if (mbna_verbose > 0)
@@ -1312,6 +1321,7 @@ void do_update_status() {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1324,7 +1334,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), ">25%% Overlap Crossings of Survey %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), ">25%% Overlap Crossings of Survey-vs-Survey Block %d:", mbna_block_select);
+      snprintf(string, sizeof(string), ">25%% Overlap Crossings of Survey-vs-Survey Block %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), ">25%% Overlap Crossings of File %d:%d:", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1347,6 +1357,7 @@ void do_update_status() {
           num_crossings++;
       }
       XmString *xstr = (XmString *)malloc(num_crossings * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_crossings = 0;
@@ -1367,8 +1378,8 @@ void do_update_status() {
           else
             truecrossing = 'X';
           snprintf(string, sizeof(string), "%c%c %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d %3d %2d", status_char, truecrossing, i,
-            project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-            project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, crossing->overlap,
+            project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+            project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, crossing->overlap,
             crossing->num_ties);
           xstr[num_crossings] = XmStringCreateLocalized(string);
           if (mbna_verbose > 0)
@@ -1383,6 +1394,7 @@ void do_update_status() {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1395,7 +1407,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), ">50%% Crossings of Survey %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), ">50%% Overlap Crossings of Survey-vs-Survey Block %d:", mbna_block_select);
+      snprintf(string, sizeof(string), ">50%% Overlap Crossings of Survey-vs-Survey Block %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), ">50%% Crossings of File %d:%d:", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1418,6 +1430,7 @@ void do_update_status() {
           num_crossings++;
       }
       XmString *xstr = (XmString *)malloc(num_crossings * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_crossings = 0;
@@ -1438,8 +1451,8 @@ void do_update_status() {
           else
             truecrossing = 'X';
           snprintf(string, sizeof(string), "%c%c %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d %3d %2d", status_char, truecrossing, i,
-            project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-            project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, crossing->overlap,
+            project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+            project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, crossing->overlap,
             crossing->num_ties);
           xstr[num_crossings] = XmStringCreateLocalized(string);
           if (mbna_verbose > 0)
@@ -1454,6 +1467,7 @@ void do_update_status() {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1466,7 +1480,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "True Crossings of Survey %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "True Crossings of Survey-vs-Survey Block %d:", mbna_block_select);
+      snprintf(string, sizeof(string), "True Crossings of Survey-vs-Survey Block %d:", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "True Crossings of File %d:%d:", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1488,6 +1502,7 @@ void do_update_status() {
           num_crossings++;
       }
       XmString *xstr = (XmString *)malloc(num_crossings * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_crossings = 0;
@@ -1508,8 +1523,8 @@ void do_update_status() {
           else
             truecrossing = 'X';
           snprintf(string, sizeof(string), "%c%c %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d %3d %2d", status_char, truecrossing, i,
-            project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-            project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, crossing->overlap,
+            project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+            project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, crossing->overlap,
             crossing->num_ties);
           xstr[num_crossings] = XmStringCreateLocalized(string);
           if (mbna_verbose > 0)
@@ -1524,6 +1539,7 @@ void do_update_status() {
         XmStringFree(xstr[i]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1536,7 +1552,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "Ties of Survey %d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "Ties of Survey-vs-Survey Block %d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_block_select);
+      snprintf(string, sizeof(string), "Ties of Survey-vs-Survey Block %d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "Ties of File %d:%d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1565,6 +1581,7 @@ void do_update_status() {
 
       /* allocate strings for list */
       XmString *xstr = (XmString *)malloc(num_ties * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_ties = 0;
@@ -1593,8 +1610,8 @@ void do_update_status() {
               sprintf(string,
                 "%6d %2d %s %2.2d:%4.4d:%3.3d:%2.2d %2.2d:%4.4d:%3.3d:%2.2d "
                 "%8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f",
-                i, j, tiestatus, project.files[crossing->file_id_1].block, crossing->file_id_1,
-                crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].block,
+                i, j, tiestatus, project.files[crossing->file_id_1].survey, crossing->file_id_1,
+                crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].survey,
                 crossing->file_id_2, crossing->section_2, tie->snav_2,
                 tie->offset_x_m, tie->offset_y_m, tie->offset_z_m,
                 tie->sigmar1, tie->sigmar2, tie->sigmar3,
@@ -1604,8 +1621,8 @@ void do_update_status() {
               sprintf(string,
                 "%6d %2d %s %2.2d:%4.4d:%3.3d:%2.2d %2.2d:%4.4d:%3.3d:%2.2d "
                 "%8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f ***",
-                i, j, tiestatus, project.files[crossing->file_id_1].block, crossing->file_id_1,
-                crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].block,
+                i, j, tiestatus, project.files[crossing->file_id_1].survey, crossing->file_id_1,
+                crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].survey,
                 crossing->file_id_2, crossing->section_2, tie->snav_2,
                 tie->offset_x_m, tie->offset_y_m, tie->offset_z_m,
                 tie->sigmar1, tie->sigmar2, tie->sigmar3,
@@ -1615,8 +1632,8 @@ void do_update_status() {
               sprintf(string,
                 "%6d %2d %s %2.2d:%4.4d:%3.3d:%2.2d %2.2d:%4.4d:%3.3d:%2.2d "
                 "%8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f",
-                i, j, tiestatus, project.files[crossing->file_id_1].block, crossing->file_id_1,
-                crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].block,
+                i, j, tiestatus, project.files[crossing->file_id_1].survey, crossing->file_id_1,
+                crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].survey,
                 crossing->file_id_2, crossing->section_2, tie->snav_2,
                 tie->offset_x_m, tie->offset_y_m, tie->offset_z_m,
                 tie->sigmar1, tie->sigmar2, tie->sigmar3);
@@ -1636,6 +1653,7 @@ void do_update_status() {
         XmStringFree(xstr[k]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1651,7 +1669,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "Sorted Ties of Survey %d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "Sorted Ties of Survey-vs-Survey Block %d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_block_select);
+      snprintf(string, sizeof(string), "Sorted Ties of Survey-vs-Survey Block %d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "Sorted Ties of File %d:%d:  Xing Tie Stat Sur1:Fil1:Sec1:Nv1 Sur2:Fil2:Sec2:Nv2 Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1682,6 +1700,11 @@ void do_update_status() {
       /* allocate array of tie pointers for list to be sorted */
       struct mbna_tie **tie_ptr_list = NULL;
       tie_ptr_list = (struct mbna_tie **) malloc(num_ties * sizeof(struct mbna_tie *));
+
+      if (xstr == NULL || tie_ptr_list == NULL) {
+        free(xstr);
+        free(tie_ptr_list);
+      } else {
 
       /* get list of ties */
       num_ties = 0;
@@ -1740,8 +1763,8 @@ void do_update_status() {
             sprintf(string,
               "%6d %2d %s %2.2d:%4.4d:%3.3d:%2.2d %2.2d:%4.4d:%3.3d:%2.2d "
               "%8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f",
-              tie->icrossing, tie->itie, tiestatus, project.files[crossing->file_id_1].block, crossing->file_id_1,
-              crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].block,
+              tie->icrossing, tie->itie, tiestatus, project.files[crossing->file_id_1].survey, crossing->file_id_1,
+              crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].survey,
               crossing->file_id_2, crossing->section_2, tie->snav_2,
               tie->offset_x_m, tie->offset_y_m, tie->offset_z_m,
               tie->sigmar1, tie->sigmar2, tie->sigmar3,
@@ -1750,8 +1773,8 @@ void do_update_status() {
             sprintf(string,
               "%6d %2d %s %2.2d:%4.4d:%3.3d:%2.2d %2.2d:%4.4d:%3.3d:%2.2d "
               "%8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f ***",
-              tie->icrossing, tie->itie, tiestatus, project.files[crossing->file_id_1].block, crossing->file_id_1,
-              crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].block,
+              tie->icrossing, tie->itie, tiestatus, project.files[crossing->file_id_1].survey, crossing->file_id_1,
+              crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].survey,
               crossing->file_id_2, crossing->section_2, tie->snav_2,
               tie->offset_x_m, tie->offset_y_m, tie->offset_z_m,
               tie->sigmar1, tie->sigmar2, tie->sigmar3,
@@ -1760,8 +1783,8 @@ void do_update_status() {
             sprintf(string,
               "%6d %2d %s %2.2d:%4.4d:%3.3d:%2.2d %2.2d:%4.4d:%3.3d:%2.2d "
               "%8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f",
-              tie->icrossing, tie->itie, tiestatus, project.files[crossing->file_id_1].block, crossing->file_id_1,
-              crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].block,
+              tie->icrossing, tie->itie, tiestatus, project.files[crossing->file_id_1].survey, crossing->file_id_1,
+              crossing->section_1, tie->snav_1, project.files[crossing->file_id_2].survey,
               crossing->file_id_2, crossing->section_2, tie->snav_2,
               tie->offset_x_m, tie->offset_y_m, tie->offset_z_m,
               tie->sigmar1, tie->sigmar2, tie->sigmar3);
@@ -1781,6 +1804,7 @@ void do_update_status() {
       free(xstr);
 
       free(tie_ptr_list);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1793,7 +1817,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "Global Ties of Survey %d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "Global Ties of Survey-vs-Survey Block %d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_block_select);
+      snprintf(string, sizeof(string), "Global Ties of Survey-vs-Survey Block %d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "Global Ties of File %d:%d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1818,9 +1842,9 @@ void do_update_status() {
           struct mbna_section *section = &(file->sections[j]);
           if (section->status == MBNA_CROSSING_STATUS_SET &&
               ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == i) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == i) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == i && mbna_section_select == j))) {
             num_globalties++;
@@ -1830,6 +1854,7 @@ void do_update_status() {
 
       /* allocate strings for list */
       XmString *xstr = (XmString *)malloc(num_globalties * sizeof(XmString));
+      if (xstr != NULL) {
 
       /* generate list */
       num_globalties = 0;
@@ -1842,9 +1867,9 @@ void do_update_status() {
           struct mbna_section *section = &(file->sections[j]);
           if (section->status == MBNA_CROSSING_STATUS_SET &&
               ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == i) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == i) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == i && mbna_section_select == j))) {
             char *tiestatus = NULL;
@@ -1865,13 +1890,13 @@ void do_update_status() {
 						if (section->globaltie.refgrid_id >= 0 && project.refgrid_select < 0) {
 							refgrid_id = section->globaltie.refgrid_id;
 						}
-						if (refgrid_id >= 0) {
+						if (refgrid_id >= 0 && refgrid_id < project.num_refgrids) {
 							strncpy(refgrid_name, project.refgrid_names[refgrid_id], sizeof(refgrid_name));
 						}
             if (section->globaltie.inversion_status == MBNA_INVERSION_CURRENT)
               sprintf(string,
                 "%2.2d:%4.4d:%3.3d:%2.2d %s %2d %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f | %s",
-                project.files[i].block, i, j, section->globaltie.snav, tiestatus, section->globaltie.refgrid_id, 
+                project.files[i].survey, i, j, section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
                 section->globaltie.offset_x_m, section->globaltie.offset_y_m, section->globaltie.offset_z_m,
                 section->globaltie.sigmar1, section->globaltie.sigmar2, section->globaltie.sigmar3,
                 section->globaltie.dx_m, section->globaltie.dy_m, section->globaltie.dz_m,
@@ -1879,7 +1904,7 @@ void do_update_status() {
             else if (section->globaltie.inversion_status == MBNA_INVERSION_OLD)
               sprintf(string,
                 "%2.2d:%4.4d:%3.3d:%2.2d %s %2d %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f *** | %s",
-                project.files[i].block, i, j, section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
+                project.files[i].survey, i, j, section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
                 section->globaltie.offset_x_m, section->globaltie.offset_y_m, section->globaltie.offset_z_m,
                 section->globaltie.sigmar1, section->globaltie.sigmar2, section->globaltie.sigmar3,
                 section->globaltie.dx_m, section->globaltie.dy_m, section->globaltie.dz_m,
@@ -1887,7 +1912,7 @@ void do_update_status() {
             else
               sprintf(string,
                 "%2.2d:%4.4d:%3.3d:%2.2d %s %2d %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %s",
-                project.files[i].block, i, j, section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
+                project.files[i].survey, i, j, section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
                 section->globaltie.offset_x_m, section->globaltie.offset_y_m, section->globaltie.offset_z_m,
                 section->globaltie.sigmar1, section->globaltie.sigmar2, section->globaltie.sigmar3, refgrid_name);
             xstr[num_globalties] = XmStringCreateLocalized(string);
@@ -1905,6 +1930,7 @@ void do_update_status() {
         XmStringFree(xstr[k]);
       }
       free(xstr);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -1917,7 +1943,7 @@ void do_update_status() {
     else if (mbna_view_mode == MBNA_VIEW_MODE_SURVEY)
       snprintf(string, sizeof(string), "Global Ties of Survey %d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_BLOCK)
-      snprintf(string, sizeof(string), "Global Ties of Survey-vs-Survey Block %d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_block_select);
+      snprintf(string, sizeof(string), "Global Ties of Survey-vs-Survey Block %d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_FILE)
       snprintf(string, sizeof(string), "Global Ties of File %d:%d:  Sur:File:Sec:Nv Stat RefGrid  Offx Offy Offz | S1 S2 S3 | Ex Ey Ez | Se Sr", mbna_survey_select, mbna_file_select);
     else if (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY)
@@ -1941,9 +1967,9 @@ void do_update_status() {
           struct mbna_section *section = &(file->sections[j]);
           if (section->status == MBNA_CROSSING_STATUS_SET &&
               ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == i) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == i) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == i && mbna_section_select == j))) {
             num_globalties++;
@@ -1958,6 +1984,11 @@ void do_update_status() {
       struct mbna_section **section_ptr_list = NULL;
       section_ptr_list = (struct mbna_section **) malloc(num_globalties * sizeof(struct mbna_section *));
 
+      if (xstr == NULL || section_ptr_list == NULL) {
+        free(xstr);
+        free(section_ptr_list);
+      } else {
+
       /* get list of global ties */
       num_globalties = 0;
       for (int i = 0; i < project.num_files; i++) {
@@ -1966,9 +1997,9 @@ void do_update_status() {
           struct mbna_section *section = &(file->sections[j]);
           if (section->status == MBNA_CROSSING_STATUS_SET &&
               ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == i) ||
-               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+               (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == i) ||
                (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == i && mbna_section_select == j))) {
             section_ptr_list[num_globalties] = section;
@@ -2003,13 +2034,13 @@ void do_update_status() {
 				if (section->globaltie.refgrid_id >= 0 && project.refgrid_select < 0) {
 					refgrid_id = section->globaltie.refgrid_id;
 				}
-				if (refgrid_id >= 0) {
+				if (refgrid_id >= 0 && refgrid_id < project.num_refgrids) {
 					strncpy(refgrid_name, project.refgrid_names[refgrid_id], sizeof(refgrid_name));
 				}
         if (section->globaltie.inversion_status == MBNA_INVERSION_CURRENT)
           sprintf(string,
             "%2.2d:%4.4d:%3.3d:%2.2d %s %2d %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f | %s",
-            project.files[section->file_id].block,
+            project.files[section->file_id].survey,
             section->file_id, section->section_id,
             section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
             section->globaltie.offset_x_m, section->globaltie.offset_y_m, section->globaltie.offset_z_m,
@@ -2019,7 +2050,7 @@ void do_update_status() {
         else if (section->globaltie.inversion_status == MBNA_INVERSION_OLD)
           sprintf(string,
             "%2.2d:%4.4d:%3.3d:%2.2d %s %2d %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %8.2f %6.3f *** | %s",
-            project.files[section->file_id].block,
+            project.files[section->file_id].survey,
             section->file_id, section->section_id,
             section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
             section->globaltie.offset_x_m, section->globaltie.offset_y_m, section->globaltie.offset_z_m,
@@ -2029,7 +2060,7 @@ void do_update_status() {
         else
           sprintf(string,
             "%2.2d:%4.4d:%3.3d:%2.2d %s %2d %8.2f %8.2f %8.2f | %8.2f %8.2f %8.2f | %s",
-            project.files[section->file_id].block,
+            project.files[section->file_id].survey,
             section->file_id, section->section_id,
             section->globaltie.snav, tiestatus, section->globaltie.refgrid_id,
             section->globaltie.offset_x_m, section->globaltie.offset_y_m, section->globaltie.offset_z_m,
@@ -2049,6 +2080,7 @@ void do_update_status() {
       free(xstr);
 
       free(section_ptr_list);
+      }
     }
     if (iselect != MBNA_SELECT_NONE) {
       XmListSelectPos(list_data, iselect + 1, 0);
@@ -2092,7 +2124,8 @@ void do_update_status() {
     XtVaSetValues(pushButton_fixedxynav, XmNsensitive, False, NULL);
     XtVaSetValues(pushButton_fixedznav, XmNsensitive, False, NULL);
   }
-  else if (mbna_view_list == MBNA_VIEW_LIST_SURVEYS && project.num_files > 0 && mbna_survey_select != MBNA_SELECT_NONE) {
+  else if (mbna_view_list == MBNA_VIEW_LIST_SURVEYS && project.num_files > 0 && mbna_survey_select != MBNA_SELECT_NONE
+           && mbna_file_select >= 0 && mbna_file_select < project.num_files) {
     XtVaSetValues(pushButton_poornav, XmNsensitive, True, NULL);
     XtVaSetValues(pushButton_goodnav, XmNsensitive, True, NULL);
     XtVaSetValues(pushButton_fixednav, XmNsensitive, True, NULL);
@@ -2114,7 +2147,8 @@ void do_update_status() {
       XtVaSetValues(pushButton_fixedznav, XmNsensitive, False, NULL);
     }
   }
-  else if (mbna_view_list == MBNA_VIEW_LIST_FILES && project.num_files > 0 && mbna_file_select != MBNA_SELECT_NONE) {
+  else if (mbna_view_list == MBNA_VIEW_LIST_FILES && project.num_files > 0 && mbna_file_select != MBNA_SELECT_NONE
+           && mbna_file_select < project.num_files) {
     XtVaSetValues(pushButton_poornav, XmNsensitive, True, NULL);
     XtVaSetValues(pushButton_goodnav, XmNsensitive, True, NULL);
     XtVaSetValues(pushButton_fixednav, XmNsensitive, True, NULL);
@@ -2148,7 +2182,9 @@ void do_update_status() {
         || mbna_view_list == MBNA_VIEW_LIST_TIESSORTEDALL
         || mbna_view_list == MBNA_VIEW_LIST_TIESSORTEDWORST
         || mbna_view_list == MBNA_VIEW_LIST_TIESSORTEDBAD)
-      && project.num_files > 0 && mbna_tie_select != MBNA_SELECT_NONE) {
+      && project.num_files > 0 && mbna_tie_select != MBNA_SELECT_NONE
+      && mbna_crossing_select >= 0 && mbna_crossing_select < project.num_crossings
+      && mbna_tie_select >= 0 && mbna_tie_select < project.crossings[mbna_crossing_select].num_ties) {
     if (project.crossings[mbna_crossing_select].ties[mbna_tie_select].status == MBNA_TIE_XY
         || project.crossings[mbna_crossing_select].ties[mbna_tie_select].status == MBNA_TIE_XY_FIXED) {
       XtVaSetValues(pushButton_tie_xyz, XmNsensitive, True, NULL);
@@ -2182,6 +2218,8 @@ void do_update_status() {
             || mbna_view_list == MBNA_VIEW_LIST_GLOBALTIESSORTED)
       && project.num_files > 0 && mbna_file_select != MBNA_SELECT_NONE
       && mbna_section_select != MBNA_SELECT_NONE
+      && mbna_file_select >= 0 && mbna_file_select < project.num_files
+      && mbna_section_select >= 0 && mbna_section_select < project.files[mbna_file_select].num_sections
       && project.files[mbna_file_select].sections[mbna_section_select].status == MBNA_CROSSING_STATUS_SET) {
     if (project.files[mbna_file_select].sections[mbna_section_select].globaltie.status == MBNA_TIE_XY
         || project.files[mbna_file_select].sections[mbna_section_select].globaltie.status == MBNA_TIE_XY_FIXED) {
@@ -2467,7 +2505,7 @@ void do_update_modelplot_status() {
     /* set model view status label */
     if (mbna_modelplot_mode == MBNA_MODELPLOT_MODE_CROSSINGS) {
 			if (project.modelplot_style == MBNA_MODELPLOT_TIMESERIES || project.modelplot_style == MBNA_MODELPLOT_PERTURBATION) {
-				if (mbna_crossing_select == MBNA_SELECT_NONE) {
+				if (mbna_crossing_select < 0 || mbna_crossing_select >= project.num_crossings) {
 					snprintf(string, sizeof(string), ":::t\"Mouse: <left> select  tie; <middle> select untied crossing; <right> drag zoom "
 						"extent\":t\"No Selection\"");
 				}
@@ -2476,12 +2514,12 @@ void do_update_modelplot_status() {
 					snprintf(string, sizeof(string),
 						":::t\"Mouse: <left> select  tie; <middle> select untied crossing; <right> drag zoom "
 						"extent\":t\"Selected Crossing: %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d\"",
-						mbna_crossing_select, project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-						project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2);
+						mbna_crossing_select, project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+						project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2);
 				}
 			}
 			else {
-				if (mbna_crossing_select == MBNA_SELECT_NONE) {
+				if (mbna_crossing_select < 0 || mbna_crossing_select >= project.num_crossings) {
 					snprintf(string, sizeof(string), ":::t\"Mouse: <left> select  tie; <middle> select block to view; <right> drag zoom "
 						"extent\":t\"No Selection\"");
 				}
@@ -2490,27 +2528,27 @@ void do_update_modelplot_status() {
 					snprintf(string, sizeof(string),
 						":::t\"Mouse: <left> select  tie; <middle> select block to view; <right> drag zoom extent\":t\"Selected "
 						"Crossing: %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d\"",
-						mbna_crossing_select, project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-						project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2);
+						mbna_crossing_select, project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+						project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2);
 				}
 			}
     }
     else /* if (mbna_modelplot_mode == MBNA_MODELPLOT_MODE_SECTIONS) */ {
 			if (project.modelplot_style == MBNA_MODELPLOT_TIMESERIES || project.modelplot_style == MBNA_MODELPLOT_PERTURBATION) {
-				if (mbna_section_select == MBNA_SELECT_NONE) {
+				if (mbna_section_select == MBNA_SELECT_NONE
+						|| mbna_current_file < 0 || mbna_current_file >= project.num_files) {
 					snprintf(string, sizeof(string), ":::t\"Mouse: <left> select global tie; <middle> select untied section; <right> drag zoom "
 						"extent\":t\"No Selection\"");
 				}
 				else /* if (mbna_section_select != MBNA_SELECT_NONE) */ {
-					crossing = &(project.crossings[mbna_crossing_select]);
 					snprintf(string, sizeof(string),
 						":::t\"Mouse: <left> select global tie; <middle> select untied section <right> drag zoom "
 						"extent\":t\"Selected Section: %2.2d:%3.3d:%3.3d\"",
-						project.files[mbna_current_file].block, mbna_current_file, mbna_current_section);
+						project.files[mbna_current_file].survey, mbna_current_file, mbna_current_section);
 				}
 			}
 			else {
-				if (mbna_crossing_select == MBNA_SELECT_NONE) {
+				if (mbna_crossing_select < 0 || mbna_crossing_select >= project.num_crossings) {
 					snprintf(string, sizeof(string), ":::t\"Mouse: <left> select  tie; <middle> select block to view; <right> drag zoom "
 						"extent\":t\"No Selection\"");
 				}
@@ -2519,8 +2557,8 @@ void do_update_modelplot_status() {
 					snprintf(string, sizeof(string),
 						":::t\"Mouse: <left> select  tie; <middle> select block to view; <right> drag zoom extent\":t\"Selected "
 						"Crossing: %4d %2.2d:%3.3d:%3.3d %2.2d:%3.3d:%3.3d\"",
-						mbna_crossing_select, project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-						project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2);
+						mbna_crossing_select, project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+						project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2);
 				}
 			}
     }
@@ -2551,7 +2589,7 @@ void do_update_visualization_status() {
     mbview_getsharedptr(mbna_verbose, &shareddata, &error);
 
     if (mbna_naverr_mode == MBNA_NAVERR_MODE_CROSSING
-        && mbna_crossing_select != MBNA_SELECT_NONE) {
+        && mbna_crossing_select >= 0 && mbna_crossing_select < project.num_crossings) {
       /* select the data sections associated with the loaded crossing */
       struct mbna_crossing *crossing = &(project.crossings[mbna_crossing_select]);
       mbview_clearnavpicks(0);
@@ -2722,8 +2760,8 @@ void do_naverr_update() {
 :t\"Plot Widths (m): Contour: %.2f Misfit: %.2f Z: %.2f\"\
 :t\"Zoom Factor: %.2f \"\
 :t\"Relative Offsets:   None None None\"", mbna_current_crossing, project.num_crossings,
-        project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-        project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, timediff, plot_width,
+        project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+        project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, timediff, plot_width,
         misfit_width, project.zoffsetwidth, zoom_factor);
     }
     else if (crossing->status == MBNA_CROSSING_STATUS_SET) {
@@ -2735,8 +2773,8 @@ void do_naverr_update() {
 :t\"Zoom Factor: %.2f \"\
 :t\"Relative Offsets (m):   %.3f %.3f %.3f\"\
 :t\"Sigma (m):   %.3f %.3f %.3f\"", mbna_current_crossing, project.num_crossings,
-        project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-        project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, timediff,
+        project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+        project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, timediff,
         mbna_current_tie, crossing->num_ties, tie->snav_1, tie->snav_2, plot_width, misfit_width,
         project.zoffsetwidth, zoom_factor, tie->offset_x_m, tie->offset_y_m, tie->offset_z_m, tie->sigmar1,
         tie->sigmar2, tie->sigmar3);
@@ -2749,8 +2787,8 @@ void do_naverr_update() {
 :t\"Plot Widths (m): Contour: %.2f Misfit: %.2f Z: %.2f\"\
 :t\"Zoom Factor: %.2f \"\
 :t\"Relative Offsets:   Skipped Skipped Skipped\"", mbna_current_crossing, project.num_crossings,
-        project.files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
-        project.files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, timediff, plot_width,
+        project.files[crossing->file_id_1].survey, crossing->file_id_1, crossing->section_1,
+        project.files[crossing->file_id_2].survey, crossing->file_id_2, crossing->section_2, timediff, plot_width,
         misfit_width, project.zoffsetwidth, zoom_factor);
     }
     set_label_multiline_string(label_naverr_status, string);
@@ -2842,7 +2880,7 @@ void do_naverr_update() {
     if (globaltie->refgrid_id >= 0 && project.refgrid_select < 0) {
       refgrid_id = globaltie->refgrid_id;
     }
-    if (refgrid_id >= 0) {
+    if (refgrid_id >= 0 && refgrid_id < project.num_refgrids) {
     	strncpy(refgrid_name, project.refgrid_names[refgrid_id], sizeof(refgrid_name));
     }
 
@@ -2853,7 +2891,7 @@ void do_naverr_update() {
 :t\"Plot Widths (m): Contour: %.2f Misfit: %.2f Z: %.2f\"\
 :t\"Zoom Factor: %.2f \"\
 :t\"Relative Offsets:   None None None\"",
-        project.files[mbna_current_file].block, mbna_current_file, mbna_current_section, 
+        project.files[mbna_current_file].survey, mbna_current_file, mbna_current_section, 
         refgrid_name, plot_width, misfit_width, project.zoffsetwidth, zoom_factor);
     }
     else if (section->status == MBNA_CROSSING_STATUS_SKIP) {
@@ -2863,7 +2901,7 @@ void do_naverr_update() {
 :t\"Plot Widths (m): Contour: %.2f Misfit: %.2f Z: %.2f\"\
 :t\"Zoom Factor: %.2f \"\
 :t\"Relative Offsets:   None None None\"",
-        project.files[mbna_current_file].block, mbna_current_file, mbna_current_section, 
+        project.files[mbna_current_file].survey, mbna_current_file, mbna_current_section, 
         refgrid_name, plot_width, misfit_width, project.zoffsetwidth, zoom_factor);
     }
     else {
@@ -2875,7 +2913,7 @@ void do_naverr_update() {
 :t\"Zoom Factor: %.2f \"\
 :t\"Relative Offsets (m):   %.3f %.3f %.3f\"\
 :t\"Sigma (m):   %.3f %.3f %.3f\"",
-        project.files[mbna_current_file].block, mbna_current_file, mbna_current_section,
+        project.files[mbna_current_file].survey, mbna_current_file, mbna_current_section,
         refgrid_name, 
         globaltie->snav, plot_width, misfit_width, project.zoffsetwidth, zoom_factor,
         globaltie->offset_x_m, globaltie->offset_y_m, globaltie->offset_z_m,
@@ -3017,11 +3055,10 @@ void do_list_data_select(Widget w, XtPointer client_data, XtPointer call_data) {
     char *tmp = NULL;
     struct mbna_file *file;
     int num_files, num_sections, num_crossings, num_ties;
-    bool found = true;
+    bool found = false;
 
     if (mbna_view_list == MBNA_VIEW_LIST_REFERENCEGRIDS) {
       project.refgrid_select = position_list[0] - 2;
-fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, project.num_refgrids);
     }
     else if (mbna_view_list == MBNA_VIEW_LIST_SURVEYS) {
       mbna_section_select = 0;
@@ -3031,7 +3068,7 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
       /* get selected file from list */
       for (int i= 0; i < project.num_files; i++) {
         file = &(project.files[i]);
-        if (mbna_file_select == MBNA_SELECT_NONE && mbna_survey_select == file->block) {
+        if (mbna_file_select == MBNA_SELECT_NONE && mbna_survey_select == file->survey) {
           mbna_file_select = i;
           mbna_section_select = 0;
         }
@@ -3040,9 +3077,15 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
       project.modelplot_uptodate = false;
     }
     else if (mbna_view_list == MBNA_VIEW_LIST_BLOCKS) {
-      if ((acs->item != NULL && XmStringGetLtoR(acs->item, XmFONTLIST_DEFAULT_TAG, &tmp))
-          || (acs->selected_items != NULL && XmStringGetLtoR(acs->selected_items[0], XmFONTLIST_DEFAULT_TAG, &tmp))) {
-        strncpy(selected_item, tmp, sizeof(selected_item));
+      memset(selected_item, 0, sizeof(selected_item));
+      if (acs->item != NULL) {
+        tmp = (char *)XmStringUnparse(acs->item, NULL, XmCHARSET_TEXT, XmCHARSET_TEXT, NULL, 0, XmOUTPUT_ALL);
+      }
+      if (tmp == NULL && acs->selected_items != NULL) {
+        tmp = (char *)XmStringUnparse(acs->selected_items[0], NULL, XmCHARSET_TEXT, XmCHARSET_TEXT, NULL, 0, XmOUTPUT_ALL);
+      }
+      if (tmp != NULL) {
+        strncpy(selected_item, tmp, sizeof(selected_item) - 1);
         XtFree(tmp);
         tmp = NULL;
       }
@@ -3050,11 +3093,10 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
       const int nscan = sscanf(selected_item, "block %d: Survey %d vs Survey %d : Crossings: %d %d %d %d : Ties: %d",
              &iblock_select, &isurvey1, &isurvey2, &d1, &d2, &d3, &d4, &d5);
       if (nscan == 8) {
-        mbna_block_select = iblock_select;
-        mbna_block_select1 = isurvey1;
-        mbna_block_select2 = isurvey2;
+        mbna_survey_select = iblock_select;
+        mbna_survey_select1 = isurvey1;
+        mbna_survey_select2 = isurvey2;
       }
-      // fprintf(stderr,"mbna_block_select:%d:%d:%d\n",mbna_block_select,mbna_block_select1,mbna_block_select2);
       project.modelplot_uptodate = false;
     }
     else if (mbna_view_list == MBNA_VIEW_LIST_FILES) {
@@ -3064,14 +3106,14 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
       for (int i= 0; i < project.num_files; i++) {
         file = &(project.files[i]);
         if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-            (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+            (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
             (mbna_view_mode == MBNA_VIEW_MODE_FILE) ||
-            (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+            (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
             (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE) || (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION)) {
           if (num_files == position_list[0] - 1) {
             mbna_section_select = 0;
             mbna_file_select = i;
-            mbna_survey_select = file->block;
+            mbna_survey_select = file->survey;
           }
           num_files++;
         }
@@ -3085,15 +3127,16 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
         file = &(project.files[i]);
         for (int j = 0; j < file->num_sections; j++) {
           if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-              (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_BLOCK && (mbna_survey_select1 == file->survey || mbna_survey_select2 == file->survey)) ||
               (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == i) ||
-              (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+              (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
               (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == i) ||
               (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == i)) {
             if (num_sections == position_list[0] - 1) {
               mbna_section_select = j;
               mbna_file_select = i;
-              mbna_survey_select = file->block;
+              mbna_survey_select = file->survey;
             }
             num_sections++;
           }
@@ -3180,22 +3223,28 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
               || mbna_view_list == MBNA_VIEW_LIST_TIESSORTEDWORST
               || mbna_view_list == MBNA_VIEW_LIST_TIESSORTEDBAD) {
       /* get crossing and tie from selected item in the list */
-      if ((acs->item != NULL && XmStringGetLtoR(acs->item, XmFONTLIST_DEFAULT_TAG, &tmp))
-          || (acs->selected_items != NULL && XmStringGetLtoR(acs->selected_items[0], XmFONTLIST_DEFAULT_TAG, &tmp))) {
-        strncpy(selected_item, tmp, sizeof(selected_item));
-        XtFree(tmp);
-        tmp = NULL;
-        int i;
-        int j;
-        const int nscan = sscanf(selected_item, "%d %d ", &i, &j);
-        if (nscan == 2 && i >= 0 && i < project.num_crossings
-            && do_check_crossing_listok(i)
-            && j >= 0 && j < project.crossings[i].num_ties) {
-          mbna_crossing_select = i;
-          mbna_tie_select = j;
-          found = true;
-        }
-      }
+    	if (acs->item != NULL) {
+    		tmp = (char *)XmStringUnparse(acs->item, NULL, XmCHARSET_TEXT, XmCHARSET_TEXT, NULL, 0, XmOUTPUT_ALL);
+    		if (tmp == NULL && acs->selected_items != NULL) {
+    			tmp = (char *)XmStringUnparse(acs->selected_items[0], NULL, XmCHARSET_TEXT, XmCHARSET_TEXT, NULL, 0, XmOUTPUT_ALL);
+    		}
+    		if (tmp != NULL) {
+        	strncpy(selected_item, tmp, sizeof(selected_item) - 1);
+        	selected_item[sizeof(selected_item) - 1] = '\0';
+        	XtFree(tmp);
+        	tmp = NULL;
+					int i;
+					int j;
+					const int nscan = sscanf(selected_item, "%d %d ", &i, &j);
+					if (nscan == 2 && i >= 0 && i < project.num_crossings
+							&& do_check_crossing_listok(i)
+							&& j >= 0 && j < project.crossings[i].num_ties) {
+						mbna_crossing_select = i;
+						mbna_tie_select = j;
+						found = true;
+					}
+    		}
+    	}
 
       /* load selected crossing tie into naverr window, global ties ignored */
       if (found) {
@@ -3215,20 +3264,26 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
     }
     else if (mbna_view_list == MBNA_VIEW_LIST_GLOBALTIES || mbna_view_list == MBNA_VIEW_LIST_GLOBALTIESSORTED) {
       /* get global tie from selected item in the list */
-      if ((acs->item != NULL && XmStringGetLtoR(acs->item, XmFONTLIST_DEFAULT_TAG, &tmp))
-          || (acs->selected_items != NULL && XmStringGetLtoR(acs->selected_items[0], XmFONTLIST_DEFAULT_TAG, &tmp))) {
-        strncpy(selected_item, tmp, sizeof(selected_item));
-        XtFree(tmp);
-        tmp = NULL;
-        int isurvey, ifile, jsection, ksnav;
-        const int nscan = sscanf(selected_item, "%d:%d:%d:%d ", &isurvey, &ifile, &jsection, &ksnav);
-        if (nscan == 4 && ifile >= 0 && ifile < project.num_files
-            && jsection >= 0 && jsection < project.files[ifile].num_sections) {
-          mbna_file_select = ifile;
-          mbna_section_select = jsection;
-          found = true;
-        }
-      }
+    	if (acs->item != NULL) {
+    		tmp = (char *)XmStringUnparse(acs->item, NULL, XmCHARSET_TEXT, XmCHARSET_TEXT, NULL, 0, XmOUTPUT_ALL);
+    		if (tmp == NULL && acs->selected_items != NULL) {
+    			tmp = (char *)XmStringUnparse(acs->selected_items[0], NULL, XmCHARSET_TEXT, XmCHARSET_TEXT, NULL, 0, XmOUTPUT_ALL);
+    		}
+    		if (tmp != NULL) {
+        	strncpy(selected_item, tmp, sizeof(selected_item) - 1);
+        	selected_item[sizeof(selected_item) - 1] = '\0';
+        	XtFree(tmp);
+        	tmp = NULL;
+					int isurvey, ifile, jsection, ksnav;
+					const int nscan = sscanf(selected_item, "%d:%d:%d:%d ", &isurvey, &ifile, &jsection, &ksnav);
+					if (nscan == 4 && ifile >= 0 && ifile < project.num_files
+							&& jsection >= 0 && jsection < project.files[ifile].num_sections) {
+						mbna_file_select = ifile;
+						mbna_section_select = jsection;
+						found = true;
+					}
+    		}
+    	}
 
       /* load selected section into naverr window */
       if (found) {
@@ -3247,7 +3302,7 @@ fprintf(stderr,"mbna_referencegrid_select:%d of %d\n", project.refgrid_select, p
       }
     }
 
-    free(position_list);
+    XtFree((char *)position_list);
   }
 
   /* else user selected same list item, deselecting it  - don't change anything
@@ -3387,19 +3442,19 @@ int do_check_crossing_listok(int icrossing) {
 
   /* check view mode modifiers */
   if (use_status) {
-    // fprintf(stderr,"icrossing:%d mbna_view_mode:%d mbna_survey_select:%d mbna_block_select:%d:%d:%d mbna_file_select:%d
+    // fprintf(stderr,"icrossing:%d mbna_view_mode:%d mbna_survey_select:%d mbna_survey_select:%d:%d:%d mbna_file_select:%d
     // mbna_section_select:%d",
-    // icrossing,mbna_view_mode,mbna_survey_select,mbna_block_select,mbna_block_select1,mbna_block_select2,
+    // icrossing,mbna_view_mode,mbna_survey_select,mbna_survey_select,mbna_survey_select1,mbna_survey_select2,
     // mbna_file_select,mbna_section_select);
     if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-        (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == project.files[crossing->file_id_1].block &&
-         mbna_survey_select == project.files[crossing->file_id_2].block) ||
-        (mbna_view_mode == MBNA_VIEW_MODE_BLOCK && mbna_block_select1 == project.files[crossing->file_id_1].block &&
-         mbna_block_select2 == project.files[crossing->file_id_2].block) ||
+        (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == project.files[crossing->file_id_1].survey &&
+         mbna_survey_select == project.files[crossing->file_id_2].survey) ||
+        (mbna_view_mode == MBNA_VIEW_MODE_BLOCK && mbna_survey_select1 == project.files[crossing->file_id_1].survey &&
+         mbna_survey_select2 == project.files[crossing->file_id_2].survey) ||
         (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == crossing->file_id_1 &&
          mbna_file_select == crossing->file_id_2) ||
-        (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && (mbna_survey_select == project.files[crossing->file_id_1].block ||
-                     mbna_survey_select == project.files[crossing->file_id_2].block)) ||
+        (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && (mbna_survey_select == project.files[crossing->file_id_1].survey ||
+                     mbna_survey_select == project.files[crossing->file_id_2].survey)) ||
         (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE &&
          (mbna_file_select == crossing->file_id_1 || mbna_file_select == crossing->file_id_2)) ||
         (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == crossing->file_id_1 &&
@@ -3443,9 +3498,9 @@ int do_check_section_listok(int ifile, int isection) {
   /* check view mode modifiers */
   if (use_status) {
     if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-        (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == project.files[ifile].block) ||
+        (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == project.files[ifile].survey) ||
         (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == ifile) ||
-        (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_file_select == project.files[ifile].block) ||
+        (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_file_select == project.files[ifile].survey) ||
         (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == ifile) ||
         (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == ifile && mbna_section_select == isection) ) {
       use_status = true;
@@ -3469,11 +3524,11 @@ int do_check_globaltie_listok(int ifile, int isection) {
   bool use_status = false;
   if (section->status == MBNA_CROSSING_STATUS_SET) {
     if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-        (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+        (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
         (mbna_view_mode == MBNA_VIEW_MODE_BLOCK &&
-         (mbna_block_select1 == file->block || mbna_block_select2 == file->block)) ||
+         (mbna_survey_select1 == file->survey || mbna_survey_select2 == file->survey)) ||
         (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == ifile) ||
-        (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+        (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
         (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == ifile) ||
         (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == ifile && mbna_section_select == isection) ||
         (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == ifile && mbna_section_select == isection)) {
@@ -3492,11 +3547,11 @@ int do_check_nav_active(int ifile, int isection) {
   /* check section nav for view mode */
   bool active = false;
   if ((mbna_view_mode == MBNA_VIEW_MODE_ALL) ||
-      (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->block) ||
+      (mbna_view_mode == MBNA_VIEW_MODE_SURVEY && mbna_survey_select == file->survey) ||
       (mbna_view_mode == MBNA_VIEW_MODE_BLOCK &&
-       (mbna_block_select1 == file->block || mbna_block_select2 == file->block)) ||
+       (mbna_survey_select1 == file->survey || mbna_survey_select2 == file->survey)) ||
       (mbna_view_mode == MBNA_VIEW_MODE_FILE && mbna_file_select == ifile) ||
-      (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->block) ||
+      (mbna_view_mode == MBNA_VIEW_MODE_WITHSURVEY && mbna_survey_select == file->survey) ||
       (mbna_view_mode == MBNA_VIEW_MODE_WITHFILE && mbna_file_select == ifile) ||
       (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == ifile && mbna_section_select == isection) ||
       (mbna_view_mode == MBNA_VIEW_MODE_WITHSECTION && mbna_file_select == ifile && mbna_section_select == isection)) {
@@ -3973,9 +4028,10 @@ void do_naverr_selecttie(Widget w, XtPointer client_data, XtPointer call_data) {
     do_update_modelplot_status();
     mbnavadjust_modelplot_plot(__FILE__, __LINE__);
   }
-  if (project.visualization_status)
+  if (project.visualization_status) {
     mbnavadjust_reset_visualization_navties();
     do_update_visualization_status();
+  }
 }
 
 /*--------------------------------------------------------------------*/
@@ -4116,14 +4172,19 @@ void do_naverr_dismiss(Widget w, XtPointer client_data, XtPointer call_data) {
   if (mbna_naverr_mode != MBNA_NAVERR_MODE_UNLOADED) {
     status = mbnavadjust_crossing_unload();
     status = mbnavadjust_referencegrid_unload();
+
+    /* deallocate graphics (only allocated when a crossing was actually
+        loaded - matches the guard already used in do_quit(); freeing these
+        unconditionally double-frees cont_gc/corr_gc whenever dismiss is
+        invoked with no crossing loaded, e.g. immediately after clearing
+        all ties, crashing in XFreeGC/_XFreeExtData) */
+    XFreeGC(display, cont_gc);
+    XFreeGC(display, corr_gc);
+    xg_free(cont_xgid);
+    xg_free(corr_xgid);
   }
 
-  /* deallocate graphics */
   mbna_status = MBNA_STATUS_GUI;
-  XFreeGC(display, cont_gc);
-  XFreeGC(display, corr_gc);
-  xg_free(cont_xgid);
-  xg_free(corr_xgid);
   mbna_current_crossing = MBV_SELECT_NONE;
   mbna_current_tie = MBV_SELECT_NONE;
   mbna_current_file = MBV_SELECT_NONE;
@@ -4137,9 +4198,10 @@ void do_naverr_dismiss(Widget w, XtPointer client_data, XtPointer call_data) {
     do_update_modelplot_status();
     mbnavadjust_modelplot_plot(__FILE__, __LINE__);
   }
-  if (project.visualization_status)
+  if (project.visualization_status) {
     mbnavadjust_reset_visualization_navties();
     do_update_visualization_status();
+  }
 }
 
 /*--------------------------------------------------------------------*/
@@ -4301,10 +4363,10 @@ void do_naverr_minxymisfit(Widget w, XtPointer client_data, XtPointer call_data)
   mbna_offset_x = mbna_minmisfit_xh;
   mbna_offset_y = mbna_minmisfit_yh;
   mbna_offset_z = mbna_minmisfit_zh;
-fprintf(stderr,"do_naverr_minxymisfit mbna_minmisfit_xh:%f mbna_minmisfit_yh:%f mbna_minmisfit_zh:%f\n",
-mbna_minmisfit_xh, mbna_minmisfit_yh, mbna_minmisfit_zh);
-fprintf(stderr,"%s %d: mbna_offset_z:%f mbna_offset_z:%f mbna_offset_z:%f\n",
-__FILE__, __LINE__, mbna_offset_x, mbna_offset_y, mbna_offset_z);
+//fprintf(stderr,"do_naverr_minxymisfit mbna_minmisfit_xh:%f mbna_minmisfit_yh:%f mbna_minmisfit_zh:%f\n",
+//mbna_minmisfit_xh, mbna_minmisfit_yh, mbna_minmisfit_zh);
+//fprintf(stderr,"%s %d: mbna_offset_z:%f mbna_offset_z:%f mbna_offset_z:%f\n",
+//__FILE__, __LINE__, mbna_offset_x, mbna_offset_y, mbna_offset_z);
 
   /* replot contours */
   mbnavadjust_naverr_replot();
@@ -4358,7 +4420,10 @@ void do_biases_apply(Widget w, XtPointer client_data, XtPointer call_data) {
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
 
-  /* get file structures */
+  /* get file structures (nothing to do unless a crossing's two files are set) */
+  if (mbna_file_id_1 < 0 || mbna_file_id_1 >= project.num_files
+      || mbna_file_id_2 < 0 || mbna_file_id_2 >= project.num_files)
+    return;
   struct mbna_file *file1 = &(project.files[mbna_file_id_1]);
   struct mbna_file *file2 = &(project.files[mbna_file_id_2]);
 
@@ -4437,9 +4502,10 @@ void do_biases_applyall(Widget w, XtPointer client_data, XtPointer call_data) {
     do_update_modelplot_status();
     mbnavadjust_modelplot_plot(__FILE__, __LINE__);
   }
-  if (project.visualization_status)
+  if (project.visualization_status) {
     mbnavadjust_reset_visualization_navties();
     do_update_visualization_status();
+  }
 }
 
 /*--------------------------------------------------------------------*/
@@ -4451,7 +4517,10 @@ void do_biases_init(Widget w, XtPointer client_data, XtPointer call_data) {
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
 
-  /* get file structures */
+  /* get file structures (nothing to do unless a crossing's two files are set) */
+  if (mbna_file_id_1 < 0 || mbna_file_id_1 >= project.num_files
+      || mbna_file_id_2 < 0 || mbna_file_id_2 >= project.num_files)
+    return;
   struct mbna_file *file1 = &(project.files[mbna_file_id_1]);
   struct mbna_file *file2 = &(project.files[mbna_file_id_2]);
 
@@ -4904,6 +4973,40 @@ void do_file_importdata(Widget w, XtPointer client_data, XtPointer call_data) {
 }
 
 /*--------------------------------------------------------------------*/
+/* Reset all selection and current-item globals (and the list view mode) to
+    their mbnavadjust_init_globals() values, so that indices left over from a
+    previous project are never used to index a newly opened or created one. */
+static void do_reset_selection_globals(void) {
+  mbna_view_mode = MBNA_VIEW_MODE_ALL;
+  mbna_file_id_1 = MBNA_SELECT_NONE;
+  mbna_section_1 = MBNA_SELECT_NONE;
+  mbna_file_id_2 = MBNA_SELECT_NONE;
+  mbna_section_2 = MBNA_SELECT_NONE;
+  mbna_current_crossing = MBNA_SELECT_NONE;
+  mbna_current_tie = MBNA_SELECT_NONE;
+  mbna_current_file = MBNA_SELECT_NONE;
+  mbna_current_section = MBNA_SELECT_NONE;
+  mbna_file_select = MBNA_SELECT_NONE;
+  mbna_survey_select = MBNA_SELECT_NONE;
+  mbna_survey_select1 = MBNA_SELECT_NONE;
+  mbna_survey_select2 = MBNA_SELECT_NONE;
+  mbna_section_select = MBNA_SELECT_NONE;
+  mbna_crossing_select = MBNA_SELECT_NONE;
+  mbna_tie_select = MBNA_SELECT_NONE;
+  mbna_modelplot_pickfile = MBNA_SELECT_NONE;
+  mbna_modelplot_picksection = MBNA_SELECT_NONE;
+  mbna_modelplot_picksnav = MBNA_SELECT_NONE;
+  mbna_modelplot_zoom = false;
+  mbna_modelplot_zoom_x1 = 0;
+  mbna_modelplot_zoom_x2 = 0;
+  mbna_modelplot_tiezoom = false;
+  mbna_modelplot_tiestart = 0;
+  mbna_modelplot_tieend = 0;
+  mbna_modelplot_tiestartzoom = 0;
+  mbna_modelplot_tieendzoom = 0;
+}
+
+/*--------------------------------------------------------------------*/
 void do_file_close(Widget w, XtPointer client_data, XtPointer call_data) {
   (void)w; // Unused parameter
   (void)client_data; // Unused parameter
@@ -4912,15 +5015,23 @@ void do_file_close(Widget w, XtPointer client_data, XtPointer call_data) {
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
   int error = MB_ERROR_NO_ERROR;
 
+  /* unload any crossing or section loaded in the naverr window and dismiss it
+      (runs do_naverr_dismiss() and unmanages the naverr and biases dialogs) */
+  if (mbna_naverr_mode != MBNA_NAVERR_MODE_UNLOADED) {
+    XtCallCallbacks(pushButton_naverr_dismiss, XmNactivateCallback, NULL);
+  }
+
   mbnavadjust_close_project(mbna_verbose, &project, &error);
+  do_reset_selection_globals();
   do_update_status();
   if (project.modelplot) {
     do_update_modelplot_status();
     mbnavadjust_modelplot_plot(__FILE__, __LINE__);
   }
-  if (project.visualization_status)
+  if (project.visualization_status) {
     mbnavadjust_reset_visualization_navties();
     do_update_visualization_status();
+  }
 }
 
 /*--------------------------------------------------------------------*/
@@ -4972,7 +5083,10 @@ void do_fileselection_mode(Widget w, XtPointer client_data, XtPointer call_data)
   else if (file_mode == FILE_MODE_OPEN) {
     tmp0 = (XmString)BX_CONVERT(fileSelectionBox, "*.nvh", XmRXmString, 0, &argok);
   }
-  else if (file_mode == FILE_MODE_IMPORT) {
+  else if (file_mode == FILE_MODE_IMPORTDATA) {
+    tmp0 = (XmString)BX_CONVERT(fileSelectionBox, "*.mb-1", XmRXmString, 0, &argok);
+  }
+  else if (file_mode == FILE_MODE_IMPORTSURVEY) {
     tmp0 = (XmString)BX_CONVERT(fileSelectionBox, "*.mb-1", XmRXmString, 0, &argok);
   }
   else if (file_mode == FILE_MODE_REFERENCE) {
@@ -4999,7 +5113,7 @@ void do_fileselection_ok(Widget w, XtPointer client_data, XtPointer call_data) {
 
   /* get input filename */
   mb_path ifile;
-  get_text_string(fileSelectionBox_text, ifile);
+  mb_get_text_string(fileSelectionBox_text, ifile, sizeof(ifile));
 
   /* desl with selection */
   int error = MB_ERROR_NO_ERROR;
@@ -5008,6 +5122,8 @@ void do_fileselection_ok(Widget w, XtPointer client_data, XtPointer call_data) {
     snprintf(message, sizeof(message), "Creating new MBnavadjust project %s", ifile);
     do_message_on(message);
     status = mbnavadjust_file_new(ifile);
+    if (status == MB_SUCCESS)
+      do_reset_selection_globals();
     do_message_off();
     do_update_status();
   }
@@ -5015,21 +5131,32 @@ void do_fileselection_ok(Widget w, XtPointer client_data, XtPointer call_data) {
     snprintf(message, sizeof(message), "Opening MBnavadjust project %s", ifile);
     do_message_on(message);
     status = mbnavadjust_file_open(ifile);
+    if (status == MB_SUCCESS)
+      do_reset_selection_globals();
     do_message_off();
     do_update_status();
   }
-  else if (file_mode == FILE_MODE_IMPORT) {
+  else if (file_mode == FILE_MODE_IMPORTDATA || file_mode == FILE_MODE_IMPORTSURVEY) {
     char format_text[40];
-    get_text_string(textField_format, format_text);
+    mb_get_text_string(textField_format, format_text, sizeof(format_text));
     sscanf(format_text, "%d", &format);
-    snprintf(message, sizeof(message), "Importing data from %s %d", ifile, format);
+    bool import_single_survey = false;
+    if (file_mode == FILE_MODE_IMPORTSURVEY) {
+    	import_single_survey = true;
+    	snprintf(message, sizeof(message), "Importing single survey from %s %d", ifile, format);
+    } else {
+    	snprintf(message, sizeof(message), "Importing data from %s %d", ifile, format);
+    }
     do_message_on(message);
-    status = mbnavadjust_import_data(mbna_verbose, &project, ifile, format, &error);
+    status = mbnavadjust_import_data(mbna_verbose, &project, ifile, format, import_single_survey, &error);
     do_message_off();
 
     /* update datalist files and topography grids */
     mbna_status = MBNA_STATUS_NAVSOLVE;
-    mbnavadjust_updategrid();
+    snprintf(message, sizeof(message), "Updating bathymetry grids...");
+    do_message_on(message);
+    mbnavadjust_updategrid(mbna_verbose, &project);
+    do_message_off();
     mbna_status = MBNA_STATUS_GUI;
     do_update_status();
     if (project.modelplot) {
@@ -5146,6 +5273,10 @@ void do_view_showselectedfile(Widget w, XtPointer client_data, XtPointer call_da
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
 
+  /* no file is selected - nothing to view */
+  if (mbna_file_select == MBNA_SELECT_NONE)
+    return;
+
   if (mbna_view_mode != MBNA_VIEW_MODE_FILE) {
     project.modelplot_uptodate = false;
   }
@@ -5194,6 +5325,10 @@ void do_view_showwithselectedfile(Widget w, XtPointer client_data, XtPointer cal
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
 
+  /* no file is selected - nothing to view */
+  if (mbna_file_select == MBNA_SELECT_NONE)
+    return;
+
   if (mbna_view_mode != MBNA_VIEW_MODE_WITHFILE) {
     project.modelplot_uptodate = false;
   }
@@ -5217,6 +5352,10 @@ void do_view_showselectedsection(Widget w, XtPointer client_data, XtPointer call
   (void)call_data; // Unused parameter
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
+
+  /* no file/section is selected - nothing to view */
+  if (mbna_file_select == MBNA_SELECT_NONE || mbna_section_select == MBNA_SELECT_NONE)
+    return;
 
   if (mbna_view_mode != MBNA_VIEW_MODE_WITHSECTION) {
     project.modelplot_uptodate = false;
@@ -5766,15 +5905,30 @@ void do_action_tie_fixed(Widget w, XtPointer client_data, XtPointer call_data) {
 }
 /*--------------------------------------------------------------------*/
 
+/* called by mbnavadjust_autopick() every tenth crossing it processes, so
+    the crossing/section/tie list display and model plot (if open) do not
+    sit unrefreshed for the whole duration of a long autopick run */
+static void do_action_autopick_progress(void) {
+  do_update_status();
+  XmUpdateDisplay(list_data);
+  if (project.modelplot) {
+    do_update_modelplot_status();
+    mbnavadjust_modelplot_plot(__FILE__, __LINE__);
+  }
+}
+
 void do_action_autopick(Widget w, XtPointer client_data, XtPointer call_data) {
   (void)w; // Unused parameter
   (void)client_data; // Unused parameter
   (void)call_data; // Unused parameter
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
+  int error = MB_ERROR_NO_ERROR;
 
   mbna_status = MBNA_STATUS_AUTOPICK;
-  mbnavadjust_autopick(true);
+  mbnavadjust_autopick(mbna_verbose, &project, mbna_view_list, mbna_view_mode, mbna_survey_select, mbna_survey_select1,
+                       mbna_survey_select2, mbna_file_select, mbna_section_select, MBNA_MEDIOCREOVERLAP_THRESHOLD,
+                       true, do_action_autopick_progress, &error);
   mbna_status = MBNA_STATUS_GUI;
   do_update_status();
   if (project.modelplot) {
@@ -5794,9 +5948,12 @@ void do_action_autopickhorizontal(Widget w, XtPointer client_data, XtPointer cal
   (void)call_data; // Unused parameter
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
+  int error = MB_ERROR_NO_ERROR;
 
   mbna_status = MBNA_STATUS_AUTOPICK;
-  mbnavadjust_autopick(false);
+  mbnavadjust_autopick(mbna_verbose, &project, mbna_view_list, mbna_view_mode, mbna_survey_select, mbna_survey_select1,
+                       mbna_survey_select2, mbna_file_select, mbna_section_select, MBNA_MEDIOCREOVERLAP_THRESHOLD,
+                       false, do_action_autopick_progress, &error);
   mbna_status = MBNA_STATUS_GUI;
   do_update_status();
   if (project.modelplot) {
@@ -5923,9 +6080,13 @@ void do_action_invertnav(Widget w, XtPointer client_data, XtPointer call_data) {
   (void)call_data; // Unused parameter
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
+  mb_pathplus message;
 
   mbna_status = MBNA_STATUS_NAVSOLVE;
-  mbnavadjust_invertnav();
+  snprintf(message, sizeof(message), "Inverting for navigation adjustment model...");
+  do_message_on(message);
+  mbnavadjust_invertnav(mbna_verbose, &project);
+  do_message_off();
   mbna_status = MBNA_STATUS_GUI;
   do_update_status();
   if (project.modelplot) {
@@ -5946,9 +6107,13 @@ void do_action_updategrids(Widget w, XtPointer client_data, XtPointer call_data)
   (void)call_data; // Unused parameter
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
+  mb_pathplus message;
 
   mbna_status = MBNA_STATUS_NAVSOLVE;
-  mbnavadjust_updategrid();
+  snprintf(message, sizeof(message), "Updating bathymetry grids...");
+  do_message_on(message);
+  mbnavadjust_updategrid(mbna_verbose, &project);
+  do_message_off();
   mbna_status = MBNA_STATUS_GUI;
   do_update_status();
 //  if (project.modelplot) {
@@ -5969,7 +6134,11 @@ void do_apply_nav(Widget w, XtPointer client_data, XtPointer call_data) {
   (void)call_data; // Unused parameter
 
   // XmAnyCallbackStruct *acs = (XmAnyCallbackStruct *)call_data;
-  mbnavadjust_applynav();
+  mb_pathplus message;
+  snprintf(message, sizeof(message), "Applying adjusted navigation...");
+  do_message_on(message);
+  mbnavadjust_applynav(mbna_verbose, &project);
+  do_message_off();
   do_update_status();
 }
 
@@ -6165,9 +6334,9 @@ void do_modelplot_fullsize(Widget w, XtPointer client_data, XtPointer call_data)
     mbna_modelplot_tiezoom = false;
     mbna_modelplot_tiestartzoom = 0;
     mbna_modelplot_tieendzoom = 0;
-    mbna_block_select = MBNA_SELECT_NONE;
-    mbna_block_select1 = MBNA_SELECT_NONE;
-    mbna_block_select2 = MBNA_SELECT_NONE;
+    mbna_survey_select = MBNA_SELECT_NONE;
+    mbna_survey_select1 = MBNA_SELECT_NONE;
+    mbna_survey_select2 = MBNA_SELECT_NONE;
   }
 
   project.modelplot_uptodate = false;
@@ -6469,12 +6638,18 @@ void do_pickroute_notify(size_t instance) {
       int isurvey;
       int ifile;
       int isection;
-      sscanf(route->name, "%d:%d:%d", &isurvey, &ifile, &isection);
+      const int nscan = sscanf(route->name, "%d:%d:%d", &isurvey, &ifile, &isection);
+      if (nscan != 3 || ifile < 0 || ifile >= project.num_files
+          || isection < 0 || isection >= project.files[ifile].num_sections) {
+        ifile = MBNA_SELECT_NONE;
+        isection = MBNA_SELECT_NONE;
+      }
+      if (ifile != MBNA_SELECT_NONE) {
       mbna_current_file = ifile;
       mbna_current_section = isection;
       mbna_file_select = ifile;
       mbna_section_select = isection;
-      mbna_survey_select = project.files[mbna_file_select].block;
+      mbna_survey_select = project.files[mbna_file_select].survey;
       mbna_file_id_2 = ifile;
       mbna_section_2 = isection;
 
@@ -6490,6 +6665,7 @@ void do_pickroute_notify(size_t instance) {
         do_naverr_update();
         do_update_status();
       }
+      }
     }
     else {
       int icrossing;
@@ -6500,8 +6676,12 @@ void do_pickroute_notify(size_t instance) {
       int ifile2;
       int isection2;
       int isnav2;
-      sscanf(route->name, "%d:%d %d:%d:%d %d:%d:%d", &icrossing, &itie, &ifile1, &isection1, &isnav1, &ifile2, &isection2,
-             &isnav2);
+      const int nscan = sscanf(route->name, "%d:%d %d:%d:%d %d:%d:%d", &icrossing, &itie, &ifile1, &isection1, &isnav1,
+                               &ifile2, &isection2, &isnav2);
+      if (nscan < 2) {
+        icrossing = MBNA_SELECT_NONE;
+        itie = MBNA_SELECT_NONE;
+      }
 
       mbnavadjust_visualization_selectcrossingfromroute(icrossing, itie);
 
@@ -6562,12 +6742,17 @@ void do_picknav_notify(size_t instance) {
         (struct mbview_nav_struct *)&shareddata->navs[shareddata->nav_selected_mbnavadjust[0]];
       int ifile1;
       int isection1;
-      sscanf(nav1->name, "%d:%d", &ifile1, &isection1);
+      const int nscan = sscanf(nav1->name, "%d:%d", &ifile1, &isection1);
+      if (nscan != 2 || ifile1 < 0 || ifile1 >= project.num_files
+          || isection1 < 0 || isection1 >= project.files[ifile1].num_sections) {
+        ifile1 = MBNA_SELECT_NONE;
+        isection1 = MBNA_SELECT_NONE;
+      }
       mbna_current_file = ifile1;
       mbna_current_section = isection1;
       mbna_file_select = ifile1;
       mbna_section_select = isection1;
-      mbna_survey_select = project.files[mbna_file_select].block;
+      mbna_survey_select = ifile1 != MBNA_SELECT_NONE ? project.files[mbna_file_select].survey : MBNA_SELECT_NONE;
       mbna_file_id_2 = ifile1;
       mbna_section_2 = isection1;
 
@@ -6603,10 +6788,10 @@ void do_picknav_notify(size_t instance) {
         (struct mbview_nav_struct *)&shareddata->navs[shareddata->nav_selected_mbnavadjust[0]];
       struct mbview_nav_struct *nav2 =
         (struct mbview_nav_struct *)&shareddata->navs[shareddata->nav_selected_mbnavadjust[1]];
-      int ifile1;
-      int isection1;
-      int ifile2;
-      int isection2;
+      int ifile1 = MBNA_SELECT_NONE;
+      int isection1 = MBNA_SELECT_NONE;
+      int ifile2 = MBNA_SELECT_NONE;
+      int isection2 = MBNA_SELECT_NONE;
       sscanf(nav1->name, "%d:%d", &ifile1, &isection1);
       sscanf(nav2->name, "%d:%d", &ifile2, &isection2);
       status = mbnavadjust_visualization_selectcrossingfromnav(ifile1, isection1, ifile2, isection2);
@@ -6657,10 +6842,10 @@ void do_mbnavadjust_addcrossing(Widget w, XtPointer client, XtPointer call) {
       (struct mbview_nav_struct *)&shareddata->navs[shareddata->nav_selected_mbnavadjust[0]];
     struct mbview_nav_struct *nav2 =
       (struct mbview_nav_struct *)&shareddata->navs[shareddata->nav_selected_mbnavadjust[1]];
-    int ifile1;
-    int isection1;
-    int ifile2;
-    int isection2;
+    int ifile1 = MBNA_SELECT_NONE;
+    int isection1 = MBNA_SELECT_NONE;
+    int ifile2 = MBNA_SELECT_NONE;
+    int isection2 = MBNA_SELECT_NONE;
     sscanf(nav1->name, "%d:%d", &ifile1, &isection1);
     sscanf(nav2->name, "%d:%d", &ifile2, &isection2);
     status = mbnavadjust_addcrossing(mbna_verbose, &project, ifile1, isection1, ifile2, isection2, &error);
@@ -6698,7 +6883,7 @@ void do_fileselection_list(Widget w, XtPointer client, XtPointer call) {
 
   /* get selected text */
   mb_path string = "";
-  get_text_string(fileSelectionBox_text, string);
+  mb_get_text_string(fileSelectionBox_text, string, sizeof(string));
 
   /* get output file */
   if ((int)strlen(string) > 0) {
@@ -6752,6 +6937,28 @@ int do_message_on(char *message) {
 
   set_label_string(label_message, message);
   XtManageChild(bulletinBoard_message);
+
+  /* Wait for the message dialog to actually become mapped and viewable
+      before returning, mirroring the wait loop already used for the main
+      window at startup in do_wait_until_viewed(). XSync()/XmUpdateDisplay()
+      alone do not guarantee this the first time the dialog is shown in a
+      session: the window manager's own mapping sequence can lag behind the
+      XtManageChild() request above, and every caller of this function
+      starts a long blocking operation immediately afterward - without this
+      wait, the dialog's initial paint could remain undispatched (showing
+      an empty box with no text) for the entire duration of that
+      operation. */
+  Widget shell = XtParent(bulletinBoard_message);
+  if (XtIsRealized(shell)) {
+    Window shellwindow = XtWindow(shell);
+    XWindowAttributes xwa;
+    XEvent event;
+    while (XGetWindowAttributes(XtDisplay(shell), shellwindow, &xwa) && xwa.map_state != IsViewable) {
+      XtAppNextEvent(app_context, &event);
+      XtDispatchEvent(&event);
+    }
+  }
+
   XSync(XtDisplay(bulletinBoard_message), 0);
   XmUpdateDisplay(bulletinBoard_message);
 
@@ -6868,14 +7075,4 @@ void set_label_multiline_string(Widget w, String str) {
 
   XmStringFree(xstr);
 }
-/*--------------------------------------------------------------------*/
-/* Get text item string cleanly, no memory leak */
-/*--------------------------------------------------------------------*/
-
-void get_text_string(Widget w, String str) {
-  char *str_tmp = (char *)XmTextGetString(w);
-  strcpy(str, str_tmp);
-  XtFree(str_tmp);
-}
-
 /*--------------------------------------------------------------------*/

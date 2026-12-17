@@ -34,6 +34,9 @@
 
 /*--------------------------------------------------------------------*/
 
+#ifndef MBNAVADJUST_IO_H_
+#define MBNAVADJUST_IO_H_
+
 #ifndef MB_DEFINE_DEF
 #include "mb_define.h"
 #endif
@@ -42,9 +45,9 @@
 #include "mb_status.h"
 #endif
 
-/* Current MBnavadjust project file verion is 3.13 */
+/* Current MBnavadjust project file verion is 3.16 */
 #define MBNA_FILE_VERSION_MAJOR 3
-#define MBNA_FILE_VERSION_MINOR 15
+#define MBNA_FILE_VERSION_MINOR 16
 
 /* mbnavadjust global defines */
 #define MBNA_USE_MODE_NONE 0
@@ -150,6 +153,18 @@
 #define MBNA_INTERP_INTERP 2
 
 #define MBNA_SMOOTHING_DEFAULT 3.0
+
+/* bit flags for mbnavadjust_apply_settings(), marking which settings
+    fields the caller actually wants changed */
+#define MBNA_SETTINGS_SECTION_LENGTH 0x0001
+#define MBNA_SETTINGS_SECTION_SOUNDINGS 0x0002
+#define MBNA_SETTINGS_CONT_INT 0x0004
+#define MBNA_SETTINGS_COL_INT 0x0008
+#define MBNA_SETTINGS_TICK_INT 0x0010
+#define MBNA_SETTINGS_LABEL_INT 0x0020
+#define MBNA_SETTINGS_DECIMATION 0x0040
+#define MBNA_SETTINGS_SMOOTHING 0x0080
+#define MBNA_SETTINGS_ZOFFSETWIDTH 0x0100
 
 #define MBNA_Z_OFFSET_RESET_THRESHOLD 0.10
 
@@ -273,6 +288,7 @@ struct mbna_file {
   double roll_bias_import;
   double heading_bias;
   double roll_bias;
+  int survey;
   int block;
   double block_offset_x;
   double block_offset_y;
@@ -366,6 +382,7 @@ struct mbna_project {
   int num_files_alloc;
   struct mbna_file *files;
   int num_surveys;
+  int num_blocks;
   int num_snavs;
   int num_pings;
   int num_beams;
@@ -476,6 +493,10 @@ struct mbna_swathraw {
 int mbnavadjust_new_project(int verbose, char *projectpath, double section_length, int section_soundings, double cont_int,
                             double col_int, double tick_int, double label_int, int decimation, double smoothing,
                             double zoffsetwidth, struct mbna_project *project, int *error);
+int mbnavadjust_apply_settings(int verbose, struct mbna_project *project, unsigned int mask,
+                            double section_length, int section_soundings, double cont_int,
+                            double col_int, double tick_int, double label_int, int decimation, double smoothing,
+                            double zoffsetwidth, int *error);
 int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project *project, int *error);
 int mbnavadjust_close_project(int verbose, struct mbna_project *project, int *error);
 int mbnavadjust_write_project(int verbose, struct mbna_project *project,
@@ -485,6 +506,7 @@ int mbnavadjust_remove_short_sections(int verbose, struct mbna_project *project,
                               double minimum_section_length, int minimum_section_soundings, int *error);
 int mbnavadjust_remove_file_by_name(int verbose, struct mbna_project *project, char *path, int *error);
 int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project, int ifile, int *error);
+int mbnavadjust_remove_survey(int verbose, struct mbna_project *project, int isurvey, int *error);
 int mbnavadjust_crossing_overlap(int verbose, struct mbna_project *project, int crossing_id, int *error);
 int mbnavadjust_crossing_overlapbounds(int verbose, struct mbna_project *project, int crossing_id, double offset_x,
                                        double offset_y, double *lonmin, double *lonmax, double *latmin, double *latmax,
@@ -513,9 +535,9 @@ int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int re
                                 struct mbna_section *section, void **swath, int *error);
 int mbnavadjust_reference_unload(int verbose, void **swath, int *error);
 int mbnavadjust_refgrid_unload(int verbose, struct mbna_project *project, int *error);
-int mbnavadjust_import_data(int verbose, struct mbna_project *project, char *path, int format, int *error);
+int mbnavadjust_import_data(int verbose, struct mbna_project *project, char *path, int format, bool import_single_survey, int *error);
 int mbnavadjust_import_file(int verbose, struct mbna_project *project, char *path, int format, bool firstfile, int *error);
-int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,int ifile, int *error);
+int mbnavadjust_update_file(int verbose, struct mbna_project *project,int ifile, int *error);
 int mbnavadjust_coverage_mask(int verbose, struct mbna_project *project, int ifile, int isection, int *error);
 int mbnavadjust_import_reference(int verbose, struct mbna_project *project, char *path, int *error);
 int mbnavadjust_findcrossings(int verbose, struct mbna_project *project, int *error);
@@ -532,4 +554,5 @@ int mbnavadjust_tie_compare(const void *a, const void *b);
 int mbnavadjust_globaltie_compare(const void *a, const void *b);
 int mbnavadjust_info_add(int verbose, struct mbna_project *project, char *info, bool timetag, int *error);
 
+#endif /* MBNAVADJUST_IO_H_ */
 /*--------------------------------------------------------------------*/

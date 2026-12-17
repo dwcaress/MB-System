@@ -59,6 +59,9 @@
 // #define MBR_RESON7K3_DEBUG2 1
 // #define MBR_RESON7K3_DEBUG3 1
 
+/* records of a file catalog closer in time than this (seconds) are sorted as simultaneous */
+#define MBR_RESON7K3_SAMETIME 0.0001
+
 /*--------------------------------------------------------------------*/
 int mbr_info_reson7k3(int verbose, int *system, int *beams_bath_max, int *beams_amp_max, int *pixels_ss_max, char *format_name,
                       char *system_name, char *format_description, int *numfile, int *filetype, bool *variable_beams,
@@ -82,7 +85,7 @@ int mbr_info_reson7k3(int verbose, int *system, int *beams_bath_max, int *beams_
   strncpy(format_description,
           "Format name:          MBF_RESON7K3\nInformal Description: Reson 7K multibeam vendor format\nAttributes:           "
           "Reson 7K series multibeam sonars, \n                      bathymetry, amplitude, three channels sidescan, and "
-          "subbottom\n                      up to 254 beams, variable pixels, binary, Reson.\n",
+          "subbottom\n                      up to 2048 beams, variable pixels, binary, Reson.\n",
           MB_DESCRIPTION_LENGTH);
   *numfile = 1;
   *filetype = MB_FILETYPE_SINGLE;
@@ -176,9 +179,6 @@ int mbr_alm_reson7k3(int verbose, void *mbio_ptr, int *error) {
   fileheaders = (int *)&mb_io_ptr->save12;
   pixel_size = (double *)&mb_io_ptr->saved1;
   swath_width = (double *)&mb_io_ptr->saved2;
-  // int *preprocess_pars_set = (int *)&mb_io_ptr->save13;
-  // int *platform_set = (int *)&mb_io_ptr->save7;
-  // struct mb_platform_struct **platform_ptr = (struct mb_platform_struct **)&mb_io_ptr->saveptr3;
 
   *current_ping = -1;
   *last_ping = -1;
@@ -429,8 +429,6 @@ int mbr_dem_reson7k3(int verbose, void *mbio_ptr, int *error) {
   int *bufferalloc = NULL;
   char **buffersaveptr = NULL;
   int *filecatalogoffsetoffset = NULL;
-  int *platform_set = NULL;
-	struct mb_platform_struct **platform_ptr = NULL;
   int size;
   long offset;
 
@@ -452,7 +450,6 @@ int mbr_dem_reson7k3(int verbose, void *mbio_ptr, int *error) {
   buffersaveptr = (char **)&mb_io_ptr->saveptr2;
   // char *buffersave = (char *)*buffersaveptr;
   filecatalogoffsetoffset = (int *)&mb_io_ptr->save5;
-  platform_ptr = (struct mb_platform_struct **)&mb_io_ptr->saveptr3;
 
   int status = MB_SUCCESS;
 
@@ -512,15 +509,6 @@ int mbr_dem_reson7k3(int verbose, void *mbio_ptr, int *error) {
     write_len = index;
     status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
     fseek(mb_io_ptr->mbfp, 0L, SEEK_END);
-  }
-
-  /* deallocate memory for preprocessing parameters */
-  platform_set = (int *)&mb_io_ptr->save7;
-  platform_ptr = (struct mb_platform_struct **)&mb_io_ptr->saveptr3;
-  if (*platform_set) {
-    status = mb_platform_deall(verbose, (void **)platform_ptr, error);
-    *platform_set = false;
-    *platform_ptr = NULL;
   }
 
   /* deallocate memory for data descriptor */
@@ -584,6 +572,11 @@ int mbr_reson7k3_chk_header(int verbose, void *mbio_ptr, char *buffer, int *reco
 
   /* check sync */
   if (sync != 0x0000FFFF) {
+    status = MB_FAILURE;
+  }
+
+  /* check size - a record holds at least its header and checksum */
+  else if (*size < MBSYS_RESON7K_RECORDHEADER_SIZE + MBSYS_RESON7K_RECORDTAIL_SIZE) {
     status = MB_FAILURE;
   }
 
@@ -2986,11 +2979,15 @@ int mbr_reson7k3_rd_Mystery(int verbose, char *buffer, void *store_ptr, int *err
 
   /* extract the header */
   index = 0;
-  const int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
+  int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
   /* extract the data */
   index = header->Offset + 4;
-  for (unsigned int i = 0; i < R7KHDRSIZE_Mystery; i++) {
+  if (status == MB_SUCCESS && header->Size < (unsigned int)index + R7KHDRSIZE_Mystery + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+  for (unsigned int i = 0; status == MB_SUCCESS && i < R7KHDRSIZE_Mystery; i++) {
     Mystery->data[i] = (mb_u_char)buffer[index];
     index++;
   }
@@ -3838,36 +3835,55 @@ int mbr_reson7k3_rd_BeamGeometry(int verbose, char *buffer, void *store_ptr, int
 
   /* extract the header */
   int index = 0;
-  const int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
+  int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
   /* extract the data */
   index = header->Offset + 4;
   mb_get_binary_long(true, &buffer[index], &(BeamGeometry->serial_number));
   index += 8;
-  mb_get_binary_int(true, &buffer[index], &(BeamGeometry->number_beams));
+  unsigned int number_beams = 0;
+  mb_get_binary_int(true, &buffer[index], &number_beams);
   index += 4;
 
+  /* Hydrosweep sonar data may include an addition array of per-beam Tx delay values */
+  const bool tx_delay = header->DeviceId >= 14000 && header->DeviceId < 14050;
+
+  /* reject a record with more beams than the arrays hold or than the record holds,
+      keeping the beam geometry read before */
+  const size_t narrays = tx_delay ? 5 : 4;
+  if (status == MB_SUCCESS
+      && (number_beams > MBSYS_RESON7K_MAX_BEAMS
+          || (size_t)index + narrays * 4 * (size_t)number_beams + MBSYS_RESON7K_RECORDTAIL_SIZE
+                 > (size_t)header->Size)) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+    number_beams = 0;
+  }
+  else {
+    BeamGeometry->number_beams = number_beams;
+  }
+
   /* extract the data */
-  for (unsigned int i = 0; i < BeamGeometry->number_beams; i++) {
+  for (unsigned int i = 0; i < number_beams; i++) {
     mb_get_binary_float(true, &buffer[index], &(BeamGeometry->angle_alongtrack[i]));
     index += 4;
   }
-  for (unsigned int i = 0; i < BeamGeometry->number_beams; i++) {
+  for (unsigned int i = 0; i < number_beams; i++) {
     mb_get_binary_float(true, &buffer[index], &(BeamGeometry->angle_acrosstrack[i]));
     index += 4;
   }
-  for (unsigned int i = 0; i < BeamGeometry->number_beams; i++) {
+  for (unsigned int i = 0; i < number_beams; i++) {
     mb_get_binary_float(true, &buffer[index], &(BeamGeometry->beamwidth_alongtrack[i]));
     index += 4;
   }
-  for (unsigned int i = 0; i < BeamGeometry->number_beams; i++) {
+  for (unsigned int i = 0; i < number_beams; i++) {
     mb_get_binary_float(true, &buffer[index], &(BeamGeometry->beamwidth_acrosstrack[i]));
     index += 4;
   }
   
   /* Hydrosweep sonar data may include an addition array of per-beam Tx delay values */
-  if (header->DeviceId >= 14000 && header->DeviceId < 14050) {
-		for (unsigned int i = 0; i < BeamGeometry->number_beams; i++) {
+  if (tx_delay) {
+		for (unsigned int i = 0; i < number_beams; i++) {
 			mb_get_binary_float(true, &buffer[index], &(BeamGeometry->tx_delay[i]));
 			index += 4;
 		}
@@ -4828,6 +4844,16 @@ int mbr_reson7k3_rd_PingMotion(int verbose, char *buffer, void *store_ptr, int *
     index += 4;
   }
 
+  /* check that the arrays fit in the record (n samples of each array flagged present) */
+  const unsigned int narrays = ((PingMotion->flags & 2) ? 1 : 0) + ((PingMotion->flags & 4) ? 1 : 0)
+                               + ((PingMotion->flags & 8) ? 1 : 0);
+  if (status == MB_SUCCESS
+      && (size_t)index + (size_t)narrays * 4 * (size_t)PingMotion->n + MBSYS_RESON7K_RECORDTAIL_SIZE
+             > (size_t)header->Size) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
   /* allocate memory for PingMotion if needed */
   if (status == MB_SUCCESS && PingMotion->nalloc < PingMotion->n) {
     size_t size = sizeof(float) * PingMotion->n;
@@ -4837,47 +4863,46 @@ int mbr_reson7k3_rd_PingMotion(int verbose, char *buffer, void *store_ptr, int *
       status = mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&(PingMotion->heading), error);
     if (status == MB_SUCCESS)
       status = mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&(PingMotion->heave), error);
-    if (status == MB_SUCCESS) {
+    if (status == MB_SUCCESS)
       PingMotion->nalloc = PingMotion->n;
+    else
+      PingMotion->nalloc = 0;
+  }
 
-      /* extract PingMotion data */
-      if (PingMotion->flags & 2) {
-        for (unsigned int i = 0; i < PingMotion->n; i++) {
-          mb_get_binary_float(true, &buffer[index], &(PingMotion->roll[i]));
-          index += 4;
-        }
+  /* extract PingMotion data */
+  if (status == MB_SUCCESS) {
+    if (PingMotion->flags & 2) {
+      for (unsigned int i = 0; i < PingMotion->n; i++) {
+        mb_get_binary_float(true, &buffer[index], &(PingMotion->roll[i]));
+        index += 4;
       }
-      else {
-        for (unsigned int i = 0; i < PingMotion->n; i++) {
-          PingMotion->roll[i] = 0.0;
-        }
-      }
-      if (PingMotion->flags & 4) {
-        for (unsigned int i = 0; i < PingMotion->n; i++) {
-          mb_get_binary_float(true, &buffer[index], &(PingMotion->heading[i]));
-          index += 4;
-        }
-      }
-      else {
-        for (unsigned int i = 0; i < PingMotion->n; i++) {
-          PingMotion->heading[i] = 0.0;
-        }
-      }
-      if (PingMotion->flags & 8) {
-        for (unsigned int i = 0; i < PingMotion->n; i++) {
-          mb_get_binary_float(true, &buffer[index], &(PingMotion->heave[i]));
-          index += 4;
-        }
-      }
-      else {
-        for (unsigned int i = 0; i < PingMotion->n; i++) {
-          PingMotion->heave[i] = 0.0;
-        }
-      }
-
     }
     else {
-      PingMotion->nalloc = 0;
+      for (unsigned int i = 0; i < PingMotion->n; i++) {
+        PingMotion->roll[i] = 0.0;
+      }
+    }
+    if (PingMotion->flags & 4) {
+      for (unsigned int i = 0; i < PingMotion->n; i++) {
+        mb_get_binary_float(true, &buffer[index], &(PingMotion->heading[i]));
+        index += 4;
+      }
+    }
+    else {
+      for (unsigned int i = 0; i < PingMotion->n; i++) {
+        PingMotion->heading[i] = 0.0;
+      }
+    }
+    if (PingMotion->flags & 8) {
+      for (unsigned int i = 0; i < PingMotion->n; i++) {
+        mb_get_binary_float(true, &buffer[index], &(PingMotion->heave[i]));
+        index += 4;
+      }
+    }
+    else {
+      for (unsigned int i = 0; i < PingMotion->n; i++) {
+        PingMotion->heave[i] = 0.0;
+      }
     }
   }
 
@@ -4961,8 +4986,16 @@ int mbr_reson7k3_rd_AdaptiveGate(int verbose, char *buffer, void *store_ptr, int
   mb_get_binary_short(true, &buffer[index], &(AdaptiveGate->gate_size));
   index += 2;
 
+  /* check that the number of gates fits the record */
+  if (status == MB_SUCCESS
+      && header->Size < (unsigned int)index + MBSYS_RESON7K_RECORDTAIL_SIZE + 3 * sizeof(float) * AdaptiveGate->n) {
+    AdaptiveGate->n = 0;
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
   /* allocate memory for AdaptiveGate if needed */
-  if (status == MB_SUCCESS && AdaptiveGate->nalloc < AdaptiveGate->n) {
+  if (status == MB_SUCCESS && AdaptiveGate->nalloc < sizeof(float) * AdaptiveGate->n) {
     AdaptiveGate->nalloc = sizeof(float) * AdaptiveGate->n;
     if (status == MB_SUCCESS)
       status = mb_reallocd(verbose, __FILE__, __LINE__, AdaptiveGate->nalloc, (void **)&(AdaptiveGate->angle), error);
@@ -4978,6 +5011,7 @@ int mbr_reson7k3_rd_AdaptiveGate(int verbose, char *buffer, void *store_ptr, int
       status = mb_reallocd(verbose, __FILE__, __LINE__, AdaptiveGate->nalloc, (void **)&(AdaptiveGate->max_limit), error);
     if (status != MB_SUCCESS) {
       AdaptiveGate->nalloc = 0;
+      AdaptiveGate->n = 0;
     }
   }
 
@@ -5362,58 +5396,88 @@ int mbr_reson7k3_rd_VernierProcessingDataRaw(int verbose, char *buffer, void *st
     mb_get_binary_int(true, &buffer[index], &(VernierProcessingDataRaw->reserved3[i]));
     index += 4;
   }
-  unsigned int nalloc = sizeof(short) * VernierProcessingDataRaw->decimated_samples;
-  if (VernierProcessingDataRaw->nalloc < nalloc) {
-    for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
+  /* check that the beam and sample counts fit the storage and the record */
+  if (status == MB_SUCCESS
+      && (VernierProcessingDataRaw->beam_number > MBSYS_RESON7K_MAX_BEAMS
+          || header->Size < (unsigned int)index + MBSYS_RESON7K_RECORDTAIL_SIZE
+          || (VernierProcessingDataRaw->beam_number > 0
+              && VernierProcessingDataRaw->decimated_samples
+                  > (header->Size - index - MBSYS_RESON7K_RECORDTAIL_SIZE)
+                    / (12 * (unsigned int)VernierProcessingDataRaw->beam_number)))) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* allocate memory for the angle and magnitude time series of each beam;
+     every non-NULL array is kept at least nalloc bytes long */
+  if (status == MB_SUCCESS) {
+    unsigned int nalloc = sizeof(short) * VernierProcessingDataRaw->decimated_samples;
+    if (nalloc < VernierProcessingDataRaw->nalloc)
+      nalloc = VernierProcessingDataRaw->nalloc;
+    for (int j = 0; j < MBSYS_RESON7K_MAX_BEAMS && status == MB_SUCCESS; j++) {
       anglemagnitude = &VernierProcessingDataRaw->anglemagnitude[j];
-      mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->angle), error);
-      mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->magnitude), error);
-      mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->coherence), error);
-      mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->cross_power), error);
-      mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->quality_factor), error);
-      mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->reserved), error);
+      const bool missing = anglemagnitude->angle == NULL || anglemagnitude->magnitude == NULL
+                            || anglemagnitude->coherence == NULL || anglemagnitude->cross_power == NULL
+                            || anglemagnitude->quality_factor == NULL || anglemagnitude->reserved == NULL;
+      const bool allocated = anglemagnitude->angle != NULL || anglemagnitude->magnitude != NULL
+                            || anglemagnitude->coherence != NULL || anglemagnitude->cross_power != NULL
+                            || anglemagnitude->quality_factor != NULL || anglemagnitude->reserved != NULL;
+      if ((j < VernierProcessingDataRaw->beam_number && missing)
+          || (allocated && nalloc > VernierProcessingDataRaw->nalloc)) {
+        status = mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->angle), error);
+        if (status == MB_SUCCESS)
+          status = mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->magnitude), error);
+        if (status == MB_SUCCESS)
+          status = mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->coherence), error);
+        if (status == MB_SUCCESS)
+          status = mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->cross_power), error);
+        if (status == MB_SUCCESS)
+          status = mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->quality_factor), error);
+        if (status == MB_SUCCESS)
+          status = mb_reallocd(verbose, __FILE__, __LINE__, nalloc, (void **)&(anglemagnitude->reserved), error);
+      }
     }
-    if (status == MB_SUCCESS) {
+    if (status == MB_SUCCESS)
       VernierProcessingDataRaw->nalloc = nalloc;
-    }
-    else {
-      VernierProcessingDataRaw->nalloc = 0;
-    }
   }
-  for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
-    for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-      mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[i].angle[j]));
-      index += 2;
+
+  /* extract the data - each part is ordered sample by sample, beams within each sample */
+  if (status == MB_SUCCESS) {
+    for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
+      for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
+        mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[j].angle[i]));
+        index += 2;
+      }
     }
-  }
-  for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
-    for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-      mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[i].magnitude[j]));
-      index += 2;
+    for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
+      for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
+        mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[j].magnitude[i]));
+        index += 2;
+      }
     }
-  }
-  for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
-    for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-      mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[i].coherence[j]));
-      index += 2;
+    for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
+      for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
+        mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[j].coherence[i]));
+        index += 2;
+      }
     }
-  }
-  for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
-    for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-      mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[i].cross_power[j]));
-      index += 2;
+    for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
+      for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
+        mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[j].cross_power[i]));
+        index += 2;
+      }
     }
-  }
-  for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
-    for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-      mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[i].quality_factor[j]));
-      index += 2;
+    for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
+      for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
+        mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[j].quality_factor[i]));
+        index += 2;
+      }
     }
-  }
-  for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
-    for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-      mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[i].reserved[j]));
-      index += 2;
+    for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
+      for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
+        mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataRaw->anglemagnitude[j].reserved[i]));
+        index += 2;
+      }
     }
   }
 
@@ -5821,6 +5885,24 @@ int mbr_reson7k3_rd_RawDetection(int verbose, char *buffer, void *store_ptr, int
     index += 4;
   }
 
+  /* reject a record with more detections than the arrays hold or than the
+      record holds (each detection takes at least 18 bytes, the optional data
+      45 bytes plus 20 bytes per detection) */
+  {
+    const size_t field_size = RawDetection->data_field_size > 18 ? RawDetection->data_field_size : 18;
+    const size_t n = RawDetection->number_beams;
+    if (status == MB_SUCCESS
+        && (RawDetection->number_beams > MBSYS_RESON7K_MAX_SOUNDINGS
+            || (size_t)index + n * field_size + MBSYS_RESON7K_RECORDTAIL_SIZE > (size_t)header->Size
+            || (header->OptionalDataOffset != 0
+                && (size_t)header->OptionalDataOffset + 45 + 20 * n + MBSYS_RESON7K_RECORDTAIL_SIZE
+                       > (size_t)header->Size))) {
+      status = MB_FAILURE;
+      *error = MB_ERROR_UNINTELLIGIBLE;
+      RawDetection->number_beams = 0;
+    }
+  }
+
   /* extract the data */
   for (unsigned int i = 0; i < RawDetection->number_beams; i++) {
     rawdetectiondata = (s7k3_rawdetectiondata *)&RawDetection->rawdetectiondata[i];
@@ -5857,7 +5939,7 @@ int mbr_reson7k3_rd_RawDetection(int verbose, char *buffer, void *store_ptr, int
   }
 
   /* get optional data - calculated bathymetry */
-  if (header->OptionalDataOffset != 0) {
+  if (status == MB_SUCCESS && header->OptionalDataOffset != 0) {
     RawDetection->optionaldata = true;
     index = header->OptionalDataOffset;
 
@@ -6157,14 +6239,24 @@ int mbr_reson7k3_rd_VernierProcessingDataFiltered(int verbose, char *buffer, voi
   index += 4;
   mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataFiltered->multi_ping));
   index += 2;
-  mb_get_binary_int(true, &buffer[index], &(VernierProcessingDataFiltered->number_soundings));
-  index += 4;
+  mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataFiltered->number_soundings));
+  index += 2;
   mb_get_binary_float(true, &buffer[index], &(VernierProcessingDataFiltered->min_angle));
   index += 4;
   mb_get_binary_float(true, &buffer[index], &(VernierProcessingDataFiltered->max_angle));
   index += 4;
   mb_get_binary_short(true, &buffer[index], &(VernierProcessingDataFiltered->repeat_size));
   index += 2;
+
+  /* check that the number of soundings fits the storage and the record */
+  if (status == MB_SUCCESS
+      && (VernierProcessingDataFiltered->number_soundings > MBSYS_RESON7K_MAX_SOUNDINGS
+          || header->Size < (unsigned int)index + MBSYS_RESON7K_RECORDTAIL_SIZE
+                              + R7KRDTSIZE_VernierProcessingDataFiltered * VernierProcessingDataFiltered->number_soundings)) {
+    VernierProcessingDataFiltered->number_soundings = 0;
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
 
   /* extract the data */
   for (unsigned int i = 0; i < VernierProcessingDataFiltered->number_soundings; i++) {
@@ -6175,7 +6267,7 @@ int mbr_reson7k3_rd_VernierProcessingDataFiltered(int verbose, char *buffer, voi
     index += 4;
     mb_get_binary_float(true, &buffer[index], &(vernierprocessingdatasoundings->elevation));
     index += 4;
-    mb_get_binary_float(true, &buffer[index], &(vernierprocessingdatasoundings->elevation));
+    mb_get_binary_float(true, &buffer[index], &(vernierprocessingdatasoundings->reserved));
     index += 4;
   }
 
@@ -6475,10 +6567,85 @@ int mbr_reson7k3_rd_CompressedBeamformedMagnitude(int verbose, char *buffer, voi
   int index = 0;
   int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
-  // TODO Notdone
-  // Not implemented because documentation is vague about the actual sample size
-  // and because this record is deprecated and unlikely to be part of a 7k3
-  // data stream
+  /* check that the record is long enough for the record type header */
+  index = header->Offset + 4;
+  if (status == MB_SUCCESS && header->Size < (unsigned int)index + R7KHDRSIZE_CompressedBeamformedMagnitude + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* extract the record type header */
+  if (status == MB_SUCCESS) {
+    mb_get_binary_long(true, &buffer[index], &(CompressedBeamformedMagnitude->serial_number));
+    index += 8;
+    mb_get_binary_int(true, &buffer[index], &(CompressedBeamformedMagnitude->ping_number));
+    index += 4;
+    mb_get_binary_short(true, &buffer[index], &(CompressedBeamformedMagnitude->multi_ping));
+    index += 2;
+    mb_get_binary_short(true, &buffer[index], &(CompressedBeamformedMagnitude->number_beams));
+    index += 2;
+    mb_get_binary_short(true, &buffer[index], &(CompressedBeamformedMagnitude->flags));
+    index += 2;
+    mb_get_binary_float(true, &buffer[index], &(CompressedBeamformedMagnitude->sample_rate));
+    index += 4;
+    for (int i = 0; i < 4; i++) {
+      mb_get_binary_int(true, &buffer[index], &(CompressedBeamformedMagnitude->reserved[i]));
+      index += 4;
+    }
+  }
+
+  /* keep the beam data as raw bytes - the DFD does not define the sample size */
+  if (status == MB_SUCCESS) {
+    CompressedBeamformedMagnitude->data_size = header->Size - index - MBSYS_RESON7K_RECORDTAIL_SIZE;
+    if (CompressedBeamformedMagnitude->data_alloc < CompressedBeamformedMagnitude->data_size) {
+      status = mb_reallocd(verbose, __FILE__, __LINE__, CompressedBeamformedMagnitude->data_size,
+                           (void **)&(CompressedBeamformedMagnitude->data), error);
+      if (status == MB_SUCCESS)
+        CompressedBeamformedMagnitude->data_alloc = CompressedBeamformedMagnitude->data_size;
+      else
+        CompressedBeamformedMagnitude->data_alloc = 0;
+    }
+    if (status == MB_SUCCESS) {
+      memcpy(CompressedBeamformedMagnitude->data, &buffer[index], CompressedBeamformedMagnitude->data_size);
+      index += CompressedBeamformedMagnitude->data_size;
+    }
+  }
+  if (status != MB_SUCCESS)
+    CompressedBeamformedMagnitude->data_size = 0;
+
+  /* set kind */
+  if (status == MB_SUCCESS) {
+    /* set kind */
+    store->kind = MB_DATA_WATER_COLUMN;
+    store->type = R7KRECID_CompressedBeamformedMagnitude;
+
+    /* get the time */
+    int time_j[5];
+    time_j[0] = header->s7kTime.Year;
+    time_j[1] = header->s7kTime.Day;
+    time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+    time_j[3] = (int)header->s7kTime.Seconds;
+    time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+    mb_get_itime(verbose, time_j, store->time_i);
+    mb_get_time(verbose, store->time_i, &(store->time_d));
+  }
+  else {
+    store->kind = MB_DATA_NONE;
+  }
+
+/* print out the results */
+#ifdef MBR_RESON7K3_DEBUG
+  fprintf(stderr,
+          "R7KRECID_CompressedBeamformedMagnitude: 7Ktime(%4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d) size:%d index:%d\n",
+          store->time_i[0], store->time_i[1], store->time_i[2], store->time_i[3], store->time_i[4], store->time_i[5],
+          store->time_i[6], header->Size, index);
+#endif
+#ifdef MBR_RESON7K3_DEBUG2
+  if (verbose > 0)
+#else
+  if (verbose >= 2)
+#endif
+    mbsys_reson7k3_print_CompressedBeamformedMagnitude(verbose, CompressedBeamformedMagnitude, error);
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -6489,7 +6656,6 @@ int mbr_reson7k3_rd_CompressedBeamformedMagnitude(int verbose, char *buffer, voi
   }
 
   return (status);
-
 }
 
 /*--------------------------------------------------------------------*/
@@ -6520,28 +6686,41 @@ int mbr_reson7k3_rd_CompressedWaterColumn(int verbose, char *buffer, void *store
 
   /* extract the data */
   index = header->Offset + 4;
-  mb_get_binary_long(true, &buffer[index], &(CompressedWaterColumn->serial_number));
-  index += 8;
-  mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->ping_number));
-  index += 4;
-  mb_get_binary_short(true, &buffer[index], &(CompressedWaterColumn->multi_ping));
-  index += 2;
-  mb_get_binary_short(true, &buffer[index], &(CompressedWaterColumn->number_beams));
-  index += 2;
-  mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->samples));
-  index += 4;
-  mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->compressed_samples));
-  index += 4;
-  mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->flags));
-  index += 4;
-  mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->first_sample));
-  index += 4;
-  mb_get_binary_float(true, &buffer[index], &(CompressedWaterColumn->sample_rate));
-  index += 4;
-  mb_get_binary_float(true, &buffer[index], &(CompressedWaterColumn->compression_factor));
-  index += 4;
-  mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->reserved));
-  index += 4;
+  if (status == MB_SUCCESS
+      && header->Size < (unsigned int)index + R7KHDRSIZE_CompressedWaterColumn + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+  if (status == MB_SUCCESS) {
+    mb_get_binary_long(true, &buffer[index], &(CompressedWaterColumn->serial_number));
+    index += 8;
+    mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->ping_number));
+    index += 4;
+    mb_get_binary_short(true, &buffer[index], &(CompressedWaterColumn->multi_ping));
+    index += 2;
+    mb_get_binary_short(true, &buffer[index], &(CompressedWaterColumn->number_beams));
+    index += 2;
+    mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->samples));
+    index += 4;
+    mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->compressed_samples));
+    index += 4;
+    mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->flags));
+    index += 4;
+    mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->first_sample));
+    index += 4;
+    mb_get_binary_float(true, &buffer[index], &(CompressedWaterColumn->sample_rate));
+    index += 4;
+    mb_get_binary_float(true, &buffer[index], &(CompressedWaterColumn->compression_factor));
+    index += 4;
+    mb_get_binary_int(true, &buffer[index], &(CompressedWaterColumn->reserved));
+    index += 4;
+  }
+
+  /* the beams must fit in the beam array */
+  if (status == MB_SUCCESS && CompressedWaterColumn->number_beams > MBSYS_RESON7K_MAX_BEAMS) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
 
   /* calculate bytes per sample and allocate memory for time series if needed */
   /* Flags bit 0 : Use maximum bottom detection point in each beam to
@@ -6566,7 +6745,7 @@ int mbr_reson7k3_rd_CompressedWaterColumn(int verbose, char *buffer, void *store
 
   /* Flags bit 3 : Reserved. 0x08) */
 
-  /* Flags bit 4-7 : Downsampling divisor. Value = ((flags | 0xF0) >> 4). Only
+  /* Flags bit 4-7 : Downsampling divisor. Value = ((flags & 0xF0) >> 4). Only
           values 2-16 are valid. This field is ignored if downsampling
           is not enabled (type = “none”). */
   // int downsampling = (CompressedWaterColumn->flags & 0x00F0) >> 4;
@@ -6615,9 +6794,18 @@ int mbr_reson7k3_rd_CompressedWaterColumn(int verbose, char *buffer, void *store
       CompressedWaterColumn->phasesamplesize = CompressedWaterColumn->magsamplesize;
   }
 
-  /* loop over all beams to get CompressedWaterColumn parameters */
-  for (unsigned int i = 0; i < CompressedWaterColumn->number_beams; i++) {
+  /* loop over all beams to get CompressedWaterColumn parameters - each beam header and
+      its samples must fit in the record before the checksum */
+  const size_t beamheadersize = segmentnumbersvalid ? 7 : 6;
+  const size_t samplesize = CompressedWaterColumn->magsamplesize + CompressedWaterColumn->phasesamplesize;
+  const size_t datalimit = (size_t)header->Size - MBSYS_RESON7K_RECORDTAIL_SIZE;
+  for (unsigned int i = 0; status == MB_SUCCESS && i < CompressedWaterColumn->number_beams; i++) {
     compressedwatercolumndata = (s7k3_compressedwatercolumndata *)&(CompressedWaterColumn->compressedwatercolumndata[i]);
+    if ((size_t)index + beamheadersize > datalimit) {
+      status = MB_FAILURE;
+      *error = MB_ERROR_UNINTELLIGIBLE;
+      break;
+    }
 
     /* extract CompressedWaterColumn data */
     mb_get_binary_short(true, &buffer[index], &(compressedwatercolumndata->beam_number));
@@ -6628,6 +6816,11 @@ int mbr_reson7k3_rd_CompressedWaterColumn(int verbose, char *buffer, void *store
     }
     mb_get_binary_int(true, &buffer[index], &(compressedwatercolumndata->samples));
     index += 4;
+    if (compressedwatercolumndata->samples > (datalimit - (size_t)index) / samplesize) {
+      status = MB_FAILURE;
+      *error = MB_ERROR_UNINTELLIGIBLE;
+      break;
+    }
 
     /* allocate memory for compressedwatercolumndata data if needed */
     nread = (CompressedWaterColumn->magsamplesize + CompressedWaterColumn->phasesamplesize)
@@ -6666,6 +6859,11 @@ int mbr_reson7k3_rd_CompressedWaterColumn(int verbose, char *buffer, void *store
   }
   else {
     store->kind = MB_DATA_NONE;
+
+    /* keep no part of a rejected record: the header and beams stored before the
+        failure are not a whole record (mbr_reson7k3_rd_data also clears
+        read_CompressedWaterColumn) */
+    CompressedWaterColumn->number_beams = 0;
   }
 
 /* print out the results */
@@ -6742,6 +6940,29 @@ int mbr_reson7k3_rd_SegmentedRawDetection(int verbose, char *buffer, void *store
   mb_get_binary_float(true, &buffer[index], &(SegmentedRawDetection->rx_delay));
   index += 4;
 
+  /* reject a record with more segments or detections than the arrays hold or
+      than the record holds (at least 68 bytes per segment and 32 per detection,
+      the optional data 45 bytes plus 20 bytes per detection) */
+  {
+    const size_t segment_size = SegmentedRawDetection->segment_field_size > 68 ? SegmentedRawDetection->segment_field_size : 68;
+    const size_t rx_size = SegmentedRawDetection->rx_field_size > 32 ? SegmentedRawDetection->rx_field_size : 32;
+    const size_t n_segments = SegmentedRawDetection->n_segments;
+    const size_t n_rx = SegmentedRawDetection->n_rx;
+    if (status == MB_SUCCESS
+        && (SegmentedRawDetection->n_segments > MBSYS_RESON7K_MAX_SEGMENTS
+            || SegmentedRawDetection->n_rx > MBSYS_RESON7K_MAX_SOUNDINGS
+            || (size_t)index + n_segments * segment_size + n_rx * rx_size + MBSYS_RESON7K_RECORDTAIL_SIZE
+                   > (size_t)header->Size
+            || (header->OptionalDataOffset != 0
+                && (size_t)header->OptionalDataOffset + 45 + 20 * n_rx + MBSYS_RESON7K_RECORDTAIL_SIZE
+                       > (size_t)header->Size))) {
+      status = MB_FAILURE;
+      *error = MB_ERROR_UNINTELLIGIBLE;
+      SegmentedRawDetection->n_segments = 0;
+      SegmentedRawDetection->n_rx = 0;
+    }
+  }
+
   /* extract the data */
   for (unsigned int i = 0; i < SegmentedRawDetection->n_segments; i++) {
     segmentedrawdetectiontxdata = (s7k3_segmentedrawdetectiontxdata *)&SegmentedRawDetection->segmentedrawdetectiontxdata[i];
@@ -6816,7 +7037,7 @@ int mbr_reson7k3_rd_SegmentedRawDetection(int verbose, char *buffer, void *store
   }
 
   /* get optional data - calculated bathymetry */
-  if (header->OptionalDataOffset != 0) {
+  if (status == MB_SUCCESS && header->OptionalDataOffset != 0) {
     SegmentedRawDetection->optionaldata = true;
     index = header->OptionalDataOffset;
 
@@ -7219,6 +7440,41 @@ int mbr_reson7k3_rd_SystemEventMessage(int verbose, char *buffer, void *store_pt
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* read a u32 count followed by that many u32 values (record 7052) */
+static int mbr_reson7k3_rd_u32array(int verbose, char *buffer, unsigned int size, int *index,
+                                    u32 *n, u32 *nalloc, u32 **values, int *error) {
+  if ((unsigned int)*index + 4 + MBSYS_RESON7K_RECORDTAIL_SIZE > size) {
+    *n = 0;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+    return (MB_FAILURE);
+  }
+  mb_get_binary_int(true, &buffer[*index], n);
+  *index += 4;
+  if (*n > (size - (unsigned int)*index - MBSYS_RESON7K_RECORDTAIL_SIZE) / 4) {
+    *n = 0;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+    return (MB_FAILURE);
+  }
+
+  int status = MB_SUCCESS;
+  if (*nalloc < *n) {
+    status = mb_reallocd(verbose, __FILE__, __LINE__, *n * sizeof(u32), (void **)values, error);
+    if (status != MB_SUCCESS) {
+      *n = 0;
+      *nalloc = 0;
+      return (status);
+    }
+    *nalloc = *n;
+  }
+  for (u32 i = 0; i < *n; i++) {
+    mb_get_binary_int(true, &buffer[*index], &((*values)[i]));
+    *index += 4;
+  }
+
+  return (status);
+}
+
+/*--------------------------------------------------------------------*/
 int mbr_reson7k3_rd_RDRRecordingStatus(int verbose, char *buffer, void *store_ptr, int *error){
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -7237,7 +7493,127 @@ int mbr_reson7k3_rd_RDRRecordingStatus(int verbose, char *buffer, void *store_pt
   int index = 0;
   int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
-  // TODO Notdone
+  /* check that the record is long enough for the record type header */
+  index = header->Offset + 4;
+  if (status == MB_SUCCESS && header->Size < (unsigned int)index + R7KHDRSIZE_RDRRecordingStatus + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* extract the record type header */
+  if (status == MB_SUCCESS) {
+    mb_get_binary_int(true, &buffer[index], &(RDRRecordingStatus->position));
+    index += 4;
+    RDRRecordingStatus->disk_free = (mb_u_char)buffer[index];
+    index++;
+    RDRRecordingStatus->mode = (mb_u_char)buffer[index];
+    index++;
+    mb_get_binary_int(true, &buffer[index], &(RDRRecordingStatus->filerecords));
+    index += 4;
+    mb_get_binary_long(true, &buffer[index], &(RDRRecordingStatus->filesize));
+    index += 8;
+    for (int i = 0; i < 10; i++) {
+      RDRRecordingStatus->first_time[i] = (mb_u_char)buffer[index];
+      index++;
+    }
+    for (int i = 0; i < 10; i++) {
+      RDRRecordingStatus->last_time[i] = (mb_u_char)buffer[index];
+      index++;
+    }
+    mb_get_binary_int(true, &buffer[index], &(RDRRecordingStatus->totaltime));
+    index += 4;
+    memcpy(RDRRecordingStatus->directory_name, &buffer[index], 256);
+    RDRRecordingStatus->directory_name[255] = '\0';
+    index += 256;
+    memcpy(RDRRecordingStatus->filename, &buffer[index], 256);
+    RDRRecordingStatus->filename[255] = '\0';
+    index += 256;
+    mb_get_binary_int(true, &buffer[index], &(RDRRecordingStatus->error));
+    index += 4;
+    mb_get_binary_int(true, &buffer[index], &(RDRRecordingStatus->flags));
+    index += 4;
+    mb_get_binary_int(true, &buffer[index], &(RDRRecordingStatus->logger_address));
+    index += 4;
+    RDRRecordingStatus->file_number = (mb_u_char)buffer[index];
+    index++;
+    RDRRecordingStatus->ping_data = (mb_u_char)buffer[index];
+    index++;
+    mb_get_binary_short(true, &buffer[index], &(RDRRecordingStatus->reserved));
+    index += 2;
+    for (int i = 0; i < 4; i++) {
+      mb_get_binary_int(true, &buffer[index], &(RDRRecordingStatus->reserved2[i]));
+      index += 4;
+    }
+  }
+
+  /* extract the record data - five arrays, each a u32 count followed by u32 values */
+  s7k3_rdrrecordingstatusdata *rdrrecordingstatusdata = &(RDRRecordingStatus->rdrrecordingstatusdata);
+  if (status == MB_SUCCESS)
+    status = mbr_reson7k3_rd_u32array(verbose, buffer, header->Size, &index,
+                                      &(rdrrecordingstatusdata->threshold_length),
+                                      &(rdrrecordingstatusdata->threshold_alloc),
+                                      &(rdrrecordingstatusdata->threshold_value_array), error);
+  if (status == MB_SUCCESS)
+    status = mbr_reson7k3_rd_u32array(verbose, buffer, header->Size, &index,
+                                      &(rdrrecordingstatusdata->included_records),
+                                      &(rdrrecordingstatusdata->included_records_alloc),
+                                      &(rdrrecordingstatusdata->included_records_array), error);
+  if (status == MB_SUCCESS)
+    status = mbr_reson7k3_rd_u32array(verbose, buffer, header->Size, &index,
+                                      &(rdrrecordingstatusdata->excluded_records),
+                                      &(rdrrecordingstatusdata->excluded_records_alloc),
+                                      &(rdrrecordingstatusdata->excluded_records_array), error);
+  if (status == MB_SUCCESS)
+    status = mbr_reson7k3_rd_u32array(verbose, buffer, header->Size, &index,
+                                      &(rdrrecordingstatusdata->included_devices),
+                                      &(rdrrecordingstatusdata->included_devices_alloc),
+                                      &(rdrrecordingstatusdata->included_devices_array), error);
+  if (status == MB_SUCCESS)
+    status = mbr_reson7k3_rd_u32array(verbose, buffer, header->Size, &index,
+                                      &(rdrrecordingstatusdata->excluded_devices),
+                                      &(rdrrecordingstatusdata->excluded_devices_alloc),
+                                      &(rdrrecordingstatusdata->excluded_devices_array), error);
+  if (status != MB_SUCCESS) {
+    rdrrecordingstatusdata->threshold_length = 0;
+    rdrrecordingstatusdata->included_records = 0;
+    rdrrecordingstatusdata->excluded_records = 0;
+    rdrrecordingstatusdata->included_devices = 0;
+    rdrrecordingstatusdata->excluded_devices = 0;
+  }
+
+  /* set kind */
+  if (status == MB_SUCCESS) {
+    /* set kind */
+    store->kind = MB_DATA_STATUS;
+    store->type = R7KRECID_RDRRecordingStatus;
+
+    /* get the time */
+    int time_j[5];
+    time_j[0] = header->s7kTime.Year;
+    time_j[1] = header->s7kTime.Day;
+    time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+    time_j[3] = (int)header->s7kTime.Seconds;
+    time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+    mb_get_itime(verbose, time_j, store->time_i);
+    mb_get_time(verbose, store->time_i, &(store->time_d));
+  }
+  else {
+    store->kind = MB_DATA_NONE;
+  }
+
+/* print out the results */
+#ifdef MBR_RESON7K3_DEBUG
+  fprintf(stderr,
+          "R7KRECID_RDRRecordingStatus: 7Ktime(%4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d) size:%d index:%d\n",
+          store->time_i[0], store->time_i[1], store->time_i[2], store->time_i[3], store->time_i[4], store->time_i[5],
+          store->time_i[6], header->Size, index);
+#endif
+#ifdef MBR_RESON7K3_DEBUG2
+  if (verbose > 0)
+#else
+  if (verbose >= 2)
+#endif
+    mbsys_reson7k3_print_RDRRecordingStatus(verbose, RDRRecordingStatus, error);
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -7269,7 +7645,94 @@ int mbr_reson7k3_rd_Subscriptions(int verbose, char *buffer, void *store_ptr, in
   int index = 0;
   int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
-  // TODO Notdone
+  /* check that the record is long enough for the record type header */
+  index = header->Offset + 4;
+  if (status == MB_SUCCESS && header->Size < (unsigned int)index + R7KHDRSIZE_Subscriptions + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* extract the record type header */
+  if (status == MB_SUCCESS) {
+    mb_get_binary_int(true, &buffer[index], &(Subscriptions->n_subscriptions));
+    index += 4;
+  }
+
+  /* check that the number of subscriptions fits the record */
+  if (status == MB_SUCCESS
+      && (Subscriptions->n_subscriptions < 0
+          || (unsigned int)Subscriptions->n_subscriptions
+              > (header->Size - index - MBSYS_RESON7K_RECORDTAIL_SIZE) / R7KRDTSIZE_Subscriptions)) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* allocate memory for the subscriptions if needed */
+  if (status == MB_SUCCESS && Subscriptions->nalloc < (u32)Subscriptions->n_subscriptions) {
+    status = mb_reallocd(verbose, __FILE__, __LINE__, Subscriptions->n_subscriptions * sizeof(s7k3_subscriptionsdata),
+                         (void **)&(Subscriptions->subscriptionsdata), error);
+    if (status == MB_SUCCESS)
+      Subscriptions->nalloc = Subscriptions->n_subscriptions;
+    else
+      Subscriptions->nalloc = 0;
+  }
+  if (status != MB_SUCCESS)
+    Subscriptions->n_subscriptions = 0;
+
+  /* extract the record data */
+  for (int j = 0; j < Subscriptions->n_subscriptions; j++) {
+    s7k3_subscriptionsdata *subscriptionsdata = &(Subscriptions->subscriptionsdata[j]);
+    mb_get_binary_int(true, &buffer[index], &(subscriptionsdata->address));
+    index += 4;
+    mb_get_binary_short(true, &buffer[index], &(subscriptionsdata->port));
+    index += 2;
+    mb_get_binary_short(true, &buffer[index], &(subscriptionsdata->type));
+    index += 2;
+    mb_get_binary_int(true, &buffer[index], &(subscriptionsdata->records_number));
+    index += 4;
+    for (int i = 0; i < 64; i++) {
+      mb_get_binary_int(true, &buffer[index], &(subscriptionsdata->record_list[i]));
+      index += 4;
+    }
+    for (int i = 0; i < 128; i++) {
+      mb_get_binary_int(true, &buffer[index], &(subscriptionsdata->reserved[i]));
+      index += 4;
+    }
+  }
+
+  /* set kind */
+  if (status == MB_SUCCESS) {
+    /* set kind */
+    store->kind = MB_DATA_STATUS;
+    store->type = R7KRECID_Subscriptions;
+
+    /* get the time */
+    int time_j[5];
+    time_j[0] = header->s7kTime.Year;
+    time_j[1] = header->s7kTime.Day;
+    time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+    time_j[3] = (int)header->s7kTime.Seconds;
+    time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+    mb_get_itime(verbose, time_j, store->time_i);
+    mb_get_time(verbose, store->time_i, &(store->time_d));
+  }
+  else {
+    store->kind = MB_DATA_NONE;
+  }
+
+/* print out the results */
+#ifdef MBR_RESON7K3_DEBUG
+  fprintf(stderr,
+          "R7KRECID_Subscriptions: 7Ktime(%4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d) size:%d index:%d\n",
+          store->time_i[0], store->time_i[1], store->time_i[2], store->time_i[3], store->time_i[4], store->time_i[5],
+          store->time_i[6], header->Size, index);
+#endif
+#ifdef MBR_RESON7K3_DEBUG2
+  if (verbose > 0)
+#else
+  if (verbose >= 2)
+#endif
+    mbsys_reson7k3_print_Subscriptions(verbose, Subscriptions, error);
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -7280,7 +7743,6 @@ int mbr_reson7k3_rd_Subscriptions(int verbose, char *buffer, void *store_ptr, in
   }
 
   return (status);
-
 }
 
 /*--------------------------------------------------------------------*/
@@ -7315,6 +7777,7 @@ int mbr_reson7k3_rd_RDRStorageRecording(int verbose, char *buffer, void *store_p
     index += 4;
   }
   RDRStorageRecording->mode = buffer[index];
+  index++;
   for (unsigned int i = 0; i < 256; i++) {
     RDRStorageRecording->file_name[i] = buffer[index];
     index++;
@@ -8368,10 +8831,37 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
     result = -1;
   else if (aa->time_d > bb->time_d)
     result = 1;
+
+  /* a non-ping record with the timestamp of a ping (e.g. 7610 SoundVelocity) goes
+     before the ping's records - comparing it as equal would let the sort place it
+     inside the ping, where the reader would end the ping and drop the rest of it */
+  else if (bb->pingrecord)
+    result = -1;
+  else if (aa->pingrecord)
+    result = 1;
+
+  /* other records of equal time stay in file order */
+  else if (aa->sequence < bb->sequence)
+    result = -1;
+  else if (aa->sequence > bb->sequence)
+    result = 1;
   else
     result = 0;
 
   return(result);
+};
+/*--------------------------------------------------------------------*/
+
+int mbr_reson7k3_FileCatalog_compare_time(const void *a, const void *b) {
+  const s7k3_filecatalogdata *aa = (const s7k3_filecatalogdata *) a;
+  const s7k3_filecatalogdata *bb = (const s7k3_filecatalogdata *) b;
+
+  // time order, records of equal time in file order
+  if (aa->time_d < bb->time_d)
+    return(-1);
+  if (aa->time_d > bb->time_d)
+    return(1);
+  return(aa->sequence < bb->sequence ? -1 : (aa->sequence > bb->sequence ? 1 : 0));
 };
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_rd_FileCatalog(int verbose, char *buffer, void *mbio_ptr, void *store_ptr, int *error){
@@ -8517,6 +9007,19 @@ int mbr_reson7k3_rd_FileCatalog(int verbose, char *buffer, void *mbio_ptr, void 
 // fprintf(stderr, "   %f\n", filecatalogdata->time_d);
       }
     }
+  }
+
+  // the records of a ping should all have the same timestamp, but the seconds are
+  // stored as 32-bit floats, and in some pings the values differ in the last digits
+  // (by up to 11 microseconds in Norbit data) - give records within MBR_RESON7K3_SAMETIME
+  // of each other one time for sorting so that they are not taken for different pings
+  // and no other record is sorted between them
+  qsort((void *)FileCatalog->filecatalogdata, FileCatalog->n,
+        sizeof(s7k3_filecatalogdata), mbr_reson7k3_FileCatalog_compare_time);
+  for (unsigned int i = 1; i < FileCatalog->n; i++) {
+    const double time_d = FileCatalog->filecatalogdata[i - 1].time_d;
+    if (FileCatalog->filecatalogdata[i].time_d - time_d < MBR_RESON7K3_SAMETIME)
+      FileCatalog->filecatalogdata[i].time_d = time_d;
   }
 
   // sort the data records, leaving the FileHeader record in place at the start
@@ -8696,7 +9199,76 @@ int mbr_reson7k3_rd_RemoteControl(int verbose, char *buffer, void *store_ptr, in
   int index = 0;
   int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
-  // TODO Notdone
+  /* check that the record is long enough for the record type header */
+  index = header->Offset + 4;
+  if (status == MB_SUCCESS && header->Size < (unsigned int)index + R7KHDRSIZE_RemoteControl + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* extract the record type header */
+  if (status == MB_SUCCESS) {
+    mb_get_binary_int(true, &buffer[index], &(RemoteControl->remote_id));
+    index += 4;
+    mb_get_binary_int(true, &buffer[index], &(RemoteControl->ticket));
+    index += 4;
+    for (int i = 0; i < 2; i++) {
+      mb_get_binary_long(true, &buffer[index], &(RemoteControl->tracking_n[i]));
+      index += 8;
+    }
+  }
+
+  /* keep the remote control data as raw bytes */
+  if (status == MB_SUCCESS) {
+    RemoteControl->data_size = header->Size - index - MBSYS_RESON7K_RECORDTAIL_SIZE;
+    if (RemoteControl->data_alloc < RemoteControl->data_size) {
+      status = mb_reallocd(verbose, __FILE__, __LINE__, RemoteControl->data_size, (void **)&(RemoteControl->data), error);
+      if (status == MB_SUCCESS)
+        RemoteControl->data_alloc = RemoteControl->data_size;
+      else
+        RemoteControl->data_alloc = 0;
+    }
+    if (status == MB_SUCCESS) {
+      memcpy(RemoteControl->data, &buffer[index], RemoteControl->data_size);
+      index += RemoteControl->data_size;
+    }
+  }
+  if (status != MB_SUCCESS)
+    RemoteControl->data_size = 0;
+
+  /* set kind */
+  if (status == MB_SUCCESS) {
+    /* set kind */
+    store->kind = MB_DATA_STATUS;
+    store->type = R7KRECID_RemoteControl;
+
+    /* get the time */
+    int time_j[5];
+    time_j[0] = header->s7kTime.Year;
+    time_j[1] = header->s7kTime.Day;
+    time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+    time_j[3] = (int)header->s7kTime.Seconds;
+    time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+    mb_get_itime(verbose, time_j, store->time_i);
+    mb_get_time(verbose, store->time_i, &(store->time_d));
+  }
+  else {
+    store->kind = MB_DATA_NONE;
+  }
+
+/* print out the results */
+#ifdef MBR_RESON7K3_DEBUG
+  fprintf(stderr,
+          "R7KRECID_RemoteControl: 7Ktime(%4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d) size:%d index:%d\n",
+          store->time_i[0], store->time_i[1], store->time_i[2], store->time_i[3], store->time_i[4], store->time_i[5],
+          store->time_i[6], header->Size, index);
+#endif
+#ifdef MBR_RESON7K3_DEBUG2
+  if (verbose > 0)
+#else
+  if (verbose >= 2)
+#endif
+    mbsys_reson7k3_print_RemoteControl(verbose, RemoteControl, error);
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -8707,7 +9279,6 @@ int mbr_reson7k3_rd_RemoteControl(int verbose, char *buffer, void *store_ptr, in
   }
 
   return (status);
-
 }
 
 /*--------------------------------------------------------------------*/
@@ -8729,7 +9300,56 @@ int mbr_reson7k3_rd_RemoteControlAcknowledge(int verbose, char *buffer, void *st
   int index = 0;
   int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
-  // TODO Notdone
+  /* check that the record is long enough for the record type header */
+  index = header->Offset + 4;
+  if (status == MB_SUCCESS && header->Size < (unsigned int)index + R7KHDRSIZE_RemoteControlAcknowledge + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* extract the record type header */
+  if (status == MB_SUCCESS) {
+    mb_get_binary_int(true, &buffer[index], &(RemoteControlAcknowledge->ticket));
+    index += 4;
+    for (int i = 0; i < 2; i++) {
+      mb_get_binary_long(true, &buffer[index], &(RemoteControlAcknowledge->tracking_n[i]));
+      index += 8;
+    }
+  }
+
+  /* set kind */
+  if (status == MB_SUCCESS) {
+    /* set kind */
+    store->kind = MB_DATA_STATUS;
+    store->type = R7KRECID_RemoteControlAcknowledge;
+
+    /* get the time */
+    int time_j[5];
+    time_j[0] = header->s7kTime.Year;
+    time_j[1] = header->s7kTime.Day;
+    time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+    time_j[3] = (int)header->s7kTime.Seconds;
+    time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+    mb_get_itime(verbose, time_j, store->time_i);
+    mb_get_time(verbose, store->time_i, &(store->time_d));
+  }
+  else {
+    store->kind = MB_DATA_NONE;
+  }
+
+/* print out the results */
+#ifdef MBR_RESON7K3_DEBUG
+  fprintf(stderr,
+          "R7KRECID_RemoteControlAcknowledge: 7Ktime(%4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d) size:%d index:%d\n",
+          store->time_i[0], store->time_i[1], store->time_i[2], store->time_i[3], store->time_i[4], store->time_i[5],
+          store->time_i[6], header->Size, index);
+#endif
+#ifdef MBR_RESON7K3_DEBUG2
+  if (verbose > 0)
+#else
+  if (verbose >= 2)
+#endif
+    mbsys_reson7k3_print_RemoteControlAcknowledge(verbose, RemoteControlAcknowledge, error);
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -8740,7 +9360,6 @@ int mbr_reson7k3_rd_RemoteControlAcknowledge(int verbose, char *buffer, void *st
   }
 
   return (status);
-
 }
 
 /*--------------------------------------------------------------------*/
@@ -8762,7 +9381,58 @@ int mbr_reson7k3_rd_RemoteControlNotAcknowledge(int verbose, char *buffer, void 
   int index = 0;
   int status = mbr_reson7k3_rd_header(verbose, buffer, &index, header, error);
 
-  // TODO Notdone
+  /* check that the record is long enough for the record type header */
+  index = header->Offset + 4;
+  if (status == MB_SUCCESS && header->Size < (unsigned int)index + R7KHDRSIZE_RemoteControlNotAcknowledge + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+  }
+
+  /* extract the record type header */
+  if (status == MB_SUCCESS) {
+    mb_get_binary_int(true, &buffer[index], &(RemoteControlNotAcknowledge->ticket));
+    index += 4;
+    for (int i = 0; i < 2; i++) {
+      mb_get_binary_long(true, &buffer[index], &(RemoteControlNotAcknowledge->tracking_n[i]));
+      index += 8;
+    }
+    mb_get_binary_int(true, &buffer[index], &(RemoteControlNotAcknowledge->error_code));
+    index += 4;
+  }
+
+  /* set kind */
+  if (status == MB_SUCCESS) {
+    /* set kind */
+    store->kind = MB_DATA_STATUS;
+    store->type = R7KRECID_RemoteControlNotAcknowledge;
+
+    /* get the time */
+    int time_j[5];
+    time_j[0] = header->s7kTime.Year;
+    time_j[1] = header->s7kTime.Day;
+    time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+    time_j[3] = (int)header->s7kTime.Seconds;
+    time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+    mb_get_itime(verbose, time_j, store->time_i);
+    mb_get_time(verbose, store->time_i, &(store->time_d));
+  }
+  else {
+    store->kind = MB_DATA_NONE;
+  }
+
+/* print out the results */
+#ifdef MBR_RESON7K3_DEBUG
+  fprintf(stderr,
+          "R7KRECID_RemoteControlNotAcknowledge: 7Ktime(%4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d) size:%d index:%d\n",
+          store->time_i[0], store->time_i[1], store->time_i[2], store->time_i[3], store->time_i[4], store->time_i[5],
+          store->time_i[6], header->Size, index);
+#endif
+#ifdef MBR_RESON7K3_DEBUG2
+  if (verbose > 0)
+#else
+  if (verbose >= 2)
+#endif
+    mbsys_reson7k3_print_RemoteControlNotAcknowledge(verbose, RemoteControlNotAcknowledge, error);
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -8773,7 +9443,6 @@ int mbr_reson7k3_rd_RemoteControlNotAcknowledge(int verbose, char *buffer, void 
   }
 
   return (status);
-
 }
 
 /*--------------------------------------------------------------------*/
@@ -9093,7 +9762,11 @@ int mbr_reson7k3_rd_CommonSystemSettings(int verbose, char *buffer, void *store_
   index++;
   CommonSystemSettings->ignorepps_errors = buffer[index];
   index++;
-  for (unsigned int i = 0;i<15;i++) {
+  CommonSystemSettings->restore_recording = buffer[index];
+  index++;
+  CommonSystemSettings->restore_tracker = buffer[index];
+  index++;
+  for (unsigned int i = 0;i<13;i++) {
     CommonSystemSettings->reserved1[i] = buffer[index];
     index++;
   }
@@ -9351,6 +10024,20 @@ int mbr_reson7k3_rd_SoundVelocity(int verbose, char *buffer, void *store_ptr, in
   index = header->Offset + 4;
   mb_get_binary_float(true, &buffer[index], &(SoundVelocity->soundvelocity));
   index += 4;
+
+  /* temperature and pressure are present only from IO Module V4.0.0.8 on */
+  if (header->Size >= (unsigned int)index + 8 + MBSYS_RESON7K_RECORDTAIL_SIZE) {
+    SoundVelocity->optionaldata = true;
+    mb_get_binary_float(true, &buffer[index], &(SoundVelocity->temperature));
+    index += 4;
+    mb_get_binary_float(true, &buffer[index], &(SoundVelocity->pressure));
+    index += 4;
+  }
+  else {
+    SoundVelocity->optionaldata = false;
+    SoundVelocity->temperature = 0.0;
+    SoundVelocity->pressure = 0.0;
+  }
 
   /* set kind */
   if (status == MB_SUCCESS) {
@@ -9678,11 +10365,58 @@ int mbr_reson7k3_rd_ProfileAverageTemperature(int verbose, char *buffer, void *s
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Set the time of the ping being returned from its detection record (7027 or 7047) */
+static void mbr_reson7k3_ping_time(int verbose, struct mbsys_reson7k3_struct *store) {
+  s7k3_header *header = NULL;
+  if (store->read_RawDetection)
+    header = &(store->RawDetection.header);
+  else if (store->read_SegmentedRawDetection)
+    header = &(store->SegmentedRawDetection.header);
+  if (header == NULL)
+    return;
+  int time_j[5];
+  time_j[0] = header->s7kTime.Year;
+  time_j[1] = header->s7kTime.Day;
+  time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+  time_j[3] = (int)header->s7kTime.Seconds;
+  time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+  mb_get_itime(verbose, time_j, store->time_i);
+  mb_get_time(verbose, store->time_i, &(store->time_d));
+}
+/*--------------------------------------------------------------------*/
+/* Mark the records of a ping as not read, before the records of a new ping are read */
+static void mbr_reson7k3_reset_ping_flags(struct mbsys_reson7k3_struct *store) {
+  store->read_ProcessedSideScan = false;
+  store->read_SonarSettings = false;
+  store->read_MatchFilter = false;
+  // Do not reset BeamGeometry as it does not come for every ping when data are logged by PDS
+  // store->read_BeamGeometry = false;
+  store->read_Bathymetry = false;
+  store->read_SideScan = false;
+  store->read_WaterColumn = false;
+  store->read_VerticalDepth = false;
+  store->read_TVG = false;
+  store->read_Image = false;
+  store->read_PingMotion = false;
+  store->read_AdaptiveGate = false;
+  store->read_DetectionDataSetup = false;
+  store->read_Beamformed = false;
+  store->read_VernierProcessingDataRaw = false;
+  store->read_RawDetection = false;
+  store->read_Snippet = false;
+  store->read_VernierProcessingDataFiltered = false;
+  store->read_CompressedBeamformedMagnitude = false;
+  store->read_CompressedWaterColumn = false;
+  store->read_SegmentedRawDetection = false;
+  store->read_CalibratedBeam = false;
+  store->read_CalibratedSideScan = false;
+  store->read_SnippetBackscatteringStrength = false;
+  store->read_RemoteControlSonarSettings = false;
+}
+/*--------------------------------------------------------------------*/
 int mbr_reson7k3_rd_data(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
   int status = MB_SUCCESS;
-  s7k3_header *header = NULL;
   s7k3_RawDetection *RawDetection;
-  s7k3_SegmentedRawDetection *SegmentedRawDetection;
   int skip;
   size_t read_len;
 
@@ -9716,10 +10450,9 @@ int mbr_reson7k3_rd_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
   int *deviceid = (int *)&mb_io_ptr->save10;
   unsigned short *enumerator = (unsigned short *)&mb_io_ptr->save11;
   int *fileheaders = (int *)&mb_io_ptr->save12;
-  double *last_7k_time_d = (double *)&mb_io_ptr->saved5;
   unsigned int *icatalog = (unsigned int *)&mb_io_ptr->save15;
   int *kluge_fix7ktimestamps = (int *)&mb_io_ptr->save20;
-  double *kluge_fix7ktimestamps_targetoffset = (double *)&mb_io_ptr->saved1;
+  double *kluge_fix7ktimestamps_targetoffset = (double *)&mb_io_ptr->saved3;
 
   /* set file position */
   mb_io_ptr->file_pos = mb_io_ptr->file_bytes;
@@ -9745,7 +10478,17 @@ int mbr_reson7k3_rd_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
     else if (mb_io_ptr->mbsp != NULL) {
       read_len = (size_t)MBSYS_RESON7K_BUFFER_STARTSIZE;
       status = mb_fileio_get(verbose, mbio_ptr, buffer, &read_len, error);
-      mbr_reson7k3_chk_header(verbose, mbio_ptr, buffer, recordid, deviceid, enumerator, size);
+
+      /* skip a record whose header is broken or whose size exceeds what was
+          read, so that the record parsers never read past the buffer */
+      if (status == MB_SUCCESS
+          && (mbr_reson7k3_chk_header(verbose, mbio_ptr, buffer, recordid, deviceid, enumerator, size) != MB_SUCCESS
+              || *size > read_len)) {
+        if (verbose > 0)
+          fprintf(stderr, "MBF_reson7k3 skipped a socket record with a bad header or size: recordid:%d size:%u read:%zu\n",
+                  *recordid, *size, read_len);
+        *recordid = R7KRECID_None;
+      }
     }
 #endif
 
@@ -9756,14 +10499,28 @@ int mbr_reson7k3_rd_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
 
       /* if FileCatalog has been read then set file pointer to read the next
           record header on the sorted list of records */
+      bool catalog_finished = false;
       if (store->FileCatalog_read.n > 0 && *icatalog < store->FileCatalog_read.n) {
         fseek(mb_io_ptr->mbfp, store->FileCatalog_read.filecatalogdata[*icatalog].offset, SEEK_SET);
         (*icatalog)++;
       }
 
+      /* if every record on the FileCatalog list has been read, the data are
+          finished - do not read on from the current file position, which may
+          lie before records already read in catalog order */
+      else if (store->FileCatalog_read.n > 0) {
+        catalog_finished = true;
+      }
+
       /* read next record header into buffer */
-      read_len = (size_t)MBSYS_RESON7K_VERSIONSYNCSIZE;
-      status = mb_fileio_get(verbose, mbio_ptr, buffer, &read_len, error);
+      if (catalog_finished) {
+        status = MB_FAILURE;
+        *error = MB_ERROR_EOF;
+      }
+      else {
+        read_len = (size_t)MBSYS_RESON7K_VERSIONSYNCSIZE;
+        status = mb_fileio_get(verbose, mbio_ptr, buffer, &read_len, error);
+      }
 
       /* check header - if not a good header read a byte
           at a time until a good header is found */
@@ -9799,7 +10556,7 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
       store->type = *recordid;
 
       /* allocate memory to read rest of record if necessary */
-      if (*bufferalloc < *size) {
+      if (status == MB_SUCCESS && *bufferalloc < *size) {
         status = mb_reallocd(verbose, __FILE__, __LINE__, *size, (void **)bufferptr, error);
         if (status == MB_SUCCESS)
           status = mb_reallocd(verbose, __FILE__, __LINE__, *size, (void **)buffersaveptr, error);
@@ -9880,30 +10637,16 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
               buffersave[i] = buffer[i];
 
             /* get the time */
-            if (store->read_RawDetection) {
-              RawDetection = &(store->RawDetection);
-              header = &(RawDetection->header);
-            }
-            else if (store->read_SegmentedRawDetection) {
-              SegmentedRawDetection = &(store->SegmentedRawDetection);
-              header = &(SegmentedRawDetection->header);
-            }
-            int time_j[5];
-            time_j[0] = header->s7kTime.Year;
-            time_j[1] = header->s7kTime.Day;
-            time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
-            time_j[3] = (int)header->s7kTime.Seconds;
-            time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
-            mb_get_itime(verbose, time_j, store->time_i);
-            mb_get_time(verbose, store->time_i, &(store->time_d));
+            mbr_reson7k3_ping_time(verbose, store);
           }
 
-          /* not a complete record unless there is bathymetry, drop the partial ping */
+          /* not a complete record unless there is bathymetry, drop the partial ping
+              and start the new ping without the records of the dropped one */
           else {
             done = false;
-            *last_ping = -1;
             *last_ping = *new_ping;
             *save_flag = false;
+            mbr_reson7k3_reset_ping_flags(store);
           }
         }
         else if (*last_ping >= 0 && *new_ping >= 0 && *last_ping == *new_ping) {
@@ -9913,31 +10656,7 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
           done = false;
           *current_ping = -1;
           *last_ping = *new_ping;
-          store->read_ProcessedSideScan = false;
-          store->read_SonarSettings = false;
-          store->read_MatchFilter = false;
-          // Do not reset BeamGeometry as it does not come for every ping when data are logged by PDS
-          // store->read_BeamGeometry = false;
-          store->read_Bathymetry = false;
-          store->read_SideScan = false;
-          store->read_WaterColumn = false;
-          store->read_VerticalDepth = false;
-          store->read_TVG = false;
-          store->read_Image = false;
-          store->read_PingMotion = false;
-          store->read_DetectionDataSetup = false;
-          store->read_Beamformed = false;
-          store->read_VernierProcessingDataRaw = false;
-          store->read_RawDetection = false;
-          store->read_Snippet = false;
-          store->read_VernierProcessingDataFiltered = false;
-          store->read_CompressedBeamformedMagnitude = false;
-          store->read_CompressedWaterColumn = false;
-          store->read_SegmentedRawDetection = false;
-          store->read_CalibratedBeam = false;
-          store->read_CalibratedSideScan = false;
-          store->read_SnippetBackscatteringStrength = false;
-          store->read_RemoteControlSonarSettings = false;
+          mbr_reson7k3_reset_ping_flags(store);
         }
       }
     }
@@ -9959,22 +10678,7 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
           buffersave[i] = buffer[i];
 
         /* get the time */
-        if (store->read_RawDetection) {
-          RawDetection = &(store->RawDetection);
-          header = &(RawDetection->header);
-        }
-        else if (store->read_SegmentedRawDetection) {
-          SegmentedRawDetection = &(store->SegmentedRawDetection);
-          header = &(SegmentedRawDetection->header);
-        }
-        int time_j[5];
-        time_j[0] = header->s7kTime.Year;
-        time_j[1] = header->s7kTime.Day;
-        time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
-        time_j[3] = (int)header->s7kTime.Seconds;
-        time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
-        mb_get_itime(verbose, time_j, store->time_i);
-        mb_get_time(verbose, store->time_i, &(store->time_d));
+        mbr_reson7k3_ping_time(verbose, store);
       }
 
       /* not a complete record unless there is bathymetry, drop the partial ping */
@@ -9996,8 +10700,7 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
         *save_flag = false;
         *last_ping = -1;
         store->kind = MB_DATA_DATA;
-        store->time_d = *last_7k_time_d;
-        mb_get_date(verbose, store->time_d, store->time_i);
+        mbr_reson7k3_ping_time(verbose, store);
       } else {
         status = MB_FAILURE;
         *error = MB_ERROR_EOF;
@@ -10167,9 +10870,695 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
     }
 #endif
 
-    if (status == MB_SUCCESS && !done && !*save_flag 
+    /* list the record type and print the record contents if requested - done
+        after the record has been parsed below, so that the contents printed are
+        those of this record */
+    const bool debug_record = status == MB_SUCCESS && !done && !*save_flag
     		&& (mb_io_ptr->enable_debug_record_type_listing 
-    				|| mb_io_ptr->num_debug_record_identifiers > 0)) {
+    				|| mb_io_ptr->num_debug_record_identifiers > 0);
+
+    /* set done if read failure */
+    if (status == MB_FAILURE) {
+#ifdef MBR_RESON7K3_DEBUG2
+      fprintf(stderr, "call nothing, read failure:                              %4.4X | %d\n", store->type, store->type);
+#endif
+      done = true;
+    }
+
+    /* if possible and needed parse the data record now */
+    if (status == MB_SUCCESS && !done) {
+      struct s7k3_header_struct *header = NULL;
+
+      if (*recordid == R7KRECID_ReferencePoint) {
+        status = mbr_reson7k3_rd_ReferencePoint(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_ReferencePoint++;
+        }
+      }
+      else if (*recordid == R7KRECID_UncalibratedSensorOffset) {
+        status = mbr_reson7k3_rd_UncalibratedSensorOffset(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_UncalibratedSensorOffset++;
+        }
+      }
+      else if (*recordid == R7KRECID_CalibratedSensorOffset) {
+        status = mbr_reson7k3_rd_CalibratedSensorOffset(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_CalibratedSensorOffset++;
+        }
+      }
+      else if (*recordid == R7KRECID_Position) {
+        status = mbr_reson7k3_rd_Position(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Position++;
+        }
+      }
+      else if (*recordid == R7KRECID_CustomAttitude) {
+        status = mbr_reson7k3_rd_CustomAttitude(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_CustomAttitude++;
+        }
+      }
+      else if (*recordid == R7KRECID_Tide) {
+        status = mbr_reson7k3_rd_Tide(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Tide++;
+        }
+      }
+      else if (*recordid == R7KRECID_Altitude) {
+        status = mbr_reson7k3_rd_Altitude(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Altitude++;
+        }
+      }
+      else if (*recordid == R7KRECID_MotionOverGround) {
+        status = mbr_reson7k3_rd_MotionOverGround(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_MotionOverGround++;
+        }
+      }
+      else if (*recordid == R7KRECID_Depth) {
+        status = mbr_reson7k3_rd_Depth(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Depth++;
+        }
+      }
+      else if (*recordid == R7KRECID_SoundVelocityProfile) {
+        status = mbr_reson7k3_rd_SoundVelocityProfile(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SoundVelocityProfile++;
+        }
+      }
+      else if (*recordid == R7KRECID_CTD) {
+        status = mbr_reson7k3_rd_CTD(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_CTD++;
+        }
+      }
+      else if (*recordid == R7KRECID_Geodesy) {
+        status = mbr_reson7k3_rd_Geodesy(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Geodesy++;
+        }
+      }
+      else if (*recordid == R7KRECID_RollPitchHeave) {
+        status = mbr_reson7k3_rd_RollPitchHeave(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_RollPitchHeave++;
+        }
+      }
+      else if (*recordid == R7KRECID_Heading) {
+        status = mbr_reson7k3_rd_Heading(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Heading++;
+        }
+      }
+      else if (*recordid == R7KRECID_SurveyLine) {
+        status = mbr_reson7k3_rd_SurveyLine(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SurveyLine++;
+        }
+      }
+      else if (*recordid == R7KRECID_Navigation) {
+        status = mbr_reson7k3_rd_Navigation(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Navigation++;
+        }
+      }
+      else if (*recordid == R7KRECID_Attitude) {
+        status = mbr_reson7k3_rd_Attitude(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Attitude++;
+        }
+      }
+      else if (*recordid == R7KRECID_PanTilt) {
+        status = mbr_reson7k3_rd_PanTilt(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_PanTilt++;
+        }
+      }
+      else if (*recordid == R7KRECID_SonarInstallationIDs) {
+        status = mbr_reson7k3_rd_SonarInstallationIDs(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SonarInstallationIDs++;
+        }
+      }
+      else if (*recordid == R7KRECID_Mystery) {
+        status = mbr_reson7k3_rd_Mystery(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Mystery++;
+        }
+      }
+      else if (*recordid == R7KRECID_SonarPipeEnvironment) {
+        status = mbr_reson7k3_rd_SonarPipeEnvironment(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SonarPipeEnvironment++;
+        }
+      }
+      else if (*recordid == R7KRECID_ContactOutput) {
+        status = mbr_reson7k3_rd_ContactOutput(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_ContactOutput++;
+        }
+      }
+      else if (*recordid == R7KRECID_ProcessedSideScan) {
+        status = mbr_reson7k3_rd_ProcessedSideScan(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_ProcessedSideScan++;
+          store->read_ProcessedSideScan = true;
+        }
+      }
+      else if (*recordid == R7KRECID_SonarSettings) {
+        status = mbr_reson7k3_rd_SonarSettings(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_SonarSettings++;
+          store->read_SonarSettings = true;
+          s7k3_SonarSettings *SonarSettings = &(store->SonarSettings);
+          header = &(SonarSettings->header);
+        }
+      }
+      else if (*recordid == R7KRECID_Configuration) {
+        status = mbr_reson7k3_rd_Configuration(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Configuration++;
+        }
+      }
+      else if (*recordid == R7KRECID_MatchFilter) {
+        status = mbr_reson7k3_rd_MatchFilter(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_MatchFilter++;
+          store->read_MatchFilter = true;
+          s7k3_MatchFilter *MatchFilter = &(store->MatchFilter);
+          header = &(MatchFilter->header);
+        }
+      }
+      else if (*recordid == R7KRECID_FirmwareHardwareConfiguration) {
+        status = mbr_reson7k3_rd_FirmwareHardwareConfiguration(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_FirmwareHardwareConfiguration++;
+        }
+      }
+      else if (*recordid == R7KRECID_BeamGeometry) {
+        status = mbr_reson7k3_rd_BeamGeometry(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_BeamGeometry++;
+          store->read_BeamGeometry = true;
+          s7k3_BeamGeometry *BeamGeometry = &(store->BeamGeometry);
+          header = &(BeamGeometry->header);
+        }
+      }
+      else if (*recordid == R7KRECID_Bathymetry) {
+        status = mbr_reson7k3_rd_Bathymetry(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_Bathymetry++;
+          store->read_Bathymetry = true;
+          s7k3_Bathymetry *Bathymetry = &(store->Bathymetry);
+          header = &(Bathymetry->header);
+        }
+      }
+      else if (*recordid == R7KRECID_SideScan) {
+        status = mbr_reson7k3_rd_SideScan(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_SideScan++;
+          store->read_SideScan = true;
+          s7k3_SideScan *SideScan = &(store->SideScan);
+          header = &(SideScan->header);
+        }
+      }
+      else if (*recordid == R7KRECID_WaterColumn) {
+        status = mbr_reson7k3_rd_WaterColumn(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_WaterColumn++;
+          store->read_WaterColumn = true;
+          s7k3_WaterColumn *WaterColumn = &(store->WaterColumn);
+          header = &(WaterColumn->header);
+        }
+      }
+      else if (*recordid == R7KRECID_VerticalDepth) {
+        status = mbr_reson7k3_rd_VerticalDepth(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_VerticalDepth++;
+          store->read_VerticalDepth = true;
+          s7k3_VerticalDepth *VerticalDepth = &(store->VerticalDepth);
+          header = &(VerticalDepth->header);
+        }
+      }
+      else if (*recordid == R7KRECID_TVG) {
+        status = mbr_reson7k3_rd_TVG(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_TVG++;
+          store->read_TVG = true;
+          s7k3_TVG *TVG = &(store->TVG);
+          header = &(TVG->header);
+        }
+      }
+      else if (*recordid == R7KRECID_Image) {
+        status = mbr_reson7k3_rd_Image(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_Image++;
+          store->read_Image = true;
+          s7k3_Image *Image = &(store->Image);
+          header = &(Image->header);
+        }
+      }
+      else if (*recordid == R7KRECID_PingMotion) {
+        status = mbr_reson7k3_rd_PingMotion(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_PingMotion++;
+          store->read_PingMotion = true;
+          s7k3_PingMotion *PingMotion = &(store->PingMotion);
+          header = &(PingMotion->header);
+        }
+      }
+      else if (*recordid == R7KRECID_AdaptiveGate) {
+        status = mbr_reson7k3_rd_AdaptiveGate(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_AdaptiveGate++;
+          store->read_AdaptiveGate = true;
+          s7k3_AdaptiveGate *AdaptiveGate = &(store->AdaptiveGate);
+          header = &(AdaptiveGate->header);
+        }
+      }
+      else if (*recordid == R7KRECID_DetectionDataSetup) {
+        status = mbr_reson7k3_rd_DetectionDataSetup(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_DetectionDataSetup++;
+          store->read_DetectionDataSetup = true;
+          s7k3_DetectionDataSetup *DetectionDataSetup = &(store->DetectionDataSetup);
+          header = &(DetectionDataSetup->header);
+        }
+      }
+      else if (*recordid == R7KRECID_Beamformed) {
+        status = mbr_reson7k3_rd_Beamformed(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_Beamformed++;
+          store->read_Beamformed = true;
+          s7k3_Beamformed *Beamformed = &(store->Beamformed);
+          header = &(Beamformed->header);
+        }
+      }
+      else if (*recordid == R7KRECID_VernierProcessingDataRaw) {
+        status = mbr_reson7k3_rd_VernierProcessingDataRaw(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_VernierProcessingDataRaw++;
+          store->read_VernierProcessingDataRaw = true;
+          s7k3_VernierProcessingDataRaw *VernierProcessingDataRaw = &(store->VernierProcessingDataRaw);
+          header = &(VernierProcessingDataRaw->header);
+        }
+      }
+      else if (*recordid == R7KRECID_BITE) {
+        status = mbr_reson7k3_rd_BITE(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_BITE++;
+        }
+      }
+      else if (*recordid == R7KRECID_SonarSourceVersion) {
+        status = mbr_reson7k3_rd_SonarSourceVersion(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SonarSourceVersion++;
+        }
+      }
+      else if (*recordid == R7KRECID_WetEndVersion8k) {
+        status = mbr_reson7k3_rd_WetEndVersion8k(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_WetEndVersion8k++;
+        }
+      }
+      else if (*recordid == R7KRECID_RawDetection) {
+        status = mbr_reson7k3_rd_RawDetection(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_RawDetection++;
+          store->read_RawDetection = true;
+          RawDetection = &(store->RawDetection);
+          header = &(RawDetection->header);
+        }
+      }
+      else if (*recordid == R7KRECID_Snippet) {
+      status = mbr_reson7k3_rd_Snippet(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_Snippet++;
+          store->read_Snippet = true;
+          s7k3_Snippet *Snippet = &(store->Snippet);
+          header = &(Snippet->header);
+        }
+      }
+      else if (*recordid == R7KRECID_VernierProcessingDataFiltered) {
+        status = mbr_reson7k3_rd_VernierProcessingDataFiltered(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_VernierProcessingDataFiltered++;
+          store->read_VernierProcessingDataFiltered = true;
+          s7k3_VernierProcessingDataFiltered *VernierProcessingDataFiltered = &(store->VernierProcessingDataFiltered);
+          header = &(VernierProcessingDataFiltered->header);
+        }
+      }
+      else if (*recordid == R7KRECID_InstallationParameters) {
+        status = mbr_reson7k3_rd_InstallationParameters(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_InstallationParameters++;
+        }
+      }
+      else if (*recordid == R7KRECID_BITESummary) {
+        status = mbr_reson7k3_rd_BITESummary(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_BITESummary++;
+        }
+      }
+      else if (*recordid == R7KRECID_CompressedBeamformedMagnitude) {
+        status = mbr_reson7k3_rd_CompressedBeamformedMagnitude(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_CompressedBeamformedMagnitude++;
+          store->read_CompressedBeamformedMagnitude = true;
+          s7k3_CompressedBeamformedMagnitude *CompressedBeamformedMagnitude = &(store->CompressedBeamformedMagnitude);
+          header = &(CompressedBeamformedMagnitude->header);
+        }
+      }
+      else if (*recordid == R7KRECID_CompressedWaterColumn) {
+        status = mbr_reson7k3_rd_CompressedWaterColumn(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_CompressedWaterColumn++;
+          store->read_CompressedWaterColumn = true;
+          s7k3_CompressedWaterColumn *CompressedWaterColumn = &(store->CompressedWaterColumn);
+          header = &(CompressedWaterColumn->header);
+        }
+        else {
+          /* a rejected record leaves its ping without water column, also when the
+              ping already had a 7042 record or the flag is left over from a dropped
+              partial ping */
+          store->read_CompressedWaterColumn = false;
+        }
+      }
+      else if (*recordid == R7KRECID_SegmentedRawDetection) {
+        status = mbr_reson7k3_rd_SegmentedRawDetection(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_SegmentedRawDetection++;
+          store->read_SegmentedRawDetection = true;
+          s7k3_SegmentedRawDetection *SegmentedRawDetection = &(store->SegmentedRawDetection);
+          header = &(SegmentedRawDetection->header);
+        }
+      }
+      else if (*recordid == R7KRECID_CalibratedBeam) {
+        status = mbr_reson7k3_rd_CalibratedBeam(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_CalibratedBeam++;
+          store->read_CalibratedBeam = true;
+          s7k3_CalibratedBeam *CalibratedBeam = &(store->CalibratedBeam);
+          header = &(CalibratedBeam->header);
+        }
+      }
+      else if (*recordid == R7KRECID_SystemEvents) {
+        status = mbr_reson7k3_rd_SystemEvents(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SystemEvents++;
+        }
+      }
+      else if (*recordid == R7KRECID_SystemEventMessage) {
+        status = mbr_reson7k3_rd_SystemEventMessage(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SystemEventMessage++;
+        }
+      }
+      else if (*recordid == R7KRECID_RDRRecordingStatus) {
+        status = mbr_reson7k3_rd_RDRRecordingStatus(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_RDRRecordingStatus++;
+        }
+      }
+      else if (*recordid == R7KRECID_Subscriptions) {
+        status = mbr_reson7k3_rd_Subscriptions(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_Subscriptions++;
+        }
+      }
+      else if (*recordid == R7KRECID_RDRStorageRecording) {
+        status = mbr_reson7k3_rd_RDRStorageRecording(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_RDRStorageRecording++;
+        }
+      }
+      else if (*recordid == R7KRECID_CalibrationStatus) {
+        status = mbr_reson7k3_rd_CalibrationStatus(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_CalibrationStatus++;
+        }
+      }
+      else if (*recordid == R7KRECID_CalibratedSideScan) {
+        status = mbr_reson7k3_rd_CalibratedSideScan(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_CalibratedSideScan++;
+          store->read_CalibratedSideScan = true;
+          s7k3_CalibratedSideScan *CalibratedSideScan = &(store->CalibratedSideScan);
+          header = &(CalibratedSideScan->header);
+        }
+      }
+      else if (*recordid == R7KRECID_SnippetBackscatteringStrength) {
+        status = mbr_reson7k3_rd_SnippetBackscatteringStrength(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_SnippetBackscatteringStrength++;
+          store->read_SnippetBackscatteringStrength = true;
+          s7k3_SnippetBackscatteringStrength *SnippetBackscatteringStrength = &(store->SnippetBackscatteringStrength);
+          header = &(SnippetBackscatteringStrength->header);
+        }
+      }
+      else if (*recordid == R7KRECID_MB2Status) {
+        status = mbr_reson7k3_rd_MB2Status(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_MB2Status++;
+        }
+      }
+      else if (*recordid == R7KRECID_FileHeader) {
+        status = mbr_reson7k3_rd_FileHeader(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          (*fileheaders)++;
+          done = true;
+          store->nrec_FileHeader++;
+        }
+//mbsys_reson7k3_print_FileHeader(verbose, &store->FileHeader, error);
+
+        // If the FileHeader record indicates the file ends with a FileCatalog
+        // record, then jump to the end of file, read the FileCatalog, and jump
+        // back to the current location.
+        if (status == MB_SUCCESS && store->FileHeader.optionaldata
+            && store->FileHeader.file_catalog_size > 0
+            && store->FileHeader.file_catalog_offset > 0
+            && mb_io_ptr->mbfp != NULL) {
+          // save current file location
+          int fpos_current = ftell(mb_io_ptr->mbfp);
+
+          // move to start of FileCatalog record
+          /* int fstatus = */ fseek(mb_io_ptr->mbfp, store->FileHeader.file_catalog_offset, SEEK_SET);
+
+          // Most of the time the FileHeader.file_catalog_size value is the size
+          // of the entire FileCatalog record as per the format spec, but sometimes
+          // it is just the size of the catalog list at 48 bytes per entry.
+          // This has been documented in sample Hydrosweep data from R/V Polarstern.
+          // Check for cases where the size is an even multiple of 48 - in these
+          // cases add 82 bytes so the entire record is read
+          if (store->FileHeader.file_catalog_size % 48 == 0) {
+            store->FileHeader.file_catalog_size += MBSYS_RESON7K_RECORDHEADER_SIZE
+                                                  + R7KHDRSIZE_FileCatalog
+                                                  + MBSYS_RESON7K_RECORDTAIL_SIZE;
+          }
+
+          /* allocate memory to read record if necessary */
+          if (*bufferalloc < store->FileHeader.file_catalog_size) {
+            status = mb_reallocd(verbose, __FILE__, __LINE__, store->FileHeader.file_catalog_size, (void **)bufferptr, error);
+            if (status == MB_SUCCESS)
+              status = mb_reallocd(verbose, __FILE__, __LINE__, store->FileHeader.file_catalog_size, (void **)buffersaveptr, error);
+            if (status != MB_SUCCESS) {
+              *bufferalloc = 0;
+              done = true;
+            }
+            else {
+              *bufferalloc = store->FileHeader.file_catalog_size;
+              buffer = (char *)*bufferptr;
+              buffersave = (char *)*buffersaveptr;
+            }
+          }
+
+          // read the entire record into the buffer
+          if (status == MB_SUCCESS) {
+            read_len = (size_t)(store->FileHeader.file_catalog_size);
+            status = mb_fileio_get(verbose, mbio_ptr, buffer, &read_len, error);
+          }
+
+          // parse the FileCatalog record
+          if (status == MB_SUCCESS) {
+//mbsys_reson7k3_print_FileHeader(verbose, &store->FileHeader, error);
+            status = mbr_reson7k3_rd_FileCatalog(verbose, buffer, mbio_ptr, store_ptr, error);
+            if (status == MB_SUCCESS) {
+              store->nrec_FileCatalog = 1;
+            }
+//mbsys_reson7k3_print_FileCatalog(verbose, &store->FileCatalog_read, error);
+          }
+
+          // reset kind and type to FileHeader
+          store->kind = MB_DATA_HEADER;
+          store->type = R7KRECID_FileHeader;
+
+          // reset file position
+          /* fstatus = */ fseek(mb_io_ptr->mbfp, fpos_current, SEEK_SET);
+          *icatalog = 1;
+
+        }
+      }
+      else if (*recordid == R7KRECID_FileCatalog) {
+        //status = mbr_reson7k3_rd_FileCatalog(verbose, buffer, mbio_ptr, store_ptr, error);
+        //if (status == MB_SUCCESS) {
+        //  done = true;
+        //  store->nrec_FileCatalog = 1;
+        //}
+//mbsys_reson7k3_print_FileCatalog(verbose, &store->FileCatalog_read, error);
+      }
+      else if (*recordid == R7KRECID_TimeMessage) {
+        status = mbr_reson7k3_rd_TimeMessage(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_TimeMessage++;
+        }
+      }
+      else if (*recordid == R7KRECID_RemoteControl) {
+        status = mbr_reson7k3_rd_RemoteControl(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_RemoteControl++;
+        }
+      }
+      else if (*recordid == R7KRECID_RemoteControlAcknowledge) {
+        status = mbr_reson7k3_rd_RemoteControlAcknowledge(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_RemoteControlAcknowledge++;
+        }
+      }
+      else if (*recordid == R7KRECID_RemoteControlNotAcknowledge) {
+        status = mbr_reson7k3_rd_RemoteControlNotAcknowledge(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_RemoteControlNotAcknowledge++;
+        }
+      }
+      else if (*recordid == R7KRECID_RemoteControlSonarSettings) {
+        status = mbr_reson7k3_rd_RemoteControlSonarSettings(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          store->nrec_RemoteControlSonarSettings++;
+          store->read_RemoteControlSonarSettings = true;
+          s7k3_RemoteControlSonarSettings *RemoteControlSonarSettings = &(store->RemoteControlSonarSettings);
+          header = &(RemoteControlSonarSettings->header);
+        }
+      }
+      else if (*recordid == R7KRECID_CommonSystemSettings) {
+        status = mbr_reson7k3_rd_CommonSystemSettings(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_CommonSystemSettings++;
+        }
+      }
+      else if (*recordid == R7KRECID_SVFiltering) {
+        status = mbr_reson7k3_rd_SVFiltering(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SVFiltering++;
+        }
+      }
+      else if (*recordid == R7KRECID_SystemLockStatus) {
+        status = mbr_reson7k3_rd_SystemLockStatus(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SystemLockStatus++;
+        }
+      }
+      else if (*recordid == R7KRECID_SoundVelocity) {
+        status = mbr_reson7k3_rd_SoundVelocity(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SoundVelocity++;
+        }
+      }
+      else if (*recordid == R7KRECID_AbsorptionLoss) {
+        status = mbr_reson7k3_rd_AbsorptionLoss(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_AbsorptionLoss++;
+        }
+      }
+      else if (*recordid == R7KRECID_SpreadingLoss) {
+      status = mbr_reson7k3_rd_SpreadingLoss(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_SpreadingLoss++;
+        }
+      }
+      else if (*recordid == R7KRECID_ProfileAverageSalinity) {
+      status = mbr_reson7k3_rd_ProfileAverageSalinity(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_ProfileAverageSalinity++;
+        }
+      }
+      else if (*recordid == R7KRECID_ProfileAverageTemperature) {
+      status = mbr_reson7k3_rd_ProfileAverageTemperature(verbose, buffer, store_ptr, error);
+        if (status == MB_SUCCESS) {
+          done = true;
+          store->nrec_ProfileAverageTemperature++;
+        }
+      }
+         
+      /* if specified by kluge_fix7ktimestamps then record timestamp may have been
+         changed in the FileCatalog - if so also change the record header timestamp */
+      if (header != NULL) {
+        int kluge_fix7ktimestamps = mb_io_ptr->save21;
+  		if (kluge_fix7ktimestamps && store->FileCatalog_read.n > 0) {
+		  s7k3_FileCatalog *FileCatalog = &(store->FileCatalog_read);
+		  int iicatalog = *icatalog - 1;
+		  s7k3_filecatalogdata *filecatalogdata = &FileCatalog->filecatalogdata[iicatalog];
+		  header->s7kTime.Year = filecatalogdata->s7kTime.Year;
+		  header->s7kTime.Day = filecatalogdata->s7kTime.Day;
+		  header->s7kTime.Seconds = filecatalogdata->s7kTime.Seconds;
+		  header->s7kTime.Hours = filecatalogdata->s7kTime.Hours;
+		  header->s7kTime.Minutes = filecatalogdata->s7kTime.Minutes;
+  		}
+  	  }
+
+    }
+
+    /* list the record type and print the record contents if requested */
+    if (debug_record) {
       fprintf(stderr, "Reading record id: %4.4X  %4.4d | %4.4X  %4.4d | %4.4hX  %4.4d |", *recordid, *recordid, *deviceid,
               *deviceid, *enumerator, *enumerator);
       bool print = false;
@@ -10931,677 +12320,6 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
       }
     }
 
-    /* set done if read failure */
-    if (status == MB_FAILURE) {
-#ifdef MBR_RESON7K3_DEBUG2
-      fprintf(stderr, "call nothing, read failure:                              %4.4X | %d\n", store->type, store->type);
-#endif
-      done = true;
-    }
-
-    /* if possible and needed parse the data record now */
-    if (status == MB_SUCCESS && !done) {
-      struct s7k3_header_struct *header = NULL;
-
-      if (*recordid == R7KRECID_ReferencePoint) {
-        status = mbr_reson7k3_rd_ReferencePoint(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_ReferencePoint++;
-        }
-      }
-      else if (*recordid == R7KRECID_UncalibratedSensorOffset) {
-        status = mbr_reson7k3_rd_UncalibratedSensorOffset(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_UncalibratedSensorOffset++;
-        }
-      }
-      else if (*recordid == R7KRECID_CalibratedSensorOffset) {
-        status = mbr_reson7k3_rd_CalibratedSensorOffset(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_CalibratedSensorOffset++;
-        }
-      }
-      else if (*recordid == R7KRECID_Position) {
-        status = mbr_reson7k3_rd_Position(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Position++;
-        }
-      }
-      else if (*recordid == R7KRECID_CustomAttitude) {
-        status = mbr_reson7k3_rd_CustomAttitude(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_CustomAttitude++;
-        }
-      }
-      else if (*recordid == R7KRECID_Tide) {
-        status = mbr_reson7k3_rd_Tide(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Tide++;
-        }
-      }
-      else if (*recordid == R7KRECID_Altitude) {
-        status = mbr_reson7k3_rd_Altitude(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Altitude++;
-        }
-      }
-      else if (*recordid == R7KRECID_MotionOverGround) {
-        status = mbr_reson7k3_rd_MotionOverGround(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_MotionOverGround++;
-        }
-      }
-      else if (*recordid == R7KRECID_Depth) {
-        status = mbr_reson7k3_rd_Depth(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Depth++;
-        }
-      }
-      else if (*recordid == R7KRECID_SoundVelocityProfile) {
-        status = mbr_reson7k3_rd_SoundVelocityProfile(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SoundVelocityProfile++;
-        }
-      }
-      else if (*recordid == R7KRECID_CTD) {
-        status = mbr_reson7k3_rd_CTD(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_CTD++;
-        }
-      }
-      else if (*recordid == R7KRECID_Geodesy) {
-        status = mbr_reson7k3_rd_Geodesy(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Geodesy++;
-        }
-      }
-      else if (*recordid == R7KRECID_RollPitchHeave) {
-        status = mbr_reson7k3_rd_RollPitchHeave(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_RollPitchHeave++;
-        }
-      }
-      else if (*recordid == R7KRECID_Heading) {
-        status = mbr_reson7k3_rd_Heading(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Heading++;
-        }
-      }
-      else if (*recordid == R7KRECID_SurveyLine) {
-        status = mbr_reson7k3_rd_SurveyLine(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SurveyLine++;
-        }
-      }
-      else if (*recordid == R7KRECID_Navigation) {
-        status = mbr_reson7k3_rd_Navigation(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Navigation++;
-        }
-      }
-      else if (*recordid == R7KRECID_Attitude) {
-        status = mbr_reson7k3_rd_Attitude(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Attitude++;
-        }
-      }
-      else if (*recordid == R7KRECID_PanTilt) {
-        status = mbr_reson7k3_rd_PanTilt(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_PanTilt++;
-        }
-      }
-      else if (*recordid == R7KRECID_SonarInstallationIDs) {
-        status = mbr_reson7k3_rd_SonarInstallationIDs(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SonarInstallationIDs++;
-        }
-      }
-      else if (*recordid == R7KRECID_Mystery) {
-        status = mbr_reson7k3_rd_Mystery(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Mystery++;
-        }
-      }
-      else if (*recordid == R7KRECID_SonarPipeEnvironment) {
-        status = mbr_reson7k3_rd_SonarPipeEnvironment(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SonarPipeEnvironment++;
-        }
-      }
-      else if (*recordid == R7KRECID_ContactOutput) {
-        status = mbr_reson7k3_rd_ContactOutput(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_ContactOutput++;
-        }
-      }
-      else if (*recordid == R7KRECID_ProcessedSideScan) {
-        status = mbr_reson7k3_rd_ProcessedSideScan(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_ProcessedSideScan++;
-          store->read_ProcessedSideScan = true;
-        }
-      }
-      else if (*recordid == R7KRECID_SonarSettings) {
-        status = mbr_reson7k3_rd_SonarSettings(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_SonarSettings++;
-          store->read_SonarSettings = true;
-          s7k3_SonarSettings *SonarSettings = &(store->SonarSettings);
-          header = &(SonarSettings->header);
-        }
-      }
-      else if (*recordid == R7KRECID_Configuration) {
-        status = mbr_reson7k3_rd_Configuration(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Configuration++;
-        }
-      }
-      else if (*recordid == R7KRECID_MatchFilter) {
-        status = mbr_reson7k3_rd_MatchFilter(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_MatchFilter++;
-          store->read_MatchFilter = true;
-          s7k3_MatchFilter *MatchFilter = &(store->MatchFilter);
-          header = &(MatchFilter->header);
-        }
-      }
-      else if (*recordid == R7KRECID_FirmwareHardwareConfiguration) {
-        status = mbr_reson7k3_rd_FirmwareHardwareConfiguration(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_FirmwareHardwareConfiguration++;
-        }
-      }
-      else if (*recordid == R7KRECID_BeamGeometry) {
-        status = mbr_reson7k3_rd_BeamGeometry(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_BeamGeometry++;
-          store->read_BeamGeometry = true;
-          s7k3_BeamGeometry *BeamGeometry = &(store->BeamGeometry);
-          header = &(BeamGeometry->header);
-        }
-      }
-      else if (*recordid == R7KRECID_Bathymetry) {
-        status = mbr_reson7k3_rd_Bathymetry(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_Bathymetry++;
-          store->read_Bathymetry = true;
-          s7k3_Bathymetry *Bathymetry = &(store->Bathymetry);
-          header = &(Bathymetry->header);
-        }
-      }
-      else if (*recordid == R7KRECID_SideScan) {
-        status = mbr_reson7k3_rd_SideScan(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_SideScan++;
-          store->read_SideScan = true;
-          s7k3_SideScan *SideScan = &(store->SideScan);
-          header = &(SideScan->header);
-        }
-      }
-      else if (*recordid == R7KRECID_WaterColumn) {
-        status = mbr_reson7k3_rd_WaterColumn(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_WaterColumn++;
-          store->read_WaterColumn = true;
-          s7k3_WaterColumn *WaterColumn = &(store->WaterColumn);
-          header = &(WaterColumn->header);
-        }
-      }
-      else if (*recordid == R7KRECID_VerticalDepth) {
-        status = mbr_reson7k3_rd_VerticalDepth(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_VerticalDepth++;
-          store->read_VerticalDepth = true;
-          s7k3_VerticalDepth *VerticalDepth = &(store->VerticalDepth);
-          header = &(VerticalDepth->header);
-        }
-      }
-      else if (*recordid == R7KRECID_TVG) {
-        status = mbr_reson7k3_rd_TVG(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_TVG++;
-          store->read_TVG = true;
-          s7k3_TVG *TVG = &(store->TVG);
-          header = &(TVG->header);
-        }
-      }
-      else if (*recordid == R7KRECID_Image) {
-        status = mbr_reson7k3_rd_Image(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_Image++;
-          store->read_Image = true;
-          s7k3_Image *Image = &(store->Image);
-          header = &(Image->header);
-        }
-      }
-      else if (*recordid == R7KRECID_PingMotion) {
-        status = mbr_reson7k3_rd_PingMotion(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_PingMotion++;
-          store->read_PingMotion = true;
-          s7k3_PingMotion *PingMotion = &(store->PingMotion);
-          header = &(PingMotion->header);
-        }
-      }
-      else if (*recordid == R7KRECID_AdaptiveGate) {
-        status = mbr_reson7k3_rd_AdaptiveGate(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_AdaptiveGate++;
-        }
-      }
-      else if (*recordid == R7KRECID_DetectionDataSetup) {
-        status = mbr_reson7k3_rd_DetectionDataSetup(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_DetectionDataSetup++;
-          store->read_DetectionDataSetup = true;
-          s7k3_DetectionDataSetup *DetectionDataSetup = &(store->DetectionDataSetup);
-          header = &(DetectionDataSetup->header);
-        }
-      }
-      else if (*recordid == R7KRECID_Beamformed) {
-        status = mbr_reson7k3_rd_Beamformed(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_Beamformed++;
-          store->read_Beamformed = true;
-          s7k3_Beamformed *Beamformed = &(store->Beamformed);
-          header = &(Beamformed->header);
-        }
-      }
-      else if (*recordid == R7KRECID_VernierProcessingDataRaw) {
-        status = mbr_reson7k3_rd_VernierProcessingDataRaw(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_VernierProcessingDataRaw++;
-          store->read_VernierProcessingDataRaw = true;
-          s7k3_VernierProcessingDataRaw *VernierProcessingDataRaw = &(store->VernierProcessingDataRaw);
-          header = &(VernierProcessingDataRaw->header);
-        }
-      }
-      else if (*recordid == R7KRECID_BITE) {
-        status = mbr_reson7k3_rd_BITE(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_BITE++;
-        }
-      }
-      else if (*recordid == R7KRECID_SonarSourceVersion) {
-        status = mbr_reson7k3_rd_SonarSourceVersion(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SonarSourceVersion++;
-        }
-      }
-      else if (*recordid == R7KRECID_WetEndVersion8k) {
-        status = mbr_reson7k3_rd_WetEndVersion8k(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_WetEndVersion8k++;
-        }
-      }
-      else if (*recordid == R7KRECID_RawDetection) {
-        status = mbr_reson7k3_rd_RawDetection(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_RawDetection++;
-          store->read_RawDetection = true;
-          RawDetection = &(store->RawDetection);
-          header = &(RawDetection->header);
-        }
-      }
-      else if (*recordid == R7KRECID_Snippet) {
-      status = mbr_reson7k3_rd_Snippet(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_Snippet++;
-          store->read_Snippet = true;
-          s7k3_Snippet *Snippet = &(store->Snippet);
-          header = &(Snippet->header);
-        }
-      }
-      else if (*recordid == R7KRECID_VernierProcessingDataFiltered) {
-        status = mbr_reson7k3_rd_VernierProcessingDataFiltered(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_VernierProcessingDataFiltered++;
-          store->read_VernierProcessingDataFiltered = true;
-          s7k3_VernierProcessingDataFiltered *VernierProcessingDataFiltered = &(store->VernierProcessingDataFiltered);
-          header = &(VernierProcessingDataFiltered->header);
-        }
-      }
-      else if (*recordid == R7KRECID_InstallationParameters) {
-        status = mbr_reson7k3_rd_InstallationParameters(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_InstallationParameters++;
-        }
-      }
-      else if (*recordid == R7KRECID_BITESummary) {
-        status = mbr_reson7k3_rd_BITESummary(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_BITESummary++;
-        }
-      }
-      else if (*recordid == R7KRECID_CompressedBeamformedMagnitude) {
-        status = mbr_reson7k3_rd_CompressedBeamformedMagnitude(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_CompressedBeamformedMagnitude++;
-          store->read_CompressedBeamformedMagnitude = true;
-          s7k3_CompressedBeamformedMagnitude *CompressedBeamformedMagnitude = &(store->CompressedBeamformedMagnitude);
-          header = &(CompressedBeamformedMagnitude->header);
-        }
-      }
-      else if (*recordid == R7KRECID_CompressedWaterColumn) {
-        status = mbr_reson7k3_rd_CompressedWaterColumn(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_CompressedWaterColumn++;
-          store->read_CompressedWaterColumn = true;
-          s7k3_CompressedWaterColumn *CompressedWaterColumn = &(store->CompressedWaterColumn);
-          header = &(CompressedWaterColumn->header);
-        }
-      }
-      else if (*recordid == R7KRECID_SegmentedRawDetection) {
-        status = mbr_reson7k3_rd_SegmentedRawDetection(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_SegmentedRawDetection++;
-          store->read_SegmentedRawDetection = true;
-          s7k3_SegmentedRawDetection *SegmentedRawDetection = &(store->SegmentedRawDetection);
-          header = &(SegmentedRawDetection->header);
-        }
-      }
-      else if (*recordid == R7KRECID_CalibratedBeam) {
-        status = mbr_reson7k3_rd_CalibratedBeam(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_CalibratedBeam++;
-          store->read_CalibratedBeam = true;
-          s7k3_CalibratedBeam *CalibratedBeam = &(store->CalibratedBeam);
-          header = &(CalibratedBeam->header);
-        }
-      }
-      else if (*recordid == R7KRECID_SystemEvents) {
-        status = mbr_reson7k3_rd_SystemEvents(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SystemEvents++;
-        }
-      }
-      else if (*recordid == R7KRECID_SystemEventMessage) {
-        status = mbr_reson7k3_rd_SystemEventMessage(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SystemEventMessage++;
-        }
-      }
-      else if (*recordid == R7KRECID_RDRRecordingStatus) {
-        status = mbr_reson7k3_rd_RDRRecordingStatus(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_RDRRecordingStatus++;
-        }
-      }
-      else if (*recordid == R7KRECID_Subscriptions) {
-        status = mbr_reson7k3_rd_Subscriptions(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_Subscriptions++;
-        }
-      }
-      else if (*recordid == R7KRECID_RDRStorageRecording) {
-        status = mbr_reson7k3_rd_RDRStorageRecording(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_RDRStorageRecording++;
-        }
-      }
-      else if (*recordid == R7KRECID_CalibrationStatus) {
-        status = mbr_reson7k3_rd_CalibrationStatus(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_CalibrationStatus++;
-        }
-      }
-      else if (*recordid == R7KRECID_CalibratedSideScan) {
-        status = mbr_reson7k3_rd_CalibratedSideScan(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_CalibratedSideScan++;
-          store->read_CalibratedSideScan = true;
-          s7k3_CalibratedSideScan *CalibratedSideScan = &(store->CalibratedSideScan);
-          header = &(CalibratedSideScan->header);
-        }
-      }
-      else if (*recordid == R7KRECID_SnippetBackscatteringStrength) {
-        status = mbr_reson7k3_rd_SnippetBackscatteringStrength(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_SnippetBackscatteringStrength++;
-          store->read_SnippetBackscatteringStrength = true;
-          s7k3_SnippetBackscatteringStrength *SnippetBackscatteringStrength = &(store->SnippetBackscatteringStrength);
-          header = &(SnippetBackscatteringStrength->header);
-        }
-      }
-      else if (*recordid == R7KRECID_MB2Status) {
-        status = mbr_reson7k3_rd_MB2Status(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_MB2Status++;
-        }
-      }
-      else if (*recordid == R7KRECID_FileHeader) {
-        status = mbr_reson7k3_rd_FileHeader(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          (*fileheaders)++;
-          done = true;
-          store->nrec_FileHeader++;
-        }
-//mbsys_reson7k3_print_FileHeader(verbose, &store->FileHeader, error);
-
-        // If the FileHeader record indicates the file ends with a FileCatalog
-        // record, then jump to the end of file, read the FileCatalog, and jump
-        // back to the current location.
-        if (status == MB_SUCCESS && store->FileHeader.optionaldata
-            && store->FileHeader.file_catalog_size > 0
-            && store->FileHeader.file_catalog_offset > 0
-            && mb_io_ptr->mbfp != NULL) {
-          // save current file location
-          int fpos_current = ftell(mb_io_ptr->mbfp);
-
-          // move to start of FileCatalog record
-          /* int fstatus = */ fseek(mb_io_ptr->mbfp, store->FileHeader.file_catalog_offset, SEEK_SET);
-
-          // Most of the time the FileHeader.file_catalog_size value is the size
-          // of the entire FileCatalog record as per the format spec, but sometimes
-          // it is just the size of the catalog list at 48 bytes per entry.
-          // This has been documented in sample Hydrosweep data from R/V Polarstern.
-          // Check for cases where the size is an even multiple of 48 - in these
-          // cases add 82 bytes so the entire record is read
-          if (store->FileHeader.file_catalog_size % 48 == 0) {
-            store->FileHeader.file_catalog_size += MBSYS_RESON7K_RECORDHEADER_SIZE
-                                                  + R7KHDRSIZE_FileCatalog
-                                                  + MBSYS_RESON7K_RECORDTAIL_SIZE;
-          }
-
-          /* allocate memory to read record if necessary */
-          if (*bufferalloc < store->FileHeader.file_catalog_size) {
-            status = mb_reallocd(verbose, __FILE__, __LINE__, store->FileHeader.file_catalog_size, (void **)bufferptr, error);
-            if (status == MB_SUCCESS)
-              status = mb_reallocd(verbose, __FILE__, __LINE__, store->FileHeader.file_catalog_size, (void **)buffersaveptr, error);
-            if (status != MB_SUCCESS) {
-              *bufferalloc = 0;
-              done = true;
-            }
-            else {
-              *bufferalloc = store->FileHeader.file_catalog_size;
-              buffer = (char *)*bufferptr;
-              buffersave = (char *)*buffersaveptr;
-            }
-          }
-
-          // read the entire record into the buffer
-          if (status == MB_SUCCESS) {
-            read_len = (size_t)(store->FileHeader.file_catalog_size);
-            status = mb_fileio_get(verbose, mbio_ptr, buffer, &read_len, error);
-          }
-
-          // parse the FileCatalog record
-          if (status == MB_SUCCESS) {
-//mbsys_reson7k3_print_FileHeader(verbose, &store->FileHeader, error);
-            status = mbr_reson7k3_rd_FileCatalog(verbose, buffer, mbio_ptr, store_ptr, error);
-            if (status == MB_SUCCESS) {
-              store->nrec_FileCatalog = 1;
-            }
-//mbsys_reson7k3_print_FileCatalog(verbose, &store->FileCatalog_read, error);
-          }
-
-          // reset kind and type to FileHeader
-          store->kind = MB_DATA_HEADER;
-          store->type = R7KRECID_FileHeader;
-
-          // reset file position
-          /* fstatus = */ fseek(mb_io_ptr->mbfp, fpos_current, SEEK_SET);
-          *icatalog = 1;
-
-        }
-      }
-      else if (*recordid == R7KRECID_FileCatalog) {
-        //status = mbr_reson7k3_rd_FileCatalog(verbose, buffer, mbio_ptr, store_ptr, error);
-        //if (status == MB_SUCCESS) {
-        //  done = true;
-        //  store->nrec_FileCatalog = 1;
-        //}
-//mbsys_reson7k3_print_FileCatalog(verbose, &store->FileCatalog_read, error);
-      }
-      else if (*recordid == R7KRECID_TimeMessage) {
-        status = mbr_reson7k3_rd_TimeMessage(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_TimeMessage++;
-        }
-      }
-      else if (*recordid == R7KRECID_RemoteControl) {
-        status = mbr_reson7k3_rd_RemoteControl(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_RemoteControl++;
-        }
-      }
-      else if (*recordid == R7KRECID_RemoteControlAcknowledge) {
-        status = mbr_reson7k3_rd_RemoteControlAcknowledge(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_RemoteControlAcknowledge++;
-        }
-      }
-      else if (*recordid == R7KRECID_RemoteControlNotAcknowledge) {
-        status = mbr_reson7k3_rd_RemoteControlNotAcknowledge(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_RemoteControlNotAcknowledge++;
-        }
-      }
-      else if (*recordid == R7KRECID_RemoteControlSonarSettings) {
-        status = mbr_reson7k3_rd_RemoteControlSonarSettings(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          store->nrec_RemoteControlSonarSettings++;
-          store->read_RemoteControlSonarSettings = true;
-          s7k3_RemoteControlSonarSettings *RemoteControlSonarSettings = &(store->RemoteControlSonarSettings);
-          header = &(RemoteControlSonarSettings->header);
-        }
-      }
-      else if (*recordid == R7KRECID_CommonSystemSettings) {
-        status = mbr_reson7k3_rd_CommonSystemSettings(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_CommonSystemSettings++;
-        }
-      }
-      else if (*recordid == R7KRECID_SVFiltering) {
-        status = mbr_reson7k3_rd_SVFiltering(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SVFiltering++;
-        }
-      }
-      else if (*recordid == R7KRECID_SystemLockStatus) {
-        status = mbr_reson7k3_rd_SystemLockStatus(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SystemLockStatus++;
-        }
-      }
-      else if (*recordid == R7KRECID_SoundVelocity) {
-        status = mbr_reson7k3_rd_SoundVelocity(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SoundVelocity++;
-        }
-      }
-      else if (*recordid == R7KRECID_AbsorptionLoss) {
-        status = mbr_reson7k3_rd_AbsorptionLoss(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_AbsorptionLoss++;
-        }
-      }
-      else if (*recordid == R7KRECID_SpreadingLoss) {
-      status = mbr_reson7k3_rd_SpreadingLoss(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_SpreadingLoss++;
-        }
-      }
-      else if (*recordid == R7KRECID_ProfileAverageSalinity) {
-      status = mbr_reson7k3_rd_ProfileAverageSalinity(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_ProfileAverageSalinity++;
-        }
-      }
-      else if (*recordid == R7KRECID_ProfileAverageTemperature) {
-      status = mbr_reson7k3_rd_ProfileAverageTemperature(verbose, buffer, store_ptr, error);
-        if (status == MB_SUCCESS) {
-          done = true;
-          store->nrec_ProfileAverageTemperature++;
-        }
-      }
-         
-      /* if specified by kluge_fix7ktimestamps then record timestamp may have been
-         changed in the FileCatalog - if so also change the record header timestamp */
-      if (header != NULL) {
-        int kluge_fix7ktimestamps = mb_io_ptr->save21;
-  		if (kluge_fix7ktimestamps && store->FileCatalog_read.n > 0) {
-		  s7k3_FileCatalog *FileCatalog = &(store->FileCatalog_read);
-		  int iicatalog = *icatalog - 1;
-		  s7k3_filecatalogdata *filecatalogdata = &FileCatalog->filecatalogdata[iicatalog];
-		  header->s7kTime.Year = filecatalogdata->s7kTime.Year;
-		  header->s7kTime.Day = filecatalogdata->s7kTime.Day;
-		  header->s7kTime.Seconds = filecatalogdata->s7kTime.Seconds;
-		  header->s7kTime.Hours = filecatalogdata->s7kTime.Hours;
-		  header->s7kTime.Minutes = filecatalogdata->s7kTime.Minutes;
-  		}
-  	  }
-
-    }
-
 #ifdef MBR_RESON7K3_DEBUG2
     if (status == MB_SUCCESS && ping_record) {
       fprintf(stderr,"recordid:%d ping_record:%d last_ping:%d new_ping:%d current_ping:%d done:%d status:%d error:%d\n",
@@ -11668,16 +12386,6 @@ Have a nice day...:                              %4.4X | %d\n", store->type, sto
 }
 /*--------------------------------------------------------------------*/
 int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
-  int *preprocess_pars_set;
-  struct mb_preprocess_struct *preprocess_pars;
-  int *platform_set;
-	struct mb_platform_struct **platform_ptr = NULL;
-  double soundspeed;
-  int *asynch_source_nav = NULL;
-  int *asynch_source_sensordepth = NULL;
-  int *asynch_source_heading = NULL;
-  int *asynch_source_attitude = NULL;
-  int *asynch_source_altitude = NULL;
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -11708,15 +12416,12 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
   s7k3_SonarSettings *SonarSettings = &store->SonarSettings;
   s7k3_RawDetection *RawDetection = &store->RawDetection;
   s7k3_SegmentedRawDetection *SegmentedRawDetection = &store->SegmentedRawDetection;
-  preprocess_pars_set = (int *)&mb_io_ptr->save13;
-  preprocess_pars = (struct mb_preprocess_struct *)&mb_io_ptr->preprocess_pars;
-  platform_set = (int *)&mb_io_ptr->save7;
-  platform_ptr = (struct mb_platform_struct **)&mb_io_ptr->saveptr3;
-  asynch_source_nav = (int *)&mb_io_ptr->save16;
-  asynch_source_sensordepth = (int *)&mb_io_ptr->save17;
-  asynch_source_heading = (int *)&mb_io_ptr->save18;
-  asynch_source_attitude = (int *)&mb_io_ptr->save19;
-  asynch_source_altitude = (int *)&mb_io_ptr->save20;
+  struct mb_preprocess_struct *preprocess_pars = (struct mb_preprocess_struct *)&mb_io_ptr->preprocess_pars;
+  int *asynch_source_nav = (int *)&mb_io_ptr->save16;
+  int *asynch_source_sensordepth = (int *)&mb_io_ptr->save17;
+  int *asynch_source_heading = (int *)&mb_io_ptr->save18;
+  int *asynch_source_attitude = (int *)&mb_io_ptr->save19;
+  int *asynch_source_altitude = (int *)&mb_io_ptr->save20;
 
   // Use the following asynchronous data source priority order:
   //    Position lon lat -
@@ -11740,6 +12445,11 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 
   // deal with buffering asynchronous data if status == MB_SUCCESS
   if (status == MB_SUCCESS) {
+
+  	// Note: platform-based sign-flip calibration for heading, roll, and pitch
+  	// is applied centrally by mb_hedint_add()/mb_attint_add() (see mb_navint.c),
+  	// so the raw sensor values are passed through unmodified here. Flipping the
+  	// sign again in this file would cancel out the correction applied there.
 
     // save position, sensordepth, heading if Navigation record
     if (store->kind == MB_DATA_NAV) {
@@ -11779,8 +12489,10 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
         mb_io_ptr->nattitude = 0;
       }
       for (unsigned int i = 0; i < Attitude->n; i++) {
-        mb_attint_add(verbose, mbio_ptr, (double)(store->time_d + 0.001 * ((double)Attitude->delta_time[i])),
-                      (double)(Attitude->heave[i]), (double)(RTD * Attitude->roll[i]), (double)(RTD * Attitude->pitch[i]),
+        mb_attint_add(verbose, mbio_ptr,
+        							(double)(store->time_d + 0.001 * ((double)Attitude->delta_time[i])),
+                      (double)(Attitude->heave[i]),
+                      (double)(RTD * Attitude->roll[i]), (double)(RTD * Attitude->pitch[i]),
                       error);
       }
 
@@ -11790,7 +12502,8 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
         mb_io_ptr->nheading = 0;
       }
       for (unsigned int i = 0; i < Attitude->n; i++) {
-        mb_hedint_add(verbose, mbio_ptr, (double)(store->time_d + 0.001 * ((double)Attitude->delta_time[i])),
+        mb_hedint_add(verbose, mbio_ptr,
+        							(double)(store->time_d + 0.001 * ((double)Attitude->delta_time[i])),
                       (double)(RTD * Attitude->heading[i]), error);
       }
     }
@@ -11828,8 +12541,7 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
         mb_io_ptr->nheading = 0;
       }
       if (*asynch_source_heading == MB_DATA_HEADING) {
-        mb_hedint_add(verbose, mbio_ptr, (double)(store->time_d),
-                      (double)(RTD * Heading->heading), error);
+        mb_hedint_add(verbose, mbio_ptr, (double)(store->time_d), (double)(RTD * Heading->heading), error);
       }
     }
 
@@ -11846,8 +12558,7 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
       if (*asynch_source_attitude == MB_DATA_ATTITUDE1) {
         mb_attint_add(verbose, mbio_ptr, (double)(store->time_d),
                       (double)(RollPitchHeave->heave),
-                      (double)(RTD * RollPitchHeave->roll),
-                      (double)(RTD * RollPitchHeave->pitch), error);
+                      (double)(RTD * RollPitchHeave->roll), (double)(RTD * RollPitchHeave->pitch), error);
       }
     }
 
@@ -11863,11 +12574,9 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
       if (*asynch_source_attitude == MB_DATA_ATTITUDE2) {
         for (unsigned int i = 0; i < CustomAttitude->n; i++) {
           mb_attint_add(verbose, mbio_ptr,
-                    (double)(store->time_d + ((double)i)
-                              / ((double)CustomAttitude->frequency)),
+                    (double)(store->time_d + ((double)i) / ((double)CustomAttitude->frequency)),
                     (double)(CustomAttitude->heave[i]),
-                    (double)(RTD * CustomAttitude->roll[i]),
-                    (double)(RTD * CustomAttitude->pitch[i]), error);
+                    (double)(RTD * CustomAttitude->roll[i]), (double)(RTD * CustomAttitude->pitch[i]), error);
         }
       }
 
@@ -11922,21 +12631,42 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
     fprintf(stderr, "Record returned: type:%d status:%d error:%d\n\n", store->kind, status, *error);
 #endif
 
-  /* if needed calculate bathymetry using preprocess function */
+	/* deal with survey data, which generally means that a set of data records has been 
+		 read that together make up a single ping */
   if (status == MB_SUCCESS && store->kind == MB_DATA_DATA) {
-    if ((store->read_RawDetection
-             && !RawDetection->optionaldata)
-            || (store->read_SegmentedRawDetection
-                && !SegmentedRawDetection->optionaldata)) {
-      /* get platform model if needed */
-      if (!*platform_set) {
-        status = mbsys_reson7k3_extract_platform(verbose, mbio_ptr, store_ptr, &store->kind, (void **)platform_ptr, error);
-        *platform_set = true;
+
+		/* if needed calculate or recalculate bathymetry using preprocess function
+				If preprocessing is specified (mb_io_ptr->preprocess_initialized == true) this 
+		 		is applied whenever a RawDetection or SegmentedRawDetection record has been read, 
+		 		regardless of whether the sonar already embedded its own processed bathymetry 
+		 		(RawDetection->optionaldata == true or SegmentedRawDetection->optionaldata == true)
+		 		If calculated bathymetry do not already exist (optionaldata == false) but 
+		 		preprocessing is not specified then load a platform model if needed, set default 
+		 		preprocess parameters, and apply preprocessing */  
+    if (store->read_RawDetection || store->read_SegmentedRawDetection) {
+			bool preprocess = false;
+			if (mb_io_ptr->preprocess_initialized || 
+							((store->read_RawDetection && !RawDetection->optionaldata)
+							|| (store->read_SegmentedRawDetection && !SegmentedRawDetection->optionaldata))) {
+				preprocess = true;
+			}
+			
+      /* get platform model if needed because bathymetry is not already calculated */
+      if (preprocess && !mb_io_ptr->platform_initialized) {
+        status = mbsys_reson7k3_extract_platform(verbose, mbio_ptr, store_ptr, &store->kind, 
+        																					(void **)&mb_io_ptr->platformptr, error);
+        mb_io_ptr->platform_initialized = true;
       }
 
-      /* set preprocess parameters if needed - have to update counts of ancilliary data arrays each time */
-      if (!*preprocess_pars_set) {
-        preprocess_pars->target_sensor = 0;
+      /* In the case that preprocessing has not been defined (mb_io_ptr->preprocess_initialized == false)
+      		and bathymetry is not already calculated (RawDetection->optionaldata == false) then initialize
+      		the preprocessing parameters. This must be done each time in order to use the
+      		current ancilliary data arrays stored in the mb_io struct and the current sound speed. */
+      if (preprocess && !mb_io_ptr->preprocess_initialized) {
+        if (mb_io_ptr->platformptr != NULL)
+          preprocess_pars->target_sensor = ((struct mb_platform_struct *)mb_io_ptr->platformptr)->source_bathymetry;
+        else
+          preprocess_pars->target_sensor = 0;
 
         preprocess_pars->timestamp_changed = false;
         preprocess_pars->time_d = 0.0;
@@ -11966,9 +12696,10 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
         preprocess_pars->attitude_heave = mb_io_ptr->attitude_heave;
 
         preprocess_pars->n_soundspeed = 1;
-        soundspeed = SonarSettings->sound_velocity;
-        preprocess_pars->soundspeed_time_d = &store->time_d;
-        preprocess_pars->soundspeed_soundspeed = &soundspeed;
+        mb_io_ptr->saved4 = store->time_d;
+        mb_io_ptr->saved5 = SonarSettings->sound_velocity;
+        preprocess_pars->soundspeed_time_d = &mb_io_ptr->saved4;
+        preprocess_pars->soundspeed_soundspeed = &mb_io_ptr->saved5;
 
         preprocess_pars->no_change_survey = false;
         preprocess_pars->multibeam_sidescan_source = MB_PR_SSSOURCE_SNIPPET;
@@ -11995,16 +12726,23 @@ int mbr_rt_reson7k3(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
         preprocess_pars->head2_offsets_pitch = 0.0;
 
         preprocess_pars->n_kluge = 0;
-      } else {
-        preprocess_pars->n_nav = mb_io_ptr->nfix;
-        preprocess_pars->n_sensordepth = mb_io_ptr->nsensordepth;
-        preprocess_pars->n_heading = mb_io_ptr->nheading;
-        preprocess_pars->n_altitude = mb_io_ptr->naltitude;
-        preprocess_pars->n_attitude = mb_io_ptr->nattitude;
       }
 
-      status = mbsys_reson7k3_preprocess(verbose, mbio_ptr, store_ptr,
-                  *platform_ptr, preprocess_pars, error);
+			/* Run the preprocess function to calculate or recalculate bathymetry either if
+					bathymetry have not yet been calculated (store->optionaldata == false) or if 
+					preprocessing has been defined (mb_io_ptr->preprocess_initialized == true) */
+      if (preprocess) {
+      	status = mbsys_reson7k3_preprocess(verbose, mbio_ptr, store_ptr,
+                  mb_io_ptr->platformptr, preprocess_pars, error);
+
+      	/* when reading, return the ping even if no navigation, heading or attitude
+      	    has been read yet - its bathymetry is calculated with the values available,
+      	    as before; only mbpreprocess leaves such pings out */
+      	if (status == MB_FAILURE && *error == MB_ERROR_MISSING_NAVATTITUDE) {
+      	  status = MB_SUCCESS;
+      	  *error = MB_ERROR_NO_ERROR;
+      	}
+      }
     }
 
     else if (!store->read_ProcessedSideScan) {
@@ -16700,6 +17438,7 @@ int mbr_reson7k3_wr_VernierProcessingDataRaw(int verbose, int *bufferalloc, char
   /* figure out size of output record */
   *size = MBSYS_RESON7K_RECORDHEADER_SIZE + MBSYS_RESON7K_RECORDTAIL_SIZE;
   *size += R7KHDRSIZE_VernierProcessingDataRaw;
+  *size += 12 * VernierProcessingDataRaw->beam_number * VernierProcessingDataRaw->decimated_samples;
 
   /* allocate memory to write rest of record if necessary */
   if (*bufferalloc < *size) {
@@ -16775,37 +17514,37 @@ int mbr_reson7k3_wr_VernierProcessingDataRaw(int verbose, int *bufferalloc, char
     }
     for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
       for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[i].angle[j], &buffer[index]);
+        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[j].angle[i], &buffer[index]);
         index += 2;
       }
     }
     for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
       for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[i].magnitude[j], &buffer[index]);
+        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[j].magnitude[i], &buffer[index]);
         index += 2;
       }
     }
     for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
       for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[i].coherence[j], &buffer[index]);
+        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[j].coherence[i], &buffer[index]);
         index += 2;
       }
     }
     for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
       for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[i].cross_power[j], &buffer[index]);
+        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[j].cross_power[i], &buffer[index]);
         index += 2;
       }
     }
     for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
       for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[i].quality_factor[j], &buffer[index]);
+        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[j].quality_factor[i], &buffer[index]);
         index += 2;
       }
     }
     for (unsigned int i = 0; i < VernierProcessingDataRaw->decimated_samples; i++) {
       for (int j = 0; j < VernierProcessingDataRaw->beam_number; j++) {
-        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[i].reserved[j], &buffer[index]);
+        mb_put_binary_short(true, VernierProcessingDataRaw->anglemagnitude[j].reserved[i], &buffer[index]);
         index += 2;
       }
     }
@@ -17631,8 +18370,8 @@ int mbr_reson7k3_wr_VernierProcessingDataFiltered(int verbose, int *bufferalloc,
     index += 4;
     mb_put_binary_short(true, VernierProcessingDataFiltered->multi_ping, &buffer[index]);
     index += 2;
-    mb_put_binary_int(true, VernierProcessingDataFiltered->number_soundings, &buffer[index]);
-    index += 4;
+    mb_put_binary_short(true, VernierProcessingDataFiltered->number_soundings, &buffer[index]);
+    index += 2;
     mb_put_binary_float(true, VernierProcessingDataFiltered->min_angle, &buffer[index]);
     index += 4;
     mb_put_binary_float(true, VernierProcessingDataFiltered->max_angle, &buffer[index]);
@@ -17647,7 +18386,7 @@ int mbr_reson7k3_wr_VernierProcessingDataFiltered(int verbose, int *bufferalloc,
       index += 4;
       mb_put_binary_float(true, vernierprocessingdatasoundings->elevation, &buffer[index]);
       index += 4;
-      mb_put_binary_float(true, vernierprocessingdatasoundings->elevation, &buffer[index]);
+      mb_put_binary_float(true, vernierprocessingdatasoundings->reserved, &buffer[index]);
       index += 4;
     }
 
@@ -17973,11 +18712,7 @@ int mbr_reson7k3_wr_CompressedBeamformedMagnitude(int verbose, int *bufferalloc,
   /* figure out size of output record */
   *size = MBSYS_RESON7K_RECORDHEADER_SIZE + MBSYS_RESON7K_RECORDTAIL_SIZE;
   *size += R7KHDRSIZE_CompressedBeamformedMagnitude;
-
-    // TODO Notdone
-    // Not implemented because documentation is vague about the actual sample size
-    // and because this record is deprecated and unlikely to be part of a 7k3
-    // data stream
+  *size += CompressedBeamformedMagnitude->data_size;
 
   /* allocate memory to write rest of record if necessary */
   if (*bufferalloc < *size) {
@@ -18000,10 +18735,27 @@ int mbr_reson7k3_wr_CompressedBeamformedMagnitude(int verbose, int *bufferalloc,
     status = mbr_reson7k3_wr_header(verbose, buffer, &index, header, error);
 
     /* insert the data */
-    // TODO Notdone
-    // Not implemented because documentation is vague about the actual sample size
-    // and because this record is deprecated and unlikely to be part of a 7k3
-    // data stream
+    index = header->Offset + 4;
+    mb_put_binary_long(true, CompressedBeamformedMagnitude->serial_number, &buffer[index]);
+    index += 8;
+    mb_put_binary_int(true, CompressedBeamformedMagnitude->ping_number, &buffer[index]);
+    index += 4;
+    mb_put_binary_short(true, CompressedBeamformedMagnitude->multi_ping, &buffer[index]);
+    index += 2;
+    mb_put_binary_short(true, CompressedBeamformedMagnitude->number_beams, &buffer[index]);
+    index += 2;
+    mb_put_binary_short(true, CompressedBeamformedMagnitude->flags, &buffer[index]);
+    index += 2;
+    mb_put_binary_float(true, CompressedBeamformedMagnitude->sample_rate, &buffer[index]);
+    index += 4;
+    for (int i = 0; i < 4; i++) {
+      mb_put_binary_int(true, CompressedBeamformedMagnitude->reserved[i], &buffer[index]);
+      index += 4;
+    }
+    if (CompressedBeamformedMagnitude->data_size > 0) {
+      memcpy(&buffer[index], CompressedBeamformedMagnitude->data, CompressedBeamformedMagnitude->data_size);
+      index += CompressedBeamformedMagnitude->data_size;
+    }
 
     /* reset the header size value */
     mb_put_binary_int(true, ((unsigned int)(index + 4)), &buffer[8]);
@@ -18034,6 +18786,7 @@ int mbr_reson7k3_wr_CompressedBeamformedMagnitude(int verbose, int *bufferalloc,
 
   return (status);
 }
+
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_wr_CompressedWaterColumn(int verbose, int *bufferalloc, char **bufferptr, void *store_ptr, int *size, int *error) {
   int status = MB_SUCCESS;
@@ -18761,10 +19514,14 @@ int mbr_reson7k3_wr_RDRRecordingStatus(int verbose, int *bufferalloc, char **buf
 #endif
     mbsys_reson7k3_print_RDRRecordingStatus(verbose, RDRRecordingStatus, error);
 
+  s7k3_rdrrecordingstatusdata *rdrrecordingstatusdata = &(RDRRecordingStatus->rdrrecordingstatusdata);
+
   /* figure out size of output record */
   *size = MBSYS_RESON7K_RECORDHEADER_SIZE + MBSYS_RESON7K_RECORDTAIL_SIZE;
   *size += R7KHDRSIZE_RDRRecordingStatus;
-    // TODO Notdone
+  *size += 4 * (5 + rdrrecordingstatusdata->threshold_length + rdrrecordingstatusdata->included_records
+                + rdrrecordingstatusdata->excluded_records + rdrrecordingstatusdata->included_devices
+                + rdrrecordingstatusdata->excluded_devices);
 
   /* allocate memory to write rest of record if necessary */
   if (*bufferalloc < *size) {
@@ -18787,7 +19544,77 @@ int mbr_reson7k3_wr_RDRRecordingStatus(int verbose, int *bufferalloc, char **buf
     status = mbr_reson7k3_wr_header(verbose, buffer, &index, header, error);
 
     /* insert the data */
-    // TODO Notdone
+    index = header->Offset + 4;
+    mb_put_binary_int(true, RDRRecordingStatus->position, &buffer[index]);
+    index += 4;
+    buffer[index] = (char) RDRRecordingStatus->disk_free;
+    index++;
+    buffer[index] = (char) RDRRecordingStatus->mode;
+    index++;
+    mb_put_binary_int(true, RDRRecordingStatus->filerecords, &buffer[index]);
+    index += 4;
+    mb_put_binary_long(true, RDRRecordingStatus->filesize, &buffer[index]);
+    index += 8;
+    for (int i = 0; i < 10; i++) {
+      buffer[index] = (char) RDRRecordingStatus->first_time[i];
+      index++;
+    }
+    for (int i = 0; i < 10; i++) {
+      buffer[index] = (char) RDRRecordingStatus->last_time[i];
+      index++;
+    }
+    mb_put_binary_int(true, RDRRecordingStatus->totaltime, &buffer[index]);
+    index += 4;
+    memcpy(&buffer[index], RDRRecordingStatus->directory_name, 256);
+    index += 256;
+    memcpy(&buffer[index], RDRRecordingStatus->filename, 256);
+    index += 256;
+    mb_put_binary_int(true, RDRRecordingStatus->error, &buffer[index]);
+    index += 4;
+    mb_put_binary_int(true, RDRRecordingStatus->flags, &buffer[index]);
+    index += 4;
+    mb_put_binary_int(true, RDRRecordingStatus->logger_address, &buffer[index]);
+    index += 4;
+    buffer[index] = (char) RDRRecordingStatus->file_number;
+    index++;
+    buffer[index] = (char) RDRRecordingStatus->ping_data;
+    index++;
+    mb_put_binary_short(true, RDRRecordingStatus->reserved, &buffer[index]);
+    index += 2;
+    for (int i = 0; i < 4; i++) {
+      mb_put_binary_int(true, RDRRecordingStatus->reserved2[i], &buffer[index]);
+      index += 4;
+    }
+    mb_put_binary_int(true, rdrrecordingstatusdata->threshold_length, &buffer[index]);
+    index += 4;
+    for (u32 i = 0; i < rdrrecordingstatusdata->threshold_length; i++) {
+      mb_put_binary_int(true, rdrrecordingstatusdata->threshold_value_array[i], &buffer[index]);
+      index += 4;
+    }
+    mb_put_binary_int(true, rdrrecordingstatusdata->included_records, &buffer[index]);
+    index += 4;
+    for (u32 i = 0; i < rdrrecordingstatusdata->included_records; i++) {
+      mb_put_binary_int(true, rdrrecordingstatusdata->included_records_array[i], &buffer[index]);
+      index += 4;
+    }
+    mb_put_binary_int(true, rdrrecordingstatusdata->excluded_records, &buffer[index]);
+    index += 4;
+    for (u32 i = 0; i < rdrrecordingstatusdata->excluded_records; i++) {
+      mb_put_binary_int(true, rdrrecordingstatusdata->excluded_records_array[i], &buffer[index]);
+      index += 4;
+    }
+    mb_put_binary_int(true, rdrrecordingstatusdata->included_devices, &buffer[index]);
+    index += 4;
+    for (u32 i = 0; i < rdrrecordingstatusdata->included_devices; i++) {
+      mb_put_binary_int(true, rdrrecordingstatusdata->included_devices_array[i], &buffer[index]);
+      index += 4;
+    }
+    mb_put_binary_int(true, rdrrecordingstatusdata->excluded_devices, &buffer[index]);
+    index += 4;
+    for (u32 i = 0; i < rdrrecordingstatusdata->excluded_devices; i++) {
+      mb_put_binary_int(true, rdrrecordingstatusdata->excluded_devices_array[i], &buffer[index]);
+      index += 4;
+    }
 
     /* reset the header size value */
     mb_put_binary_int(true, ((unsigned int)(index + 4)), &buffer[8]);
@@ -18818,6 +19645,7 @@ int mbr_reson7k3_wr_RDRRecordingStatus(int verbose, int *bufferalloc, char **buf
 
   return (status);
 }
+
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_wr_Subscriptions(int verbose, int *bufferalloc, char **bufferptr, void *store_ptr, int *size, int *error) {
   int status = MB_SUCCESS;
@@ -18849,7 +19677,8 @@ int mbr_reson7k3_wr_Subscriptions(int verbose, int *bufferalloc, char **bufferpt
   /* figure out size of output record */
   *size = MBSYS_RESON7K_RECORDHEADER_SIZE + MBSYS_RESON7K_RECORDTAIL_SIZE;
   *size += R7KHDRSIZE_Subscriptions;
-  *size += Subscriptions->n_subscriptions * R7KRDTSIZE_Subscriptions;
+  if (Subscriptions->n_subscriptions > 0)
+    *size += Subscriptions->n_subscriptions * R7KRDTSIZE_Subscriptions;
 
   /* allocate memory to write rest of record if necessary */
   if (*bufferalloc < *size) {
@@ -18872,7 +19701,28 @@ int mbr_reson7k3_wr_Subscriptions(int verbose, int *bufferalloc, char **bufferpt
     status = mbr_reson7k3_wr_header(verbose, buffer, &index, header, error);
 
     /* insert the data */
-    // TODO Notdone
+    index = header->Offset + 4;
+    mb_put_binary_int(true, Subscriptions->n_subscriptions, &buffer[index]);
+    index += 4;
+    for (int j = 0; j < Subscriptions->n_subscriptions; j++) {
+      s7k3_subscriptionsdata *subscriptionsdata = &(Subscriptions->subscriptionsdata[j]);
+      mb_put_binary_int(true, subscriptionsdata->address, &buffer[index]);
+      index += 4;
+      mb_put_binary_short(true, subscriptionsdata->port, &buffer[index]);
+      index += 2;
+      mb_put_binary_short(true, subscriptionsdata->type, &buffer[index]);
+      index += 2;
+      mb_put_binary_int(true, subscriptionsdata->records_number, &buffer[index]);
+      index += 4;
+      for (int i = 0; i < 64; i++) {
+        mb_put_binary_int(true, subscriptionsdata->record_list[i], &buffer[index]);
+        index += 4;
+      }
+      for (int i = 0; i < 128; i++) {
+        mb_put_binary_int(true, subscriptionsdata->reserved[i], &buffer[index]);
+        index += 4;
+      }
+    }
 
     /* reset the header size value */
     mb_put_binary_int(true, ((unsigned int)(index + 4)), &buffer[8]);
@@ -18903,6 +19753,7 @@ int mbr_reson7k3_wr_Subscriptions(int verbose, int *bufferalloc, char **bufferpt
 
   return (status);
 }
+
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_wr_RDRStorageRecording(int verbose, int *bufferalloc, char **bufferptr, void *store_ptr, int *size, int *error) {
   int status = MB_SUCCESS;
@@ -18968,6 +19819,7 @@ int mbr_reson7k3_wr_RDRStorageRecording(int verbose, int *bufferalloc, char **bu
       index += 4;
     }
     buffer[index] = (char) RDRStorageRecording->mode;
+    index++;
     for (unsigned int i = 0; i < 256; i++) {
       buffer[index] = (char) RDRStorageRecording->file_name[i];
       index++;
@@ -19949,6 +20801,7 @@ int mbr_reson7k3_wr_RemoteControl(int verbose, int *bufferalloc, char **bufferpt
   /* figure out size of output record */
   *size = MBSYS_RESON7K_RECORDHEADER_SIZE + MBSYS_RESON7K_RECORDTAIL_SIZE;
   *size += R7KHDRSIZE_RemoteControl;
+  *size += RemoteControl->data_size;
 
   /* allocate memory to write rest of record if necessary */
   if (*bufferalloc < *size) {
@@ -19971,7 +20824,19 @@ int mbr_reson7k3_wr_RemoteControl(int verbose, int *bufferalloc, char **bufferpt
     status = mbr_reson7k3_wr_header(verbose, buffer, &index, header, error);
 
     /* insert the data */
-    // TODO Notdone
+    index = header->Offset + 4;
+    mb_put_binary_int(true, RemoteControl->remote_id, &buffer[index]);
+    index += 4;
+    mb_put_binary_int(true, RemoteControl->ticket, &buffer[index]);
+    index += 4;
+    for (int i = 0; i < 2; i++) {
+      mb_put_binary_long(true, RemoteControl->tracking_n[i], &buffer[index]);
+      index += 8;
+    }
+    if (RemoteControl->data_size > 0) {
+      memcpy(&buffer[index], RemoteControl->data, RemoteControl->data_size);
+      index += RemoteControl->data_size;
+    }
 
     /* reset the header size value */
     mb_put_binary_int(true, ((unsigned int)(index + 4)), &buffer[8]);
@@ -20002,6 +20867,7 @@ int mbr_reson7k3_wr_RemoteControl(int verbose, int *bufferalloc, char **bufferpt
 
   return (status);
 }
+
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_wr_RemoteControlAcknowledge(int verbose, int *bufferalloc, char **bufferptr, void *store_ptr, int *size, int *error) {
   int status = MB_SUCCESS;
@@ -20055,7 +20921,13 @@ int mbr_reson7k3_wr_RemoteControlAcknowledge(int verbose, int *bufferalloc, char
     status = mbr_reson7k3_wr_header(verbose, buffer, &index, header, error);
 
     /* insert the data */
-    // TODO Notdone
+    index = header->Offset + 4;
+    mb_put_binary_int(true, RemoteControlAcknowledge->ticket, &buffer[index]);
+    index += 4;
+    for (int i = 0; i < 2; i++) {
+      mb_put_binary_long(true, RemoteControlAcknowledge->tracking_n[i], &buffer[index]);
+      index += 8;
+    }
 
     /* reset the header size value */
     mb_put_binary_int(true, ((unsigned int)(index + 4)), &buffer[8]);
@@ -20086,6 +20958,7 @@ int mbr_reson7k3_wr_RemoteControlAcknowledge(int verbose, int *bufferalloc, char
 
   return (status);
 }
+
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_wr_RemoteControlNotAcknowledge(int verbose, int *bufferalloc, char **bufferptr, void *store_ptr, int *size, int *error) {
   int status = MB_SUCCESS;
@@ -20139,7 +21012,15 @@ int mbr_reson7k3_wr_RemoteControlNotAcknowledge(int verbose, int *bufferalloc, c
     status = mbr_reson7k3_wr_header(verbose, buffer, &index, header, error);
 
     /* insert the data */
-    // TODO Notdone
+    index = header->Offset + 4;
+    mb_put_binary_int(true, RemoteControlNotAcknowledge->ticket, &buffer[index]);
+    index += 4;
+    for (int i = 0; i < 2; i++) {
+      mb_put_binary_long(true, RemoteControlNotAcknowledge->tracking_n[i], &buffer[index]);
+      index += 8;
+    }
+    mb_put_binary_int(true, RemoteControlNotAcknowledge->error_code, &buffer[index]);
+    index += 4;
 
     /* reset the header size value */
     mb_put_binary_int(true, ((unsigned int)(index + 4)), &buffer[8]);
@@ -20170,6 +21051,7 @@ int mbr_reson7k3_wr_RemoteControlNotAcknowledge(int verbose, int *bufferalloc, c
 
   return (status);
 }
+
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_wr_RemoteControlSonarSettings(int verbose, int *bufferalloc, char **bufferptr, void *store_ptr, int *size,
                                           int *error) {
@@ -20538,7 +21420,11 @@ int mbr_reson7k3_wr_CommonSystemSettings(int verbose, int *bufferalloc, char **b
     index++;
     buffer[index] = (char) CommonSystemSettings->ignorepps_errors;
     index++;
-    for (unsigned int i = 0;i<15;i++) {
+    buffer[index] = (char) CommonSystemSettings->restore_recording;
+    index++;
+    buffer[index] = (char) CommonSystemSettings->restore_tracker;
+    index++;
+    for (unsigned int i = 0;i<13;i++) {
       buffer[index] = (char) CommonSystemSettings->reserved1[i];
       index++;
     }
@@ -20815,6 +21701,8 @@ int mbr_reson7k3_wr_SoundVelocity(int verbose, int *bufferalloc, char **bufferpt
   /* figure out size of output record */
   *size = MBSYS_RESON7K_RECORDHEADER_SIZE + MBSYS_RESON7K_RECORDTAIL_SIZE;
   *size += R7KHDRSIZE_SoundVelocity;
+  if (SoundVelocity->optionaldata)
+    *size += 8;
 
   /* allocate memory to write rest of record if necessary */
   if (*bufferalloc < *size) {
@@ -20840,6 +21728,12 @@ int mbr_reson7k3_wr_SoundVelocity(int verbose, int *bufferalloc, char **bufferpt
     index = header->Offset + 4;
     mb_put_binary_float(true, SoundVelocity->soundvelocity, &buffer[index]);
     index += 4;
+    if (SoundVelocity->optionaldata) {
+      mb_put_binary_float(true, SoundVelocity->temperature, &buffer[index]);
+      index += 4;
+      mb_put_binary_float(true, SoundVelocity->pressure, &buffer[index]);
+      index += 4;
+    }
 
     /* reset the header size value */
     mb_put_binary_int(true, ((unsigned int)(index + 4)), &buffer[8]);
@@ -21503,6 +22397,19 @@ int mbr_reson7k3_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
       status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
     }
 
+    /* Reson 7k Adaptive Gate (record 7014) */
+    if (status == MB_SUCCESS && store->read_AdaptiveGate) {
+      store->type = R7KRECID_AdaptiveGate;
+#ifdef MBR_RESON7K3_DEBUG
+      fprintf(stderr, "**>R7KRECID_AdaptiveGate:                      %4.4X | %d\n", store->type, store->type);
+#endif
+      status = mbr_reson7k3_wr_AdaptiveGate(verbose, bufferalloc, bufferptr, store_ptr, &size, error);
+      buffer = (char *)*bufferptr;
+      write_len = (size_t)size;
+      status = mbr_reson7k3_FileCatalog_update(verbose, mbio_ptr, store_ptr, write_len, &store->AdaptiveGate.header, error);
+      status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
+    }
+
     /* Reson 7k DetectionDataSetup (record 7017) */
     if (status == MB_SUCCESS && store->read_DetectionDataSetup) {
       store->type = R7KRECID_DetectionDataSetup;
@@ -21529,6 +22436,19 @@ int mbr_reson7k3_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
       status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
     }
 
+    /* Reson 7k Vernier Processing Data Raw (record 7019) */
+    if (status == MB_SUCCESS && store->read_VernierProcessingDataRaw) {
+      store->type = R7KRECID_VernierProcessingDataRaw;
+#ifdef MBR_RESON7K3_DEBUG
+      fprintf(stderr, "**>R7KRECID_VernierProcessingDataRaw:          %4.4X | %d\n", store->type, store->type);
+#endif
+      status = mbr_reson7k3_wr_VernierProcessingDataRaw(verbose, bufferalloc, bufferptr, store_ptr, &size, error);
+      buffer = (char *)*bufferptr;
+      write_len = (size_t)size;
+      status = mbr_reson7k3_FileCatalog_update(verbose, mbio_ptr, store_ptr, write_len, &store->VernierProcessingDataRaw.header, error);
+      status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
+    }
+
     /* Reson 7k RawDetection (record 7027) */
     if (status == MB_SUCCESS && store->read_RawDetection) {
       store->type = R7KRECID_RawDetection;
@@ -21552,6 +22472,19 @@ int mbr_reson7k3_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
       buffer = (char *)*bufferptr;
       write_len = (size_t)size;
       status = mbr_reson7k3_FileCatalog_update(verbose, mbio_ptr, store_ptr, write_len, &store->Snippet.header, error);
+      status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
+    }
+
+    /* Reson 7k Vernier Processing Data Filtered (record 7029) */
+    if (status == MB_SUCCESS && store->read_VernierProcessingDataFiltered) {
+      store->type = R7KRECID_VernierProcessingDataFiltered;
+#ifdef MBR_RESON7K3_DEBUG
+      fprintf(stderr, "**>R7KRECID_VernierProcessingDataFiltered:     %4.4X | %d\n", store->type, store->type);
+#endif
+      status = mbr_reson7k3_wr_VernierProcessingDataFiltered(verbose, bufferalloc, bufferptr, store_ptr, &size, error);
+      buffer = (char *)*bufferptr;
+      write_len = (size_t)size;
+      status = mbr_reson7k3_FileCatalog_update(verbose, mbio_ptr, store_ptr, write_len, &store->VernierProcessingDataFiltered.header, error);
       status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
     }
 
@@ -21938,6 +22871,12 @@ int mbr_reson7k3_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
         buffer = (char *)*bufferptr;
         write_len = (size_t)size;
         status = mbr_reson7k3_FileCatalog_update(verbose, mbio_ptr, store_ptr, write_len, &store->SonarInstallationIDs.header, error);
+        break;
+      case R7KRECID_Mystery:
+        status = mbr_reson7k3_wr_Mystery(verbose, bufferalloc, bufferptr, store_ptr, &size, error);
+        buffer = (char *)*bufferptr;
+        write_len = (size_t)size;
+        status = mbr_reson7k3_FileCatalog_update(verbose, mbio_ptr, store_ptr, write_len, &store->Mystery.header, error);
         break;
       case R7KRECID_SonarPipeEnvironment:
         status = mbr_reson7k3_wr_SonarPipeEnvironment(verbose, bufferalloc, bufferptr, store_ptr, &size, error);
@@ -22386,10 +23325,13 @@ int mbr_register_reson7k3(int verbose, void *mbio_ptr, int *error) {
   mb_io_ptr->mb_io_ttimes = &mbsys_reson7k3_ttimes;
   mb_io_ptr->mb_io_detects = &mbsys_reson7k3_detects;
   mb_io_ptr->mb_io_gains = &mbsys_reson7k3_gains;
+  mb_io_ptr->mb_io_sonarsettings = &mbsys_reson7k3_sonarsettings;
   mb_io_ptr->mb_io_copyrecord = &mbsys_reson7k3_copy;
   mb_io_ptr->mb_io_makess = &mbsys_reson7k3_makess;
   mb_io_ptr->mb_io_extract_rawss = NULL;
   mb_io_ptr->mb_io_insert_rawss = NULL;
+  mb_io_ptr->mb_io_extract_wcdimensions = &mbsys_reson7k3_extract_wcdimensions;
+  mb_io_ptr->mb_io_extract_wc = &mbsys_reson7k3_extract_wc;
   mb_io_ptr->mb_io_extract_segytraceheader = NULL;
   mb_io_ptr->mb_io_extract_segy = NULL;
   mb_io_ptr->mb_io_insert_segy = NULL;
@@ -22438,6 +23380,8 @@ int mbr_register_reson7k3(int verbose, void *mbio_ptr, int *error) {
     fprintf(stderr, "dbg2       makess:             %p\n", (void *)mb_io_ptr->mb_io_makess);
     fprintf(stderr, "dbg2       extract_rawss:      %p\n", (void *)mb_io_ptr->mb_io_extract_rawss);
     fprintf(stderr, "dbg2       insert_rawss:       %p\n", (void *)mb_io_ptr->mb_io_insert_rawss);
+    fprintf(stderr, "dbg2       extract_wcdimensions: %p\n", (void *)mb_io_ptr->mb_io_extract_wcdimensions);
+    fprintf(stderr, "dbg2       extract_wc:         %p\n", (void *)mb_io_ptr->mb_io_extract_wc);
     fprintf(stderr, "dbg2       extract_segytraceheader: %p\n", (void *)mb_io_ptr->mb_io_extract_segytraceheader);
     fprintf(stderr, "dbg2       extract_segy:       %p\n", (void *)mb_io_ptr->mb_io_extract_segy);
     fprintf(stderr, "dbg2       insert_segy:        %p\n", (void *)mb_io_ptr->mb_io_insert_segy);

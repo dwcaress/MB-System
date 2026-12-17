@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbroutetime</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  3 June 2013 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  7 September 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -28,8 +28,25 @@ Version 5.0
 <A NAME="lbAD">&nbsp;</A>
 <H2>SYNOPSIS</H2>
 
-<B>mbroutetime</B> <B>-Rroutefile [-F</B><I>format</I> <B>-I</B><I>file</I>
-<B>-O</B><I>waypointtimefile</I> <B>-U</B><I>rangethreshold</I> <B>-H -V</B>]
+<B>mbroutetime</B> --route-file=routefile {-Rroutefile}
+<BR>
+
+[--format=format_id {-Fformat_id}
+<BR>
+
+--input=file {-Ifile}
+<BR>
+
+--output=waypointtimefile {-Owaypointtimefile}
+<BR>
+
+--range-threshold=rangethreshold {-Urangethreshold}
+<BR>
+
+--verbose {-V}
+<BR>
+
+--help {-H}]
 <P>
 <A NAME="lbAE">&nbsp;</A>
 <H2>DESCRIPTION</H2>
@@ -66,10 +83,9 @@ Christian do Santos Ferreira
 <H2>OPTIONS</H2>
 
 <DL COMPACT>
-<DT><B>-F</B>
+<DT><B>--format=format_id -Fformat_id</B>
 
 <DD>
-<I>format</I>
 <BR>
 
 Sets the format for the input swath data using
@@ -77,16 +93,15 @@ Sets the format for the input swath data using
 This program uses the <B>MBIO</B> library and will read any swath
 format supported by <B>MBIO</B>. A list of the swath data formats
 currently supported by <B>MBIO</B> and their identifier values
-is given in the <B>MBIO</B> manual page. Default: <I>format</I> = 11.
-<DT><B>-H</B>
+is given in the <B>MBIO</B> manual page. Default: <I>format</I> = 0.
+<DT><B>--help -H</B>
 
 <DD>
 This &quot;help&quot; flag cause the program to print out a description
 of its operation and then exit immediately.
-<DT><B>-I</B>
+<DT><B>--input=file -Ifile</B>
 
 <DD>
-<I>filename</I>
 <BR>
 
 Sets the input filename. If <I>format</I> &gt; 0 (set with the
@@ -106,7 +121,33 @@ format supported by <B>MBIO</B>. A list of the swath data formats
 currently supported by <B>MBIO</B> and their identifier values
 is given in the <B>MBIO</B> manual page.
 Default: <I>infile</I> = &quot;datalist.mb-1&quot;.
-<DT><B>-V</B>
+<DT><B>--output=waypointtimefile -Owaypointtimefile</B>
+
+<DD>
+<BR>
+
+Sets the name of the output file listing, for each route waypoint
+reached, the longitude, latitude, and time (in decimal epoch seconds)
+at which the survey passed that waypoint.
+Default: <I>waypointtimefile</I> is the input file or datalist name
+(set with the <B>-I</B> option) with the suffix &quot;_wpttime_d.txt&quot; appended.
+<DT><B>--route-file=routefile -Rroutefile</B>
+
+<DD>
+<BR>
+
+Sets the name of the input <B>MBgrdviz</B> route file containing the
+planned survey waypoints against which the survey data are checked.
+This option is required.
+<DT><B>--range-threshold=rangethreshold -Urangethreshold</B>
+
+<DD>
+<BR>
+
+Sets the distance in meters that the survey navigation must come within
+a route waypoint for that waypoint to be considered reached.
+Default: <I>rangethreshold</I> = 25.0.
+<DT><B>--verbose -V</B>
 
 <DD>
 The <B>-V</B> option causes <B>mbroutetime</B> to print out status messages.
@@ -272,7 +313,7 @@ Perhaps.
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 3 June 2013</P></CENTER>
+Last Updated: 7 September 2026</P></CENTER>
 
 <HR>
 <center>

@@ -47,6 +47,7 @@
 #include <windows.h>
 #endif
 
+#ifndef MBVIEW_NO_MOTIF
 #include <X11/StringDefs.h>
 #include <X11/cursorfont.h>
 #include <Xm/Xm.h>
@@ -59,21 +60,23 @@
 #include <Xm/CascadeB.h>
 #include <Xm/PushB.h>
 #include <Xm/Separator.h>
+#else
+#include "mbv_xtypes.h"
+#endif
 #include "MB3DView.h"
 #include "MB3DSiteList.h"
 #include "MB3DRouteList.h"
 #include "MB3DNavList.h"
 
 /* OpenGL include files */
-#include <GL/gl.h>
-#include <GL/glu.h>
-#ifndef WIN32
-#include <GL/glx.h>
-#endif
+#include "mbv_gl.h"
+#ifndef MBVIEW_NO_MOTIF
 #include "mb_glwdrawa.h"
+#endif
 
 #include "mbview.h"
 #include "mbviewprivate.h"
+#include "mbv_draw.h"
 
 /*------------------------------------------------------------------------------*/
 int mbview_projectdata(size_t instance) {
@@ -365,6 +368,13 @@ __FILE__, __LINE__, __FUNCTION__, xlonmin, xlonmax, ylatmin, ylatmax);
 		view->projected = true;
 	}
 
+	/* the positions and the slopes behind the colours were rewritten. The mark
+	   is raised here, at the end: the loops above hand events to the toolkit
+	   every few columns (do_mbview_xevents), so a mark taken at entry would be
+	   a mark before the data, and they can also leave the pass unfinished. */
+	mbv_marks_position(&view->marks);
+	mbv_marks_color(&view->marks);
+
 	const int status = MB_SUCCESS;
 
 	if (mbv_verbose >= 2) {
@@ -402,7 +412,8 @@ int mbview_derivative(size_t instance, int i, int j) {
 	if (i == 0) {
 		k1 = i * data->primary_n_rows + j;
 		k2 = (i + 1) * data->primary_n_rows + j;
-		if (data->primary_data[k1] != data->primary_nodatavalue && data->primary_data[k2] != data->primary_nodatavalue)
+		if (data->primary_n_columns > 1
+			&& data->primary_data[k1] != data->primary_nodatavalue && data->primary_data[k2] != data->primary_nodatavalue)
 			derivative_ok = true;
 	}
 	else if (i == data->primary_n_columns - 1) {
@@ -442,10 +453,11 @@ int mbview_derivative(size_t instance, int i, int j) {
 	if (j == 0) {
 		k1 = i * data->primary_n_rows + j;
 		k2 = i * data->primary_n_rows + (j + 1);
-		if (data->primary_data[k1] != data->primary_nodatavalue && data->primary_data[k2] != data->primary_nodatavalue)
+		if (data->primary_n_rows > 1
+			&& data->primary_data[k1] != data->primary_nodatavalue && data->primary_data[k2] != data->primary_nodatavalue)
 			derivative_ok = true;
 	}
-	else if (i == data->primary_n_rows - 1) {
+	else if (j == data->primary_n_rows - 1) {
 		k1 = i * data->primary_n_rows + (j - 1);
 		k2 = i * data->primary_n_rows + j;
 		if (data->primary_data[k1] != data->primary_nodatavalue && data->primary_data[k2] != data->primary_nodatavalue)
@@ -642,9 +654,9 @@ int mbview_projectglobaldata(size_t instance) {
 					                             &(pointw->ygrid[instance]), &(pointw->xdisplay[instance]),
 					                             &(pointw->ydisplay[instance]), &(pointw->zdisplay[instance]));
 				}
-				for (j = 0; j < shared.shareddata.navs[i].npoints - 1; j++) {
-					for (k = 0; k < shared.shareddata.navs[i].segments[j].nls; k++) {
-						pointw = &(shared.shareddata.navs[i].segments[j].lspoints[k]);
+				for (j = 0; j < shared.shareddata.vectors[i].npoints - 1; j++) {
+					for (k = 0; k < shared.shareddata.vectors[i].segments[j].nls; k++) {
+						pointw = &(shared.shareddata.vectors[i].segments[j].lspoints[k]);
 						status = mbview_projectfromlonlat(instance, pointw->xlon, pointw->ylat, pointw->zdata,
 						                                  &(pointw->xgrid[instance]), &(pointw->ygrid[instance]),
 						                                  &(pointw->xdisplay[instance]), &(pointw->ydisplay[instance]),
@@ -652,6 +664,50 @@ int mbview_projectglobaldata(size_t instance) {
 					}
 				}
 			}
+		}
+
+		/* handle GIS polylines */
+		for (i = 0; i < shared.shareddata.npolyline; i++) {
+			struct mbview_polyline_struct *polyline = &(shared.shareddata.polylines[i]);
+			for (j = 0; j < polyline->npoints; j++) {
+				pointw = &(polyline->points[j]);
+				status = mbview_projectfromlonlat(instance, pointw->xlon, pointw->ylat, pointw->zdata, &(pointw->xgrid[instance]),
+				                                  &(pointw->ygrid[instance]), &(pointw->xdisplay[instance]),
+				                                  &(pointw->ydisplay[instance]), &(pointw->zdisplay[instance]));
+				for (k = 0; k < polyline->segments[j].nls; k++) {
+					pointw = &(polyline->segments[j].lspoints[k]);
+					status = mbview_projectfromlonlat(instance, pointw->xlon, pointw->ylat, pointw->zdata,
+					                                  &(pointw->xgrid[instance]), &(pointw->ygrid[instance]),
+					                                  &(pointw->xdisplay[instance]), &(pointw->ydisplay[instance]),
+					                                  &(pointw->zdisplay[instance]));
+				}
+			}
+		}
+
+		/* handle GIS polygons */
+		for (i = 0; i < shared.shareddata.npolygon; i++) {
+			struct mbview_polygon_struct *polygon = &(shared.shareddata.polygons[i]);
+			for (j = 0; j < polygon->npoints; j++) {
+				pointw = &(polygon->points[j]);
+				status = mbview_projectfromlonlat(instance, pointw->xlon, pointw->ylat, pointw->zdata, &(pointw->xgrid[instance]),
+				                                  &(pointw->ygrid[instance]), &(pointw->xdisplay[instance]),
+				                                  &(pointw->ydisplay[instance]), &(pointw->zdisplay[instance]));
+				for (k = 0; k < polygon->segments[j].nls; k++) {
+					pointw = &(polygon->segments[j].lspoints[k]);
+					status = mbview_projectfromlonlat(instance, pointw->xlon, pointw->ylat, pointw->zdata,
+					                                  &(pointw->xgrid[instance]), &(pointw->ygrid[instance]),
+					                                  &(pointw->xdisplay[instance]), &(pointw->ydisplay[instance]),
+					                                  &(pointw->zdisplay[instance]));
+				}
+			}
+		}
+
+		/* handle GIS points */
+		for (i = 0; i < shared.shareddata.ngispoint; i++) {
+			pointw = &(shared.shareddata.gispoints[i].point);
+			status = mbview_projectfromlonlat(instance, pointw->xlon, pointw->ylat, pointw->zdata, &(pointw->xgrid[instance]),
+			                                  &(pointw->ygrid[instance]), &(pointw->xdisplay[instance]),
+			                                  &(pointw->ydisplay[instance]), &(pointw->zdisplay[instance]));
 		}
 
 		/* set globalprojected flag */
@@ -1063,6 +1119,33 @@ int mbview_zscale(size_t instance) {
 		}
 	}
 
+	/* handle GIS polylines */
+	for (i = 0; i < shared.shareddata.npolyline; i++) {
+		struct mbview_polyline_struct *polyline = &(shared.shareddata.polylines[i]);
+		for (j = 0; j < polyline->npoints; j++) {
+			mbview_zscalepointw(instance, globalview, offset_factor, &(polyline->points[j]));
+			for (k = 0; k < polyline->segments[j].nls; k++) {
+				mbview_zscalepointw(instance, globalview, offset_factor, &(polyline->segments[j].lspoints[k]));
+			}
+		}
+	}
+
+	/* handle GIS polygons */
+	for (i = 0; i < shared.shareddata.npolygon; i++) {
+		struct mbview_polygon_struct *polygon = &(shared.shareddata.polygons[i]);
+		for (j = 0; j < polygon->npoints; j++) {
+			mbview_zscalepointw(instance, globalview, offset_factor, &(polygon->points[j]));
+			for (k = 0; k < polygon->segments[j].nls; k++) {
+				mbview_zscalepointw(instance, globalview, offset_factor, &(polygon->segments[j].lspoints[k]));
+			}
+		}
+	}
+
+	/* handle GIS points */
+	for (i = 0; i < shared.shareddata.ngispoint; i++) {
+		mbview_zscalepointw(instance, globalview, offset_factor, &(shared.shareddata.gispoints[i].point));
+	}
+
 	/* set rez flags only if plotting not done */
 	if (!view->plot_done) {
 		view->contourlorez = false;
@@ -1124,8 +1207,10 @@ int mbview_projectforward(size_t instance, bool needlonlat, double xgrid, double
 	if (mbv_verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2  Return value:\n");
-		fprintf(stderr, "dbg2       xlon:        %f\n", *xlon);
-		fprintf(stderr, "dbg2       ylat:        %f\n", *ylat);
+		if (needlonlat || data->primary_grid_projection_mode != MBV_PROJECTION_ALREADYPROJECTED) {
+			fprintf(stderr, "dbg2       xlon:        %f\n", *xlon);
+			fprintf(stderr, "dbg2       ylat:        %f\n", *ylat);
+		}
 		fprintf(stderr, "dbg2       xdisplay:    %f\n", *xdisplay);
 		fprintf(stderr, "dbg2       ydisplay:    %f\n", *ydisplay);
 		fprintf(stderr, "dbg2       zdisplay:    %f\n", *zdisplay);
@@ -1964,7 +2049,7 @@ int mbview_sphere_rotate(double *eulermatrix, double *v, double *vr) {
 		fprintf(stderr, "dbg2       eulermatrix       %f %f %f\n", eulermatrix[3], eulermatrix[4], eulermatrix[5]);
 		fprintf(stderr, "dbg2       eulermatrix       %f %f %f\n", eulermatrix[6], eulermatrix[7], eulermatrix[8]);
 		fprintf(stderr, "dbg2       -----------\n");
-		fprintf(stderr, "dbg2       v:                %f %f %f\n", v[0], v[1], v[3]);
+		fprintf(stderr, "dbg2       v:                %f %f %f\n", v[0], v[1], v[2]);
 	}
 
 	/* get original view direction in cartesian coordinates */
@@ -1993,7 +2078,8 @@ int mbview_sphere_rotate(double *eulermatrix, double *v, double *vr) {
 int mbview_greatcircle_distbearing(size_t instance, double lon1, double lat1, double lon2, double lat2, double *bearing,
                                    double *distance) {
 	double rlon1, rlat1, rlon2, rlat2, rbearing;
-	double t1, t2, t3, dd;
+	double t1, t2, dd;
+	double t3 = 0.0;
 
 	if (mbv_verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2192,6 +2278,10 @@ int mbview_colorclear(size_t instance) {
 	if (data->primary_stat_color != NULL)
 		memset(data->primary_stat_color, 0, (data->primary_nxy / 8) + 1);
 
+	/* every node's colour is invalid now; the drawing recomputes them lazily
+	   and a user of the arrays prepares what it reads (mbv_marks.h) */
+	mbv_marks_color(&view->marks);
+
 	const int status = MB_SUCCESS;
 
 	if (mbv_verbose >= 2) {
@@ -2223,6 +2313,9 @@ int mbview_zscaleclear(size_t instance) {
 	view->zscaledonecount = 0;
 	if (data->primary_stat_z != NULL)
 		memset(data->primary_stat_z, 0, (data->primary_nxy / 8) + 1);
+
+	/* every node's position is invalid now (mbv_marks.h) */
+	mbv_marks_position(&view->marks);
 
 	const int status = MB_SUCCESS;
 
@@ -2391,6 +2484,14 @@ int mbview_make_histogram(struct mbview_world_struct *view, struct mbview_struct
 	for (i = 0; i < 3 * MBV_NUM_COLORS; i++)
 		histogram[i] = 0.0;
 
+	/* a zero or inverted color range (e.g. constant grid) cannot be
+	    equalized - set a flat histogram and avoid dividing by zero */
+	if (!(dhist > 0.0)) {
+		for (i = 0; i < 3 * MBV_NUM_COLORS; i++)
+			histogram[i] = min;
+		return (MB_SUCCESS);
+	}
+
 	/* initialize bins */
 	for (i = 0; i < MBV_RAW_HISTOGRAM_DIM; i++)
 		binned_counts[i] = 0;
@@ -2460,7 +2561,7 @@ int mbview_make_histogram(struct mbview_world_struct *view, struct mbview_struct
 
 	/* construct histogram equalization for data < 0.0 */
 	if (nbinnedneg > MBV_NUM_COLORS) {
-		jbinzero = MIN(-min / dhist, MBV_RAW_HISTOGRAM_DIM - 1);
+		jbinzero = MAX(0.0, MIN(-min / dhist, MBV_RAW_HISTOGRAM_DIM - 1));
 		histogram[MBV_NUM_COLORS] = MIN(0.0, min);
 		histogram[2 * MBV_NUM_COLORS - 1] = MIN(0.0, max);
 		binnedsum = 0;
@@ -2477,7 +2578,7 @@ int mbview_make_histogram(struct mbview_world_struct *view, struct mbview_struct
 
 	/* construct histogram equalization for data >= 0.0 */
 	if (nbinnedpos > MBV_NUM_COLORS) {
-		jbinzero = -min / dhist;
+		jbinzero = MAX(0.0, MIN(-min / dhist, MBV_RAW_HISTOGRAM_DIM - 1));
 		histogram[2 * MBV_NUM_COLORS] = MAX(0.0, min);
 		histogram[3 * MBV_NUM_COLORS - 1] = MAX(0.0, max);
 		binnedsum = 0;
@@ -2821,7 +2922,7 @@ int mbview_colorpoint(struct mbview_world_struct *view, struct mbview_struct *da
 				svalue = data->secondary_data[k];
 			else
 				mbview_getsecondaryvalue(view, data, i, j, &svalue);
-			if (svalue != data->secondary_nodatavalue) {
+			if (svalue != data->secondary_nodatavalue && data->secondary_max > data->secondary_min) {
 				intensity = view->sign * data->overlay_shade_magnitude * (svalue - data->overlay_shade_center) /
 				            (data->secondary_max - data->secondary_min);
 				mbview_applyshade(intensity, &data->primary_r[k], &data->primary_g[k], &data->primary_b[k]);
@@ -2940,7 +3041,9 @@ int mbview_getcolor_histogram(double value, double min, double max, int colortab
 	}
 
 	/* get color */
-	if (colortablemode == MBV_COLORTABLE_NORMAL)
+	if (max <= min)
+		factor = 0.5;
+	else if (colortablemode == MBV_COLORTABLE_NORMAL)
 		factor = (max - value) / (max - min);
 	else
 		factor = (value - min) / (max - min);
@@ -2959,6 +3062,7 @@ int mbview_getcolor_histogram(double value, double min, double max, int colortab
 	else {
 		/* find place in histogram */
 		found = false;
+		ii = 0;
 		for (i = 0; i < MBV_NUM_COLORS - 1 && !found; i++) {
 			if (value >= histogram[i] && value <= histogram[i + 1]) {
 				ii = i;
@@ -2966,14 +3070,25 @@ int mbview_getcolor_histogram(double value, double min, double max, int colortab
 			}
 		}
 
+		/* if the histogram does not bracket the value (e.g. stale histogram
+		   after the color bounds changed) use the nearest end interval */
+		if (!found && value > histogram[MBV_NUM_COLORS - 1])
+			ii = MBV_NUM_COLORS - 2;
+
 		/* get color */
-		if (colortablemode == MBV_COLORTABLE_NORMAL) {
+		if (histogram[ii + 1] <= histogram[ii]) {
+			ff = 0.5;
+			if (colortablemode == MBV_COLORTABLE_NORMAL)
+				ii = MBV_NUM_COLORS - 2 - ii;
+		}
+		else if (colortablemode == MBV_COLORTABLE_NORMAL) {
 			ff = (histogram[ii + 1] - value) / (histogram[ii + 1] - histogram[ii]);
 			ii = MBV_NUM_COLORS - 2 - ii;
 		}
 		else {
 			ff = (value - histogram[ii]) / (histogram[ii + 1] - histogram[ii]);
 		}
+		ff = MAX(0.0, MIN(1.0, ff));
 		*red = colortable_red[ii] + ff * (colortable_red[ii + 1] - colortable_red[ii]);
 		*green = colortable_green[ii] + ff * (colortable_green[ii + 1] - colortable_green[ii]);
 		*blue = colortable_blue[ii] + ff * (colortable_blue[ii + 1] - colortable_blue[ii]);
@@ -3192,6 +3307,40 @@ __FILE__, __LINE__, __FUNCTION__, xlon, ylat);
 	return (status);
 }
 /*------------------------------------------------------------------------------*/
+/* add one contour segment (two vertices) to the array xyz, growing it as needed */
+static int mbview_contour_addsegment(float **xyz, size_t *nvertex, size_t *nalloc, const float xx[2], const float yy[2],
+                                     const float zz[2], int *error) {
+	int status = MB_SUCCESS;
+	if (*nvertex + 2 > *nalloc) {
+		const size_t nalloc_new = (*nalloc > 0) ? 2 * *nalloc : 16384;
+		float *xyz_old = *xyz;
+		status = mb_reallocd(mbv_verbose, __FILE__, __LINE__, 3 * nalloc_new * sizeof(float), (void **)xyz, error);
+		/* when the allocation fails mb_reallocd sets *xyz to NULL (and without #1687 still
+		   returns MB_SUCCESS), and realloc keeps the old array: check both and free it */
+		if (status != MB_SUCCESS || *xyz == NULL) {
+			if (xyz_old != NULL) {
+				int error_free = MB_ERROR_NO_ERROR;
+				*xyz = xyz_old;
+				mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)xyz, &error_free);
+			}
+			*nvertex = 0;
+			*nalloc = 0;
+			*error = MB_ERROR_MEMORY_FAIL;
+			return (MB_FAILURE);
+		}
+		*nalloc = nalloc_new;
+	}
+	float *v = &(*xyz)[3 * *nvertex];
+	v[0] = xx[0];
+	v[1] = yy[0];
+	v[2] = zz[0];
+	v[3] = xx[1];
+	v[4] = yy[1];
+	v[5] = zz[1];
+	*nvertex += 2;
+	return (status);
+}
+/*------------------------------------------------------------------------------*/
 int mbview_contour(size_t instance, int rez) {
 	int i, j, k, l, kk;
 	int stride;
@@ -3205,6 +3354,11 @@ int mbview_contour(size_t instance, int rez) {
 	float xx[2], yy[2], zz[2];
 	bool global;
 	double contour_offset_factor;
+	float *segments = NULL;
+	size_t nsegment_vertex = 0;
+	size_t nsegment_alloc = 0;
+	int error = MB_ERROR_NO_ERROR;
+	int status = MB_SUCCESS;
 
 	if (mbv_verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -3227,20 +3381,6 @@ int mbview_contour(size_t instance, int rez) {
 	else
 		stride = MAX((int)ceil(((double)data->primary_n_columns) / ((double)data->lorez_dimension)),
 		             (int)ceil(((double)data->primary_n_rows) / ((double)data->lorez_dimension)));
-
-	/* start openGL list */
-	if (rez == MBV_REZ_FULL) {
-		glNewList((GLuint)(3 * instance + 3), GL_COMPILE);
-	}
-	else if (rez == MBV_REZ_HIGH) {
-		glNewList((GLuint)(3 * instance + 2), GL_COMPILE);
-	}
-	else {
-		glNewList((GLuint)(3 * instance + 1), GL_COMPILE);
-	}
-	glColor3f(0.0, 0.0, 0.0);
-	glLineWidth(1.0);
-	glBegin(GL_LINES);
 
 	if (mbv_verbose >= 2)
 		fprintf(stderr, "mbview_contour: instance:%zu rez:%d stride:%d contour interval:%f\n", instance, rez, stride,
@@ -3278,8 +3418,9 @@ int mbview_contour(size_t instance, int rez) {
 			    data->primary_data[vertex[2]] != data->primary_nodatavalue)
 				triangleB = true;
 
-			/* if at least one triangle is valid, contour it */
-			if (triangleA || triangleB) {
+			/* if at least one triangle is valid, contour it
+			    (a contour interval <= 0 would never terminate) */
+			if ((triangleA || triangleB) && data->contour_interval > 0.0) {
 				/* get min max values and number of contours */
 				nvertex = 0;
 				datamin = 0.0;
@@ -3368,8 +3509,9 @@ int mbview_contour(size_t instance, int rez) {
 									zz[0] += contour_offset_factor;
 									zz[1] += contour_offset_factor;
 								}
-								glVertex3f(xx[0], yy[0], zz[0]);
-								glVertex3f(xx[1], yy[1], zz[1]);
+								if (status == MB_SUCCESS)
+									status = mbview_contour_addsegment(&segments, &nsegment_vertex, &nsegment_alloc, xx, yy, zz,
+									                                   &error);
 							}
 						}
 
@@ -3430,8 +3572,9 @@ int mbview_contour(size_t instance, int rez) {
 									zz[0] += contour_offset_factor;
 									zz[1] += contour_offset_factor;
 								}
-								glVertex3f(xx[0], yy[0], zz[0]);
-								glVertex3f(xx[1], yy[1], zz[1]);
+								if (status == MB_SUCCESS)
+									status = mbview_contour_addsegment(&segments, &nsegment_vertex, &nsegment_alloc, xx, yy, zz,
+									                                   &error);
 							}
 						}
 					}
@@ -3448,12 +3591,45 @@ int mbview_contour(size_t instance, int rez) {
 			i = data->primary_n_columns;
 	}
 
-	/* end openGL list */
-	glEnd();
-	glEndList();
+	/* compile the openGL list from the segments (or keep the segments while a
+	   batch is filled) and set the rez flag, only if plotting not done at a
+	   higher recursion and the segments are complete */
+	if (status != MB_SUCCESS) {
+		fprintf(stderr, "\nUnable to allocate memory for the contours of view %zu\n", instance);
+	}
+	else if (!view->plot_done) {
+		if (mbv_draw_opengl()) {
+			if (rez == MBV_REZ_FULL) {
+				glNewList((GLuint)(3 * instance + 3), GL_COMPILE);
+			}
+			else if (rez == MBV_REZ_HIGH) {
+				glNewList((GLuint)(3 * instance + 2), GL_COMPILE);
+			}
+			else {
+				glNewList((GLuint)(3 * instance + 1), GL_COMPILE);
+			}
+			glColor3f(0.0, 0.0, 0.0);
+			glLineWidth(1.0);
+			glBegin(GL_LINES);
+			for (size_t m = 0; m < nsegment_vertex; m++)
+				glVertex3f(segments[3 * m], segments[3 * m + 1], segments[3 * m + 2]);
+			glEnd();
+			glEndList();
+		}
 
-	/* set rez flag only if plotting not done */
-	if (!view->plot_done) {
+		/* filling a batch (mbv_draw.h) there is no OpenGL: the renderer draws
+		   the segments itself (mbview_contour_segments), so the view keeps them */
+		else {
+			const int r = (rez == MBV_REZ_FULL) ? 2 : ((rez == MBV_REZ_HIGH) ? 1 : 0);
+			if (view->contour_segments[r] != NULL)
+				mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&view->contour_segments[r], &error);
+			view->contour_segments[r] = segments;
+			view->contour_nvertex[r] = nsegment_vertex;
+			view->contour_generations++;
+			view->contour_generation[r] = view->contour_generations;
+			segments = NULL;
+		}
+
 		if (rez == MBV_REZ_FULL) {
 			view->contourfullrez = true;
 		}
@@ -3464,8 +3640,8 @@ int mbview_contour(size_t instance, int rez) {
 			view->contourlorez = true;
 		}
 	}
-
-	const int status = MB_SUCCESS;
+	if (segments != NULL)
+		mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&segments, &error);
 
 	if (mbv_verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -3474,6 +3650,65 @@ int mbview_contour(size_t instance, int rez) {
 	}
 
 	return (status);
+}
+/*------------------------------------------------------------------------------*/
+/* the contour segments kept for a renderer that fills batches (mbview.h) */
+int mbview_contour_segments(int verbose, size_t instance, int rez, const float **xyz, size_t *nvertex,
+                            uint64_t *generation, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+		fprintf(stderr, "dbg2       instance:         %zu\n", instance);
+		fprintf(stderr, "dbg2       rez:              %d\n", rez);
+	}
+
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+	*xyz = NULL;
+	*nvertex = 0;
+	*generation = 0;
+	if (instance >= MBV_MAX_WINDOWS || (rez != MBV_REZ_LOW && rez != MBV_REZ_HIGH && rez != MBV_REZ_FULL)) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_BAD_PARAMETER;
+	}
+	else {
+		const struct mbview_world_struct *view = &(mbviews[instance]);
+		const int r = (rez == MBV_REZ_FULL) ? 2 : ((rez == MBV_REZ_HIGH) ? 1 : 0);
+		*xyz = view->contour_segments[r];
+		*nvertex = view->contour_nvertex[r];
+		*generation = view->contour_generation[r];
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       xyz:              %p\n", (const void *)*xyz);
+		fprintf(stderr, "dbg2       nvertex:          %zu\n", *nvertex);
+		fprintf(stderr, "dbg2       generation:       %llu\n", (unsigned long long)*generation);
+		fprintf(stderr, "dbg2       error:            %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:           %d\n", status);
+	}
+
+	return (status);
+}
+/*------------------------------------------------------------------------------*/
+/* free the contour segments a view kept for a renderer that fills batches; the
+   generation counter goes on, so a renderer never mistakes new segments for
+   the ones it has */
+void mbview_contour_free_segments(size_t instance) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	for (int r = 0; r < 3; r++) {
+		if (view->contour_segments[r] != NULL) {
+			int error = MB_ERROR_NO_ERROR;
+			mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&view->contour_segments[r], &error);
+		}
+		view->contour_nvertex[r] = 0;
+		view->contour_generations++;
+		view->contour_generation[r] = view->contour_generations;
+	}
 }
 /*------------------------------------------------------------------------------*/
 int mbview_getzdata(size_t instance, double xgrid, double ygrid, bool *found, double *zdata) {

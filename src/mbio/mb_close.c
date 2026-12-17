@@ -54,8 +54,12 @@ int mb_close(int verbose, void **mbio_ptr, int *error) {
     fprintf(stderr, "dbg2       mbio_ptr:   %p\n", (void *)*mbio_ptr);
   }
 
-  /* get pointer to mbio descriptor */
+  /* get pointer to mbio descriptor - none if opening failed */
   struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)*mbio_ptr;
+  if (mb_io_ptr == NULL) {
+    *error = MB_ERROR_BAD_DESCRIPTOR;
+    return (MB_FAILURE);
+  }
 
   /* deallocate format dependent structures */
   int status = (*mb_io_ptr->mb_io_format_free)(verbose, *mbio_ptr, error);
@@ -120,12 +124,17 @@ int mb_close(int verbose, void **mbio_ptr, int *error) {
       status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->mbsp, error);
   }
 
-  /* deallocate UTM projection if required */
+  /* deallocate projection if required */
   if (mb_io_ptr->projection_initialized) {
     mb_io_ptr->projection_initialized = false;
     mb_proj_free(verbose, &(mb_io_ptr->pjptr), error);
   }
 
+	// deallocate platform
+	if (mb_io_ptr->platform_initialized && mb_io_ptr->platformptr != NULL) {
+		status = mb_platform_deall(verbose, &mb_io_ptr->platformptr, error);
+	}
+  
   /* deallocate alternative navigation arrays if initialized */
   if (mb_io_ptr->alternative_navigation && mb_io_ptr->nav_alt_num_alloc > 0) {
     mb_io_ptr->nav_alt_num = 0;

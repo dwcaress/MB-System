@@ -48,7 +48,7 @@ static bool mb_mem_debug = false;
 static int n_mb_alloc = 0;
 static void *mb_alloc_ptr[MB_MEMORY_HEAP_MAX];
 static size_t mb_alloc_size[MB_MEMORY_HEAP_MAX];
-static mb_name mb_alloc_sourcefile[MB_MEMORY_HEAP_MAX];
+static mb_longname mb_alloc_sourcefile[MB_MEMORY_HEAP_MAX];
 static int mb_alloc_sourceline[MB_MEMORY_HEAP_MAX];
 static bool mb_alloc_overflow = false;
 
@@ -289,7 +289,7 @@ int mb_mallocd(int verbose, const char *sourcefile, int sourceline, size_t size,
       if (n_mb_alloc < MB_MEMORY_HEAP_MAX) {
         mb_alloc_ptr[n_mb_alloc] = *ptr;
         mb_alloc_size[n_mb_alloc] = size;
-        strncpy(mb_alloc_sourcefile[n_mb_alloc], sourcefile, MB_NAME_LENGTH - 1);
+        strncpy(mb_alloc_sourcefile[n_mb_alloc], sourcefile, MB_LONGNAME_LENGTH - 1);
         mb_alloc_sourceline[n_mb_alloc] = sourceline;
         n_mb_alloc++;
       }
@@ -407,10 +407,6 @@ int mb_realloc(int verbose, size_t size, void **ptr, int *error) {
     }
   }
 
-  /* assume success */
-  *error = MB_ERROR_NO_ERROR;
-  status = MB_SUCCESS;
-
   if (verbose >= 2 || mb_mem_debug) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
     fprintf(stderr, "dbg2  Return value:\n");
@@ -473,7 +469,7 @@ int mb_reallocd(int verbose, const char *sourcefile, int sourceline, size_t size
       if (size > 0 && *ptr != NULL) {
         mb_alloc_ptr[iptr] = *ptr;
         mb_alloc_size[iptr] = size;
-        strncpy(mb_alloc_sourcefile[iptr], sourcefile, MB_NAME_LENGTH - 1);
+        strncpy(mb_alloc_sourcefile[iptr], sourcefile, MB_LONGNAME_LENGTH - 1);
         mb_alloc_sourceline[iptr] = sourceline;
       }
 
@@ -482,7 +478,7 @@ int mb_reallocd(int verbose, const char *sourcefile, int sourceline, size_t size
         for (int i = iptr; i < n_mb_alloc - 1; i++) {
           mb_alloc_ptr[i] = mb_alloc_ptr[i + 1];
           mb_alloc_size[i] = mb_alloc_size[i + 1];
-          strncpy(mb_alloc_sourcefile[i], mb_alloc_sourcefile[i + 1], MB_NAME_LENGTH - 1);
+          strncpy(mb_alloc_sourcefile[i], mb_alloc_sourcefile[i + 1], MB_LONGNAME_LENGTH - 1);
           mb_alloc_sourceline[i] = mb_alloc_sourceline[i + 1];
         }
         n_mb_alloc--;
@@ -494,7 +490,7 @@ int mb_reallocd(int verbose, const char *sourcefile, int sourceline, size_t size
       if (n_mb_alloc < MB_MEMORY_HEAP_MAX) {
         mb_alloc_ptr[n_mb_alloc] = *ptr;
         mb_alloc_size[n_mb_alloc] = size;
-        strncpy(mb_alloc_sourcefile[n_mb_alloc], sourcefile, MB_NAME_LENGTH - 1);
+        strncpy(mb_alloc_sourcefile[n_mb_alloc], sourcefile, MB_LONGNAME_LENGTH - 1);
         mb_alloc_sourceline[n_mb_alloc] = sourceline;
         n_mb_alloc++;
       }
@@ -518,10 +514,6 @@ int mb_reallocd(int verbose, const char *sourcefile, int sourceline, size_t size
                 mb_alloc_sourcefile[i], mb_alloc_sourceline[i]);
     }
   }
-
-  /* assume success */
-  *error = MB_ERROR_NO_ERROR;
-  status = MB_SUCCESS;
 
   if (verbose >= 2 || mb_mem_debug) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -565,7 +557,7 @@ int mb_free(int verbose, void **ptr, int *error) {
       for (int i = iptr; i < n_mb_alloc - 1; i++) {
         mb_alloc_ptr[i] = mb_alloc_ptr[i + 1];
         mb_alloc_size[i] = mb_alloc_size[i + 1];
-        strncpy(mb_alloc_sourcefile[i], mb_alloc_sourcefile[i + 1], MB_NAME_LENGTH - 1);
+        strncpy(mb_alloc_sourcefile[i], mb_alloc_sourcefile[i + 1], MB_LONGNAME_LENGTH - 1);
         mb_alloc_sourceline[i] = mb_alloc_sourceline[i + 1];
       }
       n_mb_alloc--;
@@ -644,7 +636,7 @@ int mb_freed(int verbose, const char *sourcefile, int sourceline, void **ptr, in
 
     /* if pointer is in list remove it from list */
     size_t ptrsize;
-    long ptrvalue;
+    size_t ptrvalue;
     if (iptr > -1) {
       /* remove it from list */
       ptrvalue = (size_t)mb_alloc_ptr[iptr];
@@ -652,7 +644,7 @@ int mb_freed(int verbose, const char *sourcefile, int sourceline, void **ptr, in
       for (int i = iptr; i < n_mb_alloc - 1; i++) {
         mb_alloc_ptr[i] = mb_alloc_ptr[i + 1];
         mb_alloc_size[i] = mb_alloc_size[i + 1];
-        strncpy(mb_alloc_sourcefile[i], mb_alloc_sourcefile[i + 1], MB_NAME_LENGTH - 1);
+        strncpy(mb_alloc_sourcefile[i], mb_alloc_sourcefile[i + 1], MB_LONGNAME_LENGTH - 1);
         mb_alloc_sourceline[i] = mb_alloc_sourceline[i + 1];
       }
       n_mb_alloc--;
@@ -837,6 +829,40 @@ int mb_memory_list(int verbose, int *error) {
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Reallocate one array of an mbio descriptor or of its array register, for
+   mb_register_array() and mb_update_arrays(). Unlike mb_reallocd(), a failure
+   keeps the old array: realloc() leaves it allocated and mb_reallocd() leaves
+   it in the allocation list, so restoring the pointer keeps the descriptor
+   consistent and mb_close() still frees the array. sourceline is the caller's
+   line, recorded in the allocation list. */
+static int mb_realloc_ioarray(int verbose, int sourceline, size_t size, void **ptr, int *error) {
+  if (verbose >= 2 || mb_mem_debug) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       sourceline: %d\n", sourceline);
+    fprintf(stderr, "dbg2       size:       %zu\n", size);
+    fprintf(stderr, "dbg2       ptr:        %p\n", (void *)ptr);
+    fprintf(stderr, "dbg2       *ptr:       %p\n", (void *)*ptr);
+  }
+
+  void *oldptr = *ptr;
+  const int status = mb_reallocd(verbose, __FILE__, sourceline, size, ptr, error);
+  if (status != MB_SUCCESS)
+    *ptr = oldptr;
+
+  if (verbose >= 2 || mb_mem_debug) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return value:\n");
+    fprintf(stderr, "dbg2       ptr:        %p\n", (void *)*ptr);
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
 int mb_register_array(int verbose, void *mbio_ptr, int type, size_t size, void **handle, int *error) {
   if (verbose >= 2 || mb_mem_debug) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -845,7 +871,7 @@ int mb_register_array(int verbose, void *mbio_ptr, int type, size_t size, void *
     fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
     fprintf(stderr, "dbg2       type:       %d\n", type);
     fprintf(stderr, "dbg2       size:       %p\n", (void *)size);
-    fprintf(stderr, "dbg2       handle:     %lx\n", (size_t)handle);
+    fprintf(stderr, "dbg2       handle:     %p\n", (void *)handle);
   }
 
   /* get mbio descriptor */
@@ -855,26 +881,32 @@ int mb_register_array(int verbose, void *mbio_ptr, int type, size_t size, void *
   int status = MB_SUCCESS;
   if (mb_io_ptr->n_regarray >= mb_io_ptr->n_regarray_alloc) {
     mb_io_ptr->n_regarray_alloc += MB_MEMORY_ALLOC_STEP;
-    status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(void *),
-                         (void **)&(mb_io_ptr->regarray_handle), error);
+    status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(void *),
+                                (void **)&(mb_io_ptr->regarray_handle), error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(void *),
-                           (void **)&(mb_io_ptr->regarray_ptr), error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(void *),
+                                  (void **)&(mb_io_ptr->regarray_ptr), error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(void *),
-                           (void **)&(mb_io_ptr->regarray_oldptr), error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(void *),
+                                  (void **)&(mb_io_ptr->regarray_oldptr), error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(int),
-                           (void **)&(mb_io_ptr->regarray_type), error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(int),
+                                  (void **)&(mb_io_ptr->regarray_type), error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(size_t),
-                           (void **)&(mb_io_ptr->regarray_size), error);
-    for (int i = mb_io_ptr->n_regarray; i < mb_io_ptr->n_regarray_alloc; i++) {
-      mb_io_ptr->regarray_handle[i] = NULL;
-      mb_io_ptr->regarray_ptr[i] = NULL;
-      mb_io_ptr->regarray_oldptr[i] = NULL;
-      mb_io_ptr->regarray_type[i] = MB_MEM_TYPE_NONE;
-      mb_io_ptr->regarray_size[i] = 0;
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->n_regarray_alloc * sizeof(size_t),
+                                  (void **)&(mb_io_ptr->regarray_size), error);
+    if (status == MB_SUCCESS) {
+      for (int i = mb_io_ptr->n_regarray; i < mb_io_ptr->n_regarray_alloc; i++) {
+        mb_io_ptr->regarray_handle[i] = NULL;
+        mb_io_ptr->regarray_ptr[i] = NULL;
+        mb_io_ptr->regarray_oldptr[i] = NULL;
+        mb_io_ptr->regarray_type[i] = MB_MEM_TYPE_NONE;
+        mb_io_ptr->regarray_size[i] = 0;
+      }
+    }
+    else {
+      /* the register arrays keep their old size */
+      mb_io_ptr->n_regarray_alloc -= MB_MEMORY_ALLOC_STEP;
     }
   }
 
@@ -931,6 +963,20 @@ int mb_update_arrays(int verbose, void *mbio_ptr, int nbath, int namp, int nss, 
   /* get mbio descriptor */
   struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
 
+  /* Discard pointer values from earlier reallocation cycles so allocator
+     address reuse cannot cause a false match in mb_update_arrayptr(). */
+  for (int i = 0; i < mb_io_ptr->n_regarray; i++) {
+    mb_io_ptr->regarray_oldptr[i] = NULL;
+  }
+
+  /* keep the array dimensions, which are restored if an allocation fails */
+  const int beams_bath_alloc_old = mb_io_ptr->beams_bath_alloc;
+  const int beams_amp_alloc_old = mb_io_ptr->beams_amp_alloc;
+  const int pixels_ss_alloc_old = mb_io_ptr->pixels_ss_alloc;
+  const int beams_bath_max_old = mb_io_ptr->beams_bath_max;
+  const int beams_amp_max_old = mb_io_ptr->beams_amp_max;
+  const int pixels_ss_max_old = mb_io_ptr->pixels_ss_max;
+
   /* reallocate larger arrays if necessary */
   int status = MB_SUCCESS;
   if (nbath > mb_io_ptr->beams_bath_alloc) {
@@ -948,53 +994,55 @@ int mb_update_arrays(int verbose, void *mbio_ptr, int nbath, int namp, int nss, 
 
     /* allocate mb_io_ptr arrays */
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(char),
-                           (void **)&mb_io_ptr->beamflag, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(char),
+                                  (void **)&mb_io_ptr->beamflag, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->bath, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->bath, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->bath_acrosstrack, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->bath_acrosstrack, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->bath_alongtrack, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->bath_alongtrack, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(int),
-                           (void **)&mb_io_ptr->bath_num, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(int),
+                                  (void **)&mb_io_ptr->bath_num, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(char),
-                           (void **)&mb_io_ptr->new_beamflag, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(char),
+                                  (void **)&mb_io_ptr->new_beamflag, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->new_bath, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->new_bath, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->new_bath_acrosstrack, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->new_bath_acrosstrack, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->new_bath_alongtrack, error);
-    for (int i = mb_io_ptr->beams_bath_max; i < mb_io_ptr->beams_bath_alloc; i++) {
-      mb_io_ptr->beamflag[i] = 0;
-      mb_io_ptr->bath[i] = 0.0;
-      mb_io_ptr->bath_acrosstrack[i] = 0.0;
-      mb_io_ptr->bath_alongtrack[i] = 0.0;
-      mb_io_ptr->bath_num[i] = 0;
-      mb_io_ptr->new_beamflag[i] = 0;
-      mb_io_ptr->new_bath[i] = 0.0;
-      mb_io_ptr->new_bath_acrosstrack[i] = 0.0;
-      mb_io_ptr->new_bath_alongtrack[i] = 0.0;
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->new_bath_alongtrack, error);
+    if (status == MB_SUCCESS) {
+      for (int i = mb_io_ptr->beams_bath_max; i < mb_io_ptr->beams_bath_alloc; i++) {
+        mb_io_ptr->beamflag[i] = 0;
+        mb_io_ptr->bath[i] = 0.0;
+        mb_io_ptr->bath_acrosstrack[i] = 0.0;
+        mb_io_ptr->bath_alongtrack[i] = 0.0;
+        mb_io_ptr->bath_num[i] = 0;
+        mb_io_ptr->new_beamflag[i] = 0;
+        mb_io_ptr->new_bath[i] = 0.0;
+        mb_io_ptr->new_bath_acrosstrack[i] = 0.0;
+        mb_io_ptr->new_bath_alongtrack[i] = 0.0;
+      }
     }
     mb_io_ptr->beams_bath_max = nbath;
 
     /* allocate registered arrays */
     for (int i = 0; i < mb_io_ptr->n_regarray; i++) {
       /* allocate the bathymetry dimensioned arrays */
-      if (mb_io_ptr->regarray_type[i] == MB_MEM_TYPE_BATHYMETRY && mb_io_ptr->beams_bath_alloc > 0) {
+      if (status == MB_SUCCESS && mb_io_ptr->regarray_type[i] == MB_MEM_TYPE_BATHYMETRY && mb_io_ptr->beams_bath_alloc > 0) {
         mb_io_ptr->regarray_oldptr[i] = mb_io_ptr->regarray_ptr[i];
         void **handle = (void **)(mb_io_ptr->regarray_handle[i]);
-        status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_bath_alloc * mb_io_ptr->regarray_size[i],
-                             handle, error);
+        status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_bath_alloc * mb_io_ptr->regarray_size[i],
+                                    handle, error);
         mb_io_ptr->regarray_ptr[i] = *handle;
       }
     }
@@ -1016,29 +1064,31 @@ int mb_update_arrays(int verbose, void *mbio_ptr, int nbath, int namp, int nss, 
     }
 
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_amp_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->amp, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_amp_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->amp, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_amp_alloc * sizeof(int),
-                           (void **)&mb_io_ptr->amp_num, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_amp_alloc * sizeof(int),
+                                  (void **)&mb_io_ptr->amp_num, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_amp_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->new_amp, error);
-    for (int i = mb_io_ptr->beams_amp_max; i < mb_io_ptr->beams_amp_alloc; i++) {
-      mb_io_ptr->amp[i] = 0.0;
-      mb_io_ptr->amp_num[i] = 0;
-      mb_io_ptr->new_amp[i] = 0.0;
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_amp_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->new_amp, error);
+    if (status == MB_SUCCESS) {
+      for (int i = mb_io_ptr->beams_amp_max; i < mb_io_ptr->beams_amp_alloc; i++) {
+        mb_io_ptr->amp[i] = 0.0;
+        mb_io_ptr->amp_num[i] = 0;
+        mb_io_ptr->new_amp[i] = 0.0;
+      }
     }
     mb_io_ptr->beams_amp_max = namp;
 
     /* allocate registered arrays */
     for (int i = 0; i < mb_io_ptr->n_regarray; i++) {
       /* allocate the amplitude dimensioned arrays */
-      if (mb_io_ptr->regarray_type[i] == MB_MEM_TYPE_AMPLITUDE && mb_io_ptr->beams_amp_alloc > 0) {
+      if (status == MB_SUCCESS && mb_io_ptr->regarray_type[i] == MB_MEM_TYPE_AMPLITUDE && mb_io_ptr->beams_amp_alloc > 0) {
         mb_io_ptr->regarray_oldptr[i] = mb_io_ptr->regarray_ptr[i];
         void **handle = (void **)(mb_io_ptr->regarray_handle[i]);
-        status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->beams_amp_alloc * mb_io_ptr->regarray_size[i],
-                             handle, error);
+        status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->beams_amp_alloc * mb_io_ptr->regarray_size[i],
+                                    handle, error);
         mb_io_ptr->regarray_ptr[i] = *handle;
       }
     }
@@ -1060,45 +1110,47 @@ int mb_update_arrays(int verbose, void *mbio_ptr, int nbath, int namp, int nss, 
     }
 
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->ss, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->ss, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->ss_acrosstrack, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->ss_acrosstrack, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->ss_alongtrack, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->ss_alongtrack, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(int),
-                           (void **)&mb_io_ptr->ss_num, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(int),
+                                  (void **)&mb_io_ptr->ss_num, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->new_ss, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->new_ss, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->new_ss_acrosstrack, error);
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->new_ss_acrosstrack, error);
     if (status == MB_SUCCESS)
-      status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
-                           (void **)&mb_io_ptr->new_ss_alongtrack, error);
-    for (int i = mb_io_ptr->pixels_ss_max; i < mb_io_ptr->pixels_ss_alloc; i++) {
-      mb_io_ptr->ss[i] = 0.0;
-      mb_io_ptr->ss_acrosstrack[i] = 0.0;
-      mb_io_ptr->ss_alongtrack[i] = 0.0;
-      mb_io_ptr->ss_num[i] = 0;
-      mb_io_ptr->new_ss[i] = 0.0;
-      mb_io_ptr->new_ss_acrosstrack[i] = 0.0;
-      mb_io_ptr->new_ss_alongtrack[i] = 0.0;
+      status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * sizeof(double),
+                                  (void **)&mb_io_ptr->new_ss_alongtrack, error);
+    if (status == MB_SUCCESS) {
+      for (int i = mb_io_ptr->pixels_ss_max; i < mb_io_ptr->pixels_ss_alloc; i++) {
+        mb_io_ptr->ss[i] = 0.0;
+        mb_io_ptr->ss_acrosstrack[i] = 0.0;
+        mb_io_ptr->ss_alongtrack[i] = 0.0;
+        mb_io_ptr->ss_num[i] = 0;
+        mb_io_ptr->new_ss[i] = 0.0;
+        mb_io_ptr->new_ss_acrosstrack[i] = 0.0;
+        mb_io_ptr->new_ss_alongtrack[i] = 0.0;
+      }
     }
     mb_io_ptr->pixels_ss_max = nss;
 
     /* allocate registered arrays */
     for (int i = 0; i < mb_io_ptr->n_regarray; i++) {
       /* allocate the sidescan dimensioned arrays */
-      if (mb_io_ptr->regarray_type[i] == MB_MEM_TYPE_SIDESCAN && mb_io_ptr->pixels_ss_alloc > 0) {
+      if (status == MB_SUCCESS && mb_io_ptr->regarray_type[i] == MB_MEM_TYPE_SIDESCAN && mb_io_ptr->pixels_ss_alloc > 0) {
         mb_io_ptr->regarray_oldptr[i] = mb_io_ptr->regarray_ptr[i];
         void **handle = (void **)(mb_io_ptr->regarray_handle[i]);
-        status = mb_reallocd(verbose, __FILE__, __LINE__, mb_io_ptr->pixels_ss_alloc * mb_io_ptr->regarray_size[i],
-                             handle, error);
+        status = mb_realloc_ioarray(verbose, __LINE__, mb_io_ptr->pixels_ss_alloc * mb_io_ptr->regarray_size[i],
+                                    handle, error);
         mb_io_ptr->regarray_ptr[i] = *handle;
       }
     }
@@ -1107,43 +1159,22 @@ int mb_update_arrays(int verbose, void *mbio_ptr, int nbath, int namp, int nss, 
     mb_io_ptr->ss_arrays_reallocated = true;
   }
 
-  /* deal with a memory allocation failure */
+  /* deal with a memory allocation failure - an array whose reallocation failed
+     keeps its old allocation (see mb_realloc_ioarray()), and the arrays after it
+     were not touched, so every array still holds at least its old dimension:
+     restore the old dimensions and keep the arrays and the mbio descriptor,
+     which mb_close() frees as usual; also discard the pointer values saved for
+     mb_update_arrayptr(), which is not called after a failure */
   if (status == MB_FAILURE) {
-    /* free the registered arrays */
+    mb_io_ptr->beams_bath_alloc = beams_bath_alloc_old;
+    mb_io_ptr->beams_amp_alloc = beams_amp_alloc_old;
+    mb_io_ptr->pixels_ss_alloc = pixels_ss_alloc_old;
+    mb_io_ptr->beams_bath_max = beams_bath_max_old;
+    mb_io_ptr->beams_amp_max = beams_amp_max_old;
+    mb_io_ptr->pixels_ss_max = pixels_ss_max_old;
     for (int i = 0; i < mb_io_ptr->n_regarray; i++) {
-      /* free all arrays */
-      if (mb_io_ptr->regarray_handle[i] != NULL) {
-        status = mb_free(verbose, (void **)(mb_io_ptr->regarray_handle[i]), error);
-      }
+      mb_io_ptr->regarray_oldptr[i] = NULL;
     }
-
-    /* free the standard arrays */
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->beamflag, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->bath, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->amp, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->bath_acrosstrack, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->bath_alongtrack, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->bath_num, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->amp_num, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->ss, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->ss_acrosstrack, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->ss_alongtrack, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->ss_num, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->beamflag, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->new_bath, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->new_amp, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->new_bath_acrosstrack, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->new_bath_alongtrack, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->new_ss, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->new_ss_acrosstrack, error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->new_ss_alongtrack, error);
-
-    /* free the mb_io structure */
-    status = mb_free(verbose, (void **)&mb_io_ptr, error);
-    mb_io_ptr->beams_bath_alloc = 0;
-    mb_io_ptr->beams_amp_alloc = 0;
-    mb_io_ptr->pixels_ss_alloc = 0;
-    status = MB_FAILURE;
     *error = MB_ERROR_MEMORY_FAIL;
   }
 
@@ -1170,12 +1201,28 @@ int mb_update_arrayptr(int verbose, void *mbio_ptr, void **handle, int *error) {
   /* get mbio descriptor */
   struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
 
-  /* look for handle in registered arrays */
+  /* Prefer the registered pointer variable's address, which remains stable
+     when its allocation is resized. */
   bool found = false;
-  for (int i = 0; i < mb_io_ptr->n_regarray && !found; i++) {
-    if (*handle == mb_io_ptr->regarray_oldptr[i]) {
+  for (int i = 0; i < mb_io_ptr->n_regarray; i++) {
+    if ((void *)handle == mb_io_ptr->regarray_handle[i]) {
       *handle = mb_io_ptr->regarray_ptr[i];
+      mb_io_ptr->regarray_oldptr[i] = NULL;
       found = true;
+      break;
+    }
+  }
+
+  /* The read APIs call this function with addresses of local pointer copies,
+     which do not match regarray_handle[]. Fall back to the pointer value saved
+     by the current mb_update_arrays() call. */
+  if (!found) {
+    for (int i = 0; i < mb_io_ptr->n_regarray; i++) {
+      if (mb_io_ptr->regarray_oldptr[i] != NULL && *handle == mb_io_ptr->regarray_oldptr[i]) {
+        *handle = mb_io_ptr->regarray_ptr[i];
+        mb_io_ptr->regarray_oldptr[i] = NULL;
+        break;
+      }
     }
   }
 

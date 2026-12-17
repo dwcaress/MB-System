@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbcontour</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  5 February 2015 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  7 September 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -33,12 +33,12 @@ Version 5.0
 <B>-B</B><I>tickinfo</I> <B>-b</B><I>yr/mo/da/hr/mn/sc</I>
 <B>-C</B><I>contourfile</I> <B>-c</B><I>copies</I>
 <B>-D</B><I>time_tick/time_annot/date_annot/time_tick_len</I>
-<B>-E</B><I>yr/mo/da/hr/mn/sc</I>
-<B>-f</B><I>format</I> <B>-F</B><I>red/green/blue</I> <B>-G</B><I>name_hgt[/name_perp]</I>
+<B>-e</B><I>yr/mo/da/hr/mn/sc</I>
+<B>-f</B><I>format</I> <B>-F</B><I>format</I> <B>-G</B><I>name_hgt[/name_perp]</I>
 <B>-I</B><I>infile</I> <B>-K</B> <B>-L</B><I>lonflip</I>
 <B>-M</B><I>pingnumber_tick/pingnumber_annot/pingnumber_tick_len</I>
 <B>-N</B><I>nplot</I> <B>-O</B> <B>-P</B> <B>-p</B><I>pings</I>
-<B>-Q</B> <B>-S</B><I>speed </I><B>-T</B><I>timegap</I> <B>-U</B> <B>-W</B> <B>-X</B><I>x-shift</I>
+<B>-Q</B> <B>-S</B><I>speed </I><B>-T</B><I>timegap</I> <B>-U</B> <B>-W</B><I>pen</I> <B>-X</B><I>x-shift</I>
 <B>-Y</B><I>y-shift</I> <B>-Z</B><I>algorithm</I>
 <B>-V -H</B>]
 <P>
@@ -148,8 +148,8 @@ if <I>lab_spacing</I> = 0.0 then the spacing will be defined by
 <I>lab_hgt</I>. If fewer than seven parameters are specified, the
 default values are used for the missing parameters.
 Defaults: <I>cont_int</I> = 25; <I>col_int</I> = 100;
-<I>tic_int</I> = 100; <I>lab_int</I> = 100; <I>tic_int</I> = 0.1;
-<I>lab_hgt</I> = 0.05; <I>lab_spacing</I> = 0.0.
+<I>tic_int</I> = 100; <I>lab_int</I> = 100; <I>tic_len</I> = 0.05;
+<I>lab_hgt</I> = 0.1; <I>lab_spacing</I> = 0.0.
 <DT><B>-B</B>
 
 <DD>
@@ -207,7 +207,7 @@ annotated date ticks are given in hours by
 <I>time_tick</I>, <I>time_annot</I>, and <I>date_annot</I>, respectively.
 Defaults: <I>time_tick</I> = 0.25; <I>time_annot</I> = 1.0;
 <I>date_annot</I> = 4.0; <I>time_tick_len</I> = 0.1.
-<DT><B>-E</B>
+<DT><B>-e</B>
 
 <DD>
 <I>yr/mo/da/hr/mn/sc</I>
@@ -233,10 +233,11 @@ is given in the <B>MBIO</B> manual page. Default: <I>format</I> = -1.
 <DT><B>-F</B>
 
 <DD>
-<I>red/green/blue</I>
+<I>format</I>
 <BR>
 
-Sets the color used for Frame and annotation. [Default is black]
+A synonym for <B>-f</B><I>format</I>; sets the data format exactly as
+described above for the <B>-f</B> option.
 <DT><B>-G</B>
 
 <DD>
@@ -507,9 +508,13 @@ Selects verbose mode, which will send progress reports to stderr [Default runs &
 <DT><B>-W</B>
 
 <DD>
-Normally, <B>mbcontour</B> works with bathymetry values in meters.  If the
-<B>-W</B> flag is given, then <B>mbcontour</B> will contour the bathymetry
-values in feet.
+<I>pen</I>
+<BR>
+
+Sets the pen attributes (width, color, style) used to draw the navigation
+track, its time ticks and its time annotations (see <B>-D</B>), e.g. <B>-W1p,red</B>.
+Pingnumber ticks, filename annotations and contours are not affected.
+[Default is a 1 point black line].
 <DT><B>-X -Y</B>
 
 <DD>
@@ -592,7 +597,7 @@ Please let us know.
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 5 February 2015</P></CENTER>
+Last Updated: 7 September 2026</P></CENTER>
 
 <HR>
 <center>

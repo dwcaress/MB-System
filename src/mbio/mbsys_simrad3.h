@@ -32,7 +32,7 @@
  *      MBF_EM12IFRM : MBIO ID 53 - IFREMER EM12S and EM12D
  *      MBF_EM12DARW : MBIO ID 54 - NERC EM12S
  *                   : MBIO ID 55 - aliased to 51
- *    MBSYS_SIMRAD3 formats (code in mbsys_simrad2.c and mbsys_simrad2.h):
+ *    MBSYS_SIMRAD2 formats (code in mbsys_simrad2.c and mbsys_simrad2.h):
  *      MBF_EM300RAW : MBIO ID 56 - Vendor EM3000, EM300, EM120
  *      MBF_EM300MBA : MBIO ID 57 - MBARI EM3000, EM300, EM120 for processing
  *    MBSYS_SIMRAD3 formats (code in mbsys_simrad3.c and mbsys_simrad3.h):
@@ -219,6 +219,14 @@
 #define MBSYS_SIMRAD3_EM100 9904
 #define MBSYS_SIMRAD3_EM1000 9905
 
+/* Kongsberg HISAS synthetic aperture / interferometric sonars */
+#define MBSYS_SIMRAD3_HISAS1032 11032
+#define MBSYS_SIMRAD3_HISAS1034 11034 /* HISAS 1032 dual RX */
+#define MBSYS_SIMRAD3_HISAS2040 12040
+#define MBSYS_SIMRAD3_HISAS MBSYS_SIMRAD3_HISAS1034
+#define MBSYS_SIMRAD3_IS_HISAS(sonar)                                                                                        \
+	((sonar) == MBSYS_SIMRAD3_HISAS1032 || (sonar) == MBSYS_SIMRAD3_HISAS1034 || (sonar) == MBSYS_SIMRAD3_HISAS2040)
+
 /* number of ping structures available to store data */
 #define MBSYS_SIMRAD3_NUM_PING_STRUCTURES 4
 
@@ -232,6 +240,7 @@
 #define MBSYS_SIMRAD3_MAXPIXELS 2048
 #define MBSYS_SIMRAD3_MAXRAWPIXELS 65535
 #define MBSYS_SIMRAD3_MAXTX 19
+#define MBSYS_SIMRAD3_MAXWCDATAGRAMS 128
 #define MBSYS_SIMRAD3_MAXQUALITYPARAMETERS 3
 #define MBSYS_SIMRAD3_MAXSVP 1024
 #define MBSYS_SIMRAD3_MAXATTITUDE 256
@@ -241,6 +250,7 @@
 #define MBSYS_SIMRAD3_COMMENT_LENGTH 256
 #define MBSYS_SIMRAD3_BUFFER_SIZE 2048
 #define MBSYS_SIMRAD3_MAXQUALITYFACTORS 4
+#define MBSYS_SIMRAD3_RA123_MAXARRAYS 8
 
 /* set precision of iterative raytracing depth & distance matching */
 #define MBSYS_SIMRAD3_BATH_RECALC_PRECISION 0.0001
@@ -292,7 +302,9 @@
 #define EM3_WATERCOLUMN 0x026B
 #define EM3_NETATTITUDE 0x026E
 #define EM3_REMOTE 0x0270
+#define EM3_0x0272 0x0272
 #define EM3_SSP 0x0273
+#define EM3_0x027B 0x027B
 #define EM3_BATH_MBA 0x02E1
 #define EM3_SS_MBA 0x02E2
 #define EM3_BATH2_MBA 0x02E3
@@ -332,7 +344,9 @@
 #define EM3_ID_WATERCOLUMN 0x6B
 #define EM3_ID_NETATTITUDE 0x6E
 #define EM3_ID_REMOTE 0x70
+#define EM3_ID_0x72 0x72
 #define EM3_ID_SSP 0x73
+#define EM3_ID_0x7B 0x7B
 #define EM3_ID_BATH_MBA 0xE1
 #define EM3_ID_SS_MBA 0xE2
 #define EM3_ID_BATH2_MBA 0xE3
@@ -372,6 +386,9 @@
 #define EM3_RAWBEAM4_HEADER_SIZE 28
 #define EM3_RAWBEAM4_TX_SIZE 24
 #define EM3_RAWBEAM4_BEAM_SIZE 16
+#define EM3_RA123_HEADER_SIZE 32 /* HISAS raw range and angle 123 ('{'): header after the label */
+#define EM3_RA123_ARRAY_SIZE 36  /* bytes used of each array entry (entry size BytesA in the header) */
+#define EM3_RA123_BEAM_SIZE 30   /* bytes used of each beam entry (entry size BytesR in the header) */
 #define EM3_QUALITY_HEADER_SIZE 16
 #define EM3_BATH3_MBA_HEADER_SIZE 48
 #define EM3_BATH3_MBA_BEAM_SIZE 38
@@ -488,7 +505,9 @@ struct mbsys_simrad3_ping_struct {
 	int png_nbeams;        /* maximum number of beams possible */
 	int png_nbeams_valid;  /* number of valid beams */
 	float png_sample_rate; /* sampling rate (Hz) */
-	int png_spare;         /* spare */
+	int png_spare;         /* scanning info (bits 0-7, XYZ 88); in format 59 also the backscatter level
+	                          states set by MB-System processing: amplitude bits 8-19, sidescan bits 20-31
+	                          (MB_RADIO_* bits, 0 = not set; see mbsys_simrad3_insert_radiometry()) */
 	float png_depth[MBSYS_SIMRAD3_MAXBEAMS];
 	/* depths relative to sonar (m)
 		The beam data are given re the transmit
@@ -542,7 +561,9 @@ struct mbsys_simrad3_ping_struct {
 	        3: Rejected candidate
 	        4: No detection data is available for this beam (all parameters
 	            are set to zero)
-	        5-7: Future use
+	        5-7: Future use 
+	        			(though in HISAS bathymetry data having bit 7 set so that
+	        			png_detection == 128 indicates an invalid sounding)
 	    The invalid range has been used to fill in amplitude samples in
 	    the seabed image datagram. */
 	int png_clean[MBSYS_SIMRAD3_MAXBEAMS];
@@ -564,6 +585,21 @@ struct mbsys_simrad3_ping_struct {
 	/* Heave correction to the sonar depth for each beam - this is half the difference
 	   between the sonar depth at ping time and the sonar depth at receive time,
 	   as measured by heave  */
+
+	/* HISAS raw range and angle 123 ('{', version 1) - held in memory only, used to set
+	   png_range, png_depression, png_azimuth and png_bheave for raytracing */
+	bool png_ra_read;   /* flag indicating actual reading of raw range and angle 123 record */
+	int png_ra_count;   /* ping counter */
+	int png_ra_serial;  /* system serial number */
+	int png_ra_side;    /* side of the arrays: bit 0: 0 = port, 1 = starboard;
+	                       bit 1: two-sided system */
+	float png_ra_ssv;   /* sound speed at transducer (m/sec) */
+	int png_ra_nbeams;  /* number of beams */
+	float png_ra_twtt[MBSYS_SIMRAD3_MAXBEAMS];       /* two-way travel time (sec) */
+	float png_ra_depression[MBSYS_SIMRAD3_MAXBEAMS]; /* depression angle below the horizontal (deg) */
+	float png_ra_azimuth[MBSYS_SIMRAD3_MAXBEAMS];    /* azimuth angle (deg) - positive forward in the
+	                                                    data seen, although the documentation says aft */
+	int png_ra_detection[MBSYS_SIMRAD3_MAXBEAMS];    /* detection info (bit 7 set = invalid) */
 
 	/* raw travel time and angle data version 4 */
 	bool png_raw_read;       /* flag indicating actual reading of raw beam record */
@@ -788,36 +824,53 @@ struct mbsys_simrad3_wcbeam_struct {
 	int wtc_start_sample; /* start sample number */
 	int wtc_beam_samples; /* number of water column samples derived from
 	                  each beam */
-	int wtc_beam_spare;   /* unknown */
+	int wtc_detected_range; /* detected range in samples, 0 = no detection */
 	int wtc_sector;       /* transmit sector identifier */
 	int wtc_beam;         /* beam 128 is first beam on
 	                      second head of EM3000D */
 	mb_s_char wtc_amp[MBSYS_SIMRAD3_MAXRAWPIXELS]; /* water column amplitude (dB) */
 };
 
-/* internal data structure for water column data */
+/* one water column datagram read for the ping, needed to write the ping again */
+struct mbsys_simrad3_wcdatagram_struct {
+	int wtc_date;     /* date of this datagram */
+	int wtc_msec;     /* time of this datagram, can differ by 1 msec inside a ping */
+	int wtc_datagram; /* number of this datagram */
+	int wtc_nbeam;    /* number of beams in this datagram */
+};
+
+/* internal data structure for water column data - holds one ping, assembled from
+   all of its datagrams; a datagram holds up to 64 kB, up to 32 datagrams per ping */
 struct mbsys_simrad3_watercolumn_struct {
 	int wtc_date;       /* date = year*10000 + month*100 + day
-	                    Feb 26, 1995 = 19950226 */
+	                    Feb 26, 1995 = 19950226 - first datagram of the ping */
 	int wtc_msec;       /* time since midnight in msec
-	                    08:12:51.234 = 29570234 */
+	                    08:12:51.234 = 29570234 - first datagram of the ping */
 	int wtc_count;      /* sequential counter or input identifier */
 	int wtc_serial;     /* system 1 or system 2 serial number */
 	int wtc_ndatagrams; /* number of datagrams used to represent
 	                    the water column for this ping */
-	int wtc_datagram;   /* number this datagram */
+	int wtc_datagram;   /* number of the last datagram read for this ping */
 	int wtc_ntx;        /* number of transmit sectors */
 	int wtc_nrx;        /* number of receive beams */
-	int wtc_nbeam;      /* number of beams in this datagram */
+	int wtc_nbeam;      /* number of beams read for this ping */
 	int wtc_ssv;        /* sound speed at transducer (0.1 m/sec) */
 	int wtc_sfreq;      /* sampling frequency (0.01 Hz) */
 	int wtc_heave;      /* tx time heave at transducer (0.01 m) */
+	int wtc_tvg_function;  /* TVG function X, in X log R + 2 alpha R + OFS + C */
+	int wtc_tvg_offset;    /* TVG offset C (dB), included in the amplitudes */
+	int wtc_scanning_info; /* scanning info */
 	int wtc_spare1;     /* spare */
 	int wtc_spare2;     /* spare */
 	int wtc_spare3;     /* spare */
 	int wtc_txtiltangle[MBSYS_SIMRAD3_MAXTX]; /* tilt angle (0.01 deg) */
-	int wtc_txcenter[MBSYS_SIMRAD3_MAXTX];    /* center frequency (Hz) */
+	int wtc_txcenter[MBSYS_SIMRAD3_MAXTX];    /* center frequency (10 Hz) */
 	int wtc_txsector[MBSYS_SIMRAD3_MAXTX];    /* transmit sector number (0-19) */
+	int wtc_nread;      /* number of datagrams read for this ping */
+	struct mbsys_simrad3_wcdatagram_struct wtc_read[MBSYS_SIMRAD3_MAXWCDATAGRAMS];
+	bool wtc_in_progress;  /* datagrams of a ping have been read, more may follow */
+	bool wtc_header_saved; /* wtc_header holds the header of the next datagram */
+	char wtc_header[EM3_WC_HEADER_SIZE];
 	struct mbsys_simrad3_wcbeam_struct beam[MBSYS_SIMRAD3_MAXBEAMS];
 };
 
@@ -1120,6 +1173,27 @@ struct mbsys_simrad3_struct {
 	double par_s3h; /* Transducer 3 heading (deg) */
 	double par_s3r; /* Transducer 3 roll (m) */
 	double par_s3p; /* Transducer 3 pitch (m) */
+
+	/* HISAS transducer locations: S11 transmit port, S12 and S13 receive port
+	   (upper and lower), S21 transmit starboard, S22 and S23 receive starboard */
+	double par_s11x; /* HISAS port transmit array along location (m) */
+	double par_s11y; /* HISAS port transmit array athwart location (m) */
+	double par_s11z; /* HISAS port transmit array vertical location (m) */
+	double par_s12x; /* HISAS port upper receive array along location (m) */
+	double par_s12y; /* HISAS port upper receive array athwart location (m) */
+	double par_s12z; /* HISAS port upper receive array vertical location (m) */
+	double par_s13x; /* HISAS port lower receive array along location (m) */
+	double par_s13y; /* HISAS port lower receive array athwart location (m) */
+	double par_s13z; /* HISAS port lower receive array vertical location (m) */
+	double par_s21x; /* HISAS starboard transmit array along location (m) */
+	double par_s21y; /* HISAS starboard transmit array athwart location (m) */
+	double par_s21z; /* HISAS starboard transmit array vertical location (m) */
+	double par_s22x; /* HISAS starboard upper receive array along location (m) */
+	double par_s22y; /* HISAS starboard upper receive array athwart location (m) */
+	double par_s22z; /* HISAS starboard upper receive array vertical location (m) */
+	double par_s23x; /* HISAS starboard lower receive array along location (m) */
+	double par_s23y; /* HISAS starboard lower receive array athwart location (m) */
+	double par_s23z; /* HISAS starboard lower receive array vertical location (m) */
 
 	int par_s1s; /* TX array size (0=0.5 deg, 1 = 1 deg, 2 = 2 deg) */
 	int par_s2s; /* RX array size (1 = 1 deg, 2 = 2 deg) */
@@ -1504,6 +1578,8 @@ int mbsys_simrad3_ssv_alloc(int verbose, void *mbio_ptr, void *store_ptr, int *e
 int mbsys_simrad3_tilt_alloc(int verbose, void *mbio_ptr, void *store_ptr, int *error);
 int mbsys_simrad3_deall(int verbose, void *mbio_ptr, void **store_ptr, int *error);
 int mbsys_simrad3_zero_ss(int verbose, void *store_ptr, int *error);
+int mbsys_simrad3_hisas_ra123_angles(int verbose, struct mbsys_simrad3_struct *store, struct mbsys_simrad3_ping_struct *ping,
+                                     bool *applied, int *error);
 int mbsys_simrad3_dimensions(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbath, int *namp, int *nss,
                              int *error);
 int mbsys_simrad3_pingnumber(int verbose, void *mbio_ptr, unsigned int *pingnumber, int *error);
@@ -1541,6 +1617,18 @@ int mbsys_simrad3_insert_nav(int verbose, void *mbio_ptr, void *store_ptr, int t
 int mbsys_simrad3_extract_svp(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nsvp, double *depth, double *velocity,
                               int *error);
 int mbsys_simrad3_insert_svp(int verbose, void *mbio_ptr, void *store_ptr, int nsvp, double *depth, double *velocity, int *error);
+int mbsys_simrad3_extract_wcdimensions(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, int *nsamples_max,
+                                       int *error);
+int mbsys_simrad3_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int nsamples_alloc, int *kind,
+                             int time_i[7], double *time_d, int *nbeams, int *nsamples_max, int *swath, double *angle_across,
+                             double *angle_along, double *sample_interval, double *soundspeed, int *start_sample, int *nsamples,
+                             double *detect_sample, float *amplitude, int *error);
+int mbsys_simrad3_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error);
+int mbsys_simrad3_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                                     int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                                     double *range_normal, double *calibration_offset, double *soundspeed, int *sector,
+                                     double *frequency, double *pulse_length, double *absorption, double *source_level,
+                                     double *receive_sensitivity, double *tvg, double *ss_mean, double *rx_angle, int *error);
 int mbsys_simrad3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error);
 int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error);

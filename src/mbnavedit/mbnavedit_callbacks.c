@@ -65,6 +65,7 @@
 #include "mb_status.h"
 #include "mb_xgraphics.h"
 #include "mbnavedit.h"
+#include "mb_xmutil.h"
 #include "mbnavedit_extrawidgets.h"
 
 #include "mbnavedit_creation.h"
@@ -393,12 +394,12 @@ Syntax Error - specify BxSetValuesCB data as\n\t\
 /*--------------------------------------------------------------------*/
 
 void do_mbnavedit_init(int argc, char **argv) {
-	/* get additional widgets */
-	fileSelectionBox_list = (Widget)XmFileSelectionBoxGetChild(fileSelectionBox, XmDIALOG_LIST);
-	fileSelectionBox_text = (Widget)XmFileSelectionBoxGetChild(fileSelectionBox, XmDIALOG_TEXT);
-	XtAddCallback(fileSelectionBox_list, XmNbrowseSelectionCallback, do_fileselection_list, NULL);
 
-	XtUnmanageChild((Widget)XmFileSelectionBoxGetChild(fileSelectionBox, XmDIALOG_HELP_BUTTON));
+	/* get additional widgets */
+  fileSelectionBox_list = (Widget)XtNameToWidget(fileSelectionBox, "*ItemsList");
+  fileSelectionBox_text = (Widget)XtNameToWidget(fileSelectionBox, "Text");
+  XtUnmanageChild((Widget)XtNameToWidget(fileSelectionBox, "Help"));
+	XtAddCallback(fileSelectionBox_list, XmNbrowseSelectionCallback, do_fileselection_list, NULL);
 
 	XtVaGetValues(scrolledWindow, XmNhorizontalScrollBar, &scrolledWindow_hscrollbar, NULL);
 	XtVaGetValues(scrolledWindow, XmNverticalScrollBar, &scrolledWindow_vscrollbar, NULL);
@@ -611,20 +612,14 @@ void do_editlistselection(Widget w, XtPointer client_data, XtPointer call_data) 
 	/* turn off expose plots */
 	expose_plot_ok = false;
 
-	/* get the current selection, if any, from the list */
-	Cardinal ac = 0;
-	Arg args[256];
+	/* get the current selection, if any, from the list
+	   (XmListGetSelectedPos returns a copy that must be freed with XtFree) */
 	int position_count = 0;
-	XtSetArg(args[ac], XmNselectedPositionCount, (XtPointer)&position_count);
-	ac++;
 	int *position_list = NULL;
-	XtSetArg(args[ac], XmNselectedPositions, (XtPointer)&position_list);
-	ac++;
-	XtGetValues(list_filelist, args, ac);
-
-	fprintf(stderr, "position_count:%d\n", position_count);
-	for (int i = 0; i < position_count; i++)
-		fprintf(stderr, "  %d %d\n", i, position_list[i]);
+	if (!XmListGetSelectedPos(list_filelist, &position_list, &position_count)) {
+		position_list = NULL;
+		position_count = 0;
+	}
 
 	/* if the selected file is different than what's already loaded, unload the old file and load the new one */
 	if (position_count > 0 && currentfile != position_list[0] - 1) {
@@ -641,6 +636,7 @@ void do_editlistselection(Widget w, XtPointer client_data, XtPointer call_data) 
 			do_load_specific_file(currentfile);
 		}
 	}
+	XtFree((char *)position_list);
 
 	/* turn on expose plots */
 	expose_plot_ok = true;
@@ -659,16 +655,14 @@ void do_filelist_remove(Widget w, XtPointer client_data, XtPointer call_data) {
 	/* turn off expose plots */
 	expose_plot_ok = false;
 
-	/* get the current selection, if any, from the list */
-	Cardinal ac = 0;
-	Arg args[256];
+	/* get the current selection, if any, from the list
+	   (XmListGetSelectedPos returns a copy that must be freed with XtFree) */
 	int position_count = 0;
-	XtSetArg(args[ac], XmNselectedPositionCount, (XtPointer)&position_count);
-	ac++;
 	int *position_list = NULL;
-	XtSetArg(args[ac], XmNselectedPositions, (XtPointer)&position_list);
-	ac++;
-	XtGetValues(list_filelist, args, ac);
+	if (!XmListGetSelectedPos(list_filelist, &position_list, &position_count)) {
+		position_list = NULL;
+		position_count = 0;
+	}
 
 	/* if the selected file is different than what's already loaded, remove it from the list */
 	if (position_count > 0 && currentfile != position_list[0] - 1) {
@@ -682,6 +676,7 @@ void do_filelist_remove(Widget w, XtPointer client_data, XtPointer call_data) {
 		if (currentfile > position_list[0] - 1)
 			currentfile--;
 	}
+	XtFree((char *)position_list);
 
 	/* turn on expose plots */
 	expose_plot_ok = true;
@@ -1013,20 +1008,22 @@ void do_build_filelist() {
 		ac = 0;
 		XtSetArg(args[ac], XmNitemCount, (XtPointer)&item_count);
 		ac++;
-		XtSetArg(args[ac], XmNselectedPositionCount, (XtPointer)&position_count);
-		ac++;
-		XtSetArg(args[ac], XmNselectedPositions, (XtPointer)&position_list);
-		ac++;
 		XtGetValues(list_filelist, args, ac);
+		if (!XmListGetSelectedPos(list_filelist, &position_list, &position_count)) {
+			position_list = NULL;
+			position_count = 0;
+		}
 		if (position_count > 0)
 			selection = position_list[0];
 
 		/* build available file list */
 		XmListDeleteAllItems(list_filelist);
-		if (numfiles > 0) {
 
-			/* allocate array of x strings */
+		/* allocate array of x strings */
+		xstr = NULL;
+		if (numfiles > 0)
 			xstr = (XmString *)malloc(numfiles * sizeof(XmString));
+		if (numfiles > 0 && xstr != NULL) {
 			for (int i = 0; i < numfiles; i++) {
 				/* check for locks */
 				if (currentfile == i)
@@ -1057,6 +1054,7 @@ void do_build_filelist() {
 				XmListSelectPos(list_filelist, selection, False);
 			}
 		}
+		XtFree((char *)position_list);
 	}
 }
 
@@ -1822,12 +1820,12 @@ void do_modeling_apply(Widget w, XtPointer client_data, XtPointer call_data) {
 	(void)w;  // Unused parameter
 	(void)client_data;  // Unused parameter
 	(void)call_data;  // Unused parameter
-	get_text_string(textField_modeling_speed, string);
+	mb_get_text_string(textField_modeling_speed, string, sizeof(string));
 	double dvalue;
 	if (sscanf(string, "%lf", &dvalue) == 1)
 		weight_speed = dvalue;
 
-	get_text_string(textField_modeling_acceleration, string);
+	mb_get_text_string(textField_modeling_acceleration, string, sizeof(string));
 	if (sscanf(string, "%lf", &dvalue) == 1)
 		weight_acceleration = dvalue;
 
@@ -1957,11 +1955,11 @@ void do_offset_apply(Widget w, XtPointer client_data, XtPointer call_data) {
 	(void)call_data;  // Unused parameter
 
 	/* get values from widgets */
-	get_text_string(textField_lon_offset, string);
+	mb_get_text_string(textField_lon_offset, string, sizeof(string));
 	double dvalue;
 	if (sscanf(string, "%lf", &dvalue) == 1)
 		offset_lon = dvalue;
-	get_text_string(textField_lat_offset, string);
+	mb_get_text_string(textField_lat_offset, string, sizeof(string));
 	if (sscanf(string, "%lf", &dvalue) == 1)
 		offset_lat = dvalue;
 
@@ -2191,10 +2189,12 @@ void do_fileselection_ok(Widget w, XtPointer client_data, XtPointer call_data) {
 	(void)client_data;  // Unused parameter
 
 	XmFileSelectionBoxCallbackStruct *acs = (XmFileSelectionBoxCallbackStruct *)call_data;
-	char *input_file_ptr;
 
 	/* read the input file name */
-	if (!XmStringGetLtoR(acs->value, XmSTRING_DEFAULT_CHARSET, &input_file_ptr)) {
+	// char *input_file_ptr;
+	// XmStringGetLtoR(acs->value, XmSTRING_DEFAULT_CHARSET, &input_file_ptr);
+	char *input_file_ptr = (char *)XmStringUnparse(acs->value, NULL, XmCHARSET_TEXT, XmCHARSET_TEXT, NULL, 0, XmOUTPUT_ALL);
+	if (input_file_ptr == NULL) {
 		fprintf(stderr, "\nno input multibeam file selected\n");
 		return;
 	}
@@ -2211,12 +2211,13 @@ void do_fileselection_ok(Widget w, XtPointer client_data, XtPointer call_data) {
 
 	/* read the input file name */
 	const int numfilessave = numfiles;
-	strncpy(input_file, input_file_ptr, MB_PATH_MAXLINE);
+	strncpy(input_file, input_file_ptr, MB_PATH_MAXLINE - 1);
+	input_file[MB_PATH_MAXLINE - 1] = '\0';
 	XtFree(input_file_ptr);
 
 	/* read the mbio format number from the dialog */
 	static char format_text[40];
-	get_text_string(textField_format, format_text);
+	mb_get_text_string(textField_format, format_text, sizeof(format_text));
 	int format;
 	sscanf(format_text, "%d", &format);
 
@@ -2302,7 +2303,7 @@ void do_fileselection_list(Widget w, XtPointer client_data, XtPointer call_data)
 	(void)call_data;  // Unused parameter
 
 	/* get selected text */
-	get_text_string(fileSelectionBox_text, string);
+	mb_get_text_string(fileSelectionBox_text, string, sizeof(string));
 
 	/* get output file */
 	if ((int)strlen(string) > 0) {
@@ -2706,14 +2707,5 @@ void set_label_multiline_string(Widget w, String str) {
 		XtWarning("Failed to update labelString");
 
 	XmStringFree(xstr);
-}
-/*--------------------------------------------------------------------*/
-/* Get text item string cleanly, no memory leak */
-/*--------------------------------------------------------------------*/
-
-void get_text_string(Widget w, String str) {
-	char *str_tmp = (char *)XmTextGetString(w);
-	strcpy(str, str_tmp);
-	XtFree(str_tmp);
 }
 /*--------------------------------------------------------------------*/

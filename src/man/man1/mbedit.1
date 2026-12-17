@@ -1,4 +1,4 @@
-.TH mbedit 1 "24 November 2018" "MB-System 5.0" "MB-System 5.0"
+.TH mbedit 1 "24 July 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbedit\fP \- Interactive editor used to flag bad bathymetry values in swath sonar bathymetry data.
 
@@ -6,9 +6,27 @@
 Version 5.0
 
 .SH SYNOPSIS
-\fBmbedit\fP [\fB\-B\fIyr/mo/da/hr/mn/sc\fP
-\fB\-D\fP \fB\-E\fIyr/mo/da/hr/mn/sc\fP
-\fB\-F\fIformat\fP \fB \-G \-I\fIinfile\fP \fB\-X \-V \-H\fP]
+\fBmbedit\fP
+.br
+[--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}
+.br
+--browse {-D}
+.br
+--end-time=yr/mo/da/hr/mn/sc {-Eyr/mo/da/hr/mn/sc}
+.br
+--format=format_id {-Fformat_id}
+.br
+--gui-mode {-G}
+.br
+--help {-H}
+.br
+--input=file {-Ifile}
+.br
+--run-mbprocess {-X}
+.br
+--use-edit-save {-S}
+.br
+--verbose {-V}]
 
 .SH DESCRIPTION
 \fBMBedit\fP is an interactive editor
@@ -53,12 +71,13 @@ with the view being either in the alongtrack direction, or in
 the acrosstrack dimension.
 
 The number of pings displayed,
-and the width, vertical exageration, and annotation of the plot
+and the width, vertical exaggeration, and annotation of the plot
 are all set by the user. Unflagged bathymetry points
 are shown as small filled black squares, and flagged bathymtetry points
-are shown as small unfilled red or blue squares. Soundings
-flagged manually are shown in red, and those flagged by filter
-algorithms are shown in green. When a sounding is selected in the
+are shown as small unfilled red, blue or green squares. Soundings
+flagged manually are shown in red, those flagged by filter
+algorithms are shown in blue, and those flagged by the sonar are
+shown in green. When a sounding is selected in the
 info mode, it is displayed as a large, filled, blue square.
 The unflagged or good bathymetry
 points are connected by black line segments to show the acrosstrack
@@ -87,19 +106,19 @@ to the editing process.
 
 \fBMBedit\fP has some limited automatic flagging and unflagging
 options. The \fBUnflag View\fP button allows users to unflag all of
-the currently visible soundings, and the \fBUnflag Forward\fP
+the currently visible soundings, the \fBFlag View\fP button flags all
+of the currently unflagged soundings, and the \fBUnflag Forward\fP
 button unflags all soundings from the current position forward
 to the end of the data held in memory. The \fBControls\fP menu
 includes a \fBFilters...\fP button that brings up a dialog
 which sets the automatic flagging functions. At present, these
 include a median filter algorithm, a "wrong side filter", "data
-cutting" by beam number, and "data cutting" by acrosstrack
-distance. The "wrong side" filter flags soundings positioned on
+cutting" by beam number, "data cutting" by acrosstrack
+distance, and "data cutting" by beam angle. The "wrong side" filter flags soundings positioned on
 the "wrong" side of the swath (port soundings incorrectly located
-on the starboard side, or vice versa). The two "data cutting"
+on the starboard side, or vice versa). The three "data cutting"
 algorithms flag beams inside or outside of specified beam number
-ranges or acrosstrack distance ranges, respectively.  Additional
-automatic filters will be added in later versions.
+ranges, acrosstrack distance ranges, or beam angle ranges, respectively.
 
 If the ping includes flagged depths outside the plotting box, the ping label
 is underlain by a green box. If
@@ -107,24 +126,24 @@ the ping includes unflagged depths outside the plotting box, the label
 is underlain by a red box, and a small black box appears to the left
 of the label. These colored labels help users identify
 bad bathymetry points which lie outside the box defined by the current
-vertical exageration and plot width values. In the case where unflagged
+vertical exaggeration and plot width values. In the case where unflagged
 depths lie outside the plotting box (red label), clicking on the small
 black box to the left of the ping label automatically flags all of the
 depth values outside the plotting box. Alternatively,
 users can decrease the
-vertical exageration and/or increase the plot width to bring the
+vertical exaggeration and/or increase the plot width to bring the
 offending bathymetry points into view. Users should be aware that
-extreme bathymetric slopes or the use of high vertical exagerations
+extreme bathymetric slopes or the use of high vertical exaggerations
 may cause good depth values to lie outside the plotting box for
 the first and last pings in view.
 
-The middle and right mouse buttons allow the user to step forward
-and backward, respectively, through the data file. The \fBForward\fP
+The middle and right mouse buttons allow the user to step backward
+and forward, respectively, through the data file. The \fBForward\fP
 and \fBReverse\fP buttons provide a duplicate stepping capability.
 Left-handed users may reverse the right and left mouse button functions by pulling down
 the \fBReverse Mouse Buttons\fP menu item from the \fBControls\fP button.
 
-\fBMBedit\fP can hold up to 25000 swath bathymetry
+\fBMBedit\fP can hold up to 30000 swath bathymetry
 profiles at a time in memory. In the case that
 a data file contains more survey data records than can be held in memory,
 users will find it necessary to step through multiple buffers of
@@ -167,9 +186,10 @@ given an option to apply the saved edits to the data as it is loaded.
 If the user chooses not to apply the saved edits, those edits will
 be lost as a new edit save file is created.
 If (as is usually the case) the saved edits are to be
-applied, \fBMBedit\fP copies the edit
-save file to a file named "mbedit_tmp.esf" and reads the saved
-edits from that second file. In this way, the use of
+applied, \fBMBedit\fP reads the saved
+edits into memory, copies the edit save file to a file named by
+appending ".tmp" to its name ("ifile.esf.tmp"), and writes a new
+edit save file that includes the saved edits. In this way, the use of
 edit save files and \fBmbprocess\fP allows users
 to edit a swath data file multiple times without generating
 multiple output files. Subsequent editing sessions serve to
@@ -195,29 +215,23 @@ Christian do Santos Ferreira
 
 .SH OPTIONS
 .TP
-.B \-B
-\fIyr/mo/da/hr/mn/sc\fP
-.br
+.B \-\-begin\-time=yr/mo/da/hr/mn/sc \-Byr/mo/da/hr/mn/sc
 Sets the starting time for data allowed in the input data; pings
 with times before the starting time will be ignored.
 Default: \fIyr/mo/da/hr/mn/sc\fP = 1962/2/21/10/30/0.
 .TP
-.B \-D
+.B \-\-browse \-D
 Starts up the program in "browse" mode. If a file is opened
 in browse mode (either at startup or later), none
 of the edited data will be output to a file. The default
 is to output the edited data to a file.
 .TP
-.B \-E
-\fIyr/mo/da/hr/mn/sc\fP
-.br
+.B \-\-end\-time=yr/mo/da/hr/mn/sc \-Eyr/mo/da/hr/mn/sc
 Sets the ending time for data allowed in the input data; pings
 with times after the ending time will be ignored.
 Default: \fIyr/mo/da/hr/mn/sc\fP = 2062/2/21/10/30/0.
 .TP
-.B \-F
-\fIformat\fP
-.br
+.B \-\-format=format_id \-Fformat_id
 Sets the format at startup for the input and output swath sonar data using
 \fBMBIO\fP integer format identifiers. This value can also be set
 interactively when specifying the input file.
@@ -225,43 +239,52 @@ This program uses the \fBMBIO\fP library and will read any swath sonar
 format supported by \fBMBIO\fP. A list of the swath sonar data formats
 currently supported by \fBMBIO\fP and their identifier values
 is given in the \fBMBIO\fP manual page.
-By default the \fIformat\fP id value is inferred fusing the \fBMB-System\fP
+By default the \fIformat\fP id value is inferred using the \fBMB-System\fP
 convention of an ".mbXX" suffix (the XX corresponds to the \fBMBIO\fP format id).
 .TP
-.B \-G
+.B \-\-gui\-mode \-G
 This flag causes the program to treat the \fBDone\fP button as
 equivalent to the \fBQuit\fP button. This option is used when
 \fBMBedit\fP is started automatically by some other process and
 only a single file is to edited.
 .TP
-.B \-H
+.B \-\-help \-H
 This "help" flag cause the program to print out a description
 of its operation and then exit immediately.
 .TP
-.B \-I
-\fIinfile\fP
-.br
+.B \-\-input=file \-Ifile
 Sets the data file from which the input data will be read at startup.
 This option is usually used only when \fBMBedit\fP is started
-automatically from some other process. The \fB\-F\fP option can
+automatically from some other process. The \fB\-\-format\fP option can
 be used to set the data format id if the filename does not conform to the
 \fBMB-System\fP convention of an ".mbXX" suffix (the XX corresponds to the
-\fBMBIO\fP format id). If the \fB\-B\fP option is
+\fBMBIO\fP format id). If the \fB\-\-browse\fP option is
 not used to specify browse mode, then the edit save output file is
 automatically set as \fIinfile\fP with ".esf" appended.
 .TP
-.B \-X
+.B \-\-run\-mbprocess \-X
 This option causes \fBmbprocess\fP to run automatically
 on an input swath data file when the \fBmbedit\fP editing session
-is completed. The \fB\-X\fP option effectively means that the
+is completed. This option effectively means that the
 corresponding processed swath data is generated or updated immediately.
 The program \fBmbprocess\fP will not be invoked if the
 editing session is in the browse mode.
 .TP
-.B \-V
+.B \-\-use\-edit\-save \-S
+This option is usually used only when \fBMBedit\fP is started
+automatically from some other process together with the \fB\-\-input\fP option.
+Normally, when a file specified with \fB\-\-input\fP already has an existing
+edit save file, \fBMBedit\fP pops up a dialog box at startup asking the
+user whether to use the previous edits. If this flag is given,
+this dialog is skipped and any existing edit save file for that input
+file is used automatically, exactly as if the user had answered "yes."
+This option has no effect if no edit save file exists for the input
+file specified with \fB\-\-input\fP.
+.TP
+.B \-\-verbose \-V
 Normally, \fBMBedit\fP outputs information to the stderr stream
-regarding the number of records loaded and dumped.  If the
-\fB\-V\fP flag is given, then \fBMBedit\fP works in a "verbose" mode and
+regarding the number of records loaded and dumped.  If this
+flag is given, then \fBMBedit\fP works in a "verbose" mode and
 outputs the program version being used, all error status messages,
 and a large amount of other information including all of the
 beams flagged or zeroed.
@@ -297,7 +320,7 @@ If the specified input is a datalist (format
 id = \-1), then all of the files referenced through that datalist
 will be added to the internal list, and the first of those files
 loaded. When a file is loaded for editing, \fBMBedit\fP reads
-as much data as will fit into the data buffer (typically 25000 records)
+as much data as will fit into the data buffer (typically 30000 records)
 and several pings are displayed as stacked bathymetry profiles.
 .TP
 .B File->File Selection List
@@ -324,9 +347,11 @@ This button accesses a pulldown menu with several toggle buttons:
 \fBAlongtrack View\fP,
 \fBAcrosstrack View\fP,
 \fBShow Flagged Profile\fP,
+\fBShow Flag States\fP,
 \fBShow Bottom Detect Algorithms\fP,
+\fBShow Source Pulse Types\fP,
 \fBWide Bathymetry Profiles\fP,
-\fBPlot Time Stamps\fP,
+\fBPrint Time Stamps\fP,
 \fBPlot Ping Interval\fP,
 \fBPlot Longitude\fP,
 \fBPlot Latitude\fP,
@@ -367,7 +392,7 @@ This toggle allows the user to specify whether only the unflagged
 or "good" bathymetry soundings are displayed (toggle set to "Off")
 or whether the display also includes the flagged or "bad"
 bathymetry soundings (toggle set to "On"). In the latter case, the
-flagged soundings are shown as red.
+flagged soundings are shown as unfilled squares.
 .TP
 .B View->Show Flagged Profile
 This toggle allows the user to specify whether the acrosstrack
@@ -378,19 +403,31 @@ whether the profile also includes the flagged or "bad" bathymetry
 the latter case, red line segments show the portion of the profile
 associated with the flagged depth points.
 .TP
-.B View->Show Bottom Detect Algorithms
-This toggle allows the user to specify whether the beams are
-colored according to their flagging status (toggle set to "Off"
-or according to the bottom detect algorithm used by the sonar
-(toggle set to "On"). The default is to color each sounding
-according to its flagging status \- unflagged beams are black,
-manually flagged beams are red, and filter flagged beams are
-green. If the beams are colored according to bottom detect
-algorithm, then amplitude detects are shown in black, phase
-detects are shown in red, and beams for which the bottom
-detection algorithm is unknown are shown in green. Users should
-be aware that many swath data formats do not include bottom
-detection algorithm information.
+.B View->Show Flag States, View->Show Bottom Detect Algorithms, View->Show Source Pulse Types
+These three toggles are mutually exclusive \- setting any one of them
+turns the other two off \- and together control how individual
+soundings are colored in the bathymetry profile plots.
+.br
+When \fBShow Flag States\fP is on (the default), each sounding is
+colored according to its flagging status: unflagged beams are
+black, manually flagged beams are red, filter flagged beams
+are blue, and beams flagged by the sonar are green.
+.br
+When \fBShow Bottom Detect Algorithms\fP is on, each sounding is
+colored according to the bottom detect algorithm used by the sonar:
+amplitude detects are shown in black, phase detects are shown in
+red, and beams for which the bottom detection algorithm is unknown
+(including lidar and photogrammetry detects) are shown in green.
+Users should be aware that many swath data formats do not include
+bottom detection algorithm information.
+.br
+When \fBShow Source Pulse Types\fP is on, each sounding is colored
+according to the type of sonar pulse used to obtain it: CW pulses
+are shown in black, up\-chirp pulses are shown in red, down\-chirp
+pulses are shown in blue, and beams for which the pulse type is
+unknown (including lidar pulses) are shown in green. Users should
+be aware that many swath data formats do not include source pulse
+type information.
 .TP
 .B View->Wide Bathymetry Profiles
 This toggle, when set, causes \fBmbedit\fP to display the widest
@@ -398,7 +435,7 @@ possible plots of the bathymetry profiles. All of the other options
 discussed immediately below narrow the primary plot in order to
 present additional information on the left side of the window.
 .TP
-.B View->Plot Time Stamps
+.B View->Print Time Stamps
 This toggle, when set, causes \fBmbedit\fP to display time stamp
 information to the left of the bathymetry profiles.
 .TP
@@ -434,7 +471,7 @@ speed associated with each ping.
 .B View->Plot Center Beam Depth
 This toggle, when set, causes \fBmbedit\fP to display an
 automatically scaled vertical time series plot of the
-speed associated with each ping.
+center beam depth associated with each ping.
  This plot appears to the left of the bathymetry profiles.
 .TP
 .B View->Plot Sonar Depth
@@ -556,15 +593,28 @@ were applied last.
 This toggle button turns automatic median filtering of
 bathymetry profiles on and off.
 When median filtering is enabled, the median depth is
-calculated for each bathymetry ping. Each sounding in the
+calculated over a local window of neighboring pings and beams
+(set by the \fBMedian Alongtrack Dimension\fP and
+\fBMedian Acrosstrack Dimension\fP sliders discussed below).
+Each sounding in the
 ping is compared with the median value; any sounding that
-differs from the median by a percentage
-greater than a threshold percentage
+differs from the median by more than a threshold percentage
+of the sonar altitude
 is flagged as bad data.
 .TP
 .B Controls->Filters->% Median Depth Threshold
 This slider sets the threshold of the median depth
-filter in units of percentage of the median depth.
+filter in units of percentage of the sonar altitude.
+.TP
+.B Controls->Filters->Median Alongtrack Dimension
+This slider sets the number of pings (centered on the ping
+being filtered) included in the local window used to calculate
+the median depth.
+.TP
+.B Controls->Filters->Median Acrosstrack Dimension
+This slider sets the number of beams (centered on the beam
+being filtered) included in the local window used to calculate
+the median depth.
 .TP
 .B Controls->Filters->Wrong Side Fllter
 This toggle button turns automatic wrong side filtering of
@@ -628,6 +678,31 @@ by acrosstrack distance starts.
 This slider sets the beam number at which flagging
 by acrosstrack distance ends.
 .TP
+.B Controls->Filters->Flag by Beam Angle
+This toggle button turns automatic beam flagging by
+beam angle (relative to vertical, calculated from the
+acrosstrack distance and sonar altitude) on and off. The flagging is
+controlled by start and end angle values in degrees (set by the two
+sliders discussed immediately below). If the start angle
+is less than or equal to the end angle, then
+all beams with angles between
+the start and end angles are
+flagged, producing a flagged zone within the swath. If
+the start angle is greater than the end angle,
+then all beams with angle less than
+the end angle are flagged,
+and all beams with angle greater than
+the start angle are flagged.
+This produces flagging of both swath edges.
+.TP
+.B Controls->Filters->Start Flagging Angle
+This slider sets the beam angle in degrees at which flagging
+by beam angle starts.
+.TP
+.B Controls->Filters->End Flagging Angle
+This slider sets the beam angle in degrees at which flagging
+by beam angle ends.
+.TP
 .B Controls->Reverse Right/Left Key Macros
 This toggle button, when set, reverses the
 key macros associated with flagging all beams
@@ -674,13 +749,13 @@ has been written out, then the input and output files are closed.
 .B Done | Next File
 When the last file in the list of files available for editing has been loaded,
 this button shows as "Done". Otherwise, it shows as "Next File". In either
-case, this button causes the program to write out all of the edited navigation
-data and then close the current file. If the current file is not the last
+case, this button causes the program to write out all of the edits
+to the edit save file and then close the current file. If the current file is not the last
 one in the available list, then the next unlocked file will be loaded for editing.
 .TP
 .B Quit
 This button causes the program to exit gracefully.  If a data file
-has been loaded, all of the edited navigation will be written to the output file
+has been loaded, all of the edits will be written to the edit save file
 before exiting.
 .TP
 .B About
@@ -696,10 +771,10 @@ width of 10 meters but the slider jumps from 1 to 47), the slider
 can be changed by increments of 1 by clicking with the left button
 inside the slider area, but not on the slider itself.
 .TP
-.B Vertical Exageration
-This slider sets the depth scale in terms of vertical exageration.
+.B Vertical Exaggeration
+This slider sets the depth scale in terms of vertical exaggeration.
 The depth scale will change as the cross track distance scale is
-changed to maintain the same vertical exageration.
+changed to maintain the same vertical exaggeration.
 If a particular value is desired which cannot be
 obtained by dragging the slider, the slider
 can be changed by increments of 0.01 by clicking with the left button
@@ -728,10 +803,10 @@ action section):
  	Pick:		'W', 'w', 'I', 'i'
  	Erase:		'E', 'e', 'O', 'o'
  	Restore:	'R', 'r', 'P', 'p'
- 	Grab:		'Y', 'y', '}, ']'
- 	Info:		'T', 't', '{', '['
+ 	Grab:		'T', 't', '{', '['
+ 	Info:		'Y', 'y', '}, ']'
 .TP
-.B Unflag View
+.B Flag View
 This button flags all unflagged beams among the currently
 displayed pings. Pings in the buffer before or after the current
 display are unaffected.
@@ -758,8 +833,8 @@ or \fBReverse\fP buttons are pushed.
 .TP
 .B Left Mouse Button
 The left mouse button is used to pick beams.  Good beams are
-shown as filled black squares and bad (flagged) beams as unfilled red
-or green squares.  The
+shown as filled black squares and bad (flagged) beams as unfilled red,
+blue or green squares.  The
 result of picking a particular beam depends on the current edit mode,
 as set by the \fBMode\fP button or keyboard macros defined below. The
 last picked beam (and ping) is remembered for use with
@@ -790,15 +865,15 @@ Pressing one of these keys causes all of the beams in the last picked
 ping to be flagged as bad.
 .TP
 .B 'X', 'x', '<', or ','
-.B Right:
+.B Flag View:
 Pressing one of these keys causes all of the unflagged beams
-in the current display to to be flagged as bad. This is equivalent
-to the CFlag View\fP button.
+in the current display to be flagged as bad. This is equivalent
+to the \fBFlag View\fP button.
 .TP
 .B 'C', 'c', '>', or '.'
-.B Right:
+.B Unflag View:
 Pressing one of these keys causes all of the flagged beams
-in the current display to to be unflagged. This is equivalent
+in the current display to be unflagged. This is equivalent
 to the \fBUnflag View\fP button.
 .TP
 .B 'S', 's', 'K', or 'k'
@@ -883,7 +958,7 @@ bathymetry acrosstrack profiles are viewed in the acrosstrack
 direction without vertical offsets between the pings.
 
 .SH SEE ALSO
-\fBmbsystem\fP(1), \fBmbprocess\fP(1), \fBmbset\fP(1),
+\fBmbsystem\fP(1), \fBmbedit-qt\fP(1), \fBmbprocess\fP(1), \fBmbset\fP(1),
 \fBmbclean\fP(1), \fBmbeditviz\fP(1), \fBmbinfo\fP(1)
 
 .SH BUGS

@@ -1,4 +1,4 @@
-.TH mbmakeplatform 1 "30 September 2024" "MB-System 5.0" "MB-System 5.0"
+.TH mbmakeplatform 1 "7 September 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbmakeplatform\fP \- creates or modifies an MB-System platform file.
 
@@ -113,6 +113,14 @@ Version 5.0
 \fB--modify-sensor-subbottom2\fP
 .br
 \fB--modify-sensor-subbottom3\fP
+.br
+\fB--modify-sensor-camera\fP
+.br
+\fB--modify-sensor-camera1\fP
+.br
+\fB--modify-sensor-camera2\fP
+.br
+\fB--modify-sensor-camera3\fP
 .br
 \fB--modify-sensor-position\fP
 .br
@@ -244,6 +252,12 @@ Version 5.0
 .br
 \fB--sensor-time-latency-model\fP=\fIfile\fP
 .br
+\fB--sensor-flipsign-heading\fP
+.br
+\fB--sensor-flipsign-roll\fP
+.br
+\fB--sensor-flipsign-pitch\fP
+.br
 \fB--sensor-source-bathymetry\fP
 .br
 \fB--sensor-source-bathymetry1\fP
@@ -267,6 +281,14 @@ Version 5.0
 \fB--sensor-source-subbottom2\fP
 .br
 \fB--sensor-source-subbottom3\fP
+.br
+\fB--sensor-source-camera\fP
+.br
+\fB--sensor-source-camera1\fP
+.br
+\fB--sensor-source-camera2\fP
+.br
+\fB--sensor-source-camera3\fP
 .br
 \fB--sensor-source-position\fP
 .br
@@ -650,6 +672,22 @@ commands will pertain to this sensor until the command \fBend-sensor\fP is given
 Initiate modifying the existing sensor that is identified as the source for subbottom3. All
 commands will pertain to this sensor until the command \fBend-sensor\fP is given.
 .TP
+\fB--modify-sensor-camera\fP
+Initiate modifying the existing sensor that is identified as the source for camera. All
+commands will pertain to this sensor until the command \fBend-sensor\fP is given.
+.TP
+\fB--modify-sensor-camera1\fP
+Initiate modifying the existing sensor that is identified as the source for camera1. All
+commands will pertain to this sensor until the command \fBend-sensor\fP is given.
+.TP
+\fB--modify-sensor-camera2\fP
+Initiate modifying the existing sensor that is identified as the source for camera2. All
+commands will pertain to this sensor until the command \fBend-sensor\fP is given.
+.TP
+\fB--modify-sensor-camera3\fP
+Initiate modifying the existing sensor that is identified as the source for camera3. All
+commands will pertain to this sensor until the command \fBend-sensor\fP is given.
+.TP
 \fB--modify-sensor-position\fP
 Initiate modifying the existing sensor that is identified as the source for position. All
 commands will pertain to this sensor until the command \fBend-sensor\fP is given.
@@ -994,7 +1032,7 @@ y is positive forward, and z is positive up. Roll is positive starboard up, pitc
 positive forward up, and azimuth is positive clockwise from forward. Generally one sensor
 has zero offsets and thus serves as the platform origin. For sensors with two elements
 (e.g. bistatic multibeam sonars with separate transmit and receive arrays, or stereo
-camera rigs with two cameras), two \fB--sensor_offsets\fP calls are made. In the case
+camera rigs with two cameras), two \fB--sensor-offsets\fP calls are made. In the case
 of a multibeam the first set of offsets is for the transmit array, and in the case of a
 stereo camera rig the first offsets are for the left camera.
 .TP
@@ -1062,6 +1100,18 @@ Sets the sensor currently being either added or modified to be the source for su
 .TP
 \fB--sensor-source-subbottom3\fP
 Sets the sensor currently being either added or modified to be the source for subbottom3.
+.TP
+\fB--sensor-source-camera\fP
+Sets the sensor currently being either added or modified to be the source for camera.
+.TP
+\fB--sensor-source-camera1\fP
+Sets the sensor currently being either added or modified to be the source for camera1.
+.TP
+\fB--sensor-source-camera2\fP
+Sets the sensor currently being either added or modified to be the source for camera2.
+.TP
+\fB--sensor-source-camera3\fP
+Sets the sensor currently being either added or modified to be the source for camera3.
 .TP
 \fB--sensor-source-position\fP
 Sets the sensor currently being either added or modified to be the source for position.
@@ -1135,7 +1185,7 @@ y is positive forward, and z is positive up. Roll is positive starboard up, pitc
 positive forward up, and azimuth is positive clockwise from forward. Generally one sensor
 has zero offsets and thus serves as the platform origin. For sensors with two elements
 (e.g. bistatic multibeam sonars with separate transmit and receive arrays, or stereo
-camera rigs with two cameras), two \fB--sensor_offsets\fP calls are made. In the case
+camera rigs with two cameras), two \fB--sensor-offsets\fP calls are made. In the case
 of a multibeam the first set of offsets is for the transmit array, and in the case of a
 stereo camera rig the first offsets are for the left camera.
 .TP

@@ -47,6 +47,7 @@
 #endif
 
 /* Motif required Headers */
+#ifndef MBVIEW_NO_MOTIF
 #include <X11/StringDefs.h>
 #include <X11/cursorfont.h>
 #include <Xm/Xm.h>
@@ -59,18 +60,19 @@
 #include <Xm/CascadeB.h>
 #include <Xm/PushB.h>
 #include <Xm/Separator.h>
+#else
+#include "mbv_xtypes.h"
+#endif
 #include "MB3DView.h"
 #include "MB3DSiteList.h"
 #include "MB3DRouteList.h"
 #include "MB3DNavList.h"
 
 /* OpenGL include files */
-#include <GL/gl.h>
-#include <GL/glu.h>
-#ifndef WIN32
-#include <GL/glx.h>
-#endif
+#include "mbv_gl.h"
+#ifndef MBVIEW_NO_MOTIF
 #include "mb_glwdrawa.h"
+#endif
 
 /* MBIO include files */
 #include "mb_status.h"
@@ -79,6 +81,9 @@
 /* mbview include */
 #include "mbview.h"
 #include "mbviewprivate.h"
+#include "mbv_render.h"
+#include "mbv_camera.h"
+#include "mbv_draw.h"
 
 //#define MBV_DEBUG_GLX 1
 //#define MBV_GET_GLX_ERRORS 1
@@ -94,8 +99,6 @@ extern struct mbview_world_struct mbviews[MBV_MAX_WINDOWS];
 extern char *mbsystem_library_name;
 
 /* local variables */
-static Cardinal ac = 0;
-static Arg args[256];
 static char value_text[2*MB_PATH_MAXLINE];
 
 
@@ -233,13 +236,20 @@ int mbview_allocprofilearrays(int verbose, int npoints, double **distance, doubl
 
 	/* allocate the arrays using mb_reallocd */
 	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)distance, error);
-	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)zdata, error);
-	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)boundary, error);
-	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)xlon, error);
-	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)ylat, error);
-	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)distovertopo, error);
-	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)bearing, error);
-	status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)slope, error);
+	if (status == MB_SUCCESS)
+		status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)zdata, error);
+	if (status == MB_SUCCESS)
+		status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(int), (void **)boundary, error);
+	if (status == MB_SUCCESS)
+		status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)xlon, error);
+	if (status == MB_SUCCESS)
+		status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)ylat, error);
+	if (status == MB_SUCCESS)
+		status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)distovertopo, error);
+	if (status == MB_SUCCESS)
+		status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)bearing, error);
+	if (status == MB_SUCCESS)
+		status = mb_reallocd(verbose, __FILE__, __LINE__, npoints * sizeof(double), (void **)slope, error);
 
 	/* print output debug statements */
 	if (verbose >= 2) {
@@ -355,12 +365,14 @@ int mbview_getprofile(int verbose, size_t instance, mb_path source_name, double 
 		strcpy(source_name, data->profile.source_name);
 		*length = data->profile.length;
 		*zmin = data->profile.zmin;
-		*zmax = data->profile.npoints;
+		*zmax = data->profile.zmax;
 		*npoints = data->profile.npoints;
 		for (i = 0; i < data->profile.npoints; i++) {
 			distance[i] = data->profile.points[i].distance;
 			zdata[i] = data->profile.points[i].zdata;
-			boundary[i] = data->profile.points[i].boundary;
+			/* the ends of the profile and both sides of a gap in the grid data are boundaries too */
+			boundary[i] = data->profile.points[i].boundary || data->profile.points[i].gap || i == 0 ||
+			              data->profile.points[i - 1].gap || i == data->profile.npoints - 1;
 			xlon[i] = data->profile.points[i].xlon;
 			ylat[i] = data->profile.points[i].ylat;
 			distovertopo[i] = data->profile.points[i].distovertopo;
@@ -392,102 +404,6 @@ int mbview_getprofile(int verbose, size_t instance, mb_path source_name, double 
 	return (status);
 }
 
-/*------------------------------------------------------------------------------*/
-int mbview_reset_prglx(size_t instance) {
-	/* local variables */
-	int status = MB_SUCCESS;
-	struct mbview_world_struct *view;
-	struct mbview_struct *data;
-	Dimension scrolledWindow_width;
-	Dimension scrolledWindow_height;
-
-	/* print starting debug statements */
-	if (mbv_verbose >= 2) {
-		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
-		fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
-		fprintf(stderr, "dbg2  Input arguments:\n");
-		fprintf(stderr, "dbg2       instance:         %zu\n", instance);
-	}
-
-	/* get view */
-	view = &(mbviews[instance]);
-	data = &(view->data);
-
-	/* If profile view enabled update opengl plotting widget */
-	if (data->profile_view_mode == MBV_VIEW_ON) {
-		/* delete old glx_context if it exists */
-		if (view->prglx_init) {
-#ifdef MBV_DEBUG_GLX
-			fprintf(stderr, "%s:%d:%s instance:%zu glXDestroyContext(%p,%p)\n", __FILE__, __LINE__, __func__, instance, view->dpy, view->prglx_context);
-#endif
-			glXDestroyContext(view->dpy, view->prglx_context);
-#ifdef MBV_GET_GLX_ERRORS
-			mbview_glerrorcheck(instance, __FILE__, __LINE__, __func__);
-#endif
-			view->prglx_init = false;
-		}
-
-		/* get and set sizes of the drawingArea */
-		XtVaGetValues(view->mb3dview.mbview_scrolledWindow_profile, XmNwidth, &scrolledWindow_width, XmNheight,
-		              &scrolledWindow_height, NULL);
-		data->prheight = scrolledWindow_height - 35;
-		data->prwidth = data->profile_widthfactor * (scrolledWindow_width - 20);
-
-		/* set drawing area size */
-		ac = 0;
-		XtSetArg(args[ac], XmNwidth, data->prwidth);
-		ac++;
-		XtSetArg(args[ac], XmNheight, data->prheight);
-		ac++;
-		XtSetValues(view->mb3dview.mbview_drawingArea_profile, args, ac);
-		ac = 0;
-
-		/* set prglwda size */
-		XtSetArg(args[ac], XmNwidth, data->prwidth);
-		ac++;
-		XtSetArg(args[ac], XmNheight, data->prheight);
-		ac++;
-		XtSetValues(view->prglwmda, args, ac);
-
-		/* set up a new opengl context */
-		ac = 0;
-		XtSetArg(args[ac], mbGLwNvisualInfo, &(view->prvi));
-		ac++;
-		XtGetValues(view->prglwmda, args, ac);
-#ifdef MBV_DEBUG_GLX
-		fprintf(stderr, "%s:%d:%s instance:%zu glXCreateContext(%p,%p)\n", __FILE__, __LINE__, __func__, instance, view->dpy,
-		        view->prvi);
-#endif
-		view->prglx_context = glXCreateContext(view->dpy, view->prvi, NULL, GL_TRUE);
-#ifdef MBV_DEBUG_GLX
-		fprintf(stderr, "%s:%d:%s instance:%zu glXMakeCurrent(%p,%p,%p)\n", __FILE__, __LINE__, __func__, instance,
-		        view->dpy, XtWindow(view->prglwmda), view->prglx_context);
-#endif
-		glXMakeCurrent(view->dpy, XtWindow(view->prglwmda), view->prglx_context);
-
-#ifdef MBV_GET_GLX_ERRORS
-		mbview_glerrorcheck(instance, __FILE__, __LINE__, __func__);
-#endif
-		view->prglx_init = true;
-		glViewport(0, 0, data->prwidth, data->prheight);
-		view->praspect_ratio = ((float)data->prheight) / ((float)data->prwidth);
-	}
-
-	/* print output debug statements */
-	if (mbv_verbose >= 2) {
-		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
-		fprintf(stderr, "dbg2  Return status:\n");
-		fprintf(stderr, "dbg2       status:                %d\n", status);
-		fprintf(stderr, "dbg2       view->dpy:             %p\n", view->dpy);
-		fprintf(stderr, "dbg2       view->prvi:            %p\n", view->prvi);
-		fprintf(stderr, "dbg2       view->prglwmda:        %p\n", view->prglwmda);
-		fprintf(stderr, "dbg2       view->prglx_context:   %p\n", view->prglx_context);
-		fprintf(stderr, "dbg2       view->prglx_init:      %d\n", view->prglx_init);
-	}
-
-	/* return */
-	return (status);
-}
 
 /*------------------------------------------------------------------------------*/
 int mbview_destroy_prglx(size_t instance) {
@@ -512,7 +428,7 @@ int mbview_destroy_prglx(size_t instance) {
 	if (data->profile_view_mode == MBV_VIEW_ON) {
 		/* delete old glx_context if it exists */
 		if (view->prglx_init) {
-			glXDestroyContext(view->dpy, view->prglx_context);
+			mbv_render_context_destroy(MBV_RENDER_PROFILE, instance);
 			view->prglx_init = false;
 		}
 	}
@@ -559,8 +475,10 @@ int mbview_plotprofile(size_t instance) {
 	view = &(mbviews[instance]);
 	data = &(view->data);
 
-	/* If there is a profile plot it */
-	if (data->profile_view_mode == MBV_VIEW_ON) {
+	/* If there is a profile plot it, unless the renderer draws later by itself;
+	   filling a batch (mbv_draw.h) is the renderer drawing now, without OpenGL */
+	const bool opengl = mbv_draw_opengl();
+	if (data->profile_view_mode == MBV_VIEW_ON && (!opengl || !mbv_render_defer_draw(MBV_RENDER_PROFILE, instance, 0))) {
 
 		/* get scaling */
 		scale = MBV_OPENGL_WIDTH / data->profile.length;
@@ -575,40 +493,43 @@ int mbview_plotprofile(size_t instance) {
 		yzmax = scale * data->profile_exaggeration * (zmax - zcenter);
 		clip = false;
 
+		if (opengl) {
 /* set projection to 2D */
 #ifdef MBV_DEBUG_GLX
-		fprintf(stderr, "%s:%d:%s instance:%zu glXMakeCurrent(%p,%p,%p)\n", __FILE__, __LINE__, __func__, instance,
-		        view->dpy, XtWindow(view->prglwmda), view->prglx_context);
+			fprintf(stderr, "%s:%d:%s instance:%zu glXMakeCurrent(%p,%p,%p)\n", __FILE__, __LINE__, __func__, instance,
+			        view->dpy, XtWindow(view->prglwmda), view->prglx_context);
 #endif
-		glXMakeCurrent(view->dpy, XtWindow(view->prglwmda), view->prglx_context);
+			mbv_render_make_current(MBV_RENDER_PROFILE, instance);
 
 #ifdef MBV_GET_GLX_ERRORS
-		mbview_glerrorcheck(instance, __FILE__, __LINE__, __func__);
+			mbview_glerrorcheck(instance, __FILE__, __LINE__, __func__);
 #endif
-		glMatrixMode(GL_PROJECTION);
-		glLoadIdentity();
-		glOrtho(left, right, bottom, top, MBV_OPENGL_ZMIN2D, MBV_OPENGL_ZMAX2D);
+			glMatrixMode(GL_PROJECTION);
+			glLoadIdentity();
+			glOrtho(left, right, bottom, top, MBV_OPENGL_ZMIN2D, MBV_OPENGL_ZMAX2D);
 
-		/* set up translations */
-		glMatrixMode(GL_MODELVIEW);
-		glLoadIdentity();
-		glTranslated(0.0, 0.0, MBV_OPENGL_ZMIN2D);
+			/* set up translations */
+			glMatrixMode(GL_MODELVIEW);
+			glLoadIdentity();
+			glTranslated(0.0, 0.0, MBV_OPENGL_ZMIN2D);
 
-		/* set background color */
-		glClearColor(1.0, 1.0, 1.0, 0.0);
-		glClear(GL_COLOR_BUFFER_BIT);
+			/* set background color */
+			glClearColor(1.0, 1.0, 1.0, 0.0);
+			glClear(GL_COLOR_BUFFER_BIT);
+		}
 
 		/* draw profile */
-		glLineWidth(1.0);
-		glBegin(GL_QUADS);
+		mbv_draw_line_width(1.0);
+		mbv_draw_begin(MBV_DRAW_QUADS);
 		for (i = 0; i < data->profile.npoints - 1; i++) {
-			if (data->profile.points[i].boundary == false || data->profile.points[i + 1].boundary == false) {
+			if ((data->profile.points[i].boundary == false || data->profile.points[i + 1].boundary == false) &&
+			    data->profile.points[i].gap == false) {
 				if (data->profile.points[i].slope < data->profile_slopethreshold) {
-					glColor3f(colortable_object_red[MBV_COLOR_BLACK], colortable_object_green[MBV_COLOR_BLACK],
+					mbv_draw_color3f(colortable_object_red[MBV_COLOR_BLACK], colortable_object_green[MBV_COLOR_BLACK],
 					          colortable_object_blue[MBV_COLOR_BLACK]);
 				}
 				else {
-					glColor3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
+					mbv_draw_color3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
 					          colortable_object_blue[MBV_COLOR_RED]);
 				}
 				x = scale * data->profile.points[i].distance;
@@ -621,8 +542,8 @@ int mbview_plotprofile(size_t instance) {
 					clip = true;
 					y = yzmax;
 				}
-				glVertex3f(x, yzmin, MBV_OPENGL_ZPROFILE1);
-				glVertex3f(x, y, MBV_OPENGL_ZPROFILE1);
+				mbv_draw_vertex3f(x, yzmin, MBV_OPENGL_ZPROFILE1);
+				mbv_draw_vertex3f(x, y, MBV_OPENGL_ZPROFILE1);
 				x = scale * data->profile.points[i + 1].distance;
 				y = scale * data->profile_exaggeration * (data->profile.points[i + 1].zdata - zcenter);
 				if (y < yzmin) {
@@ -633,55 +554,57 @@ int mbview_plotprofile(size_t instance) {
 					clip = true;
 					y = yzmax;
 				}
-				glVertex3f(x, y, MBV_OPENGL_ZPROFILE1);
-				glVertex3f(x, yzmin, MBV_OPENGL_ZPROFILE1);
+				mbv_draw_vertex3f(x, y, MBV_OPENGL_ZPROFILE1);
+				mbv_draw_vertex3f(x, yzmin, MBV_OPENGL_ZPROFILE1);
 			}
 		}
-		glEnd();
+		mbv_draw_end();
 
 		/* draw boundaries */
-		glColor3f(colortable_object_red[MBV_COLOR_GREEN], colortable_object_green[MBV_COLOR_GREEN],
+		mbv_draw_color3f(colortable_object_red[MBV_COLOR_GREEN], colortable_object_green[MBV_COLOR_GREEN],
 		          colortable_object_blue[MBV_COLOR_GREEN]);
-		glLineWidth(2.0);
-		glBegin(GL_LINES);
+		mbv_draw_line_width(2.0);
+		mbv_draw_begin(MBV_DRAW_LINES);
 		for (i = 0; i < data->profile.npoints; i++) {
 			if (data->profile.points[i].boundary) {
 				x = scale * data->profile.points[i].distance;
-				glVertex3f(x, yzmin, MBV_OPENGL_ZPROFILE1);
-				glVertex3f(x, yzmax, MBV_OPENGL_ZPROFILE1);
+				mbv_draw_vertex3f(x, yzmin, MBV_OPENGL_ZPROFILE1);
+				mbv_draw_vertex3f(x, yzmax, MBV_OPENGL_ZPROFILE1);
 			}
 		}
-		glEnd();
+		mbv_draw_end();
 
 		/* draw box */
 		if (clip == false)
-			glColor3f(colortable_object_red[MBV_COLOR_BLACK], colortable_object_green[MBV_COLOR_BLACK],
+			mbv_draw_color3f(colortable_object_red[MBV_COLOR_BLACK], colortable_object_green[MBV_COLOR_BLACK],
 			          colortable_object_blue[MBV_COLOR_BLACK]);
 		else
-			glColor3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
+			mbv_draw_color3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
 			          colortable_object_blue[MBV_COLOR_RED]);
-		glLineWidth(2.0);
-		glBegin(GL_LINE_LOOP);
-		glVertex3f((float)(0.0), yzmin, (float)(MBV_OPENGL_ZPROFILE1));
-		glVertex3f((float)(MBV_OPENGL_WIDTH), yzmin, (float)(MBV_OPENGL_ZPROFILE1));
-		glVertex3f((float)(MBV_OPENGL_WIDTH), yzmax, (float)(MBV_OPENGL_ZPROFILE1));
-		glVertex3f((float)(0.0), yzmax, (float)(MBV_OPENGL_ZPROFILE1));
-		glEnd();
+		mbv_draw_line_width(2.0);
+		mbv_draw_begin(MBV_DRAW_LINE_LOOP);
+		mbv_draw_vertex3f((float)(0.0), yzmin, (float)(MBV_OPENGL_ZPROFILE1));
+		mbv_draw_vertex3f((float)(MBV_OPENGL_WIDTH), yzmin, (float)(MBV_OPENGL_ZPROFILE1));
+		mbv_draw_vertex3f((float)(MBV_OPENGL_WIDTH), yzmax, (float)(MBV_OPENGL_ZPROFILE1));
+		mbv_draw_vertex3f((float)(0.0), yzmax, (float)(MBV_OPENGL_ZPROFILE1));
+		mbv_draw_end();
 #ifdef MBV_GETERRORS
 		mbview_glerrorcheck(instance, __FILE__, __LINE__, __func__);
 #endif
 
-		/* flush opengl buffers */
-		glFlush();
+		if (opengl) {
+			/* flush opengl buffers */
+			glFlush();
 #ifdef MBV_GETERRORS
-		mbview_glerrorcheck(instance, 2, __func__);
+			mbview_glerrorcheck(instance, 2, __func__);
 #endif
 
-		/* swap opengl buffers */
-		glXSwapBuffers(XtDisplay(view->prglwmda), XtWindow(view->prglwmda));
+			/* swap opengl buffers */
+			mbv_render_present(MBV_RENDER_PROFILE, instance);
 #ifdef MBV_GETERRORS
-		mbview_glerrorcheck(instance, 3, __func__);
+			mbview_glerrorcheck(instance, 3, __func__);
 #endif
+		}
 
 		/* update info label */
 		mbview_profile_text(instance);
@@ -695,6 +618,38 @@ int mbview_plotprofile(size_t instance) {
 	}
 
 	/* return */
+	return (status);
+}
+/*------------------------------------------------------------------------------*/
+/* The camera of the profile view, as mbview_plotprofile() sets it up with
+   OpenGL (glOrtho, then glTranslated), for a renderer that draws its batch
+   (mbv_draw_batch.h) without OpenGL. The edges are floats, as in the drawing. */
+int mbview_profile_camera(size_t instance, double projection[16], double modelview[16]) {
+	if (mbv_verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       instance:         %zu\n", instance);
+	}
+
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	const float left = -0.1 * MBV_OPENGL_WIDTH;
+	const float right = 1.1 * MBV_OPENGL_WIDTH;
+	const float top = 0.5 * (right - left) * view->praspect_ratio;
+	const float bottom = -top;
+	mbv_camera_identity(projection);
+	mbv_camera_ortho(projection, left, right, bottom, top, MBV_OPENGL_ZMIN2D, MBV_OPENGL_ZMAX2D);
+	mbv_camera_identity(modelview);
+	mbv_camera_translate(modelview, 0.0, 0.0, MBV_OPENGL_ZMIN2D);
+
+	const int status = MB_SUCCESS;
+
+	if (mbv_verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:  %d\n", status);
+	}
+
 	return (status);
 }
 
@@ -721,8 +676,7 @@ int mbview_profile_text(size_t instance) {
 	/* update profile info */
 	if (data->profile.npoints > 0 && data->profile.source != MBV_PROFILE_NONE) {
 		snprintf(value_text, sizeof(value_text), ":::t\"Profile Source: %s\":t\" Length: %.2f m\":t\" Vertical Range: \":t\" %.2f to %.2f m\"",
-		        data->profile.source_name, data->profile.points[data->profile.npoints - 1].distance, data->profile.zmin,
-		        data->profile.zmax);
+		        data->profile.source_name, data->profile.length, data->profile.zmin, data->profile.zmax);
 	}
 	else {
 		snprintf(value_text, sizeof(value_text), ":::t\"Profile Source: None\":t\"No Profile\"");
@@ -737,6 +691,142 @@ int mbview_profile_text(size_t instance) {
 	}
 
 	/* return */
+	return (status);
+}
+
+/*------------------------------------------------------------------------------*/
+/* true if the primary grid has data at the grid position xgrid, ygrid: the position lies
+   in a grid cell whose four corner nodes all have data, or within 0.001 cell of one (points
+   on grid lines), and not on or beyond the last column or row, where
+   mbview_projectll2xyzgrid() finds no height */
+static bool mbview_profile_hasdata(struct mbview_struct *data, double xgrid, double ygrid) {
+	const double tolerance = 0.001;
+	const double fi = (xgrid - data->primary_xmin) / data->primary_dx;
+	const double fj = (ygrid - data->primary_ymin) / data->primary_dy;
+	if (!(fi > -1.0 && fi < data->primary_n_columns - 1 && fj > -1.0 && fj < data->primary_n_rows - 1))
+		return (false);
+	for (int i = (int)floor(fi - tolerance); i <= (int)floor(fi + tolerance); i++) {
+		for (int j = (int)floor(fj - tolerance); j <= (int)floor(fj + tolerance); j++) {
+			if (i >= 0 && i < data->primary_n_columns - 1 && j >= 0 && j < data->primary_n_rows - 1) {
+				const int k = i * data->primary_n_rows + j;
+				const int l = (i + 1) * data->primary_n_rows + j;
+				if (data->primary_data[k] != data->primary_nodatavalue &&
+				    data->primary_data[k + 1] != data->primary_nodatavalue &&
+				    data->primary_data[l] != data->primary_nodatavalue &&
+				    data->primary_data[l + 1] != data->primary_nodatavalue)
+					return (true);
+			}
+		}
+	}
+	return (false);
+}
+
+/* true if the primary grid has data at both profile points and all along the
+   straight span between them, sampled at most a quarter of a grid cell apart */
+static bool mbview_profile_spanhasdata(struct mbview_struct *data, const struct mbview_profilepoint_struct *point0,
+                                       const struct mbview_profilepoint_struct *point1) {
+	if (!mbview_profile_hasdata(data, point0->xgrid, point0->ygrid) ||
+	    !mbview_profile_hasdata(data, point1->xgrid, point1->ygrid))
+		return (false);
+	const double dx = point1->xgrid - point0->xgrid;
+	const double dy = point1->ygrid - point0->ygrid;
+	const double di = dx / data->primary_dx;
+	const double dj = dy / data->primary_dy;
+	const int nstep = MAX(2, (int)ceil(4.0 * sqrt(di * di + dj * dj)));
+	for (int k = 1; k < nstep; k++) {
+		if (!mbview_profile_hasdata(data, point0->xgrid + k * dx / nstep, point0->ygrid + k * dy / nstep))
+			return (false);
+	}
+	return (true);
+}
+
+/*------------------------------------------------------------------------------*/
+/* Leave out of the current profile the points where the primary grid has no data
+   and mark the spans that cross grid cells without data, so that mbview_plotprofile()
+   leaves them blank and slopes stop at them. A span between two boundary points
+   (between two navigation runs, or a profile of two points) is never drawn and is not
+   tested; it is marked only where points were left out between its ends. A profile
+   with data at every point and along every drawn span is left as it is. */
+int mbview_profile_markgaps(size_t instance) {
+	if (mbv_verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       instance:         %zu\n", instance);
+	}
+
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	struct mbview_struct *data = &(view->data);
+	struct mbview_profilepoint_struct *points = data->profile.points;
+	const int npoints = data->profile.npoints;
+
+	/* check every point and every span that is drawn */
+	bool complete = true;
+	for (int i = 0; i < npoints; i++) {
+		points[i].gap = false;
+		if (complete && (!mbview_profile_hasdata(data, points[i].xgrid, points[i].ygrid) ||
+		                 (i > 0 && (!points[i - 1].boundary || !points[i].boundary) &&
+		                  !mbview_profile_spanhasdata(data, &points[i - 1], &points[i]))))
+			complete = false;
+	}
+
+	if (!complete) {
+		/* keep the points with data, mark each span that crosses no data */
+		int nkeep = 0;
+		int ilast = -1;
+		for (int i = 0; i < npoints; i++) {
+			if (mbview_profile_hasdata(data, points[i].xgrid, points[i].ygrid)) {
+				if (nkeep > 0 && (ilast != i - 1 || ((!points[nkeep - 1].boundary || !points[i].boundary) &&
+				                                     !mbview_profile_spanhasdata(data, &points[nkeep - 1], &points[i]))))
+					points[nkeep - 1].gap = true;
+				if (nkeep < i)
+					points[nkeep] = points[i];
+				nkeep++;
+				ilast = i;
+			}
+		}
+		data->profile.npoints = nkeep;
+		if (nkeep == 0) {
+			data->profile.zmin = 0.0;
+			data->profile.zmax = 0.0;
+		}
+
+		/* depth range, distance over topography and slopes of the points kept,
+		   slopes only from points on the same side of a gap */
+		for (int i = 0; i < nkeep; i++) {
+			if (i == 0) {
+				data->profile.zmin = points[i].zdata;
+				data->profile.zmax = points[i].zdata;
+				points[i].distovertopo = points[i].distance;
+			}
+			else {
+				data->profile.zmin = MIN(data->profile.zmin, points[i].zdata);
+				data->profile.zmax = MAX(data->profile.zmax, points[i].zdata);
+				const double dy = points[i].zdata - points[i - 1].zdata;
+				const double dx = points[i].distance - points[i - 1].distance;
+				points[i].distovertopo = points[i - 1].distovertopo + sqrt(dy * dy + dx * dx);
+			}
+			const int i0 = (i > 0 && !points[i - 1].gap) ? i - 1 : i;
+			const int i1 = (i < nkeep - 1 && !points[i].gap) ? i + 1 : i;
+			const double dy = points[i1].zdata - points[i0].zdata;
+			const double dx = points[i1].distance - points[i0].distance;
+			if (dx > 0.0)
+				points[i].slope = fabs(dy / dx);
+			else
+				points[i].slope = 0.0;
+		}
+	}
+
+	const int status = MB_SUCCESS;
+
+	if (mbv_verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       npoints:         %d\n", data->profile.npoints);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:          %d\n", status);
+	}
+
 	return (status);
 }
 

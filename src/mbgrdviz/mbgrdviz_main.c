@@ -22,8 +22,10 @@
  *    See README.md file for copying and redistribution conditions.
  *--------------------------------------------------------------------*/
 
+#include <getopt.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "mb_define.h"
@@ -119,7 +121,13 @@ void do_mbgrdviz_realtimesetup_pathmode(Widget w, XtPointer client_data, XtPoint
 
 static const char program_name[] = "MBgrdviz";
 static const char help_message[] = "MBgrdviz provides simple interactive 2D/3Dvizualization of GMT grids.";
-static const char usage_message[] = "mbgrdviz [-Igrdfile -T -V -H]";
+static const char usage_message[] =
+    "mbgrdviz\n"
+    "\t--grid-file=grdfile {-Igrdfile}\n"
+    "\t--help {-H}\n"
+    "\t--overlay-file=grdfile {-Jgrdfile}\n"
+    "\t--test {-T}\n"
+    "\t--verbose {-V}\n\n";
 char ifile[MB_PATH_MAXLINE];
 char jfile[MB_PATH_MAXLINE];
 
@@ -133,6 +141,16 @@ int flag = 0;
 
 // Change this line via the Output Application Names Dialog.
 #define BX_APP_CLASS "MB-System"
+
+/* Suppress the one-time "locale not supported by Xlib" / "X locale
+ * modifiers not supported" messages that Xt's default language
+ * procedure prints via XtWarning() during XtVaOpenApplication() on
+ * macOS (whose system Xlib has no locale database at all). The
+ * underlying XSupportsLocale()/XSetLocaleModifiers() calls still run
+ * normally; only the warning text is discarded. */
+static void mb_discard_xt_warning(String message) {
+	(void)message;
+}
 
 int main(int argc, char **argv) {
 	Widget parent;
@@ -151,9 +169,40 @@ int main(int argc, char **argv) {
 	// sessionShellWidgetClass widget_class;
 	// widget_class.core_class.class_inited = NULL;
 
+	static struct option options[] = {{"verbose", no_argument, NULL, 0},
+	                                   {"help", no_argument, NULL, 0},
+	                                   {"grid-file", required_argument, NULL, 0},
+	                                   {"overlay-file", required_argument, NULL, 0},
+	                                   {"test", no_argument, NULL, 0},
+	                                   {NULL, 0, NULL, 0}};
+	int option_index;
+
 	/* process argument list */
-	while ((c = getopt(argc, argv, "VvHhI:i:J:j:Tt")) != -1) {
+	while ((c = getopt_long(argc, argv, "VvHhI:i:J:j:Tt", options, &option_index)) != -1) {
 		switch (c) {
+		/* long options all return c=0 */
+		case 0:
+			if (strcmp("verbose", options[option_index].name) == 0) {
+				verbose++;
+			}
+			else if (strcmp("help", options[option_index].name) == 0) {
+				help++;
+			}
+			else if (strcmp("grid-file", options[option_index].name) == 0) {
+				sscanf(optarg, "%1023s", ifile);
+				flag++;
+				ifileflag++;
+			}
+			else if (strcmp("overlay-file", options[option_index].name) == 0) {
+				sscanf(optarg, "%1023s", jfile);
+				flag++;
+				jfileflag++;
+			}
+			else if (strcmp("test", options[option_index].name) == 0) {
+				flag++;
+				testflag++;
+			}
+			break;
 		case 'H':
 		case 'h':
 			help++;
@@ -164,13 +213,13 @@ int main(int argc, char **argv) {
 			break;
 		case 'I':
 		case 'i':
-			sscanf(optarg, "%s", ifile);
+			sscanf(optarg, "%1023s", ifile);
 			flag++;
 			ifileflag++;
 			break;
 		case 'J':
 		case 'j':
-			sscanf(optarg, "%s", jfile);
+			sscanf(optarg, "%1023s", jfile);
 			flag++;
 			jfileflag++;
 			break;
@@ -211,7 +260,16 @@ int main(int argc, char **argv) {
 	 * Initialize Xt.
 	 */
 
-	// XtSetLanguageProc(NULL, (XtLanguageProc) NULL, NULL);
+	/* macOS's system Xlib only ships locale data for "C". If the
+	 * environment requests a UTF-8 locale, Xt/Motif end up with libc
+	 * and Xlib in a mismatched locale state, and Motif repeatedly
+	 * warns "Locale not supported for XmbTextListToTextProperty" /
+	 * "Cannot convert XmString to compound text" on every dialog.
+	 * Forcing the environment to "C" before Xt reads it lets Xt's own
+	 * (harmless, one-time) locale fallback complete cleanly instead. */
+	setenv("LC_ALL", "C", 1);
+	setenv("LANG", "C", 1);
+	XtSetLanguageProc(NULL, (XtLanguageProc) NULL, NULL);
 
 	/*
 	 * The applicationShell is created as an unrealized
@@ -221,7 +279,9 @@ int main(int argc, char **argv) {
 	 * _X_Window_System_Toolkit_ p. 677.
 	 */
 
+	XtSetWarningHandler(mb_discard_xt_warning);
 	parent = XtVaOpenApplication(&app, BX_APP_CLASS, NULL, 0, &argc, argv, NULL, sessionShellWidgetClass, NULL);
+	XtSetWarningHandler((XtErrorHandler)NULL);
 
 	RegisterBxConverters(app);
 	XmRepTypeInstallTearOffModelConverter();

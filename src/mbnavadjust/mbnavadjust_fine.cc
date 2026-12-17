@@ -124,6 +124,11 @@ int main(int argc, char **argv) {
         // reserve memory in the vectors, prevents re-sizing mid algorithm
         threads.reserve(params.numThreads);
 
+        // the mb_mallocd() allocation list is not thread safe, so turn it off
+        // before the worker threads start allocating
+        if (params.numThreads > 1)
+            mb_mem_list_disable(params.verbose, &error);
+
         auto t1 = std::chrono::system_clock::now();
         for(auto &cross : thread_crossings) {
             threads.push_back( std::thread(do_icp_thread, params.verbose, std::ref(project), std::cref(cross), std::cref(params.icpSettings), params.ignoreTies) );
@@ -164,46 +169,67 @@ int main(int argc, char **argv) {
 
         // process the crossing if it was found
         if(crossFound) {
-            mbsystem::icp_results result;   // algorithm results
+            mbsystem::icp_results result{}; // algorithm results (zeroed so a failed ICP prints defined values)
+            result.transform.setIdentity();
 
             // load the crossing data into swath1 and swath2
             status = load_crossing(params.verbose, project, crossing, section1, section2, swath1, swath2);
 
-            // set the rough alignment and overlap estimation from the tie, or ignore if we are ignoring ties
-            if(!params.ignoreTies) {
-                params.icpSettings.overlap = static_cast<unsigned int>(crossing->overlap);
-                params.icpSettings.xEst   = crossing->ties[0].offset_x_m;
-                params.icpSettings.yEst   = crossing->ties[0].offset_y_m;
-                params.icpSettings.zEst   = crossing->ties[0].offset_z_m;
+            if (status != MB_SUCCESS) {
+                std::cerr << "\nERROR: Failed to load crossing " << crossing->file_id_1 << ":" << crossing->section_1
+                          << "/" << crossing->file_id_2 << ":" << crossing->section_2
+                          << " - skipping ICP for this crossing\n";
             }
+            else {
+                // set the rough alignment and overlap estimation from the tie, or ignore if we are ignoring ties
+                // - crossing->ties[0] is only valid when the crossing actually has a tie (reachable with 0 ties
+                //   via --try-all), so fall back to a zero seed offset when there is none
+                if(!params.ignoreTies) {
+                    params.icpSettings.overlap = static_cast<unsigned int>(crossing->overlap);
+                    if (crossing->num_ties > 0) {
+                        params.icpSettings.xEst = crossing->ties[0].offset_x_m;
+                        params.icpSettings.yEst = crossing->ties[0].offset_y_m;
+                        params.icpSettings.zEst = crossing->ties[0].offset_z_m;
+                    }
+                    else {
+                        params.icpSettings.xEst = 0.0;
+                        params.icpSettings.yEst = 0.0;
+                        params.icpSettings.zEst = 0.0;
+                    }
+                }
 
-            // pre-add the file/crossing to results so ICP can see it for debug output. Move to parameters if we keep this long term.
-            result.tgtFile    = crossing->file_id_1;
-            result.srcFile    = crossing->file_id_2;
-            result.tgtSection = crossing->section_1;
-            result.srcSection = crossing->section_2;
+                // pre-add the file/crossing to results so ICP can see it for debug output. Move to parameters if we keep this long term.
+                result.tgtFile    = crossing->file_id_1;
+                result.srcFile    = crossing->file_id_2;
+                result.tgtSection = crossing->section_1;
+                result.srcSection = crossing->section_2;
 
-            auto t1 = std::chrono::system_clock::now();
+                auto t1 = std::chrono::system_clock::now();
 
-            perform_icp(params.verbose, section1, section2, swath1, swath2, result, params.icpSettings, params.verbose);
+                perform_icp(params.verbose, section1, section2, swath1, swath2, result, params.icpSettings, params.verbose);
 
-            auto t2 = std::chrono::system_clock::now();
-            result.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
+                auto t2 = std::chrono::system_clock::now();
+                result.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
 
-            mbsystem::Log(std::cout) << result;
+                mbsystem::Log(std::cout) << result;
 
-            // print the results in a verbose way if desired
-            if(params.verbose) {
-                mbsystem::Log errOut;
-                errOut << "Alignment complete on crossing "
-                       << crossing->file_id_1 << ":" << crossing->section_1 << "/"
-                       << crossing->file_id_2 << ":" << crossing->section_2 << " in " << result.milliseconds << " milliSeconds\n";
+                // print the results in a verbose way if desired
+                if(params.verbose) {
+                    mbsystem::Log errOut;
+                    errOut << "Alignment complete on crossing "
+                           << crossing->file_id_1 << ":" << crossing->section_1 << "/"
+                           << crossing->file_id_2 << ":" << crossing->section_2 << " in " << result.milliseconds << " milliSeconds\n";
+                }
             }
 
         }
         else {
-            std::cerr << "\nERROR: Crossing " << crossing->file_id_1 << ":" << crossing->section_1 << "/"
-                                              << crossing->file_id_2 << ":" << crossing->section_2
+            /* report the crossing that was searched for, not `crossing` -
+                it is unassigned if project.num_crossings == 0, and even
+                otherwise only holds the last crossing checked, not the
+                one the user asked for */
+            std::cerr << "\nERROR: Crossing " << params.iFile1 << ":" << params.iSection1 << "/"
+                                              << params.iFile2 << ":" << params.iSection2
                       << "not found in the specified project!\n";
         }
 
@@ -370,7 +396,7 @@ int mbnavadjust_align_arguments(int argc, char** argv, mbnavadjust_align_params 
     while ((c = getopt_long(argc, argv, short_args, long_args, nullptr)) != -1) {
         switch(c) {
             case 'I' :  if(optarg != nullptr) {
-                            strcpy(params.project_path, optarg);
+                            snprintf(params.project_path, sizeof(params.project_path), "%s", optarg);
                         }
                         break;
             case 'c' :  error = sscanf(optarg, "%d:%d/%d:%d", &params.iFile1, &params.iSection1, &params.iFile2, &params.iSection2);
@@ -418,7 +444,7 @@ int mbnavadjust_align_arguments(int argc, char** argv, mbnavadjust_align_params 
                         }
                         break;
             case 'd' :  if(optarg != nullptr && optarg[0] != '-') {
-                            params.icpSettings.maxDistance = strtol(optarg, nullptr, 10);
+                            params.icpSettings.maxDistance = strtod(optarg, nullptr);
                         }
                         else {
                             std::cerr << argv[0] << ": option requires an argument -- 'o'\n";
@@ -447,7 +473,11 @@ int mbnavadjust_align_arguments(int argc, char** argv, mbnavadjust_align_params 
             case 'n' :  params.icpSettings.one2many = true;
                         break;
             case 'j' :  if(optarg != nullptr && optarg[0] != '-') {
-                            params.numThreads = std::min(static_cast<unsigned int>(strtoul(optarg, nullptr, 0)), 8u);
+                            /* clamp to [1,8] here (not just <= 8) so every use of
+                                numThreads, including the crossings.size() / numThreads
+                                division in get_divided_crossings(), is protected from
+                                a --threads=0 divide-by-zero */
+                            params.numThreads = std::max(1u, std::min(static_cast<unsigned int>(strtoul(optarg, nullptr, 0)), 8u));
                         }
                         else {
                             std::cerr << argv[0] << ": option requires an argument -- 'o'\n";
@@ -455,11 +485,21 @@ int mbnavadjust_align_arguments(int argc, char** argv, mbnavadjust_align_params 
                             exit(EXIT_FAILURE);
                         }
                         break;
-            case 's' : error = sscanf(optarg, "%u,%u,%u,%lf", &params.icpSettings.srcSOR, &params.icpSettings.tgtSOR, &params.icpSettings.SOR_neighbors, &params.icpSettings.SOR_stdDev);
+            case 's' : {
+                       /* srcSOR/tgtSOR are bool fields - sscanf with %u into
+                           them directly would write 4 bytes through a 1-byte
+                           pointer, corrupting adjacent struct fields, so parse
+                           into unsigned int locals first */
+                       unsigned int srcSOR = 0, tgtSOR = 0;
+                       error = sscanf(optarg, "%u,%u,%u,%lf", &srcSOR, &tgtSOR,
+                                      &params.icpSettings.SOR_neighbors, &params.icpSettings.SOR_stdDev);
                        if (error < 2) {
                            std::cerr << "Failure to parse --SOR=" << optarg << "\n\tAborting Program.\n\n";
+                           exit(EXIT_FAILURE);
                        }
-                       exit(EXIT_FAILURE);
+                       params.icpSettings.srcSOR = (srcSOR != 0);
+                       params.icpSettings.tgtSOR = (tgtSOR != 0);
+                       }
                        break;
             default  :  print_usage('h' == c);
                         exit(EXIT_FAILURE);
@@ -484,7 +524,7 @@ int mbnavadjust_align_arguments(int argc, char** argv, mbnavadjust_align_params 
         fprintf(stderr, "     isection1:            %d\n",  params.iSection1);
         fprintf(stderr, "     ifile2:               %d\n",  params.iFile2);
         fprintf(stderr, "     isection2:            %d\n",  params.iSection2);
-        fprintf(stderr, "     minimum Overlap:      %d%\n", params.minOverlap);
+        fprintf(stderr, "     minimum Overlap:      %d%%\n", params.minOverlap);
         fprintf(stderr, "     Ignore Ties:          %d\n",  params.ignoreTies);
         fprintf(stderr, "     Try All:              %d\n",  params.tryAll);
         fprintf(stderr, "     Max Iterations:       %d\n",  params.icpSettings.maxIterations);
@@ -514,12 +554,32 @@ void do_icp_thread(const int verbose, mbna_project project, const vector<mbna_cr
     for (auto &cross : crossings) {
         status = load_crossing(verbose, project, cross, tgtSection, srcSection, tgtSwath, srcSwath);
 
+        if (status != MB_SUCCESS) {
+            /* Do NOT call mb_contour_deall()/mb_freed() here: on a load_crossing()
+               failure tgtSwath/srcSwath may be left NULL (or only partially set up),
+               and mb_contour_deall() dereferences its argument unconditionally
+               (data->npings_max) with no NULL check, so calling it on a NULL swath
+               pointer would itself crash. Just skip this crossing. */
+            errOut << "ERROR: Failed to load crossing " << cross->file_id_1 << ":" << cross->section_1
+                   << "/" << cross->file_id_2 << ":" << cross->section_2 << " - skipping ICP for this crossing\n";
+            continue;
+        }
+
         // load parameters and change the tie specifc ones
+        // - cross->ties[0] is only valid when the crossing actually has a tie (reachable with
+        //   0 ties via --try-all), so fall back to a zero seed offset when there is none
         icp_param params = parameters;
         params.overlap = static_cast<unsigned int>(cross->overlap);
-        params.xEst    = cross->ties[0].offset_x_m;
-        params.yEst    = cross->ties[0].offset_y_m;
-        params.zEst    = cross->ties[0].offset_z_m;
+        if (cross->num_ties > 0) {
+            params.xEst = cross->ties[0].offset_x_m;
+            params.yEst = cross->ties[0].offset_y_m;
+            params.zEst = cross->ties[0].offset_z_m;
+        }
+        else {
+            params.xEst = 0.0;
+            params.yEst = 0.0;
+            params.zEst = 0.0;
+        }
 
         // if ignore rough alignment option is on, clear the rough alignment
         if(ignoreTies) {
@@ -528,7 +588,8 @@ void do_icp_thread(const int verbose, mbna_project project, const vector<mbna_cr
             params.zEst = 0.0;
         }
 
-        icp_results result; // variable for holding the results
+        icp_results result{}; // variable for holding the results (zeroed so a failed ICP prints defined values)
+        result.transform.setIdentity();
 
         // pre-add the file/crossing to results so ICP can see it for debug output. Move to parameters if we keep this long term.
         result.tgtFile    = cross->file_id_1;
@@ -549,9 +610,15 @@ void do_icp_thread(const int verbose, mbna_project project, const vector<mbna_cr
             errOut << "Alignment complete on crossing " << cross->file_id_1 << ":" << cross->section_1 << "/" << cross->file_id_2 << ":" << cross->section_2 << "\n";
         }
 
-        // deallocate swath memory
+        // deallocate swath memory - mb_contour_deall() only frees the
+        // contents of the struct swath, not the struct itself (which was
+        // allocated by mb_mallocd() in mb_contour_init()/load_crossing()),
+        // so the struct itself must also be freed here before the next
+        // iteration's load_crossing() overwrites the pointer
         status = mb_contour_deall(verbose, tgtSwath, &error);
         status = mb_contour_deall(verbose, srcSwath, &error);
+        status = mb_freed(verbose, __FILE__, __LINE__, (void **)&tgtSwath, &error);
+        status = mb_freed(verbose, __FILE__, __LINE__, (void **)&srcSwath, &error);
 
     } // end of for loop
 }

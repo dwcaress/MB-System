@@ -1,0 +1,296 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbnavadjust-qt</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbnavadjust-qt</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  6 December 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbnavadjust-qt</B> - Interactive adjustment of the navigation of swath sonar surveys, using the bathymetry where the surveys overlap.
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbnavadjust-qt</B>
+<BR>
+
+[--input=project {-Iproject}
+<BR>
+
+--reset-crossings {-R}
+<BR>
+
+--dark-background {-D}
+<BR>
+
+--verbose {-V}
+<BR>
+
+--help {-H}
+<BR>
+
+--dump
+<BR>
+
+--replay=script
+<BR>
+
+--export=prefix
+<BR>
+
+--crossing=number
+<BR>
+
+--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null]
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<B>mbnavadjust-qt</B> is the Qt6 version of <B>mbnavadjust</B>. It reads and writes the same project files and runs
+the same project code as <B>mbnavadjust</B>, so the two programs can be used on one project, one after the other.
+The project is a *.nvh file with a directory *.dir beside it.
+<P>
+The window holds the project status and the list of the project, the crossing being analyzed, the messages and,
+when they are shown, the model plot and the map of View &gt; Visualize Survey. These are docks that can be moved, or
+floated out of the window; the map's dock moves between the dock areas of the window but does not float. The lists
+are tables: a click on a column header sorts the table.
+<P>
+Clicking a section, crossing or tie in the list loads it in the crossing editor. A click on a survey, block, file or
+reference grid selects it. In the crossing editor the left mouse button drags the second section over the first, the
+middle mouse button drags out a box to zoom, and the right mouse button picks the
+navigation points nearest the mouse for the tie. A click in the misfit or vertical misfit plot sets the working offset.
+<P>
+In the model plot the left mouse button picks a tie, the middle button picks an untied crossing, or a block in
+the Tie Offsets plot, and the right button drags out the range to zoom.
+<P>
+For trackpads without middle and right buttons, in the crossing editor and the model plot the left button pressed
+with Shift (or Alt) acts as the middle button and pressed with Control (Command on macOS) as the right button. The
+button chosen at the press holds until the release, so the key can be let go during a drag.
+<P>
+Auto-Pick, Invert Navigation, Update Grids and the other long steps run in the background, and the window stays
+alive while they run. Edit &gt; Undo takes back the tie edits and status changes made by hand; it does not take back the
+long steps.
+<P>
+The project is written after every 10 tie edits, at once for status changes and for Apply in the Controls form, and when the
+project or the window is closed. Closing does not ask: the edits are written.
+<P>
+View &gt; Visualize Survey, available once the project grids exist, opens a map of the project grid (or of the
+selected survey's grid in the Show Only Selected Survey view) with the navigation of every section and the ties, as in
+<B>mbnavadjust</B>. The map opens in a dock of the window, right of the crossing editor until the dock is moved, with
+the map's menus in a bar inside the dock; its Dismiss menu closes it, as does closing the project.
+Picking a tie in the map, or two sections that have a crossing, loads that crossing in the crossing
+editor; in the section lists one picked section loads that section. Picking two sections that have no crossing unloads
+the crossing editor and makes the map's Action &gt; Add and open new crossing available, which adds that crossing and
+loads it.
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H2>MB-SYSTEM AUTHORSHIP</H2>
+
+David W. Caress
+<BR>
+
+<BR>&nbsp;&nbsp;Monterey&nbsp;Bay&nbsp;Aquarium&nbsp;Research&nbsp;Institute
+<BR>
+
+Dale N. Chayes
+<BR>
+
+<BR>&nbsp;&nbsp;Center&nbsp;for&nbsp;Coastal&nbsp;and&nbsp;Ocean&nbsp;Mapping
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;New&nbsp;Hampshire
+<BR>
+
+Christian dos Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM,&nbsp;University&nbsp;of&nbsp;Bremen
+<P>
+<A NAME="lbAG">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>--input=</B><I>project</I> {-I<I>project</I>}
+
+<DD>
+Opens this project (a *.nvh file) at startup.
+<DT><B>--reset-crossings {-R}</B>
+
+<DD>
+Resets the crossings of the project when it is opened.
+<DT><B>--dark-background {-D}</B>
+
+<DD>
+Draws the plots white on black. Without this option the plots follow the light or dark setting of the system.
+<DT><B>--verbose {-V}</B>
+
+<DD>
+Writes more information to the standard error.
+<DT><B>--help {-H}</B>
+
+<DD>
+Prints the usage and exits.
+<DT><B>--dump</B>
+
+<DD>
+With --input: prints what each list shows, without a window.
+<DT><B>--replay=</B><I>script</I>
+
+<DD>
+Runs the user actions in a text file, without a window, and prints what the program shows. Used to compare the program with <B>mbnavadjust</B>.
+<DT><B>--export=</B><I>prefix</I>
+
+<DD>
+With --input: writes the plots as PNG files named after the prefix, without a window.
+<DT><B>--crossing=</B><I>number</I>
+
+<DD>
+With --export: the crossing to show. The default is the first crossing.
+<DT><B>--renderer=auto|metal|d3d11|d3d12|vulkan|opengl|legacy-gl|null</B>
+
+<DD>
+Chooses how the map is drawn, with the values of <B>MB_RENDERER</B> (see
+ENVIRONMENT), which it overrides. The value can also follow as the next
+argument (<B>--renderer metal</B>); if the option is given more than once,
+the last one counts. An unknown or missing value is a usage error. The option
+has no short form and cannot be abbreviated, and it is looked for before the
+other options: a project, script or prefix whose name is <B>--renderer</B>
+or begins with <B>--renderer=</B> is given as <B>./--renderer...</B>.
+Without a window (<B>--dump</B>, <B>--replay</B>, <B>--export</B>) a valid
+value has no effect.
+<P>
+</DL>
+<A NAME="lbAH">&nbsp;</A>
+<H2>ENVIRONMENT</H2>
+
+<DL COMPACT>
+<DT><B>MB_RENDERER</B>
+
+<DD>
+Chooses how the map of View &gt; Visualize Survey is drawn, once when the
+program starts. The option <B>--renderer</B> takes the same values and comes
+first: where it is given, <B>MB_RENDERER</B> is not read.
+<B>auto</B> draws with QRhi and the platform's graphics API (Metal on macOS,
+Direct3D 11 on Windows, OpenGL on Linux); <B>metal</B>, <B>d3d11</B>,
+<B>d3d12</B>, <B>vulkan</B> and <B>opengl</B> draw with QRhi and that API
+where the platform has it, else with the platform's API; <B>legacy-gl</B>
+draws with the legacy OpenGL drawing, the original OpenGL drawing code of
+<B>mbview</B> in an OpenGL 2.1 compatibility context; <B>null</B> draws nothing
+(for tests). <B>opengl</B> is QRhi's OpenGL, not the legacy OpenGL drawing. On
+macOS QRhi cannot draw with OpenGL, whose context there lacks instancing: the
+map shows the message described below, so there <B>opengl</B> is only for
+tests.
+<DT><DD>
+Without <B>--renderer</B>, and with <B>MB_RENDERER</B> unset or set to a value
+not listed above, the program draws with QRhi on every platform; a
+program built with only one of the two draws with that one. A value it cannot
+follow gives one line on the stderr stream saying what it draws with instead.
+<DT><DD>
+Where the program is to draw with QRhi and the platform's graphics API
+(without <B>--renderer</B> and <B>MB_RENDERER</B> where QRhi is the
+default, with <B>auto</B>, or with a value that gives the platform's API
+instead, as above), it checks before its window which QRhi graphics API can
+draw here, in this order: Metal on macOS; QRhi's OpenGL, then Vulkan on
+Linux; Direct3D 11, Direct3D 12, Direct3D 11 on a software adapter, then
+OpenGL on Windows. It draws with the first that works, and writes one line on
+the stderr stream where that is not the first one, or where it is a software
+renderer, which can be slow. QRhi's OpenGL does not report whether its driver
+is a software renderer, so no line says that it is one (for example Mesa's
+llvmpipe in a virtual machine). A named API (<B>metal</B>, <B>d3d11</B>,
+<B>d3d12</B>, <B>vulkan</B>, <B>opengl</B>) is used as given, without
+this check. The check is made at every start with a window, whether or not
+the map is opened later.
+<DT><DD>
+Where no QRhi graphics API can draw but an OpenGL context can be made, and
+the program has the legacy OpenGL drawing, it writes one line and starts
+again with <B>--renderer=legacy-gl</B>; it never does so on Apple
+Silicon (on an Intel Mac built with the legacy OpenGL drawing it does so as
+on Linux, not tested). Where nothing can draw, it writes one line and ends
+with exit status 14 before its window: on Apple Silicon without Metal, where
+the legacy OpenGL drawing is not built, and where the OpenGL context that
+drawing needs cannot be made. Where the program cannot be started again, a
+second line gives the cause, and the exit status is 14 too.
+<DT><DD>
+The modes without a window (<B>--dump</B>, <B>--replay</B> and
+<B>--export</B>) draw no map: they do not read <B>MB_RENDERER</B> and make
+no check.
+<DT><DD>
+With <B>QT_WIDGETS_RHI</B> set, Qt composes every window with its own choice
+of graphics API, and a view whose API differs cannot draw.
+<DT><DD>
+The legacy OpenGL drawing is built in two cases: with
+<B>-DbuildQt6LegacyGL=ON</B> (the default except on macOS), and when QRhi is
+not built. QRhi needs <B>-DbuildQt6Rhi=ON</B> (the default), Qt 6.8 or later,
+Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
+qt6-base-private-dev). Where QRhi cannot draw (for example in a virtual machine
+without Metal), the program starts again with the legacy OpenGL drawing or
+ends, as described above. A map that still cannot draw in a window that has a
+QRhi (with a named graphics API such as <B>opengl</B> on macOS, with
+<B>QT_WIDGETS_RHI</B> set, or after a failure in the shaders that the check
+cannot see) shows a message instead of the drawing. The map is in a dock of
+the program's window, so where that window cannot make its QRhi at all (for
+example with <B>--renderer=metal</B> without Metal, or after a failure of the
+window's own surface that the check cannot see), the map cannot draw in it;
+what the window then shows is not tested. In each case one line goes to the
+stderr stream, which the program's window shows in its Terminal dock and
+writes to the standard output. Where the window has no QRhi for the map, or
+the map's graphics API differs with <B>QT_WIDGETS_RHI</B> set, the program
+also shows one message window over its window, once per run: it suggests
+quitting and starting the program again with <B>--renderer=legacy-gl</B>
+where the legacy OpenGL drawing is built, and otherwise says that this build
+has none.
+<P>
+</DL>
+<A NAME="lbAI">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbnavadjust.html">mbnavadjust</A></B>(1), <B><A HREF="mbnavadjustmerge.html">mbnavadjustmerge</A></B>(1), <B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbgrid.html">mbgrid</A></B>(1)
+<P>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>BUGS</H2>
+
+A project can be open in one program at a time; nothing prevents two programs from opening the same project at once.
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAF">MB-SYSTEM AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAG">OPTIONS</A><DD>
+<DT><A HREF="#lbAH">ENVIRONMENT</A><DD>
+<DT><A HREF="#lbAI">SEE ALSO</A><DD>
+<DT><A HREF="#lbAJ">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 6 December 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

@@ -1,0 +1,521 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbbackara</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbbackara</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  10 December 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbbackara</B> - Computes Angular Range Analysis parameters of seafloor
+patches from backscatter angular responses, and groups the patches into
+acoustic themes.
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbbackara</B>
+<BR>
+
+--input=file {-Ifile}
+<BR>
+
+[--average=db|linear {-Mdb|linear}
+<BR>
+
+--correction=file {-Ffile}
+<BR>
+
+--correction-blend=confidence|none {-Uconfidence|none}
+<BR>
+
+--correction-response=file {-Qfile}
+<BR>
+
+--data-kind=kind {-Akind}
+<BR>
+
+--help {-H}
+<BR>
+
+--intercepts=near/far {-Cnear/far}
+<BR>
+
+--min-count=count {-Ncount}
+<BR>
+
+--output=file {-Ofile}
+<BR>
+
+--points=prefix {-Pprefix}
+<BR>
+
+--ranges=near/far/outer/max {-Rnear/far/outer/max}
+<BR>
+
+--theme-cell=metres {-Dmetres}
+<BR>
+
+--theme-distance=metres {-Lmetres}
+<BR>
+
+--theme-grid=file {-Gfile}
+<BR>
+
+--theme-response=file {-Efile}
+<BR>
+
+--theme-smooth=neighbours {-Sneighbours}
+<BR>
+
+--themes=k {-Kk}
+<BR>
+
+--trend=all|robust {-Tall|robust}
+<BR>
+
+--verbose {-V}]
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+The program <B>mbbackara</B> computes the Angular Range Analysis (ARA)
+parameters of Fonseca and Mayer (2007) for seafloor patches. It reads one or
+more angular response files written by <B><A HREF="mbbackangle.html">mbbackangle</A></B>(1) with its
+<B>--response</B> option. Each window of such a file is the stack of a number
+of consecutive pings (<B>mbbackangle -P</B>; the papers use 20 to 30 pings,
+about one swath width along track), and each side of the swath in a window is
+one patch. The window &quot;total&quot; is not used.
+<P>
+All angles here are measured from the vertical, as in <B>mbbackangle</B>; the
+2007 journal paper states the same ranges as grazing angles. For each patch
+and with the default ranges, the program computes:
+<BR>
+
+<BR>&nbsp;-&nbsp;in&nbsp;the&nbsp;near&nbsp;range&nbsp;(0&nbsp;to&nbsp;25&nbsp;degrees):&nbsp;near_mean,&nbsp;the&nbsp;mean&nbsp;level;
+near_slope, the slope of a straight line fitted to the level against angle;
+near_intercept, that line's level at 10 degrees; near_angle, the mean angle;
+<BR>
+
+<BR>&nbsp;-&nbsp;in&nbsp;the&nbsp;far&nbsp;range&nbsp;(25&nbsp;to&nbsp;55&nbsp;degrees):&nbsp;far_mean,&nbsp;far_slope,
+far_intercept (at 40 degrees) and far_angle, in the same way;
+<BR>
+
+<BR>&nbsp;-&nbsp;in&nbsp;the&nbsp;outer&nbsp;range&nbsp;(55&nbsp;to&nbsp;85&nbsp;degrees):&nbsp;outer_mean;
+<BR>
+
+<BR>&nbsp;-&nbsp;total_slope&nbsp;and&nbsp;total_intercept:&nbsp;the&nbsp;slope&nbsp;of&nbsp;the&nbsp;line&nbsp;through
+(near_angle, near_mean) and (far_angle, far_mean), and its level at 0 degrees;
+<BR>
+
+<BR>&nbsp;-&nbsp;orthogonal_distance:&nbsp;the&nbsp;signed&nbsp;distance&nbsp;of&nbsp;the&nbsp;patch's
+(total_intercept, total_slope) from the trend line of all patches in that
+plane, positive above the line.
+<P>
+Means are the means of the stacked values, each angle bin weighted by its
+number of values. Lines are least-squares fits to the bin means, weighted the
+same way, and need at least three bins. A patch needs <B>--min-count</B>
+values in both the near and the far range; otherwise it is left out. The outer
+mean is given as NaN when the outer range has too few values. Bins at exactly 0
+degrees belong to neither side and are not used.
+<P>
+The trend line is a least-squares fit of total_slope against
+total_intercept. Fonseca and Mayer (2007) leave out patches of very high
+impedance, which needs a model inversion; <B>mbbackara</B> instead uses all
+patches, or with <B>--trend=robust</B> repeats the fit without the patches
+more than 2.5 standard deviations from the line.
+<P>
+ARA parameters describe the seafloor's angular response, so they are meant
+for backscattering strength as a function of incidence angle (level BL3):
+level reduction on with Lambert's law removed and a beam pattern table
+(BSLEVELMODE 1, BSLEVELLAMBERT 1, BSPATTERNMODE 1; see <B><A HREF="mbprocess.html">mbprocess</A></B>(1))
+and incidence angles on the seafloor slope (<B>mbbackangle -Q</B> or
+<B>-T</B>). Since the imagery chain keeps Lambert's law by default,
+<B>mbbackangle --response-only --remove-lambert</B> writes such a
+response without changing correction tables or parameter files. The program
+warns when the response holds values not reduced to backscattering
+strength.
+<P>
+The position of a patch is the mean position of its values, from the
+&quot;# side:&quot; lines of the response file (format 1.1). Response files of
+format 1.0 lack them; the patch is then placed at the window's position,
+offset across track by the depth times tan(30 degrees).
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H3>Acoustic themes</H3>
+
+With <B>--themes</B>=<I>k</I> the program groups the patches into <I>k</I>
+acoustic themes of similar angular response, after Fonseca and Calder (2007).
+Each parameter except total_slope and total_intercept (which the orthogonal
+distance summarises) is turned into a z-score (its value minus the mean over
+all patches, divided by the standard deviation; a missing outer mean counts as
+the mean), and the patches are clustered by k-means. The clustering starts 20
+times from k-means++ seeds drawn by a fixed random number generator, and keeps
+the best result, so the same input always gives the same themes. Themes are
+numbered by increasing far_mean. The patch table then gains a column with
+the theme of each patch, and its header gives, for k = 2 to 12, the sum of
+squared distances of the patches to their theme centres and its share of the
+total variance (a &quot;k-scan&quot; that helps to choose k; there is no single right
+k), the z-score means of each theme, and the share of patches whose nearest
+other patch has the same theme, against the share expected by chance.
+<P>
+The mean angular response of each theme is written in the layout of the
+<B>mbbackangle</B> angular response file (<B>--theme-response</B>): one
+window per theme (&quot;theme1&quot;, &quot;theme2&quot;, ...), each patch contributing the
+angle bins of its side, so that port bins come from port patches and
+starboard bins from starboard patches. Such a file can be read by
+<B>mbbackara</B> again, to compute the ARA parameters of the themes
+(Fonseca et al., 2009).
+<P>
+With <B>--theme-grid</B> the program also writes a geographic GMT grid in
+which each cell holds the theme of the nearest patch centre, if that centre
+lies within the theme distance (Thiessen polygons); other cells are empty.
+The resolution of the grid is that of the patches: about one swath width
+along track and half a swath across.
+<P>
+By default each patch then takes the majority theme of itself and its six
+nearest patches, from any line and either side (<B>--theme-smooth</B>;
+one pass over the k-means themes; on a tie a patch keeps its own theme if
+that is among the most frequent, else the lowest of them). This removes most
+single patches whose theme differs from all their neighbours, so that
+overlapping lines over the same seafloor fall in the same theme more often.
+The theme responses, the theme grid and the correction file use the smoothed
+themes; the output file gives both.
+<P>
+With <B>--correction</B> the program writes a theme correction file for
+<B>mbprocess</B> (parameter file keywords AMPCORRTHEMEFILE and
+SSCORRTHEMEFILE), for an angle correction that follows the seafloor type,
+meant for habitat mapping. It holds, for each theme, an angle table for beam
+amplitude and one for sidescan, and names two grids written next to it:
+<I>file</I>_theme.grd, the theme grid, and <I>file</I>_conf.grd, the
+confidence of each cell: the share of the cell's nearest patches (as many as
+for the smoothing) that belong to the cell's theme. Deep inside a theme it is
+1; near a boundary between themes it falls to about one half or less.
+<B>mbprocess</B> looks up each sample's position in both grids and corrects
+it with the theme's table, blended with the AMPCORRFILE or SSCORRFILE table
+of the parameter file in proportion to the confidence; samples outside the
+grid get the usual correction. A patch stands for the side of the swath it
+lies on, but its centre can lie kilometres from the track, so this theme grid
+is filled further than the <B>--theme-grid</B> map: up to 1.25 times
+the 95th percentile of the patches' distance from the track (at least the
+map's distance), so that the grid reaches nadir and the outer swath.
+<P>
+The themes are always found from the input (ARA needs values with Lambert's
+law removed), but the tables are made from <B>--correction-response</B>,
+a response file of the same windows at the level used for processing
+(normally <B>mbbackangle --response-only</B> without
+<B>--remove-lambert</B>, with the same <B>-P</B>). Each patch's
+window is found there by swath file and window number, and the program stops
+if one is missing. The sidescan tables use the sidescan bins of the same
+windows, grouped by the themes of the chosen data kind.
+<P>
+<P>
+David W. Caress
+<BR>
+
+<BR>&nbsp;&nbsp;Monterey&nbsp;Bay&nbsp;Aquarium&nbsp;Research&nbsp;Institute
+<BR>
+
+Dale N. Chayes
+<BR>
+
+<BR>&nbsp;&nbsp;Center&nbsp;for&nbsp;Coastal&nbsp;and&nbsp;Ocean&nbsp;Mapping
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;New&nbsp;Hampshire
+<BR>
+
+Christian dos Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM,&nbsp;University&nbsp;of&nbsp;Bremen
+<P>
+<A NAME="lbAG">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>--average=db|linear -Mdb|linear</B>
+
+<DD>
+Means of the values in dB (<B>db</B>, the default, as in the papers), or
+of the linear intensities, given in dB (<B>linear</B>). Slopes and intercepts
+are fitted to the bin means of the chosen kind.
+<DT><B>--correction=file -Ffile</B>
+
+<DD>
+With <B>--themes</B>, writes the theme correction file <I>file</I> and
+its grids <I>file</I>_theme.grd and <I>file</I>_conf.grd; see DESCRIPTION
+and THEME CORRECTION FILE.
+<DT><B>--correction-blend=confidence|none -Uconfidence|none</B>
+
+<DD>
+The blend weight of the theme tables: the confidence of each cell (the
+default), or 1 in every cell with a theme (<B>none</B>: the theme tables
+alone).
+<DT><B>--correction-response=file -Qfile</B>
+
+<DD>
+The angular response file from which the tables of the correction file are
+made; it must hold the windows of the input. The option may be repeated.
+Default: the input files.
+<DT><B>--data-kind=kind -Akind</B>
+
+<DD>
+Use the beam amplitude windows (<I>kind</I> = 1, the default) or the
+sidescan windows (<I>kind</I> = 2) of the response files.
+<DT><B>--help -H</B>
+
+<DD>
+This &quot;help&quot; flag causes the program to print out a description
+of its operation and then exit immediately.
+<DT><B>--input=file -Ifile</B>
+
+<DD>
+An angular response file written by <B>mbbackangle --response</B>. The
+option may be repeated; all patches of all files then share one trend line.
+<DT><B>--intercepts=near/far -Cnear/far</B>
+
+<DD>
+The angles (degrees from the vertical) of the near and far intercepts.
+Default: 10/40.
+<DT><B>--min-count=count -Ncount</B>
+
+<DD>
+The number of values a range needs. Default: 50.
+<DT><B>--output=file -Ofile</B>
+
+<DD>
+The output file. Default: the first input file with &quot;.ara&quot; appended.
+<DT><B>--points=prefix -Pprefix</B>
+
+<DD>
+Also writes one file per parameter, named <I>prefix</I>_<I>parameter</I>.xyz,
+with longitude, latitude and value of each patch, for gridding or plotting
+with GMT.
+<DT><B>--ranges=near/far/outer/max -Rnear/far/outer/max</B>
+
+<DD>
+The limits of the angle ranges (degrees from the vertical): the near range
+from <I>near</I> to <I>far</I>, the far
+range from <I>far</I> to <I>outer</I> and the outer range from <I>outer</I> to
+<I>max</I>. Default: 0/25/55/85.
+<DT><B>--theme-cell=metres -Dmetres</B>
+
+<DD>
+The cell size of the theme grid in metres (converted to degrees at the
+mean latitude). Default: a fifth of the median distance between
+neighbouring patch centres.
+<DT><B>--theme-distance=metres -Lmetres</B>
+
+<DD>
+The largest distance in metres from a grid cell to its patch centre, for
+both the <B>--theme-grid</B> map and the grid of the correction file.
+Default: for the map, twice the median distance between neighbouring patch
+centres; for the correction file, the larger of that and 1.25 times the 95th
+percentile of the patches' distance from the track.
+Both defaults need the pairwise distances, which are computed only for up
+to 50000 patches; above that both options must be given.
+<DT><B>--theme-grid=file -Gfile</B>
+
+<DD>
+With <B>--themes</B>, writes the theme grid to <I>file</I>.
+<DT><B>--theme-response=file -Efile</B>
+
+<DD>
+With <B>--themes</B>, the file for the angular responses of the themes.
+Default: the output file with &quot;_themes.bar&quot; appended.
+<DT><B>--theme-smooth=neighbours -Sneighbours</B>
+
+<DD>
+Each patch takes the majority theme of itself and its <I>neighbours</I>
+nearest patches (0 to 100; 0 keeps the k-means themes). Default: 6. The same
+number of nearest patches gives the confidence of the correction file (at
+least one). Smoothing needs the pairwise distances (up to 50000 patches).
+<DT><B>--themes=k -Kk</B>
+
+<DD>
+Groups the patches into <I>k</I> acoustic themes (2 to 50); see
+DESCRIPTION.
+<DT><B>--trend=all|robust -Tall|robust</B>
+
+<DD>
+The trend line from all patches (default) or robust (see DESCRIPTION).
+<DT><B>--verbose -V</B>
+
+<DD>
+Normally, <B>mbbackara</B> works quietly. The <B>-V</B> option
+causes it to print the numbers of windows and patches and the trend line.
+<P>
+</DL>
+<A NAME="lbAH">&nbsp;</A>
+<H2>OUTPUT FILE</H2>
+
+A text file. Lines beginning with &quot;##&quot; give the input files, the data kind,
+the ranges, the intercept angles, the averaging, the minimum count, the
+trend line and the numbers of patches. A line beginning with &quot;#&quot; names the
+columns. Then one line per patch: longitude, latitude, side (port or
+starboard), time (seconds since 1970), depth (m), across-track distance (m,
+positive to starboard), across-track seafloor slope of the window (degrees),
+level state of the values (as in the response file), swath file, window
+number, and the twelve parameters in the order given in DESCRIPTION, and
+with <B>--themes</B> the theme number (after smoothing) and the k-means
+theme number (before it). Means and intercepts are in dB,
+slopes in dB per degree, angles in degrees.
+<P>
+<A NAME="lbAI">&nbsp;</A>
+<H2>THEME CORRECTION FILE</H2>
+
+A text file (format 1.1). Lines beginning with &quot;##&quot; are comments. Then
+&quot;# themes:&quot;, &quot;# theme grid:&quot; and &quot;# confidence grid:&quot; (paths relative to the
+correction file), &quot;# grid check:&quot;, &quot;# blend:&quot; and &quot;# level_state:&quot; (of the
+correction response). The grid check is a 64-bit hash of both grids' size and
+cell values; <B>mbprocess</B> refuses grids that do not match it, so a theme
+correction file is never used with grids of another run. Then one
+table per theme and data kind: &quot;# theme:&quot;, &quot;# data:&quot; (beam amplitude or
+sidescan), &quot;# patches:&quot; (port and starboard), &quot;# nangles:&quot;, and that many
+lines of angle (degrees from the vertical, negative to port), mean (dB),
+standard deviation (dB) and count, ending with a line &quot;#&quot;. Angles without
+values are left out; <B>mbprocess</B> interpolates between the listed angles
+as it does for the tables of <B>mbbackangle</B>.
+<P>
+The correction responses are read and checked before anything is written,
+so a missing or unmatched correction response leaves all earlier output
+unchanged. The correction file and its two grids are written under temporary
+names (with &quot;.tmp&quot;) and renamed together at the end; if writing fails, an
+earlier set of the three stays whole. Files of format 1.0 (without the grid
+check) are still read by <B>mbprocess</B>, with a warning.
+<P>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>EXAMPLES</H2>
+
+Suppose the files of a survey are listed in datalist.mb-1, with parameter
+files asking for level reduction and a beam pattern table. The angular
+response of 25-ping patches, with Lambert's law removed and incidence
+angles on a topography grid, and its ARA parameters:
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackangle&nbsp;-I&nbsp;datalist.mb-1&nbsp;-A1&nbsp;-P25&nbsp;-N161/80&nbsp;-T&nbsp;topo.grd<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>--response=survey.bar&nbsp;--response-only&nbsp;--remove-lambert<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackara&nbsp;-I&nbsp;survey.bar&nbsp;-O&nbsp;survey.ara&nbsp;-P&nbsp;survey_ara<BR>
+<P>
+Five acoustic themes, their angular responses and a theme grid, then the
+ARA parameters of the themes themselves:
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackara&nbsp;-I&nbsp;survey.bar&nbsp;-O&nbsp;survey.ara&nbsp;-K5&nbsp;-G&nbsp;themes.grd<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackara&nbsp;-I&nbsp;survey.ara_themes.bar&nbsp;-O&nbsp;themes.ara<BR>
+<P>
+A theme correction for habitat mapping: the themes from a response with
+Lambert's law removed, the tables from a response of the same windows at the
+level of the parameter files, then the correction switched on (the survey
+table in AMPCORRFILE and SSCORRFILE stays: it is blended in where the theme
+is uncertain):
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackangle&nbsp;-I&nbsp;datalist.mb-1&nbsp;-A1&nbsp;-A2&nbsp;-P25&nbsp;-N161/80<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>--response=own.bar&nbsp;--response-only<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackara&nbsp;-I&nbsp;survey.bar&nbsp;-K5&nbsp;--correction=themes.btc<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>--correction-response=own.bar<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbset&nbsp;-I&nbsp;datalist.mb-1&nbsp;-PAMPCORRTHEMEFILE:themes.btc<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>-PSSCORRTHEMEFILE:themes.btc<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbprocess&nbsp;-I&nbsp;datalist.mb-1<BR>
+<P>
+<A NAME="lbAK">&nbsp;</A>
+<H2>REFERENCES</H2>
+
+Fonseca, L. and L. Mayer, 2007, Remote estimation of surficial seafloor
+properties through the application Angular Range Analysis to multibeam sonar
+data, Marine Geophysical Researches, 28, 119-126.
+<BR>
+
+Fonseca, L. and B. Calder, 2007, Clustering acoustic backscatter in the
+angular response space, Proceedings of the U.S. Hydrographic Conference,
+Norfolk, Virginia.
+<BR>
+
+Fonseca, L., C. Brown, B. Calder, L. Mayer and Y. Rzhanov, 2009, Angular
+range analysis of acoustic themes from Stanton Banks Ireland: a link between
+visual interpretation and multibeam echosounder angular signatures, Applied
+Acoustics, 70, 1298-1304.
+<P>
+<A NAME="lbAL">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbbackangle.html">mbbackangle</A></B>(1), <B><A HREF="mbbackpattern.html">mbbackpattern</A></B>(1),
+<B><A HREF="mbprocess.html">mbprocess</A></B>(1), <B><A HREF="mbset.html">mbset</A></B>(1)
+<P>
+<A NAME="lbAM">&nbsp;</A>
+<H2>BUGS</H2>
+
+The parameters describe the angular response only; turning them into
+seafloor properties (impedance, roughness, grain size) needs a model
+inversion and ground truth, which this program does not do. The k-means
+clustering needs the number of themes beforehand; a patch that crosses two
+seafloor types gives a mixed angular response that may form a theme of its
+own (Fonseca and Calder, 2007).
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DL>
+<DT><A HREF="#lbAF">Acoustic themes</A><DD>
+</DL>
+<DT><A HREF="#lbAG">OPTIONS</A><DD>
+<DT><A HREF="#lbAH">OUTPUT FILE</A><DD>
+<DT><A HREF="#lbAI">THEME CORRECTION FILE</A><DD>
+<DT><A HREF="#lbAJ">EXAMPLES</A><DD>
+<DT><A HREF="#lbAK">REFERENCES</A><DD>
+<DT><A HREF="#lbAL">SEE ALSO</A><DD>
+<DT><A HREF="#lbAM">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 10 December 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

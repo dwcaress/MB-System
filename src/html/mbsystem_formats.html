@@ -355,7 +355,7 @@ sonars are supported: </P>
 
 <LI>Attributes:           Simrad EM120, EM300, EM1002, EM3000, 
                       bathymetry, amplitude, and sidescan,
-                      up to 254 beams, variable pixels, ascii + binary, Simrad.</LI>
+                      up to 256 beams, variable pixels, ascii + binary, Simrad.</LI>
 </UL>
 </UL>
 
@@ -371,7 +371,7 @@ sonars are supported: </P>
                       EM12S, EM12D, EM121, EM120, EM300, 
                       EM100, EM1000, EM950, EM1002, EM3000, 
                       bathymetry, amplitude, and sidescan,
-                      up to 254 beams, variable pixels, ascii + binary, MBARI.</LI>
+                      up to 256 beams, variable pixels, ascii + binary, MBARI.</LI>
 </UL>
 </UL>
 
@@ -590,7 +590,7 @@ sonars are supported: </P>
 
 <LI>Attributes:           Reson 7K series multibeam sonars, 
                       bathymetry, amplitude, three channels sidescan, and subbottom
-                      up to 254 beams, variable pixels, binary, Reson.</LI>
+                      up to 2048 beams, variable pixels, binary, Reson.</LI>
 </UL>
 </UL>
 
@@ -1011,6 +1011,22 @@ sonars are supported: </P>
 </UL>
 
 <UL>
+<LI>MBIO Data Format ID:  177 </LI>
+
+<UL>
+<LI>Format name:          MBF_SIMEKRAW</LI>
+
+<LI>Informal Description: Simrad/Kongsberg single beam echosounder *.raw</LI>
+
+<LI>Attributes:           Simrad EK60, ES60, ES70, EK80, ES80 and
+                      Kongsberg EA640, EA440 echosounders,
+                      water column of one beam per channel,
+                      bottom depth per channel, binary datagrams,
+                      single files, read only, Kongsberg.</LI>
+</UL>
+</UL>
+
+<UL>
 <LI>MBIO Data Format ID:  181 </LI>
 
 <UL>
@@ -1107,6 +1123,23 @@ sonars are supported: </P>
                       xtf variant, single files,
                       low frequency sidescan returned as
                       survey data, Benthos. </LI>
+</UL>
+</UL>
+
+<UL>
+<LI>MBIO Data Format ID:  212 </LI>
+
+<UL>
+<LI>Format name:          MBF_HISASALL</LI>
+
+<LI>Informal Description: Kongsberg HISAS sidescan in *.all files</LI>
+
+<LI>Attributes:           Kongsberg HISAS synthetic aperture sonar,
+                      sidescan, variable pixels, binary datagrams,
+                      single files, raw per-side files use the
+                      navigation of the HISAS-N- file,
+                      vehicle positions (no lever arm),
+                      read only, Kongsberg.</LI>
 </UL>
 </UL>
 
@@ -1232,6 +1265,39 @@ sonars are supported: </P>
 <LI>Attributes:           Kongsberg fourth generation multibeam sonars (EM2040, EM712, 
                       EM304, EM124), bathymetry, amplitude, backscatter, variable beams, 
                       binary datagrams, Kongsberg.</LI>
+</UL>
+</UL>
+
+<UL>
+<LI>MBIO Data Format ID:  271 </LI>
+
+<UL>
+<LI>Format name:          MBF_R2SONICR</LI>
+
+<LI>Informal Description: R2Sonic multibeam packets as logged</LI>
+
+<LI>Attributes:           R2Sonic Sonic 2020, 2022, 2024, 2026,
+                      bathymetry and amplitude (BTH0 packets),
+                      water column (WCD0 packets, *.wc files),
+                      variable beams, binary, *.bath and *.r2sc
+                      files, no navigation or attitude (merge
+                      them with mbpreprocess), read only, R2Sonic.</LI>
+</UL>
+</UL>
+
+<UL>
+<LI>MBIO Data Format ID:  272 </LI>
+
+<UL>
+<LI>Format name:          MBF_R2SONICP</LI>
+
+<LI>Informal Description: R2Sonic multibeam processed by MB-System</LI>
+
+<LI>Attributes:           R2Sonic Sonic 2020, 2022, 2024, 2026,
+                      bathymetry and amplitude, variable beams,
+                      binary, R2Sonic packets with MB-System
+                      packets holding the navigation, attitude
+                      and processed bathymetry, MB-System.</LI>
 </UL>
 </UL>
 

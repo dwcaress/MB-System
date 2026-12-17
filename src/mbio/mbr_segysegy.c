@@ -211,21 +211,28 @@ int mbr_rt_segysegy(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		mb_get_itime(verbose, time_j, store->time_i);
 		mb_get_time(verbose, store->time_i, &store->time_d);
 		store->timezone = 0;
-		//store->longitude = ((double)traceheader.src_long) / 360000.0;
-		//store->latitude = ((double)traceheader.src_lat) / 360000.0;
-		double factor;
-        if (traceheader.coord_scalar < 0)
-            factor = 1.0 / ((float)(-traceheader.coord_scalar)) / 3600.0;
-        else
-            factor = (float)traceheader.coord_scalar / 3600.0;
-        if (traceheader.src_long != 0)
-            store->longitude = factor * ((float)traceheader.src_long);
-        else
-            store->longitude = factor * ((float)traceheader.grp_long);
-        if (traceheader.src_lat != 0)
-            store->latitude = factor * ((float)traceheader.src_lat);
-        else
-            store->latitude = factor * ((float)traceheader.grp_lat);
+		int coordinate_type;
+		double x;
+		double y;
+		mb_segy_get_position(verbose, &traceheader, &coordinate_type, &x, &y, error);
+		store->longitude = 0.0;
+		store->latitude = 0.0;
+		store->easting = 0.0;
+		store->northing = 0.0;
+		if (coordinate_type == MB_SEGY_COORDINATES_GEOGRAPHIC) {
+			store->longitude = x;
+			store->latitude = y;
+		}
+		else if (coordinate_type == MB_SEGY_COORDINATES_PROJECTED) {
+			/* projected coordinates: no geographic position */
+			store->easting = x;
+			store->northing = y;
+			if (mb_io_ptr->save1 == 0) {
+				fprintf(stderr, "\nWarning: segy file %s has projected coordinates; positions are not available\n",
+				        mb_io_ptr->file);
+				mb_io_ptr->save1 = 1;
+			}
+		}
         if (mb_io_ptr->lonflip < 0) {
             if (store->longitude > 0.)
                 store->longitude = store->longitude - 360.;
@@ -244,8 +251,6 @@ int mbr_rt_segysegy(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
             else if (store->longitude < 0.)
                 store->longitude = store->longitude + 360.;
         }
-		store->easting = 0.0;
-		store->northing = 0.0;
 		store->heading = traceheader.heading;
 		store->speed = 0.0;
 		store->nav_type = 9;

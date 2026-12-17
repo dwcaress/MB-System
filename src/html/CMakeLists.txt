@@ -44,6 +44,9 @@ set(HTML
     mbauvloglist.html
     mbauvnavusbl.html
     mbbackangle.html
+    mbbackara.html
+    mbbackclass.html
+    mbbackpattern.html
     mbclean.html
     mbconfig.html
     mbcontour.html
@@ -56,8 +59,10 @@ set(HTML
     mbeditviz.html
     mbextractsegy.html
     mbfilter.html
+    mbfnv2navlab.html
     mbformat.html
     mbgetesf.html
+    mbglb2tiles.html
     mbgpstide.html
 	mbgrd2gltf.html
     mbgrd2obj.html
@@ -65,8 +70,10 @@ set(HTML
     mbgrdviz.html
     mbgrid.html
     mbhistogram.html
+    mbhistory.html
     mbhsdump.html
     mbhysweeppreprocess.html
+    mbimagelist.html
     mbinfo.html
     mbkongsbergpreprocess.html
     mblevitus.html
@@ -85,6 +92,11 @@ set(HTML
     mbm_grid.html
     mbm_histplot.html
     mbm_makedatalist.html
+    mbm_phins2fnv.html
+    mbm_rollerror.html
+    mbm_tmap.html
+    mbm_trnplot.html
+    mbmakedatalist.html
     mbmakeplatform.html
     mbm_makesvp.html
     mbm_multicopy.html
@@ -96,16 +108,30 @@ set(HTML
     mbm_utm.html
     mbm_xbt.html
     mbm_xyplot.html
+    mbmapscale.html
+    mbmesh.html
+    mbminirovnav.html
+    mbmesh.html
     mbmosaic.html
     mbnavadjust.html
     mbnavadjustmerge.html
     mbnavedit.html
+    mbnavlab2fnv.html
     mbnavlist.html
     mbneptune2esf.html
     mbotps.html
+    mbotpsold.html
+    mbphins2fnv.html
     mbpreprocess.html
     mbprocess.html
-    mbps.html
+    mbpy_3dtiles.html
+    mbpy_grd3dplot.html
+    mbpy_grdplot.html
+    mbpy_grdtiff.html
+    mbpy_histplot.html
+    mbpy_plot.html
+    mbpy_wcdview.html
+    mbpy_xyplot.html
     mbrollbias.html
     mbrolltimelag.html
     mbroutetime.html
@@ -116,11 +142,16 @@ set(HTML
     mbset.html
     mbsslayout.html
     mbstripnan.html
+    mbsvpbest.html
+    mbsvpextract.html
     mbsvplist.html
     mbsvpselect.html
     mbswath.html
+    mbswath2las.html
     mbswplspreprocess.html
+    mbtiff2png.html
     mbtime.html
+    mbusbl2fnv.html
     mbvelocitytool.html
     mbvoxelclean.html)
 
@@ -138,6 +169,9 @@ set(PDF
     mbauvloglist.pdf
     mbauvnavusbl.pdf
     mbbackangle.pdf
+    mbbackara.pdf
+    mbbackclass.pdf
+    mbbackpattern.pdf
     mbclean.pdf
     mbconfig.pdf
     mbcontour.pdf
@@ -150,8 +184,10 @@ set(PDF
     mbeditviz.pdf
     mbextractsegy.pdf
     mbfilter.pdf
+    mbfnv2navlab.pdf
     mbformat.pdf
     mbgetesf.pdf
+    mbglb2tiles.pdf
     mbgpstide.pdf
 	mbgrd2gltf.pdf
     mbgrd2obj.pdf
@@ -159,12 +195,19 @@ set(PDF
     mbgrdviz.pdf
     mbgrid.pdf
     mbhistogram.pdf
+    mbhistory.pdf
     mbhsdump.pdf
     mbhysweeppreprocess.pdf
+    mbimagelist.pdf
     mbinfo.pdf
     mbkongsbergpreprocess.pdf
     mblevitus.pdf
     mblist.pdf
+    mbm_phins2fnv.pdf
+    mbm_rollerror.pdf
+    mbm_tmap.pdf
+    mbm_trnplot.pdf
+    mbmakedatalist.pdf
     mbmakeplatform.pdf
     mbm_arc2grd.pdf
     mbm_bpr.pdf
@@ -190,16 +233,30 @@ set(PDF
     mbm_utm.pdf
     mbm_xbt.pdf
     mbm_xyplot.pdf
+    mbmapscale.pdf
+    mbmesh.pdf
+    mbminirovnav.pdf
+    mbmesh.pdf
     mbmosaic.pdf
     mbnavadjust.pdf
     mbnavadjustmerge.pdf
     mbnavedit.pdf
+    mbnavlab2fnv.pdf
     mbnavlist.pdf
     mbneptune2esf.pdf
     mbotps.pdf
+    mbotpsold.pdf
+    mbphins2fnv.pdf
     mbpreprocess.pdf
     mbprocess.pdf
-    mbps.pdf
+    mbpy_3dtiles.pdf
+    mbpy_grd3dplot.pdf
+    mbpy_grdplot.pdf
+    mbpy_grdtiff.pdf
+    mbpy_histplot.pdf
+    mbpy_plot.pdf
+    mbpy_wcdview.pdf
+    mbpy_xyplot.pdf
     mbrollbias.pdf
     mbrolltimelag.pdf
     mbroutetime.pdf
@@ -210,12 +267,64 @@ set(PDF
     mbset.pdf
     mbsslayout.pdf
     mbstripnan.pdf
+    mbsvpbest.pdf
+    mbsvpextract.pdf
     mbsvplist.pdf
     mbsvpselect.pdf
     mbswath.pdf
+    mbswath2las.pdf
     mbswplspreprocess.pdf
+    mbtiff2png.pdf
     mbtime.pdf
+    mbusbl2fnv.pdf
     mbvelocitytool.pdf
     mbvoxelclean.pdf)
+
+if(buildTRN)
+  list(APPEND HTML
+      mbgrd2octree.html
+      mbgrdtilemaker.html
+      mbtrnpp.html)
+  list(APPEND PDF
+      mbgrd2octree.pdf
+      mbgrdtilemaker.pdf
+      mbtrnpp.pdf)
+endif()
+
+if(buildOpenCV)
+  list(APPEND HTML
+      mbgetphotocorrection.html
+      mbimagecorrect.html
+      mbm_makeimagelist.html
+      mbphoto2tiles.html
+      mbphotogrammetry.html
+      mbphotomosaic.html)
+  list(APPEND PDF
+      mbgetphotocorrection.pdf
+      mbimagecorrect.pdf
+      mbm_makeimagelist.pdf
+      mbphoto2tiles.pdf
+      mbphotogrammetry.pdf
+      mbphotomosaic.pdf)
+endif()
+
+if(buildQt6Tools)
+  list(APPEND HTML
+      mbedit-qt.html
+      mbeditviz-qt.html
+      mbgrdviz-qt.html
+      mbnavadjust-qt.html
+      mbnavedit-qt.html
+      mbvelocitytool-qt.html
+      mbwcdview.html)
+  list(APPEND PDF
+      mbedit-qt.pdf
+      mbeditviz-qt.pdf
+      mbgrdviz-qt.pdf
+      mbnavadjust-qt.pdf
+      mbnavedit-qt.pdf
+      mbvelocitytool-qt.pdf
+      mbwcdview.pdf)
+endif()
 
 install(FILES ${HTML} ${PDF} DESTINATION ${CMAKE_INSTALL_DOC}/mbsystem/html)

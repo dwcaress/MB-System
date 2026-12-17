@@ -101,12 +101,26 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
 
   /* check path to see if new project can be created */
   assert(projectpath != NULL && strlen(projectpath) > 0);
+  /* project->path/home/datadir/logfile are all built from projectpath (or its
+      derived name) via unchecked strcpy/strcat below, with the longest suffix
+      appended being "/log.txt" onto a ".dir" datadir (12 characters beyond
+      path+name combined). Reject an oversized projectpath here rather than
+      silently overflowing the fixed mb_path (MB_PATH_MAXLINE) fields. */
+  if (strlen(projectpath) >= MB_PATH_MAXLINE - 16) {
+    fprintf(stderr, "Unable to create new project!\nProject path too long (%zu characters, maximum %d): %s\n",
+            strlen(projectpath), MB_PATH_MAXLINE - 16, projectpath);
+    *error = MB_ERROR_INIT_FAIL;
+    status = MB_FAILURE;
+  }
+  /* work on a local copy so the caller's path is not modified */
+  mb_path projectpath_local;
+  snprintf(projectpath_local, sizeof(projectpath_local), "%s", projectpath);
   char *nameptr = NULL;
-  char *slashptr = strrchr(projectpath, '/');
+  char *slashptr = strrchr(projectpath_local, '/');
   if (slashptr != NULL)
     nameptr = slashptr + 1;
   else
-    nameptr = projectpath;
+    nameptr = projectpath_local;
   if (strlen(nameptr) > 4 && strcmp(&nameptr[strlen(nameptr) - 4], ".nvh") == 0)
     nameptr[strlen(nameptr) - 4] = '\0';
   if (strlen(nameptr) == 0) {
@@ -115,16 +129,26 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
     status = MB_FAILURE;
   }
 
+  /* if the project path has no directory use the current directory,
+      checking that the combined path still fits */
+  if (status == MB_SUCCESS && strlen(projectpath_local) == strlen(nameptr)) {
+    if (getcwd(project->path, MB_PATH_MAXLINE) == NULL
+        || strlen(project->path) + strlen(nameptr) >= MB_PATH_MAXLINE - 16) {
+      fprintf(stderr, "Unable to create new project!\nUnable to get current directory or path too long for: %s\n", projectpath);
+      *error = MB_ERROR_INIT_FAIL;
+      status = MB_FAILURE;
+    }
+  }
+
   /* try to create new project */
   if (status == MB_SUCCESS) {
     strcpy(project->name, nameptr);
-    if (strlen(projectpath) == strlen(nameptr)) {
-      getcwd(project->path, MB_PATH_MAXLINE);
-      assert(strlen(project->path) > 0);
+    if (strlen(projectpath_local) == strlen(nameptr)) {
       strcat(project->path, "/");
     }
     else {
-      strncpy(project->path, projectpath, strlen(projectpath) - strlen(nameptr));
+      strcpy(project->path, projectpath_local);
+      project->path[strlen(projectpath_local) - strlen(nameptr)] = '\0';
     }
     strcpy(project->home, project->path);
     strcat(project->home, project->name);
@@ -159,6 +183,7 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
       project->num_files_alloc = 0;
       project->files = NULL;
       project->num_surveys = 0;
+      project->num_blocks = 0;
       project->num_snavs = 0;
       project->num_pings = 0;
       project->num_beams = 0;
@@ -177,6 +202,7 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
       memset((void *)project->refgrid_bounds, 0, 4 * MBNA_REFGRID_NUM_MAX * sizeof(double));
 
       project->section_length = section_length;
+      project->section_soundings = section_soundings;
       project->bin_beams_bath = 0;
       project->bin_swathwidth = 0;
       project->bin_pseudobeamwidth = 0.0;
@@ -207,14 +233,15 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
       project->modelplot = false;
       project->modelplot_style = MBNA_MODELPLOT_TIMESERIES;
       project->modelplot_uptodate = false;
+      project->use_mode = MBNA_USE_MODE_PRIMARY;
 
       /* create data directory */
 #ifdef _WIN32
-      if (mkdir(project->datadir) != 0) {
+      const int mode = mkdir(project->datadir);
 #else
-	  int mode = mkdir(project->datadir, 00775);
-      if (mode != 0) {
+      const int mode = mkdir(project->datadir, 00775);
 #endif
+      if (mode != 0) {
         fprintf(stderr, "Error creating data directory %s\nmode:%d errno:%d\nError: %s\n", 
         					project->datadir, mode, errno, strerror(errno));
         *error = MB_ERROR_INIT_FAIL;
@@ -253,6 +280,86 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
   return (status);
 }
 /*--------------------------------------------------------------------*/
+int mbnavadjust_apply_settings(int verbose, struct mbna_project *project, unsigned int mask,
+                               double section_length, int section_soundings, double cont_int,
+                               double col_int, double tick_int, double label_int, int decimation,
+                               double smoothing, double zoffsetwidth, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:      %d\n", verbose);
+    fprintf(stderr, "dbg2       project:      %p\n", (void *)project);
+    fprintf(stderr, "dbg2       mask:         %u\n", mask);
+    fprintf(stderr, "dbg2       section_length:     %f\n", section_length);
+    fprintf(stderr, "dbg2       section_soundings:  %d\n", section_soundings);
+    fprintf(stderr, "dbg2       cont_int:     %f\n", cont_int);
+    fprintf(stderr, "dbg2       col_int:      %f\n", col_int);
+    fprintf(stderr, "dbg2       tick_int:     %f\n", tick_int);
+    fprintf(stderr, "dbg2       label_int:    %f\n", label_int);
+    fprintf(stderr, "dbg2       decimation:   %d\n", decimation);
+    fprintf(stderr, "dbg2       smoothing:    %f\n", smoothing);
+    fprintf(stderr, "dbg2       zoffsetwidth: %f\n", zoffsetwidth);
+  }
+
+  int status = MB_SUCCESS;
+
+  if (mask & MBNA_SETTINGS_SECTION_LENGTH) {
+    project->section_length = section_length;
+    if (verbose > 0)
+      fprintf(stderr, "Setting section_length to %f\n", section_length);
+  }
+  if (mask & MBNA_SETTINGS_SECTION_SOUNDINGS) {
+    project->section_soundings = section_soundings;
+    if (verbose > 0)
+      fprintf(stderr, "Setting section_soundings to %d\n", section_soundings);
+  }
+  if (mask & MBNA_SETTINGS_CONT_INT) {
+    project->cont_int = cont_int;
+    if (verbose > 0)
+      fprintf(stderr, "Setting cont_int to %f\n", cont_int);
+  }
+  if (mask & MBNA_SETTINGS_COL_INT) {
+    project->col_int = col_int;
+    if (verbose > 0)
+      fprintf(stderr, "Setting col_int to %f\n", col_int);
+  }
+  if (mask & MBNA_SETTINGS_TICK_INT) {
+    project->tick_int = tick_int;
+    if (verbose > 0)
+      fprintf(stderr, "Setting tick_int to %f\n", tick_int);
+  }
+  if (mask & MBNA_SETTINGS_LABEL_INT) {
+    project->label_int = label_int;
+    if (verbose > 0)
+      fprintf(stderr, "Setting label_int to %f\n", label_int);
+  }
+  if (mask & MBNA_SETTINGS_DECIMATION) {
+    project->decimation = decimation;
+    if (verbose > 0)
+      fprintf(stderr, "Setting decimation to %d\n", decimation);
+  }
+  if (mask & MBNA_SETTINGS_SMOOTHING) {
+    project->smoothing = smoothing;
+    if (verbose > 0)
+      fprintf(stderr, "Setting smoothing to %f\n", smoothing);
+  }
+  if (mask & MBNA_SETTINGS_ZOFFSETWIDTH) {
+    project->zoffsetwidth = zoffsetwidth;
+    if (verbose > 0)
+      fprintf(stderr, "Setting zoffsetwidth to %f\n", zoffsetwidth);
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBnavadjust function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:       %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:      %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
 int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project *project, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -269,8 +376,22 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
     status = mbnavadjust_close_project(verbose, project, error);
 
   /* check path to see if project exists */
-  char *slashptr = strrchr(projectpath, '/');
-  char *nameptr = slashptr != NULL ?slashptr + 1 :projectpath;
+  /* project->path/home/datadir/logfile are all built from projectpath (or its
+      derived name) via unchecked strcpy/strcat below, with the longest suffix
+      appended being "/log.txt" onto a ".dir" datadir (12 characters beyond
+      path+name combined). Reject an oversized projectpath here rather than
+      silently overflowing the fixed mb_path (MB_PATH_MAXLINE) fields. */
+  if (strlen(projectpath) >= MB_PATH_MAXLINE - 16) {
+    fprintf(stderr, "Unable to read project!\nProject path too long (%zu characters, maximum %d): %s\n",
+            strlen(projectpath), MB_PATH_MAXLINE - 16, projectpath);
+    *error = MB_ERROR_INIT_FAIL;
+    status = MB_FAILURE;
+  }
+  /* work on a local copy so the caller's path is not modified */
+  mb_path projectpath_local;
+  snprintf(projectpath_local, sizeof(projectpath_local), "%s", projectpath);
+  char *slashptr = strrchr(projectpath_local, '/');
+  char *nameptr = slashptr != NULL ?slashptr + 1 :projectpath_local;
   if (strlen(nameptr) > 4 && strcmp(&nameptr[strlen(nameptr) - 4], ".nvh") == 0)
     nameptr[strlen(nameptr) - 4] = '\0';
   if (strlen(nameptr) == 0) {
@@ -279,18 +400,27 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
     status = MB_FAILURE;
   }
 
+  /* if the project path has no directory use the current directory,
+      checking that the combined path still fits */
+  if (status == MB_SUCCESS && strlen(projectpath_local) == strlen(nameptr)) {
+    if (getcwd(project->path, MB_PATH_MAXLINE) == NULL
+        || strlen(project->path) + strlen(nameptr) >= MB_PATH_MAXLINE - 16) {
+      fprintf(stderr, "Unable to read project!\nUnable to get current directory or path too long for: %s\n", projectpath);
+      *error = MB_ERROR_INIT_FAIL;
+      status = MB_FAILURE;
+    }
+  }
+
   /* try to read project */
   if (status == MB_SUCCESS) {
     strcpy(project->name, nameptr);
     char *result;
-    if (strlen(projectpath) == strlen(nameptr)) {
-      result = getcwd(project->path, MB_PATH_MAXLINE);
-      assert(strlen(project->path) > 0);
+    if (strlen(projectpath_local) == strlen(nameptr)) {
       strcat(project->path, "/");
     }
     else {
-      strcpy(project->path, projectpath);
-      project->path[strlen(projectpath) - strlen(nameptr)] = '\0';
+      strcpy(project->path, projectpath_local);
+      project->path[strlen(projectpath_local) - strlen(nameptr)] = '\0';
     }
     strcpy(project->home, project->path);
     strcat(project->home, project->name);
@@ -341,7 +471,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         mb_path obuffer;
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %s", label, obuffer)) != 2 || strcmp(label, "MB-SYSTEM_VERSION") != 0))
+             (nscan = sscanf(buffer, "%1023s %1023s", label, obuffer)) != 2 || strcmp(label, "MB-SYSTEM_VERSION") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -350,7 +480,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %s", label, obuffer)) != 2 || strcmp(label, "PROGRAM_VERSION") != 0))
+             (nscan = sscanf(buffer, "%1023s %1023s", label, obuffer)) != 2 || strcmp(label, "PROGRAM_VERSION") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -360,7 +490,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         int versionmajor;
         int versionminor;
         if (status == MB_SUCCESS && ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                   (nscan = sscanf(buffer, "%s %d.%d", label, &versionmajor, &versionminor)) != 3 ||
+                   (nscan = sscanf(buffer, "%1023s %d.%d", label, &versionmajor, &versionminor)) != 3 ||
                    strcmp(label, "FILE_VERSION") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
@@ -382,7 +512,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         if (version_id >= 302) {
           if (status == MB_SUCCESS &&
               ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-               (nscan = sscanf(buffer, "%s %s", label, obuffer)) != 2 || strcmp(label, "ORIGIN") != 0))
+               (nscan = sscanf(buffer, "%1023s %1023s", label, obuffer)) != 2 || strcmp(label, "ORIGIN") != 0))
             status = MB_FAILURE;
         }
         if (status == MB_FAILURE) {
@@ -392,7 +522,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %s", label, obuffer)) != 2 || strcmp(label, "NAME") != 0))
+             (nscan = sscanf(buffer, "%1023s %1023s", label, obuffer)) != 2 || strcmp(label, "NAME") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -401,7 +531,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %s", label, obuffer)) != 2 || strcmp(label, "PATH") != 0))
+             (nscan = sscanf(buffer, "%1023s %1023s", label, obuffer)) != 2 || strcmp(label, "PATH") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -410,7 +540,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %s", label, obuffer)) != 2 || strcmp(label, "HOME") != 0))
+             (nscan = sscanf(buffer, "%1023s %1023s", label, obuffer)) != 2 || strcmp(label, "HOME") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -419,7 +549,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %s", label, obuffer)) != 2 || strcmp(label, "DATADIR") != 0))
+             (nscan = sscanf(buffer, "%1023s %1023s", label, obuffer)) != 2 || strcmp(label, "DATADIR") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -429,18 +559,26 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         if (version_id >= 312) {
           if (status == MB_SUCCESS &&
               ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-               (nscan = sscanf(buffer, "%s %d", label, &project->num_refgrids)) != 2 || strcmp(label, "NUMREFERENCEGRIDS") != 0))
+               (nscan = sscanf(buffer, "%1023s %d", label, &project->num_refgrids)) != 2 || strcmp(label, "NUMREFERENCEGRIDS") != 0))
             status = MB_FAILURE;
           if (status == MB_FAILURE) {
             fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
             exit(0);
+          }
+          /* clamp num_refgrids read from file to the valid range - a corrupted or
+              malicious project file must not be trusted to drive loop bounds and
+              indices into the fixed-size refgrid_names/refgrid_bounds arrays */
+          if (project->num_refgrids < 0 || project->num_refgrids > MBNA_REFGRID_NUM_MAX) {
+            fprintf(stderr, "Warning: NUMREFERENCEGRIDS value %d out of range [0,%d] read from project file %s - clamping\n",
+                    project->num_refgrids, MBNA_REFGRID_NUM_MAX, project->home);
+            project->num_refgrids = project->num_refgrids < 0 ? 0 : MBNA_REFGRID_NUM_MAX;
           }
           for (int irefgrid=0; irefgrid < project->num_refgrids; irefgrid++) {
             if (status == MB_SUCCESS) {
               if ((result = fgets(buffer, sizeof(buffer), hfp)) == buffer
                   && strncmp("REFERENCEGRID", buffer, 13) == 0) {
                 if (irefgrid < MBNA_REFGRID_NUM_MAX) {
-                  nscan = sscanf(buffer, "%s %s %lf %lf %lf %lf",
+                  nscan = sscanf(buffer, "%1023s %1023s %lf %lf %lf %lf",
                                   label, project->refgrid_names[irefgrid],
                                   &project->refgrid_bounds[0][irefgrid],
                                   &project->refgrid_bounds[1][irefgrid],
@@ -485,7 +623,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           project->num_refgrids = 0;
           if ((result = fgets(buffer, sizeof(buffer), hfp)) == buffer
               && strncmp("REFERENCEGRID", buffer, 13) == 0) {
-            nscan = sscanf(buffer, "%s %s", label, project->refgrid_names[0]);
+            nscan = sscanf(buffer, "%1023s %1023s", label, project->refgrid_names[0]);
             if (nscan == 2 && strncmp(project->refgrid_names[0], "NONE", 4) != 0) {
               struct mbna_grid refgrid;
               memset(&refgrid, 0, sizeof(refgrid));
@@ -524,21 +662,34 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %d", label, &project->num_files)) != 2 || strcmp(label, "NUMFILES") != 0))
+             (nscan = sscanf(buffer, "%1023s %d", label, &project->num_files)) != 2 || strcmp(label, "NUMFILES") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
           exit(0);
         }
 
-        if (version_id >= 306) {
+        if (version_id >= 316) {
           if (status == MB_SUCCESS &&
               ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-               (nscan = sscanf(buffer, "%s %d", label, &project->num_surveys)) != 2 || strcmp(label, "NUMBLOCKS") != 0))
+               (nscan = sscanf(buffer, "%1023s %d", label, &project->num_surveys)) != 2 || strcmp(label, "NUMSURVEYS") != 0))
             status = MB_FAILURE;
+          if (status == MB_SUCCESS &&
+              ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
+               (nscan = sscanf(buffer, "%1023s %d", label, &project->num_blocks)) != 2 || strcmp(label, "NUMBLOCKS") != 0))
+            status = MB_FAILURE;
+        }
+        else if (version_id >= 306) {
+          if (status == MB_SUCCESS &&
+              ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
+               (nscan = sscanf(buffer, "%1023s %d", label, &project->num_blocks)) != 2 || strcmp(label, "NUMBLOCKS") != 0))
+            status = MB_FAILURE;
+          if (status == MB_SUCCESS)
+            project->num_surveys = project->num_blocks;
         }
         else {
           project->num_surveys = 0;
+          project->num_blocks = 0;
         }
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -546,7 +697,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         }
 
         if (status == MB_SUCCESS && ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                   (nscan = sscanf(buffer, "%s %d", label, &project->num_crossings)) != 2 ||
+                   (nscan = sscanf(buffer, "%1023s %d", label, &project->num_crossings)) != 2 ||
                    strcmp(label, "NUMCROSSINGS") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
@@ -555,7 +706,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         }
 
         if (status == MB_SUCCESS && ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                   (nscan = sscanf(buffer, "%s %lf", label, &project->section_length)) != 2 ||
+                   (nscan = sscanf(buffer, "%1023s %lf", label, &project->section_length)) != 2 ||
                    strcmp(label, "SECTIONLENGTH") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
@@ -565,7 +716,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS && version_id >= 101 &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %d", label, &project->section_soundings)) != 2 ||
+             (nscan = sscanf(buffer, "%1023s %d", label, &project->section_soundings)) != 2 ||
              strcmp(label, "SECTIONSOUNDINGS") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
@@ -577,7 +728,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %d", label, &project->decimation)) != 2 || strcmp(label, "DECIMATION") != 0))
+             (nscan = sscanf(buffer, "%1023s %d", label, &project->decimation)) != 2 || strcmp(label, "DECIMATION") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -586,7 +737,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %lf", label, &project->cont_int)) != 2 || strcmp(label, "CONTOURINTERVAL") != 0))
+             (nscan = sscanf(buffer, "%1023s %lf", label, &project->cont_int)) != 2 || strcmp(label, "CONTOURINTERVAL") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -595,7 +746,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %lf", label, &project->col_int)) != 2 || strcmp(label, "COLORINTERVAL") != 0))
+             (nscan = sscanf(buffer, "%1023s %lf", label, &project->col_int)) != 2 || strcmp(label, "COLORINTERVAL") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -604,7 +755,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
 
         if (status == MB_SUCCESS &&
             ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-             (nscan = sscanf(buffer, "%s %lf", label, &project->tick_int)) != 2 || strcmp(label, "TICKINTERVAL") != 0))
+             (nscan = sscanf(buffer, "%1023s %lf", label, &project->tick_int)) != 2 || strcmp(label, "TICKINTERVAL") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
           fprintf(stderr, "Die at line:%d file:%s buffer:%s\n", __LINE__, __FILE__, buffer);
@@ -612,7 +763,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         }
 
         if (status == MB_SUCCESS && ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                   (nscan = sscanf(buffer, "%s %d", label, &project->inversion_status)) != 2 ||
+                   (nscan = sscanf(buffer, "%1023s %d", label, &project->inversion_status)) != 2 ||
                    strcmp(label, "INVERSION") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
@@ -623,7 +774,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         if (status == MB_SUCCESS) {
           if (version_id >= 307) {
             if ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                (nscan = sscanf(buffer, "%s %d", label, &project->grid_status)) != 2 ||
+                (nscan = sscanf(buffer, "%1023s %d", label, &project->grid_status)) != 2 ||
                 strcmp(label, "GRIDSTATUS") != 0)
               status = MB_FAILURE;
           }
@@ -631,14 +782,14 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         if (status == MB_SUCCESS) {
           if (version_id >= 301) {
             if ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                (nscan = sscanf(buffer, "%s %lf", label, &project->smoothing)) != 2 ||
+                (nscan = sscanf(buffer, "%1023s %lf", label, &project->smoothing)) != 2 ||
                 strcmp(label, "SMOOTHING") != 0)
               status = MB_FAILURE;
             project->precision = SIGMA_MINIMUM;
           }
           else if (version_id >= 103) {
             if ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                (nscan = sscanf(buffer, "%s %lf", label, &project->precision)) != 2 ||
+                (nscan = sscanf(buffer, "%1023s %lf", label, &project->precision)) != 2 ||
                 strcmp(label, "PRECISION") != 0)
               status = MB_FAILURE;
             project->smoothing = MBNA_SMOOTHING_DEFAULT;
@@ -656,7 +807,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         if (status == MB_SUCCESS) {
           if (version_id >= 105) {
             if ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                (nscan = sscanf(buffer, "%s %lf", label, &project->zoffsetwidth)) != 2 ||
+                (nscan = sscanf(buffer, "%1023s %lf", label, &project->zoffsetwidth)) != 2 ||
                 strcmp(label, "ZOFFSETWIDTH") != 0)
               status = MB_FAILURE;
           }
@@ -665,7 +816,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         }
 
         if (status == MB_SUCCESS && version_id >= 315 && ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                   (nscan = sscanf(buffer, "%s %d", label, &project->use_mode)) != 2 ||
+                   (nscan = sscanf(buffer, "%1023s %d", label, &project->use_mode)) != 2 ||
                    strcmp(label, "USEMODE") != 0))
           status = MB_FAILURE;
         if (status == MB_FAILURE) {
@@ -714,8 +865,8 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
         }
 
         bool first;
-        int s1id;
-        int s2id;
+        long long s1id;
+        long long s2id;
         struct mbna_section *section, *section1, *section2;
         int idummy;
         int k, l;
@@ -728,29 +879,49 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           file->num_snavs = 0;
           file->num_pings = 0;
           file->num_beams = 0;
-          if (version_id >= 306) {
+          if (version_id >= 316) {
             if (status == MB_SUCCESS &&
                 ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                 (nscan = sscanf(buffer, "FILE %d %d %d %d %d %lf %lf %lf %lf %lf %lf %lf %d %d %s", &idummy,
+                 (nscan = sscanf(buffer, "FILE %d %d %d %d %d %d %lf %lf %lf %lf %lf %lf %lf %d %d %1023s", &idummy,
+                     &(file->status), &(file->id), &(file->format), &(file->survey), &(file->block),
+                     &(file->block_offset_x), &(file->block_offset_y), &(file->block_offset_z),
+                     &(file->heading_bias_import), &(file->roll_bias_import), &(file->heading_bias),
+                     &(file->roll_bias), &(file->num_sections), &(file->output_id), file->file)) != 16))
+              status = MB_FAILURE;
+            if (status == MB_FAILURE) {
+              fprintf(stderr, "Die at line:%d file:%s\nnscan:%d\nbuffer:%s\n", __LINE__, __FILE__, nscan, buffer);
+              exit(0);
+            }
+          }
+          else if (version_id >= 306) {
+            if (status == MB_SUCCESS &&
+                ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
+                 (nscan = sscanf(buffer, "FILE %d %d %d %d %d %lf %lf %lf %lf %lf %lf %lf %d %d %1023s", &idummy,
                      &(file->status), &(file->id), &(file->format), &(file->block),
                      &(file->block_offset_x), &(file->block_offset_y), &(file->block_offset_z),
                      &(file->heading_bias_import), &(file->roll_bias_import), &(file->heading_bias),
                      &(file->roll_bias), &(file->num_sections), &(file->output_id), file->file)) != 15))
               status = MB_FAILURE;
+            file->survey = file->block;
           }
           else {
             if (status == MB_SUCCESS &&
                 ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                 (nscan = sscanf(buffer, "FILE %d %d %d %d %lf %lf %lf %lf %d %d %s", &idummy, &(file->status),
+                 (nscan = sscanf(buffer, "FILE %d %d %d %d %lf %lf %lf %lf %d %d %1023s", &idummy, &(file->status),
                      &(file->id), &(file->format), &(file->heading_bias_import),
                      &(file->roll_bias_import), &(file->heading_bias), &(file->roll_bias),
                      &(file->num_sections), &(file->output_id), file->file)) != 11))
               status = MB_FAILURE;
+            file->survey = 0;
             file->block = 0;
             file->block_offset_x = 0.0;
             file->block_offset_y = 0.0;
             file->block_offset_z = 0.0;
           }
+					if (status == MB_FAILURE) {
+						fprintf(stderr, "Die at line:%d file:%s\n", __LINE__, __FILE__);
+						exit(0);
+					}
 
           /* set file->path as absolute path
               - file->file may be a relative path */
@@ -758,8 +929,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
             if (file->file[0] == '/')
               strcpy(file->path, file->file);
             else {
-              strcpy(file->path, project->path);
-              strcat(file->path, file->file);
+              snprintf(file->path, sizeof(file->path), "%s%s", project->path, file->file);
             }
           }
 
@@ -777,6 +947,10 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
               file->num_sections_alloc = 0;
               status = MB_FAILURE;
               *error = MB_ERROR_MEMORY_FAIL;
+            }
+            if (status == MB_FAILURE) {
+              fprintf(stderr, "Die at line:%d file:%s\n", __LINE__, __FILE__);
+              exit(0);
             }
           }
           for (int isection = 0; isection < file->num_sections; isection++) {
@@ -799,6 +973,12 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
             }
             if (nscan < 15)
               section->contoursuptodate = false;
+            if (section->num_snav < 0 || section->num_snav > MBNA_SNAV_NUM) {
+              fprintf(stderr, "Corrupted project file: section num_snav %d exceeds maximum %d\n",
+                      section->num_snav, MBNA_SNAV_NUM);
+              fprintf(stderr, "Die at line:%d file:%s\n", __LINE__, __FILE__);
+              exit(0);
+            }
             for (k = MBNA_MASK_DIM - 1; k >= 0; k--) {
               if (status == MB_SUCCESS)
                 result = fgets(buffer, sizeof(buffer), hfp);
@@ -1144,6 +1324,28 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
               }
             }
 
+            if (section->globaltie.snav != MBNA_SELECT_NONE &&
+                (section->globaltie.snav < 0 || section->globaltie.snav >= section->num_snav)) {
+              fprintf(stderr, "Corrupted project file: section globaltie.snav %d out of range [0,%d)\n",
+                      section->globaltie.snav, section->num_snav);
+              fprintf(stderr, "Die at line:%d file:%s\n", __LINE__, __FILE__);
+              exit(0);
+            }
+
+            /* a real global tie cannot exist without a valid snav index - if the file
+                claims a tie (status != MBNA_TIE_NONE) but snav is the MBNA_SELECT_NONE (-1)
+                sentinel, the file is inconsistent; treat this as "no tie" rather than trusting
+                a -1 index into the fixed snav_time_d[]/snav_lon_offset[]/etc arrays below.
+                Fixing this once here (immediately after the file is read) means every
+                downstream use of section->globaltie.snav can assume it is valid whenever
+                section->globaltie.status != MBNA_TIE_NONE. */
+            if (section->globaltie.status != MBNA_TIE_NONE && section->globaltie.snav == MBNA_SELECT_NONE) {
+              fprintf(stderr, "Warning: section globaltie.status %d claims a tie but globaltie.snav is unset (%d) - "
+                      "resetting globaltie.status to MBNA_TIE_NONE\n",
+                      section->globaltie.status, section->globaltie.snav);
+              section->globaltie.status = MBNA_TIE_NONE;
+            }
+
             if (section->globaltie.status == MBNA_TIE_NONE && section->globaltie.snav == -1) {
               section->globaltie.inversion_status = 0;
               section->globaltie.offset_x = 0.0;
@@ -1155,10 +1357,10 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
             }
             else {
               if (section->globaltie.sigmar1 <= MBNA_SMALL) {
-                section->globaltie.sigmar3 = MBNA_SMALL;
+                section->globaltie.sigmar1 = MBNA_SMALL;
               }
               if (section->globaltie.sigmar2 <= MBNA_SMALL) {
-                section->globaltie.sigmar3 = MBNA_SMALL;
+                section->globaltie.sigmar2 = MBNA_SMALL;
               }
               if (section->globaltie.sigmar3 <= MBNA_ZSMALL) {
                 section->globaltie.sigmar3 = MBNA_ZSMALL;
@@ -1208,14 +1410,22 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
           status = mbnavadjust_fix_section_sensordepth(verbose, project, error);
         }
 
-        /* recount the number of blocks */
+        /* recount the number of surveys */
         project->num_surveys = 0;
         for (int ifile = 0; ifile < project->num_files; ifile++) {
           struct mbna_file *file = &project->files[ifile];
-          if (ifile == 0 || !file->sections[0].continuity) {
-            project->num_surveys++;
+          if (ifile == 0 || (ifile > 0 && file->survey != project->files[ifile-1].survey))
+          	project->num_surveys++;
+        }
+
+        /* recount the number of blocks */
+        project->num_blocks = 0;
+        for (int ifile = 0; ifile < project->num_files; ifile++) {
+          struct mbna_file *file = &project->files[ifile];
+          if (ifile == 0 || file->num_sections == 0 || !file->sections[0].continuity) {
+            project->num_blocks++;
           }
-          file->block = project->num_surveys - 1;
+          file->block = project->num_blocks - 1;
           file->block_offset_x = 0.0;
           file->block_offset_y = 0.0;
           file->block_offset_z = 0.0;
@@ -1320,6 +1530,31 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
             crossing->section_2 = jdummy;
           }
 
+          /* validate crossing references before using them to index into
+              project->files[]/sections[] and the fixed-size ties[] array */
+          if (status == MB_SUCCESS) {
+            if (crossing->file_id_1 < 0 || crossing->file_id_1 >= project->num_files ||
+                crossing->file_id_2 < 0 || crossing->file_id_2 >= project->num_files) {
+              fprintf(stderr, "Corrupted project file: crossing %d references invalid file_id (%d, %d) with num_files=%d\n",
+                      icrossing, crossing->file_id_1, crossing->file_id_2, project->num_files);
+              fprintf(stderr, "Die at line:%d file:%s\n", __LINE__, __FILE__);
+              exit(0);
+            }
+            else if (crossing->section_1 < 0 || crossing->section_1 >= project->files[crossing->file_id_1].num_sections ||
+                     crossing->section_2 < 0 || crossing->section_2 >= project->files[crossing->file_id_2].num_sections) {
+              fprintf(stderr, "Corrupted project file: crossing %d references invalid section (%d, %d)\n",
+                      icrossing, crossing->section_1, crossing->section_2);
+              fprintf(stderr, "Die at line:%d file:%s\n", __LINE__, __FILE__);
+              exit(0);
+            }
+            else if (crossing->num_ties < 0 || crossing->num_ties > MBNA_SNAV_NUM) {
+              fprintf(stderr, "Corrupted project file: crossing %d num_ties %d exceeds maximum %d\n",
+                      icrossing, crossing->num_ties, MBNA_SNAV_NUM);
+              fprintf(stderr, "Die at line:%d file:%s\n", __LINE__, __FILE__);
+              exit(0);
+            }
+          }
+
           /* read ties */
           if (status == MB_SUCCESS) {
             for (int itie = 0; itie < crossing->num_ties; itie++) {
@@ -1404,10 +1639,10 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
                   fprintf(stderr, "read failed on tie covariance: %s\n", buffer);
                 }
                 if (tie->sigmar1 <= MBNA_SMALL) {
-                  tie->sigmar3 = MBNA_SMALL;
+                  tie->sigmar1 = MBNA_SMALL;
                 }
                 if (tie->sigmar2 <= MBNA_SMALL) {
-                  tie->sigmar3 = MBNA_SMALL;
+                  tie->sigmar2 = MBNA_SMALL;
                 }
                 if (tie->sigmar3 <= MBNA_ZSMALL) {
                   tie->sigmar3 = MBNA_ZSMALL;
@@ -1437,21 +1672,39 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
               if (status == MB_SUCCESS) {
                 struct mbna_file *file = &project->files[crossing->file_id_1];
                 section = &file->sections[crossing->section_1];
-                if (tie->snav_1 >= section->num_snav) {
+                if (tie->snav_1 < 0 || tie->snav_1 >= section->num_snav) {
                   fprintf(stderr, "Crossing %d (%4.4d:%4.4d %4.4d:%4.4d)  Reset tie snav_1 on read from %d to ",
                     icrossing, crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2,
                     tie->snav_1);
-                  tie->snav_1 = ((double)tie->snav_1 / (double)section->num_pings) * (MBNA_SNAV_NUM - 1);
+                  if (tie->snav_1 < 0 || section->num_pings <= 0) {
+                    tie->snav_1 = 0;
+                  }
+                  else {
+                    tie->snav_1 = ((double)tie->snav_1 / (double)section->num_pings) * (MBNA_SNAV_NUM - 1);
+                  }
+                  if (tie->snav_1 < 0)
+                    tie->snav_1 = 0;
+                  else if (tie->snav_1 >= section->num_snav)
+                    tie->snav_1 = section->num_snav > 0 ? section->num_snav - 1 : 0;
                   tie->snav_1_time_d = section->snav_time_d[tie->snav_1];
                   fprintf(stderr, "%d because numsnav=%d\n", tie->snav_1, section->num_snav);
                 }
                 file = &project->files[crossing->file_id_2];
                 section = &file->sections[crossing->section_2];
-                if (tie->snav_2 >= section->num_snav) {
+                if (tie->snav_2 < 0 || tie->snav_2 >= section->num_snav) {
                   fprintf(stderr, "Crossing  %d (%4.4d:%4.4d %4.4d:%4.4d)  Reset tie snav_2 on read from %d to ",
                     icrossing, crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2,
                     tie->snav_2);
-                  tie->snav_2 = ((double)tie->snav_2 / (double)section->num_pings) * (MBNA_SNAV_NUM - 1);
+                  if (tie->snav_2 < 0 || section->num_pings <= 0) {
+                    tie->snav_2 = 0;
+                  }
+                  else {
+                    tie->snav_2 = ((double)tie->snav_2 / (double)section->num_pings) * (MBNA_SNAV_NUM - 1);
+                  }
+                  if (tie->snav_2 < 0)
+                    tie->snav_2 = 0;
+                  else if (tie->snav_2 >= section->num_snav)
+                    tie->snav_2 = section->num_snav > 0 ? section->num_snav - 1 : 0;
                   tie->snav_2_time_d = section->snav_time_d[tie->snav_2];
                   fprintf(stderr, "%d because numsnav=%d\n", tie->snav_2, section->num_snav);
                 }
@@ -1495,9 +1748,9 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
           }
 
           /* finally make sure crossing has later section second, switch if needed */
-          s1id = crossing->file_id_1 * 1000 + crossing->section_1;
-          s2id = crossing->file_id_2 * 1000 + crossing->section_2;
-          if (s2id < s1id) {
+          s1id = (long long)crossing->file_id_1 * 2147483648LL + crossing->section_1;
+          s2id = (long long)crossing->file_id_2 * 2147483648LL + crossing->section_2;
+          if (status == MB_SUCCESS && s2id < s1id) {
             idummy = crossing->file_id_1;
             int jdummy = crossing->section_1;
             crossing->file_id_1 = crossing->file_id_2;
@@ -1533,8 +1786,9 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
             }
           }
 
-          /* and even more finally, reset the snav times for the ties */
-          for (int itie = 0; itie < crossing->num_ties; itie++) {
+          /* and even more finally, reset the snav times for the ties
+              (only if the crossing and its ties were read and validated) */
+          for (int itie = 0; status == MB_SUCCESS && itie < crossing->num_ties; itie++) {
             struct mbna_tie *tie = &crossing->ties[itie];
             section1 = &(project->files[crossing->file_id_1].sections[crossing->section_1]);
             section2 = &(project->files[crossing->file_id_2].sections[crossing->section_2]);
@@ -1554,11 +1808,14 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
             struct mbna_file *file = &project->files[ifile];
             if (file->sections != NULL)
               free(file->sections);
+            file->sections = NULL;
           }
           if (project->files != NULL)
             free(project->files);
+          project->files = NULL;
           if (project->crossings != NULL)
             free(project->crossings);
+          project->crossings = NULL;
           project->open = false;
           memset(project->name, 0, sizeof(project->name));
           strcpy(project->name, "None");
@@ -1632,11 +1889,16 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
             }
           }
           if (num_refgrids_deleted > 0) {
-            for (int irefgrid = 1; irefgrid < project->num_refgrids; irefgrid++) {
-              if (refgrid_delete[irefgrid]) {
-                for (int jrefgrid = irefgrid; jrefgrid < project->num_refgrids - 1; jrefgrid++) {
-                  strncpy(project->refgrid_names[jrefgrid], project->refgrid_names[jrefgrid + 1], sizeof(mb_path));
+            /* compact names and bounds together in one pass using a write index */
+            int jrefgrid = 0;
+            for (int irefgrid = 0; irefgrid < project->num_refgrids; irefgrid++) {
+              if (!refgrid_delete[irefgrid]) {
+                if (jrefgrid != irefgrid) {
+                  memmove(project->refgrid_names[jrefgrid], project->refgrid_names[irefgrid], sizeof(mb_path));
+                  for (int k = 0; k < 4; k++)
+                    project->refgrid_bounds[k][jrefgrid] = project->refgrid_bounds[k][irefgrid];
                 }
+                jrefgrid++;
               }
             }
             project->num_refgrids -= num_refgrids_deleted;
@@ -1672,6 +1934,10 @@ __FILE__, __LINE__, __FUNCTION__, ifile, isection, buffer, result, nscan);
       fprintf(stderr, "Failure to open log file %s\n", project->logfile);
       *error = MB_ERROR_INIT_FAIL;
       status = MB_FAILURE;
+      /* the project was not fully opened - make sure mbnavadjust_close_project()
+          is not later fooled into treating this as a live open project with a
+          NULL logfp */
+      project->open = false;
     }
   }
 
@@ -1693,9 +1959,13 @@ int mbnavadjust_close_project(int verbose, struct mbna_project *project, int *er
     fprintf(stderr, "dbg2       project:      %p\n", project);
   }
 
-  /* add info text */
-  fprintf(project->logfp, "Project closed: %s\n", project->name);
-  fprintf(project->logfp, "Log file %s/log.txt closed\n", project->datadir);
+  /* add info text - guard against a NULL logfp (e.g. if the log file failed
+      to open during mbnavadjust_read_project()) so closing a not-fully-open
+      project cannot crash here */
+  if (project->logfp != NULL) {
+    fprintf(project->logfp, "Project closed: %s\n", project->name);
+    fprintf(project->logfp, "Log file %s/log.txt closed\n", project->datadir);
+  }
 
   int status = MB_SUCCESS;
   struct mbna_file *file;
@@ -1703,8 +1973,13 @@ int mbnavadjust_close_project(int verbose, struct mbna_project *project, int *er
   /* deallocate memory and reset values */
   for (int i = 0; i < project->num_files; i++) {
     file = &project->files[i];
-    if (file->sections != NULL)
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&file->sections, error);
+    if (file->sections != NULL) {
+      /* file->sections is allocated with raw malloc()/realloc(), not
+          mb_mallocd()/mb_reallocd(), so it must be freed with raw free() -
+          mb_freed() silently no-ops on a pointer it never allocated */
+      free(file->sections);
+      file->sections = NULL;
+    }
   }
   if (project->files != NULL) {
     free(project->files);
@@ -1728,6 +2003,8 @@ int mbnavadjust_close_project(int verbose, struct mbna_project *project, int *er
   memset(project->path, 0, sizeof(project->path));
   memset(project->datadir, 0, sizeof(project->datadir));
   memset(project->logfile, 0, sizeof(project->logfile));
+  project->num_surveys = 0;
+  project->num_blocks = 0;
   project->num_files = 0;
   project->num_snavs = 0;
   project->num_pings = 0;
@@ -1743,6 +2020,11 @@ int mbnavadjust_close_project(int verbose, struct mbna_project *project, int *er
   project->num_refgrids = 0;
   project->inversion_status = MBNA_INVERSION_NONE;
   project->grid_status = MBNA_GRID_NONE;
+  if (project->refgrid.val != NULL) {
+    int error_free = MB_ERROR_NO_ERROR;
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&project->refgrid.val, &error_free);
+    project->refgrid.val = NULL;
+  }
   project->refgrid_status = MBNA_REFGRID_UNLOADED;
 
   if (verbose >= 2) {
@@ -1831,7 +2113,8 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
               project->refgrid_bounds[3][i]);
     }
     fprintf(hfp, "NUMFILES\t%d\n", project->num_files);
-    fprintf(hfp, "NUMBLOCKS\t%d\n", project->num_surveys);
+    fprintf(hfp, "NUMSURVEYS\t%d\n", project->num_surveys);
+    fprintf(hfp, "NUMBLOCKS\t%d\n", project->num_blocks);
     fprintf(hfp, "NUMCROSSINGS\t%d\n", project->num_crossings);
     fprintf(hfp, "SECTIONLENGTH\t%f\n", project->section_length);
     fprintf(hfp, "SECTIONSOUNDINGS\t%d\n", project->section_soundings);
@@ -1847,8 +2130,8 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
     for (i = 0; i < project->num_files; i++) {
       /* write out basic file info */
       file = &project->files[i];
-      fprintf(hfp, "FILE %4d %4d %4d %4d %4d %13.8f %13.8f %13.8f %4.1f %4.1f %4.1f %4.1f %4d %4d %s\n", i, file->status,
-        file->id, file->format, file->block, file->block_offset_x, file->block_offset_y, file->block_offset_z,
+      fprintf(hfp, "FILE %4d %4d %4d %4d %4d %4d %13.8f %13.8f %13.8f %4.1f %4.1f %4.1f %4.1f %4d %4d %s\n", i, file->status,
+        file->id, file->format, file->survey, file->block, file->block_offset_x, file->block_offset_y, file->block_offset_z,
         file->heading_bias_import, file->roll_bias_import, file->heading_bias, file->roll_bias, file->num_sections,
         file->output_id, file->file);
 
@@ -1993,7 +2276,6 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* write mbgrdviz route file for all unfixed true crossings */
   snprintf(routefile,sizeof(mb_pathplusplus), "%s%s_truecrossing.rte", project->path, project->name);
   if ((hfp = fopen(routefile, "w")) == NULL) {
-    fclose(hfp);
     status = MB_FAILURE;
     *error = MB_ERROR_OPEN_FAIL;
     fprintf(stderr, " > Unable to open output tie route file %s\n", routefile);
@@ -2061,7 +2343,6 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* write mbgrdviz route file for all unfixed >=50% crossings */
   snprintf(routefile, sizeof(mb_pathplusplus), "%s%s_gt50crossing.rte", project->path, project->name);
   if ((hfp = fopen(routefile, "w")) == NULL) {
-    fclose(hfp);
     status = MB_FAILURE;
     *error = MB_ERROR_OPEN_FAIL;
     fprintf(stderr, " > Unable to open output tie route file %s\n", routefile);
@@ -2129,7 +2410,6 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* write mbgrdviz route file for all unfixed >=25% but less than 50% crossings */
   snprintf(routefile, sizeof(mb_pathplusplus), "%s%s_gt25crossing.rte", project->path, project->name);
   if ((hfp = fopen(routefile, "w")) == NULL) {
-    fclose(hfp);
     status = MB_FAILURE;
     *error = MB_ERROR_OPEN_FAIL;
     fprintf(stderr, " > Unable to open output tie route file %s\n", routefile);
@@ -2197,7 +2477,6 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* write mbgrdviz route file for all unfixed <25% crossings */
   snprintf(routefile, sizeof(mb_pathplusplus), "%s%s_lt25crossing.rte", project->path, project->name);
   if ((hfp = fopen(routefile, "w")) == NULL) {
-    fclose(hfp);
     status = MB_FAILURE;
     *error = MB_ERROR_OPEN_FAIL;
     fprintf(stderr, " > Unable to open output tie route file %s\n", routefile);
@@ -2265,7 +2544,6 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* write mbgrdviz route file for all fixed crossings */
   snprintf(routefile, sizeof(mb_pathplusplus), "%s%s_fixedcrossing.rte", project->path, project->name);
   if ((hfp = fopen(routefile, "w")) == NULL) {
-    fclose(hfp);
     status = MB_FAILURE;
     *error = MB_ERROR_OPEN_FAIL;
     fprintf(stderr, " > Unable to open output fixed crossings route file %s\n", routefile);
@@ -2333,7 +2611,6 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* write mbgrdviz route file for all unfixed ties */
   snprintf(routefile, sizeof(mb_pathplusplus), "%s%s_unfixedties.rte", project->path, project->name);
   if ((hfp = fopen(routefile, "w")) == NULL) {
-    fclose(hfp);
     status = MB_FAILURE;
     *error = MB_ERROR_OPEN_FAIL;
     fprintf(stderr, " > Unable to open output unfixed ties route file %s\n", routefile);
@@ -2400,7 +2677,6 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* write mbgrdviz route file for all fixed ties */
   snprintf(routefile, sizeof(mb_pathplusplus), "%s%s_fixedties.rte", project->path, project->name);
   if ((hfp = fopen(routefile, "w")) == NULL) {
-    fclose(hfp);
     status = MB_FAILURE;
     *error = MB_ERROR_OPEN_FAIL;
     fprintf(stderr, " > Unable to open output fixed ties route file %s\n", routefile);
@@ -2565,11 +2841,14 @@ int mbnavadjust_remove_short_sections(int verbose, struct mbna_project *project,
       if (section->distance < minimum_section_length 
           && section->num_beams < minimum_section_soundings 
           && section->continuity
+          && sectionprior->num_snav > 0 && section->num_snav > 0
           && sectionprior->num_snav + section->num_snav < MBNA_SNAV_NUM) {
-fprintf(stderr, "\n%s:%d:%s: Removing short section: %2.2d:%4.4d:%2.2d   %9.6f %6d\n",
-__FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distance, section->num_beams);
+//fprintf(stderr, "\n%s:%d:%s: Removing short section: %2.2d:%4.4d:%2.2d   %9.6f %6d\n",
+//__FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distance, section->num_beams);
 
         /* copy the short section onto the end of the prior section */
+        const int num_pings_prior = sectionprior->num_pings;
+        const int num_snav_prior = sectionprior->num_snav;
         sectionprior->num_pings += section->num_pings;
         sectionprior->num_beams += section->num_beams;
         sectionprior->distance += section->distance;
@@ -2580,12 +2859,14 @@ __FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distanc
         sectionprior->latmax = MAX(section->latmax, sectionprior->latmax);
         sectionprior->depthmin = MIN(section->depthmin, sectionprior->depthmin);
         sectionprior->depthmax = MAX(section->depthmax, sectionprior->depthmax);
-        sectionprior->snav_num_ties[sectionprior->num_snav-1] += section->snav_num_ties[0];
+        /* both sections are known to have snav points (checked above);
+            the snav tie counts are recalculated from the crossings at the end */
         for (int isnav=1; isnav < section->num_snav; isnav++) {
-          int isnavprior = sectionprior->num_snav+isnav-1;
-          sectionprior->snav_id[isnavprior] = sectionprior->snav_id[sectionprior->num_snav-1] + section->snav_id[isnav] - 1;
-          sectionprior->snav_num_ties[isnavprior] += section->snav_num_ties[isnav];
-          sectionprior->snav_distance[isnavprior] = sectionprior->snav_distance[sectionprior->num_snav-1] + section->snav_distance[isnav];
+          int isnavprior = num_snav_prior+isnav-1;
+          /* the short section pings follow the prior section pings in the merged file */
+          sectionprior->snav_id[isnavprior] = num_pings_prior + section->snav_id[isnav];
+          sectionprior->snav_num_ties[isnavprior] = 0;
+          sectionprior->snav_distance[isnavprior] = sectionprior->snav_distance[num_snav_prior-1] + section->snav_distance[isnav];
           sectionprior->snav_time_d[isnavprior] = section->snav_time_d[isnav];
           sectionprior->snav_lon[isnavprior] = section->snav_lon[isnav];
           sectionprior->snav_lat[isnavprior] = section->snav_lat[isnav];
@@ -2603,8 +2884,13 @@ __FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distanc
           if (sectionprior->status == MBNA_CROSSING_STATUS_NONE) {
             sectionprior->status = MBNA_CROSSING_STATUS_SET;
             sectionprior->globaltie = section->globaltie;
-            sectionprior->globaltie.snav = sectionprior->num_snav - 1;
-            sectionprior->globaltie.snav_time_d = sectionprior->snav_time_d[sectionprior->num_snav-1];
+            /* the short section snav 0 is the prior section's last snav, and
+                its snav k > 0 is now snav num_snav_prior - 1 + k */
+            if (section->globaltie.snav >= 0 && section->globaltie.snav < section->num_snav)
+              sectionprior->globaltie.snav = num_snav_prior - 1 + section->globaltie.snav;
+            else
+              sectionprior->globaltie.snav = sectionprior->num_snav - 1;
+            sectionprior->globaltie.snav_time_d = sectionprior->snav_time_d[sectionprior->globaltie.snav];
           }
           else {
             project->num_globalties--;
@@ -2652,6 +2938,9 @@ __FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distanc
         /* move remaining sections in file up by one */
         for (int jsection=isection; jsection < file->num_sections - 1; jsection++) {
           memcpy(&file->sections[jsection], &file->sections[jsection+1], sizeof(struct mbna_section));
+          /* the copied section keeps its old section_id - renumber it to
+              match its new (shifted-down) position */
+          file->sections[jsection].section_id = jsection;
 
           mb_path oldfile, newfile;
           
@@ -2696,6 +2985,7 @@ __FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distanc
   /* Reset counts in the project, including deleting previously existing crossings, 
       crossing ties, and global ties */
   project->num_surveys = 0;
+  project->num_blocks = 0;
   project->num_snavs = 0;
   project->num_pings = 0;
   project->num_beams = 0;
@@ -2708,10 +2998,12 @@ __FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distanc
   /* recount the number of surveys (blocks), pings, beams */
   for (int ifile = 0; ifile < project->num_files; ifile++) {
     struct mbna_file *file = &project->files[ifile];
-    if (ifile == 0 || !file->sections[0].continuity) {
-      project->num_surveys++;
+		if (ifile == 0 || (ifile > 0 && file->survey != project->files[ifile-1].survey))
+			project->num_surveys++;
+    if (ifile == 0 || file->num_sections == 0 || !file->sections[0].continuity) {
+      project->num_blocks++;
     }
-    file->block = project->num_surveys - 1;
+    file->block = project->num_blocks - 1;
     file->block_offset_x = 0.0;
     file->block_offset_y = 0.0;
     file->block_offset_z = 0.0;
@@ -2730,7 +3022,6 @@ __FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distanc
     if (file->status != MBNA_FILE_FIXEDNAV) {
       for (int isection = 0; isection < file->num_sections; isection++) {
         struct mbna_section *section = &file->sections[isection];
-        project->num_snavs += section->num_snav;
         if (!(check_fnan(section->lonmin) || check_fnan(section->lonmax) || check_fnan(section->latmin) ||
               check_fnan(section->latmax))) {
           if (first) {
@@ -2803,82 +3094,44 @@ __FILE__, __LINE__, __FUNCTION__, file->block, ifile, isection, section->distanc
       int import_tie_section_2 = -1;
       int import_tie_snav_1 = -1;
       int import_tie_snav_2 = -1;
-bool debug_verbose = false;
-if (import_tie_file_1 == 3360 && import_tie_file_2 == 4999) {
-debug_verbose = true;
-fprintf(stderr, "\nSaved Tie:  %2.2d:%4.4d:%2.2d:%2.2d %.6f %2.2d:%4.4d:%2.2d:%2.2d %.6f\n",
-file1->block, crossing_save->file_id_1, crossing_save->section_1, tie_save->snav_1, tie_save->snav_1_time_d,
-file2->block, crossing_save->file_id_2, crossing_save->section_2, tie_save->snav_2, tie_save->snav_2_time_d);
-}
 
       /* find the sections and snavs */
       bool found = false;
       for (int isection = 0; isection < file1->num_sections && !found; isection++) {
         struct mbna_section *section1 = &(file1->sections[isection]);
-if (debug_verbose) {
-fprintf(stderr, "Looking for sections and snavs 1: section %d of %d  times: %.6f %.6f %.6f\n",
-isection, file1->num_sections, section1->btime_d, tie_save->snav_1_time_d, section1->etime_d);
-}
         if (tie_save->snav_1_time_d >= section1->btime_d && tie_save->snav_1_time_d <= section1->etime_d) {
           /* now pick the closest snav */
           found = true;
           import_tie_section_1 = isection;
           double timediffmin = fabs(tie_save->snav_1_time_d - section1->btime_d);
           import_tie_snav_1 = 0;
-if (debug_verbose) {
-fprintf(stderr, "Found section %d looking for snav from %d starting with timediffmin: %.6f\n",
-import_tie_section_1, section1->num_snav, timediffmin);
-}
           for (int isnav = 0; isnav < section1->num_snav; isnav++) {
             double timediff = fabs(tie_save->snav_1_time_d - section1->snav_time_d[isnav]);
             if (timediff < timediffmin) {
               import_tie_snav_1 = isnav;
               timediffmin = timediff;
             }
-if (debug_verbose) {
-fprintf(stderr, "  isnav:%d  %.6f %.6f  timediff: %.6f timediffmin: %.6f   %d\n", 
-isnav, tie_save->snav_1_time_d, section1->snav_time_d[isnav], timediff, timediffmin, import_tie_snav_1);
-}
           }
         }
       }
       found = false;
       for (int isection = 0; isection < file2->num_sections && !found; isection++) {
         struct mbna_section *section2 = &(file2->sections[isection]);
-if (debug_verbose) {
-fprintf(stderr, "Looking for sections and snavs 2: section %d of %d  times: %.6f %.6f %.6f\n",
-isection, file2->num_sections, section2->btime_d, tie_save->snav_2_time_d, section2->etime_d);
-}
         if (tie_save->snav_2_time_d >= section2->btime_d && tie_save->snav_2_time_d <= section2->etime_d) {
           /* now pick the closest snav */
           found = true;
           import_tie_section_2 = isection;
           double timediffmin = fabs(tie_save->snav_2_time_d - section2->btime_d);
           import_tie_snav_2 = 0;
-if (debug_verbose) {
-fprintf(stderr, "Found section %d looking for snav from %d starting with timediffmin: %.6f\n",
-import_tie_section_2, section2->num_snav, timediffmin);
-}
           for (int isnav = 0; isnav < section2->num_snav; isnav++) {
             double timediff = fabs(tie_save->snav_2_time_d - section2->snav_time_d[isnav]);
             if (timediff < timediffmin) {
               import_tie_snav_2 = isnav;
               timediffmin = timediff;
             }
-if (debug_verbose) {
-fprintf(stderr, "  isnav:%d  %.6f %.6f  timediff: %.6f timediffmin: %.6f   %d\n", 
-isnav, tie_save->snav_2_time_d, section2->snav_time_d[isnav], timediff, timediffmin, import_tie_snav_2);
-}
           }
         }
       }
-if (debug_verbose) {
-fprintf(stderr, "Located tie:  %2.2d:%4.4d:%2.2d:%2.2d %.6f %2.2d:%4.4d:%2.2d:%2.2d %.6f\n",
-project->files[import_tie_file_1].block, import_tie_file_1, import_tie_section_1, import_tie_snav_1, 
-project->files[import_tie_file_1].sections[import_tie_section_1].snav_time_d[import_tie_snav_1],
-project->files[import_tie_file_2].block, import_tie_file_2, import_tie_section_2, import_tie_snav_2, 
-project->files[import_tie_file_2].sections[import_tie_section_2].snav_time_d[import_tie_snav_2]);
-}
 
       /* if nav points for tie are found, add tie to appropriate crossing, 
           creating a new crossing if necessary */
@@ -2957,11 +3210,13 @@ project->files[import_tie_file_2].sections[import_tie_section_2].snav_time_d[imp
         if (!found) {
           /* allocate mbna_crossing array if needed */
           if (project->num_crossings_alloc <= project->num_crossings) {
-            project->crossings = (struct mbna_crossing *)realloc(
+            void *tptr = realloc(
                 project->crossings,
                 sizeof(struct mbna_crossing) * (project->num_crossings_alloc + ALLOC_NUM));
-            if (project->crossings != NULL)
+            if (tptr != NULL) {
+              project->crossings = (struct mbna_crossing *)tptr;
               project->num_crossings_alloc += ALLOC_NUM;
+            }
             else {
               status = MB_FAILURE;
               *error = MB_ERROR_MEMORY_FAIL;
@@ -2969,24 +3224,26 @@ project->files[import_tie_file_2].sections[import_tie_section_2].snav_time_d[imp
           }
 
           /* add crossing to list */
-          icrossing_use = project->num_crossings;
-          struct mbna_crossing *crossing = &project->crossings[icrossing_use];
-          crossing->status = MBNA_CROSSING_STATUS_NONE;
-          crossing->truecrossing = false;
-          crossing->overlap = 0;
-          crossing->file_id_1 = import_tie_file_1;
-          crossing->section_1 = import_tie_section_1;
-          crossing->file_id_2 = import_tie_file_2;
-          crossing->section_2 = import_tie_section_2;
-          crossing->num_ties = 0;
-          project->num_crossings++;
+          if (status == MB_SUCCESS) {
+            icrossing_use = project->num_crossings;
+            struct mbna_crossing *crossing = &project->crossings[icrossing_use];
+            crossing->status = MBNA_CROSSING_STATUS_NONE;
+            crossing->truecrossing = false;
+            crossing->overlap = 0;
+            crossing->file_id_1 = import_tie_file_1;
+            crossing->section_1 = import_tie_section_1;
+            crossing->file_id_2 = import_tie_file_2;
+            crossing->section_2 = import_tie_section_2;
+            crossing->num_ties = 0;
+            project->num_crossings++;
 
-          fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d-%2.2d   %2.2d:%4.4d:%4.4d-%2.2d\n", 
-                  icrossing_use,
-                  project->files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1, 
-                  project->files[crossing->file_id_1].sections[crossing->section_1].num_snav, 
-                  project->files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2, 
-                  project->files[crossing->file_id_2].sections[crossing->section_2].num_snav);
+            fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d-%2.2d   %2.2d:%4.4d:%4.4d-%2.2d\n",
+                    icrossing_use,
+                    project->files[crossing->file_id_1].block, crossing->file_id_1, crossing->section_1,
+                    project->files[crossing->file_id_1].sections[crossing->section_1].num_snav,
+                    project->files[crossing->file_id_2].block, crossing->file_id_2, crossing->section_2,
+                    project->files[crossing->file_id_2].sections[crossing->section_2].num_snav);
+          }
         }
             
         /* now copy tie into crossing if it does not already exist and there is room */
@@ -3025,6 +3282,29 @@ project->files[import_tie_file_2].sections[import_tie_section_2].snav_time_d[imp
     status = mb_freed(verbose, __FILE__, __LINE__, (void **)&crossings_save, error);
   }
 
+  /* recalculate the snav tie counts and the number of ties from the rebuilt crossings */
+  project->num_ties = 0;
+  for (int ifile = 0; ifile < project->num_files; ifile++) {
+    struct mbna_file *file = &project->files[ifile];
+    for (int isection = 0; isection < file->num_sections; isection++) {
+      for (int isnav = 0; isnav < MBNA_SNAV_NUM; isnav++)
+        file->sections[isection].snav_num_ties[isnav] = 0;
+    }
+  }
+  for (int icrossing = 0; icrossing < project->num_crossings; icrossing++) {
+    struct mbna_crossing *crossing = &project->crossings[icrossing];
+    struct mbna_section *section1 = &project->files[crossing->file_id_1].sections[crossing->section_1];
+    struct mbna_section *section2 = &project->files[crossing->file_id_2].sections[crossing->section_2];
+    for (int itie = 0; itie < crossing->num_ties; itie++) {
+      struct mbna_tie *tie = &crossing->ties[itie];
+      if (tie->snav_1 >= 0 && tie->snav_1 < section1->num_snav)
+        section1->snav_num_ties[tie->snav_1]++;
+      if (tie->snav_2 >= 0 && tie->snav_2 < section2->num_snav)
+        section2->snav_num_ties[tie->snav_2]++;
+      project->num_ties++;
+    }
+  }
+
   for (int itfile = 0; itfile < project->num_files; itfile++) {
     struct mbna_file *tfile = &project->files[itfile];
     fprintf(stderr, "\nfile %d of %d - %d sections\n", itfile, project->num_files, tfile->num_sections);
@@ -3059,7 +3339,80 @@ project->files[import_tie_file_2].sections[import_tie_section_2].snav_time_d[imp
 }
 
 /*--------------------------------------------------------------------*/
-int mbnavadjust_remove_file_by_name(int verbose, struct mbna_project *project, 
+/* Renumber file survey and block ids after files have been removed so that
+    both stay contiguous from 0, and recount num_surveys and num_blocks the
+    same way mbnavadjust_read_project() does. Surveys are runs of files with
+    the same survey id; blocks start at the first file and at every file whose
+    first section is not continuous with the prior file. */
+static void mbnavadjust_renumber_surveys_blocks(struct mbna_project *project) {
+  int survey_prev_old = -1;
+  project->num_surveys = 0;
+  project->num_blocks = 0;
+  for (int ifile = 0; ifile < project->num_files; ifile++) {
+    struct mbna_file *file = &project->files[ifile];
+    if (ifile == 0 || file->survey != survey_prev_old)
+      project->num_surveys++;
+    survey_prev_old = file->survey;
+    file->survey = project->num_surveys - 1;
+    if (ifile == 0 || file->num_sections == 0 || !file->sections[0].continuity)
+      project->num_blocks++;
+    file->block = project->num_blocks - 1;
+  }
+}
+
+/*--------------------------------------------------------------------*/
+/* Recount the snav, ping, beam, crossing and tie totals and the per-snav tie
+    counts from the files and crossings, and reset each tie's crossing and tie
+    indices, after files and crossings have been removed. */
+static void mbnavadjust_recount_after_removal(struct mbna_project *project) {
+  project->num_snavs = 0;
+  project->num_pings = 0;
+  project->num_beams = 0;
+  for (int ifile = 0; ifile < project->num_files; ifile++) {
+    struct mbna_file *file = &project->files[ifile];
+    for (int isection = 0; isection < file->num_sections; isection++) {
+      struct mbna_section *section = &file->sections[isection];
+      project->num_snavs += section->num_snav;
+      project->num_pings += section->num_pings;
+      project->num_beams += section->num_beams;
+      for (int isnav = 0; isnav < MBNA_SNAV_NUM; isnav++)
+        section->snav_num_ties[isnav] = 0;
+    }
+  }
+
+  project->num_ties = 0;
+  project->num_crossings_analyzed = 0;
+  project->num_goodcrossings = 0;
+  project->num_truecrossings = 0;
+  project->num_truecrossings_analyzed = 0;
+  for (int icrossing = 0; icrossing < project->num_crossings; icrossing++) {
+    struct mbna_crossing *crossing = &project->crossings[icrossing];
+    if (crossing->status != MBNA_CROSSING_STATUS_NONE)
+      project->num_crossings_analyzed++;
+    if (crossing->overlap >= 25)
+      project->num_goodcrossings++;
+    if (crossing->truecrossing) {
+      project->num_truecrossings++;
+      if (crossing->status != MBNA_CROSSING_STATUS_NONE)
+        project->num_truecrossings_analyzed++;
+    }
+    struct mbna_section *section1 = &project->files[crossing->file_id_1].sections[crossing->section_1];
+    struct mbna_section *section2 = &project->files[crossing->file_id_2].sections[crossing->section_2];
+    for (int itie = 0; itie < crossing->num_ties; itie++) {
+      struct mbna_tie *tie = &crossing->ties[itie];
+      tie->icrossing = icrossing;
+      tie->itie = itie;
+      if (tie->snav_1 >= 0 && tie->snav_1 < section1->num_snav)
+        section1->snav_num_ties[tie->snav_1]++;
+      if (tie->snav_2 >= 0 && tie->snav_2 < section2->num_snav)
+        section2->snav_num_ties[tie->snav_2]++;
+      project->num_ties++;
+    }
+  }
+}
+
+/*--------------------------------------------------------------------*/
+int mbnavadjust_remove_file_by_name(int verbose, struct mbna_project *project,
     char *path, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -3106,6 +3459,19 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
     fprintf(stderr, "dbg2       ifile:          %d\n", ifile);
   }
 
+  /* validate the file index before using it to index project->files[] */
+  if (ifile < 0 || ifile >= project->num_files) {
+    *error = MB_ERROR_BAD_PARAMETER;
+    if (verbose >= 2) {
+      fprintf(stderr, "\ndbg2  MBnavadjust function <%s> completed\n", __func__);
+      fprintf(stderr, "dbg2  Return values:\n");
+      fprintf(stderr, "dbg2       error:       %d\n", *error);
+      fprintf(stderr, "dbg2  Return status:\n");
+      fprintf(stderr, "dbg2       status:      %d\n", MB_FAILURE);
+    }
+    return (MB_FAILURE);
+  }
+
   int status = MB_SUCCESS;
   int *crossing_changes = NULL;
   if (project->num_crossings > 0) {
@@ -3121,8 +3487,21 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
 
   /* delete the file */
   struct mbna_file *file = &project->files[ifile];
+  /* drop the global ties held by this file's sections before the section
+      array is freed, so the project's global tie counts stay accurate */
+  for (int isection = 0; isection < file->num_sections; isection++) {
+    if (file->sections[isection].globaltie.status != MBNA_TIE_NONE) {
+      project->num_globalties--;
+      if (project->num_globalties_analyzed > 0)
+        project->num_globalties_analyzed--;
+    }
+  }
   if (file->num_sections_alloc > 0 && file->sections != NULL) {
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&file->sections, error);
+    /* file->sections is allocated with raw malloc()/realloc(), not
+        mb_mallocd()/mb_reallocd(), so it must be freed with raw free() -
+        mb_freed() silently no-ops on a pointer it never allocated */
+    free(file->sections);
+    file->sections = NULL;
   }
   mb_pathplusplus deletefile, oldfile, newfile;
   snprintf(deletefile, sizeof(mb_path), "%s/nvs_%4.4d.mb166", project->datadir, ifile);
@@ -3153,6 +3532,11 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
     project->files[jfile] = project->files[jfile+1];
     file = &project->files[jfile];
     file->id--;
+    /* sections carry their own file_id set when read/created; keep it in
+        sync with this file's new (shifted-down) index */
+    for (int ksection = 0; ksection < file->num_sections; ksection++) {
+      file->sections[ksection].file_id = jfile;
+    }
     snprintf(oldfile, sizeof(mb_path), "%s/nvs_%4.4d.mb166", project->datadir, jfile+1);
     snprintf(newfile, sizeof(mb_path), "%s/nvs_%4.4d.mb166", project->datadir, jfile);
     rename(oldfile, newfile);
@@ -3192,6 +3576,15 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
   memset(&project->files[project->num_files-1], 0, (size_t)sizeof(struct mbna_file));
   project->num_files--;
 
+  /* the file that followed the removed one is not continuous with its new
+      predecessor, so it must start a new block */
+  if (ifile < project->num_files && project->files[ifile].num_sections > 0)
+    project->files[ifile].sections[0].continuity = false;
+
+  /* renumber surveys and blocks so their ids stay contiguous from 0 */
+  const int num_surveys_old = project->num_surveys;
+  mbnavadjust_renumber_surveys_blocks(project);
+
   /* update datalist files and mbgrid commands */
   snprintf(newfile, sizeof(mb_path), "%s/datalist.mb-1", project->datadir);
   FILE *ofp = NULL;
@@ -3208,7 +3601,7 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
     snprintf(newfile, sizeof(mb_path), "%s/datalist_%4.4d.mb-1", project->datadir, isurvey);
     if ((ofp = fopen(newfile, "w")) != NULL) {
       for (int jfile = 0; jfile < project->num_files; jfile++) {
-        if (project->files[jfile].block == isurvey) {
+        if (project->files[jfile].survey == isurvey) {
           file = &project->files[jfile];
           for (int jsection = 0; jsection < file->num_sections; jsection++) {
             fprintf(ofp, "nvs_%4.4d_%4.4d.mb71 71\n", jfile, jsection);
@@ -3217,6 +3610,13 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
       }
       fclose(ofp);
     }
+  }
+  /* remove the datalists of survey ids that no longer exist */
+  for (int isurvey = project->num_surveys; isurvey < num_surveys_old; isurvey++) {
+    snprintf(deletefile, sizeof(deletefile), "%s/datalist_%4.4d.mb-1", project->datadir, isurvey);
+    remove(deletefile);
+    snprintf(deletefile, sizeof(deletefile), "%s/datalist_%4.4dp.mb-1", project->datadir, isurvey);
+    remove(deletefile);
   }
 
   double dlon = 0.1 * (project->lon_max - project->lon_min);
@@ -3233,7 +3633,7 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
     for (int isurvey = 0; isurvey < project->num_surveys; isurvey++) {
       bool first_file = true;
       for (int jfile = 0; jfile < project->num_files; jfile++) {
-        if (project->files[jfile].block == isurvey) {
+        if (project->files[jfile].survey == isurvey) {
           for (int jsection=0; jsection < project->files[jfile].num_sections; jsection++) {
             if (first_file && jsection == 0) {
               first_file = false;
@@ -3260,10 +3660,12 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
     fclose(ofp);
   }
 
-  mb_pathplusplus command;
-  snprintf(command, sizeof(command), "chmod +x %s/mbgrid_adj.cmd", project->datadir);
-  fprintf(stderr, "Executing:\n%s\n\n", command);
-  /* const int shellstatus = */ system(command);
+  /* make the mbgrid command file executable (Windows has no exec bit) */
+#ifndef _WIN32
+  if (chmod(newfile, S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) != 0) {
+    fprintf(stderr, "Unable to make %s executable: %s\n", newfile, strerror(errno));
+  }
+#endif
 
   /* loop over all crossings looking for crossings that must be deleted because
       they reference the file being deleted and crossings that must be altered
@@ -3318,8 +3720,53 @@ int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project,
     }
   }
 
+  /* recount the tie and crossing totals and the per-snav tie counts, which
+      the deleted crossings and shifted file ids have invalidated */
+  mbnavadjust_recount_after_removal(project);
+
   if (crossing_changes != NULL) {
     status = mb_freed(verbose, __FILE__, __LINE__, (void **)&crossing_changes, error);
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBnavadjust function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:       %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:      %d\n", status);
+  }
+
+  return (status);
+}
+
+/*--------------------------------------------------------------------*/
+/* Remove all files of survey isurvey (file->survey, the import group shown as
+    a survey in MBnavadjust - not file->block) from the project, along with
+    their sections, crossings and ties. Later survey and file ids shift down. */
+int mbnavadjust_remove_survey(int verbose, struct mbna_project *project,
+    int isurvey, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       project:        %p\n", project);
+    fprintf(stderr, "dbg2       isurvey:        %d\n", isurvey);
+  }
+
+  int status = MB_SUCCESS;
+  if (isurvey < 0 || isurvey >= project->num_surveys) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_PARAMETER;
+  }
+  else {
+    /* remove the survey's files from the highest file id down, so that the
+        ids of the files still to be removed do not shift; the survey keeps
+        its id until its last file is removed */
+    for (int ifile = project->num_files - 1; ifile >= 0 && status == MB_SUCCESS; ifile--) {
+      if (project->files[ifile].survey == isurvey) {
+        status = mbnavadjust_remove_file_by_id(verbose, project, ifile, error);
+      }
+    }
   }
 
   if (verbose >= 2) {
@@ -3412,8 +3859,9 @@ int mbnavadjust_crossing_overlap(int verbose, struct mbna_project *project, int 
   //const double overlapfraction =
   //    (dx1 * dy1) / (dx1 * dy1 + dx2 * dy2) * ((double)noverlap1) / ((double)ncoverage1) +
   //    (dx2 * dy2) / (dx1 * dy1 + dx2 * dy2) * ((double)noverlap2) / ((double)ncoverage2);
-  const double overlapfraction = 0.5 * ((double)noverlap1) / ((double)ncoverage1)
-               + 0.5 * ((double)noverlap2) / ((double)ncoverage2);
+  /* an empty coverage mask contributes no overlap (avoid dividing by zero) */
+  const double overlapfraction = (ncoverage1 > 0 ? 0.5 * ((double)noverlap1) / ((double)ncoverage1) : 0.0)
+               + (ncoverage2 > 0 ? 0.5 * ((double)noverlap2) / ((double)ncoverage2) : 0.0);
   crossing->overlap = (int)(100.0 * overlapfraction);
   if (crossing->overlap < 1)
     crossing->overlap = 1;
@@ -3768,8 +4216,19 @@ int mbnavadjust_read_triangles(int verbose, struct mbna_project *project,
     if (status == MB_SUCCESS
         && (read_size = fread(&(swath->ntri), 1, sizeof(int), tfp)) != sizeof(int))
       status = MB_FAILURE;
+
+    // check that this is a triangle file of the expected version with sane counts
+    if (status == MB_SUCCESS
+        && (tfile_tag != 74726961 || tfile_version_major != 1
+            || swath->npts < 0 || swath->ntri < 0)) {
+      fprintf(stderr, "Invalid or unsupported triangle file %s - triangles will be recalculated\n", tpath);
+      status = MB_FAILURE;
+    }
     if (status == MB_FAILURE) {
       *error = MB_ERROR_EOF;
+      swath->npts = 0;
+      swath->ntri = 0;
+      fclose(tfp);
     }
 
     // allocate memory if required
@@ -3785,6 +4244,7 @@ int mbnavadjust_read_triangles(int verbose, struct mbna_project *project,
       }
       if (swath->ntri > swath->ntri_alloc) {
         swath->ntri_alloc = swath->ntri;
+        swath->ndelaun_alloc = swath->ntri;
         for (int i = 0; i < 3; i++) {
           status &= mb_reallocd(verbose, __FILE__, __LINE__, swath->ntri * sizeof(int), (void **)&(swath->iv[i]), error);
           status &= mb_reallocd(verbose, __FILE__, __LINE__, swath->ntri * sizeof(int), (void **)&(swath->ct[i]), error);
@@ -3803,6 +4263,9 @@ int mbnavadjust_read_triangles(int verbose, struct mbna_project *project,
       }
       if (status == MB_FAILURE) {
         *error = MB_ERROR_MEMORY_FAIL;
+        swath->npts = 0;
+        swath->ntri = 0;
+        fclose(tfp);
       }
     }
 
@@ -3858,6 +4321,24 @@ int mbnavadjust_read_triangles(int verbose, struct mbna_project *project,
           status = MB_FAILURE;
       }
       fclose(tfp);
+
+      // validate the cached indices against the swath data just loaded - a stale
+      // or corrupted cache fails here and the triangles are recalculated
+      for (int i = 0; status == MB_SUCCESS && i < swath->npts; i++) {
+        if (swath->pingid[i] < 0 || swath->pingid[i] >= swath->npings
+            || swath->beamid[i] < 0 || swath->beamid[i] >= swath->pings[swath->pingid[i]].beams_bath)
+          status = MB_FAILURE;
+      }
+      for (int i = 0; status == MB_SUCCESS && i < swath->ntri; i++) {
+        for (int j = 0; j < 3; j++) {
+          if (swath->iv[j][i] < 0 || swath->iv[j][i] >= swath->npts
+              || swath->ct[j][i] < -1 || swath->ct[j][i] >= swath->ntri
+              || (swath->ct[j][i] > -1 && (swath->cs[j][i] < 0 || swath->cs[j][i] > 2)))
+            status = MB_FAILURE;
+        }
+      }
+      if (status != MB_SUCCESS)
+        fprintf(stderr, "Invalid triangle file %s - triangles will be recalculated\n", tpath);
 
       if (status != MB_SUCCESS) {
         *error = MB_ERROR_EOF;
@@ -3977,6 +4458,12 @@ int mbnavadjust_write_triangles(int verbose, struct mbna_project *project,
       fclose (tfp);
       if (status != MB_SUCCESS)
         *error = MB_ERROR_WRITE_FAIL;
+    }
+    else {
+      /* fopen() failed - without this, a full/unwritable data directory
+          silently reports success while no .tri cache file is written */
+      status = MB_FAILURE;
+      *error = MB_ERROR_OPEN_FAIL;
     }
   }
   else {
@@ -4100,12 +4587,22 @@ int mbnavadjust_section_load(int verbose, struct mbna_project *project,
 
       /* initialize data storage */
       status = mb_mallocd(verbose, __FILE__, __LINE__, sizeof(struct mbna_swathraw), (void **)swathraw_ptr, error);
+      if (status != MB_SUCCESS) {
+        fprintf(stderr, "\nMBIO Error allocating swathraw structure\n");
+        fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+        exit(*error);
+      }
       swathraw = (struct mbna_swathraw *)*swathraw_ptr;
       swathraw->beams_bath = beams_bath;
-      swathraw->npings_max = section->num_pings;
+      swathraw->npings_max = MAX(section->num_pings, 0);
       swathraw->npings = 0;
-      status = mb_mallocd(verbose, __FILE__, __LINE__, section->num_pings * sizeof(struct mbna_pingraw),
+      status = mb_mallocd(verbose, __FILE__, __LINE__, MAX(swathraw->npings_max, 1) * sizeof(struct mbna_pingraw),
               (void **)&swathraw->pingraws, error);
+      if (status != MB_SUCCESS) {
+        fprintf(stderr, "\nMBIO Error allocating pingraws array\n");
+        fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+        exit(*error);
+      }
       for (int i = 0; i < swathraw->npings_max; i++) {
         pingraw = &swathraw->pingraws[i];
         pingraw->beams_bath = 0;
@@ -4119,7 +4616,7 @@ int mbnavadjust_section_load(int verbose, struct mbna_project *project,
       const double tick_len_map = MAX(section->lonmax - section->lonmin, section->latmax - section->latmin) / 500;
       const double label_hgt_map = MAX(section->lonmax - section->lonmin, section->latmax - section->latmin) / 100;
       const int contour_ncolor = 10;
-      status = mb_contour_init(verbose, (struct swath **)swath_ptr, section->num_pings, beams_bath, contour_algorithm,
+      status = mb_contour_init(verbose, (struct swath **)swath_ptr, MAX(section->num_pings, 1), beams_bath, contour_algorithm,
              true, false, false, false, false, project->cont_int, project->col_int, project->tick_int,
              project->label_int, tick_len_map, label_hgt_map, 0.0, contour_ncolor, 0, NULL, NULL, NULL, 0.0,
              0.0, 0.0, 0.0, 0, 0, 0.0, 0.0,
@@ -4146,7 +4643,9 @@ int mbnavadjust_section_load(int verbose, struct mbna_project *project,
     if (status == MB_SUCCESS) {
       struct ping *ping;
 
-      bool done = false;
+      /* a section with no pings (e.g. from a damaged project file) has no
+          space allocated for pings, so read nothing */
+      bool done = swathraw->npings_max <= 0;
       while (!done) {
         void *istore_ptr = NULL;
         int kind;
@@ -4175,35 +4674,44 @@ int mbnavadjust_section_load(int verbose, struct mbna_project *project,
           pingraw = &swathraw->pingraws[swathraw->npings];
           status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(char), (void **)&pingraw->beamflag,
                   error);
-          status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&pingraw->bath,
-                  error);
-          status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
-                  (void **)&pingraw->bathacrosstrack, error);
-          status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
-                  (void **)&pingraw->bathalongtrack, error);
+          if (status == MB_SUCCESS)
+            status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&pingraw->bath,
+                    error);
+          if (status == MB_SUCCESS)
+            status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
+                    (void **)&pingraw->bathacrosstrack, error);
+          if (status == MB_SUCCESS)
+            status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
+                    (void **)&pingraw->bathalongtrack, error);
 
           /* make sure enough memory is allocated for contouring arrays */
           ping = &swath->pings[swathraw->npings];
-          if (ping->beams_bath_alloc < beams_bath) {
+          if (status == MB_SUCCESS && ping->beams_bath_alloc < beams_bath) {
             status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(char),
                      (void **)&(ping->beamflag), error);
-            status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
-                     (void **)&(ping->bath), error);
-            status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
-                     (void **)&(ping->bathlon), error);
-            status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
-                     (void **)&(ping->bathlat), error);
+            if (status == MB_SUCCESS)
+              status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
+                       (void **)&(ping->bath), error);
+            if (status == MB_SUCCESS)
+              status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
+                       (void **)&(ping->bathlon), error);
+            if (status == MB_SUCCESS)
+              status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double),
+                       (void **)&(ping->bathlat), error);
             if (contour_algorithm == MB_CONTOUR_OLD) {
-              status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int),
-                       (void **)&(ping->bflag[0]), error);
-              status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int),
-                       (void **)&(ping->bflag[1]), error);
+              if (status == MB_SUCCESS)
+                status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int),
+                         (void **)&(ping->bflag[0]), error);
+              if (status == MB_SUCCESS)
+                status = mb_reallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int),
+                         (void **)&(ping->bflag[1]), error);
             }
-            ping->beams_bath_alloc = beams_bath;
+            if (status == MB_SUCCESS)
+              ping->beams_bath_alloc = beams_bath;
           }
 
           /* copy arrays and update bookkeeping */
-          if (*error == MB_ERROR_NO_ERROR) {
+          if (status == MB_SUCCESS && *error == MB_ERROR_NO_ERROR) {
             swathraw->npings++;
             if (swathraw->npings >= swathraw->npings_max)
               done = true;
@@ -4679,13 +5187,14 @@ int mbnavadjust_section_contour(int verbose, struct mbna_project *project,
 }
 /*--------------------------------------------------------------------*/
 int mbnavadjust_import_data(int verbose, struct mbna_project *project,
-          char *path, int iformat, int *error) {
+          char *path, int iformat, bool import_single_survey, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
-    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
-    fprintf(stderr, "dbg2       project:    %p\n", project);
-    fprintf(stderr, "dbg2       path:       %s\n", path);
-    fprintf(stderr, "dbg2       format:     %d\n", iformat);
+    fprintf(stderr, "dbg2       verbose:              %d\n", verbose);
+    fprintf(stderr, "dbg2       project:              %p\n", project);
+    fprintf(stderr, "dbg2       path:                 %s\n", path);
+    fprintf(stderr, "dbg2       iformat:              %d\n", iformat);
+    fprintf(stderr, "dbg2       import_single_survey: %d\n", import_single_survey);
   }
 
   int status = MB_SUCCESS;
@@ -4696,8 +5205,9 @@ int mbnavadjust_import_data(int verbose, struct mbna_project *project,
   double weight;
   int form;
   void *datalist;
-
+  
   /* loop until all files read */
+  int num_files_before = project->num_files;
   bool done = false;
   bool firstfile = true;
   while (!done) {
@@ -4726,17 +5236,29 @@ int mbnavadjust_import_data(int verbose, struct mbna_project *project,
   /* look for new crossings */
   status = mbnavadjust_findcrossings(verbose, project, error);
 
-  /* count the number of blocks */
-  project->num_surveys = 0;
-  for (int i = 0; i < project->num_files; i++) {
-    file = &project->files[i];
-    if (i == 0 || !file->sections[0].continuity) {
-      project->num_surveys++;
+  /* count or augment the number of surveys and blocks */
+  for (int ifile = num_files_before; ifile < project->num_files; ifile++) {
+    file = &project->files[ifile];
+    if (ifile == num_files_before || ((file->num_sections == 0 || !file->sections[0].continuity) && !import_single_survey)) {
+    	file->survey = project->num_surveys;
+  		project->num_surveys++;
     }
-    file->block = project->num_surveys - 1;
-    file->block_offset_x = 0.0;
-    file->block_offset_y = 0.0;
-    file->block_offset_z = 0.0;
+    else {
+    	file->survey = project->num_surveys - 1;
+    }
+    if (ifile == num_files_before || file->num_sections == 0 || !file->sections[0].continuity) {
+    	file->block = project->num_blocks;
+			file->block_offset_x = 0.0;
+			file->block_offset_y = 0.0;
+			file->block_offset_z = 0.0;
+    	project->num_blocks++;
+    }
+    else {
+    	file->block = project->num_blocks - 1;
+			file->block_offset_x = 0.0;
+			file->block_offset_y = 0.0;
+			file->block_offset_z = 0.0;
+    }
   }
 
   /* set project bounds and scaling */
@@ -4889,6 +5411,8 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
   snprintf(message, sizeof(mb_pathplus), "Importing format %d data from %s", iformat, root);
   fprintf(stderr, "%s\n", message);
   bool output_open = false;
+  bool section_alloc_failed = false;
+  bool alloc_failed = false;
   project->inversion_status = MBNA_INVERSION_NONE;
   project->grid_status = MBNA_GRID_OLD;
   int new_sections = 0;
@@ -4903,8 +5427,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
       project->num_files_alloc += ALLOC_NUM;
     }
     else {
-      if (project->files != NULL)
-        free(project->files);
+      /* realloc failure leaves the existing files array valid - keep it */
       status = MB_FAILURE;
       *error = MB_ERROR_MEMORY_FAIL;
       mb_error(verbose, *error, &error_message);
@@ -4955,11 +5478,11 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
       status =
         mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssalongtrack, error);
 
-      /* if error initializing memory then don't read the file */
-      if (*error != MB_ERROR_NO_ERROR) {
-        mb_error(verbose, *error, &error_message);
-        fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", error_message);
-      }
+    /* if error initializing memory then don't read the file */
+    if (*error != MB_ERROR_NO_ERROR) {
+      mb_error(verbose, *error, &error_message);
+      fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", error_message);
+    }
   }
 
   /* open nav file */
@@ -5016,18 +5539,25 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
           status = mb_sonartype(verbose, imbio_ptr, istore_ptr, &sonartype, error);
         }
 
-        /* if sonar is interferometric, bin the bathymetry */
-        if (sonartype == MB_TOPOGRAPHY_TYPE_INTERFEROMETRIC) {
-          /* allocate bin arrays if needed */
-          if (bin_nbath == NULL) {
-            status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(int),
-                    (void **)&bin_nbath, error);
+        /* if sonar is interferometric, allocate bin arrays if needed */
+        if (sonartype == MB_TOPOGRAPHY_TYPE_INTERFEROMETRIC && bin_nbath == NULL) {
+          status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(int),
+                  (void **)&bin_nbath, error);
+          if (status == MB_SUCCESS)
             status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(double),
                     (void **)&bin_bath, error);
+          if (status == MB_SUCCESS)
             status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(double),
                     (void **)&bin_bathacrosstrack, error);
+          if (status == MB_SUCCESS)
             status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(double),
                     (void **)&bin_bathalongtrack, error);
+          /* the pseudo-beams are written back into the registered bathymetry
+              arrays, so make sure those can hold bin_beams_bath values */
+          if (status == MB_SUCCESS
+              && project->bin_beams_bath > ((struct mb_io_struct *)imbio_ptr)->beams_bath_alloc)
+            status = mb_update_arrays(verbose, imbio_ptr, project->bin_beams_bath, beams_amp, pixels_ss, error);
+          if (status == MB_SUCCESS) {
             for (int i = 0; i < project->bin_beams_bath; i++) {
               bin_nbath[i] = 0;
               bin_bath[i] = 0.0;
@@ -5035,6 +5565,23 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
               bin_bathalongtrack[i] = 0.0;
             }
           }
+          else {
+            /* free whatever was allocated and stop reading this file */
+            int error_free = MB_ERROR_NO_ERROR;
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&bin_nbath, &error_free);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&bin_bath, &error_free);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&bin_bathacrosstrack, &error_free);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&bin_bathalongtrack, &error_free);
+            alloc_failed = true;
+            *error = MB_ERROR_MEMORY_FAIL;
+            mb_error(verbose, *error, &error_message);
+            fprintf(stderr, "\nError in function <%s>:\n%s\n", __func__, error_message);
+            fprintf(stderr, "\nUnable to allocate bathymetry binning arrays importing <%s>\n", ipath);
+          }
+        }
+
+        /* if sonar is interferometric, bin the bathymetry */
+        if (sonartype == MB_TOPOGRAPHY_TYPE_INTERFEROMETRIC && bin_nbath != NULL) {
 
           /* figure out if this is a ping to one side or across the whole swath */
           xtrackavg = 0.0;
@@ -5183,7 +5730,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
 
       /* if end of section or end of file resolve position
           of last snav point in last section */
-      if ((error > MB_ERROR_NO_ERROR || new_section) && project->num_files > 0
+      if ((*error > MB_ERROR_NO_ERROR || new_section) && project->num_files > 0
           && file != NULL && (file->num_sections > 0 && section->num_pings > 0)) {
         /* resolve position of last snav point in last section */
         if (section->num_snav == 1 ||
@@ -5204,7 +5751,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
         }
         else if (section->num_snav > 1) {
           section->snav_id[section->num_snav - 1] = section->num_pings - 1;
-          section->snav_num_ties[section->num_snav] = 0;
+          section->snav_num_ties[section->num_snav - 1] = 0;
           section->snav_distance[section->num_snav - 1] = section->distance;
           section->snav_time_d[section->num_snav - 1] = section->etime_d;
           section->snav_lon[section->num_snav - 1] = navlon_old;
@@ -5222,142 +5769,162 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
         if (output_open) {
           /* close the swath file */
           status = mb_close(verbose, &ombio_ptr, error);
+          status = mb_make_info(verbose, true, opath, MBF_MBLDEOIH, error);
           output_open = false;
         }
 
         /* allocate mbna_section array if needed */
         if (file->num_sections_alloc <= file->num_sections) {
-          file->sections = (struct mbna_section *)realloc(file->sections, sizeof(struct mbna_section) *
+          tptr = realloc(file->sections, sizeof(struct mbna_section) *
                       (file->num_sections_alloc + ALLOC_NUM));
-          if (file->sections != NULL)
+          if (tptr != NULL) {
+            file->sections = (struct mbna_section *)tptr;
             file->num_sections_alloc += ALLOC_NUM;
+          }
           else {
+            section_alloc_failed = true;
             status = MB_FAILURE;
             *error = MB_ERROR_MEMORY_FAIL;
-          }
-        }
-
-        /* initialize new section */
-        file->num_sections++;
-        new_sections++;
-        section = &file->sections[file->num_sections - 1];
-        section->file_id = file->id;
-        section->section_id = file->num_sections - 1;
-        section->num_pings = 0;
-        section->num_beams = 0;
-        section->continuity = false;
-        section->global_start_ping = project->num_pings;
-        section->global_start_snav = project->num_snavs;
-        for (int i = 0; i < MBNA_MASK_DIM * MBNA_MASK_DIM; i++)
-          section->coverage[i] = 0;
-        section->num_snav = 0;
-        if (file->num_sections > 1) {
-          csection = &file->sections[file->num_sections - 2];
-          if (fabs(time_d - csection->etime_d) < MBNA_TIME_GAP_MAX) {
-            section->continuity = true;
-            section->global_start_snav--;
-            file->num_snavs--;
-            project->num_snavs--;
-          }
-        }
-        else if (project->num_files > 1 && !firstfile) {
-          cfile = &project->files[project->num_files - 2];
-          csection = &cfile->sections[cfile->num_sections - 1];
-          if (fabs(time_d - csection->etime_d) < MBNA_TIME_GAP_MAX) {
-            section->continuity = true;
-            section->global_start_snav--;
-            file->num_snavs--;
-            project->num_snavs--;
-          }
-        }
-        section->distance = 0.0;
-        section->btime_d = time_d;
-        section->etime_d = time_d;
-        section->lonmin = navlon;
-        section->lonmax = navlon;
-        section->latmin = navlat;
-        section->latmax = navlat;
-        section->depthmin = 0.0;
-        section->depthmax = 0.0;
-        section->contoursuptodate = false;
-        section->status = MBNA_CROSSING_STATUS_NONE;
-        section->globaltie.status = MBNA_TIE_NONE;
-        section->globaltie.snav = MBNA_SELECT_NONE;
-        section->globaltie.refgrid_id = MBNA_SELECT_NONE;
-        section->globaltie.snav_time_d = 0.0;
-        section->globaltie.offset_x = 0.0;
-        section->globaltie.offset_y = 0.0;
-        section->globaltie.offset_x_m = 0.0;
-        section->globaltie.offset_y_m = 0.0;
-        section->globaltie.offset_z_m = 0.0;
-        section->globaltie.sigmar1 = 0.0;
-        section->globaltie.sigmax1[0] = 0.0;
-        section->globaltie.sigmax1[1] = 0.0;
-        section->globaltie.sigmax1[2] = 0.0;
-        section->globaltie.sigmar2 = 0.0;
-        section->globaltie.sigmax2[0] = 0.0;
-        section->globaltie.sigmax2[1] = 0.0;
-        section->globaltie.sigmax2[2] = 0.0;
-        section->globaltie.sigmar3 = 0.0;
-        section->globaltie.sigmax3[0] = 0.0;
-        section->globaltie.sigmax3[1] = 0.0;
-        section->globaltie.sigmax3[2] = 0.0;
-        section->globaltie.inversion_offset_x = 0.0;
-        section->globaltie.inversion_offset_y = 0.0;
-        section->globaltie.inversion_offset_x_m = 0.0;
-        section->globaltie.inversion_offset_y_m = 0.0;
-        section->globaltie.inversion_offset_z_m = 0.0;
-        section->globaltie.dx_m = 0.0;
-        section->globaltie.dy_m = 0.0;
-        section->globaltie.dz_m = 0.0;
-        section->globaltie.sigma_m = 0.0;
-        section->globaltie.dr1_m = 0.0;
-        section->globaltie.dr2_m = 0.0;
-        section->globaltie.dr3_m = 0.0;
-        section->globaltie.rsigma_m = 0.0;
-        section->globaltie.isurveyplotindex = 0;
-        new_section = false;
-
-        /* open output section file */
-        snprintf(opath, sizeof(mb_pathplus), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, file->id, file->num_sections - 1);
-        if ((status = mb_write_init(verbose, opath, MBF_MBLDEOIH, &ombio_ptr, &obeams_bath, &obeams_amp, &opixels_ss,
-                  error)) != MB_SUCCESS) {
-          mb_error(verbose, *error, &error_message);
-          fprintf(stderr, "\nMBIO Error returned from function <mb_write_init>:\n%s\n", error_message);
-          fprintf(stderr, "\nSwath sonar File <%s> not initialized for writing\n", path);
-        }
-        else {
-          omb_io_ptr = (struct mb_io_struct *)ombio_ptr;
-          ostore_ptr = omb_io_ptr->store_data;
-          ostore = (struct mbsys_ldeoih_struct *)ostore_ptr;
-          ostore->kind = MB_DATA_DATA;
-          ostore->beams_bath = obeams_bath;
-          ostore->beams_amp = 0;
-          ostore->pixels_ss = 0;
-          ostore->sensorhead = sensorhead;
-          ostore->topo_type = sonartype;
-          output_open = true;
-          status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(char), (void **)&ostore->beamflag,
-                  error);
-          status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(double), (void **)&ostore->bath,
-                  error);
-          status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(double),
-                  (void **)&ostore->bath_acrosstrack, error);
-          status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(double),
-                  (void **)&ostore->bath_alongtrack, error);
-
-          /* if error initializing memory then don't write the file */
-          if (*error != MB_ERROR_NO_ERROR) {
             mb_error(verbose, *error, &error_message);
-            fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", error_message);
-            status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->beamflag, error);
-            status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath, error);
-            status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath_acrosstrack, error);
-            status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath_alongtrack, error);
-            status = mb_close(verbose, &ombio_ptr, error);
-            output_open = false;
+            fprintf(stderr, "\nError in function <%s>:\n%s\n", __func__, error_message);
+            fprintf(stderr, "\nUnable to allocate additional section array space importing <%s>\n", ipath);
           }
         }
+
+        /* only proceed to initialize and use the new section if the
+            section array is known to be valid - otherwise fall through
+            and let the ping-reading loop terminate on the memory error */
+        if (status == MB_SUCCESS) {
+
+          /* initialize new section */
+          file->num_sections++;
+          new_sections++;
+          section = &file->sections[file->num_sections - 1];
+          section->file_id = file->id;
+          section->section_id = file->num_sections - 1;
+          section->num_pings = 0;
+          section->num_beams = 0;
+          section->continuity = false;
+          section->global_start_ping = project->num_pings;
+          section->global_start_snav = project->num_snavs;
+          for (int i = 0; i < MBNA_MASK_DIM * MBNA_MASK_DIM; i++)
+            section->coverage[i] = 0;
+          section->num_snav = 0;
+          if (file->num_sections > 1) {
+            csection = &file->sections[file->num_sections - 2];
+            if (fabs(time_d - csection->etime_d) < MBNA_TIME_GAP_MAX) {
+              section->continuity = true;
+              section->global_start_snav--;
+              file->num_snavs--;
+              project->num_snavs--;
+            }
+          }
+          else if (project->num_files > 1 && !firstfile) {
+            cfile = &project->files[project->num_files - 2];
+            csection = &cfile->sections[cfile->num_sections - 1];
+            if (fabs(time_d - csection->etime_d) < MBNA_TIME_GAP_MAX) {
+              section->continuity = true;
+              section->global_start_snav--;
+              file->num_snavs--;
+              project->num_snavs--;
+            }
+          }
+          section->distance = 0.0;
+          section->btime_d = time_d;
+          section->etime_d = time_d;
+          section->lonmin = navlon;
+          section->lonmax = navlon;
+          section->latmin = navlat;
+          section->latmax = navlat;
+          section->depthmin = 0.0;
+          section->depthmax = 0.0;
+          section->contoursuptodate = false;
+          section->status = MBNA_CROSSING_STATUS_NONE;
+          section->globaltie.status = MBNA_TIE_NONE;
+          section->globaltie.snav = MBNA_SELECT_NONE;
+          section->globaltie.refgrid_id = MBNA_SELECT_NONE;
+          section->globaltie.snav_time_d = 0.0;
+          section->globaltie.offset_x = 0.0;
+          section->globaltie.offset_y = 0.0;
+          section->globaltie.offset_x_m = 0.0;
+          section->globaltie.offset_y_m = 0.0;
+          section->globaltie.offset_z_m = 0.0;
+          section->globaltie.sigmar1 = 0.0;
+          section->globaltie.sigmax1[0] = 0.0;
+          section->globaltie.sigmax1[1] = 0.0;
+          section->globaltie.sigmax1[2] = 0.0;
+          section->globaltie.sigmar2 = 0.0;
+          section->globaltie.sigmax2[0] = 0.0;
+          section->globaltie.sigmax2[1] = 0.0;
+          section->globaltie.sigmax2[2] = 0.0;
+          section->globaltie.sigmar3 = 0.0;
+          section->globaltie.sigmax3[0] = 0.0;
+          section->globaltie.sigmax3[1] = 0.0;
+          section->globaltie.sigmax3[2] = 0.0;
+          section->globaltie.inversion_offset_x = 0.0;
+          section->globaltie.inversion_offset_y = 0.0;
+          section->globaltie.inversion_offset_x_m = 0.0;
+          section->globaltie.inversion_offset_y_m = 0.0;
+          section->globaltie.inversion_offset_z_m = 0.0;
+          section->globaltie.dx_m = 0.0;
+          section->globaltie.dy_m = 0.0;
+          section->globaltie.dz_m = 0.0;
+          section->globaltie.sigma_m = 0.0;
+          section->globaltie.dr1_m = 0.0;
+          section->globaltie.dr2_m = 0.0;
+          section->globaltie.dr3_m = 0.0;
+          section->globaltie.rsigma_m = 0.0;
+          section->globaltie.isurveyplotindex = 0;
+          new_section = false;
+
+          /* open output section file */
+          snprintf(opath, sizeof(mb_pathplus), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, file->id, file->num_sections - 1);
+          if ((status = mb_write_init(verbose, opath, MBF_MBLDEOIH, &ombio_ptr, &obeams_bath, &obeams_amp, &opixels_ss,
+                    error)) != MB_SUCCESS) {
+            mb_error(verbose, *error, &error_message);
+            fprintf(stderr, "\nMBIO Error returned from function <mb_write_init>:\n%s\n", error_message);
+            fprintf(stderr, "\nSwath sonar File <%s> not initialized for writing\n", path);
+          }
+          else {
+            omb_io_ptr = (struct mb_io_struct *)ombio_ptr;
+            ostore_ptr = omb_io_ptr->store_data;
+            ostore = (struct mbsys_ldeoih_struct *)ostore_ptr;
+            ostore->kind = MB_DATA_DATA;
+            ostore->beams_bath = obeams_bath;
+            ostore->beams_amp = 0;
+            ostore->pixels_ss = 0;
+            ostore->sensorhead = sensorhead;
+            ostore->topo_type = sonartype;
+            output_open = true;
+            status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(char), (void **)&ostore->beamflag,
+                    error);
+            if (status == MB_SUCCESS)
+              status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(double), (void **)&ostore->bath,
+                      error);
+            if (status == MB_SUCCESS)
+              status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(double),
+                      (void **)&ostore->bath_acrosstrack, error);
+            if (status == MB_SUCCESS)
+              status = mb_mallocd(verbose, __FILE__, __LINE__, obeams_bath * sizeof(double),
+                      (void **)&ostore->bath_alongtrack, error);
+
+            /* if error initializing memory then don't write the file
+                and stop reading this file */
+            if (status != MB_SUCCESS) {
+              mb_error(verbose, *error, &error_message);
+              fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", error_message);
+              status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->beamflag, error);
+              status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath, error);
+              status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath_acrosstrack, error);
+              status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath_alongtrack, error);
+              status = mb_close(verbose, &ombio_ptr, error);
+              output_open = false;
+              alloc_failed = true;
+              status = MB_FAILURE;
+              *error = MB_ERROR_MEMORY_FAIL;
+            }
+          }
+        } /* end if (status == MB_SUCCESS) section-array-valid guard */
       }
 
       /* update section distance for each data ping */
@@ -5412,7 +5979,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
               section->depthmin = bath[i];
             else
               section->depthmin = MIN(section->depthmin, bath[i]);
-            if (section->depthmin == 0.0)
+            if (section->depthmax == 0.0)
               section->depthmax = bath[i];
             else
               section->depthmax = MAX(section->depthmax, bath[i]);
@@ -5474,7 +6041,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
       if (verbose >= 2 && kind == MB_DATA_COMMENT) {
         fprintf(stderr, "dbg2       comment:  %s\n", comment);
       }
-      if (verbose >= 2 && error <= 0 && kind == MB_DATA_DATA) {
+      if (verbose >= 2 && *error <= MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
         fprintf(stderr, "dbg2       time_i:   %4d/%2d/%2d %2.2d:%2.2d:%2.2d.%6.6d\n", time_i[0], time_i[1],
           time_i[2], time_i[3], time_i[4], time_i[5], time_i[6]);
         fprintf(stderr, "dbg2       time_d:   %f\n", time_d);
@@ -5499,6 +6066,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
       status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath_acrosstrack, error);
       status = mb_freed(verbose, __FILE__, __LINE__, (void **)&ostore->bath_alongtrack, error);
       status = mb_close(verbose, &ombio_ptr, error);
+      status = mb_make_info(verbose, true, opath, MBF_MBLDEOIH, error);
     }
 
     /* deallocate bin arrays if needed */
@@ -5516,6 +6084,13 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
         status = mbnavadjust_coverage_mask(verbose, project, file->id, k, error);
       }
     }
+  }
+
+  /* a section array allocation failure aborted reading of this file part way
+      through - make sure that failure is reflected in the final status even
+      though the cleanup calls above reuse the status and error variables */
+  if (section_alloc_failed || alloc_failed) {
+    status = MB_FAILURE;
   }
 
   /* add info text */
@@ -5540,7 +6115,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
   return (status);
 }
 /*--------------------------------------------------------------------*/
-int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
+int mbnavadjust_update_file(int verbose, struct mbna_project *project,
             int ifile, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -5551,7 +6126,7 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
 
   int status = MB_SUCCESS;
   char *error_message;
-  
+
   /* MBIO control parameters */
   const int pings = 1;
   const int lonflip = 0;
@@ -5563,7 +6138,7 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
   double speedmin = 0.0;
   double timegap = 1000000000.0;
 
-  /* mbio read and write values */
+  /* mbio read values - current processed file being read to obtain up to date beam flags */
   void *imbio_ptr = NULL;
   void *istore_ptr = NULL;
   int kind = MB_DATA_NONE;
@@ -5592,7 +6167,8 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
   double *ss = NULL;
   double *ssacrosstrack = NULL;
   double *ssalongtrack = NULL;
-	
+
+  /* mbio read/write values - existing project section data being updated with new flags */
   mb_path spath;
   void *smbio_ptr = NULL;
   void *sstore_ptr = NULL;
@@ -5631,25 +6207,31 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
   double beamwidth_ltrack = 0.0;
   bool beamwidths_set = false;
   int *bin_nbath = NULL;
-  double *bin_bath = NULL;
-  double *bin_bathacrosstrack = NULL;
-  double *bin_bathalongtrack = NULL;
   int side;
-  double port_time_d, stbd_time_d;
-  double angle, dt, alongtrackdistance, xtrackavg, xtrackmax;
+  double angle, xtrackavg, xtrackmax;
   int nxtrack;
 
+  /* section depth range accumulated from beams left valid after the flag update */
+  double section_depthmin = 0.0;
+  double section_depthmax = 0.0;
+  bool section_depth_set = false;
+
   mb_path ipath;
-  int iformat;
-  int reimport_sections = 0;
-  int reimport_pings = 0;
-  double reimport_ping_maxtimediff = 100.0 * MB_ESF_MAXTIMEDIFF;
-  
+  ipath[0] = '\0';
+  int iformat = 0;
+  int updated_sections = 0;
+  int updated_pings = 0;
+  int updated_flag_pings = 0;
+  double update_ping_maxtimediff = 100.0 * MB_ESF_MAXTIMEDIFF;
+
 
   /* if specified file id is valid for the project try to identify and open the current
   		processed data file, using the fbt file if possible */
-  bool reimport = false;
+  bool update = false;
+  bool update_failed = false;
   if (ifile >=  0 && ifile < project->num_files) {
+    snprintf(ipath, sizeof(ipath), "%s", project->files[ifile].path);
+    iformat = project->files[ifile].format;
 
     /* look for raw file first, then look for processed file and use if available */
     struct stat file_status;
@@ -5663,10 +6245,8 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
 			&& strrchr(project->files[ifile].path, '/') != NULL 
 			&& (len = strrchr(project->files[ifile].path, '/') - project->files[ifile].path + 1) > 1) {
           mb_path tmpstr;
-		  strcpy(tmpstr, ipath);
-		  strncpy(ipath, project->files[ifile].path, len);
-		  ipath[len] = '\0';
-		  strcat(ipath, tmpstr);
+		  snprintf(tmpstr, sizeof(tmpstr), "%s", ipath);
+		  snprintf(ipath, sizeof(ipath), "%.*s%s", len, project->files[ifile].path, tmpstr);
 		}
       	
         fstat = stat(ipath, &file_status);
@@ -5678,12 +6258,11 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
         strcpy(ipath, project->files[ifile].path);
       }
       iformat = project->files[ifile].format;
-      reimport = true;
-      
+      update = true;
+
       /* now check if the fbt file is available, and open it if possible */
       mb_path fbtpath;
-      strncpy(fbtpath, ipath, sizeof(mb_path));
-      strncat(fbtpath, ".fbt", sizeof(mb_path));
+      snprintf(fbtpath, sizeof(fbtpath), "%s.fbt", ipath);
       fstat = stat(fbtpath, &file_status);
       if (fstat == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) {
       	strncpy(ipath, fbtpath, sizeof(mb_path));
@@ -5691,12 +6270,12 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
 	  }
 	}
   }
-      
-	 /* if file can be reimported, do it */
-  if (reimport) {
+
+	 /* if the current processed file can be found and read, update beam flags from it */
+  if (update) {
 
     if (verbose > 0)
-      fprintf(stderr, "\n > Reimporting from format %d file: %s\n", iformat, ipath);
+      fprintf(stderr, "\n > Updating beam flags from format %d file: %s\n", iformat, ipath);
 
 	/* initialize reading the swath file */
 	*error = MB_ERROR_NO_ERROR;
@@ -5725,8 +6304,7 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
 	   status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssacrosstrack, error);
 	  if (*error == MB_ERROR_NO_ERROR)
 	   status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssalongtrack, error);
-	  if (*error == MB_ERROR_NO_ERROR)
-	  
+
 	  /* if error initializing memory then don't read the file */
 	  if (*error != MB_ERROR_NO_ERROR) {
 		mb_error(verbose, *error, &error_message);
@@ -5736,12 +6314,14 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
 	bool done = false;
 	if (*error != MB_ERROR_NO_ERROR) {
 	  done = true;
-	  reimport = false;
+	  update = false;
+	  update_failed = true;
 	}
 		
 	/* loop over reading the current processed bathymetry */
     bool section_initialized = false;
     bool section_saved = false;
+    bool section_write_ok = true;
     int current_section = 0;
     int current_section_num_pings = 0;
 	while (!done) {
@@ -5791,25 +6371,36 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
         int error_sensorhead = MB_ERROR_NO_ERROR;
         mb_sensorhead(verbose, imbio_ptr, istore_ptr, &sensorhead, &error_sensorhead);
 
-        /* if sonar is interferometric, bin the bathymetry */
+        /* if sonar is interferometric, bin the beam validity the same way section data was
+            binned into pseudo-beams at original import time, so that pseudo-beam indices
+            line up between this processed reading and the project's existing section pings */
         if (sonartype == MB_TOPOGRAPHY_TYPE_INTERFEROMETRIC) {
-          /* allocate bin arrays if needed */
+          /* allocate bin array if needed, and make sure the registered
+              beamflag array can hold bin_beams_bath pseudo-beams */
           if (bin_nbath == NULL) {
             status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(int),
                     (void **)&bin_nbath, error);
-            status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(double),
-                    (void **)&bin_bath, error);
-            status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(double),
-                    (void **)&bin_bathacrosstrack, error);
-            status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(double),
-                    (void **)&bin_bathalongtrack, error);
-            for (int i = 0; i < project->bin_beams_bath; i++) {
-              bin_nbath[i] = 0;
-              bin_bath[i] = 0.0;
-              bin_bathacrosstrack[i] = 0.0;
-              bin_bathalongtrack[i] = 0.0;
+            if (status == MB_SUCCESS
+                && project->bin_beams_bath > ((struct mb_io_struct *)imbio_ptr)->beams_bath_alloc)
+              status = mb_update_arrays(verbose, imbio_ptr, project->bin_beams_bath, beams_amp, pixels_ss, error);
+            if (status == MB_SUCCESS) {
+              for (int i = 0; i < project->bin_beams_bath; i++) {
+                bin_nbath[i] = 0;
+              }
+            }
+            else {
+              /* cannot bin this interferometric data - stop the update; sections
+                  already in progress are completed unchanged below */
+              int error_free = MB_ERROR_NO_ERROR;
+              mb_freed(verbose, __FILE__, __LINE__, (void **)&bin_nbath, &error_free);
+              mb_error(verbose, *error, &error_message);
+              fprintf(stderr, "\nError in function <%s>:\n%s\n", __func__, error_message);
+              fprintf(stderr, "\nUnable to allocate binning arrays updating <%s>\n", ipath);
+              update_failed = true;
+              done = true;
             }
           }
+          if (bin_nbath != NULL) {
 
           /* figure out if this is a ping to one side or across the whole swath */
           xtrackavg = 0.0;
@@ -5827,80 +6418,48 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
           }
           if (xtrackavg > 0.25 * xtrackmax) {
             side = SIDE_STBD;
-            port_time_d = time_d;
           }
           else if (xtrackavg < -0.25 * xtrackmax) {
             side = SIDE_PORT;
-            stbd_time_d = time_d;
           }
           else {
             side = SIDE_FULLSWATH;
-            stbd_time_d = time_d;
           }
 
-          /* if side = PORT or FULLSWATH then initialize bin arrays */
+          /* if side = PORT or FULLSWATH then initialize bin array */
           if (side == SIDE_PORT || side == SIDE_FULLSWATH) {
             for (int i = 0; i < project->bin_beams_bath; i++) {
               bin_nbath[i] = 0;
-              bin_bath[i] = 0.0;
-              bin_bathacrosstrack[i] = 0.0;
-              bin_bathalongtrack[i] = 0.0;
             }
           }
 
-          /* bin the bathymetry */
+          /* bin the beam validity counts */
           for (int i = 0; i < beams_bath; i++) {
             if (mb_beam_ok(beamflag[i])) {
               /* get apparent acrosstrack beam angle and bin accordingly */
               angle = RTD * atan(bathacrosstrack[i] / (bath[i] - sensordepth));
               const int j = (int)floor((angle + 0.5 * project->bin_swathwidth + 0.5 * project->bin_pseudobeamwidth) /
                      project->bin_pseudobeamwidth);
-              /* fprintf(stderr,"i:%d bath:%f %f %f sensordepth:%f angle:%f j:%d\n",
-                 i,bath[i],bathacrosstrack[i],bathalongtrack[i],sensordepth,angle,j); */
               if (j >= 0 && j < project->bin_beams_bath) {
-                bin_bath[j] += bath[i];
-                bin_bathacrosstrack[j] += bathacrosstrack[i];
-                bin_bathalongtrack[j] += bathalongtrack[i];
                 bin_nbath[j]++;
               }
             }
           }
 
-          /* if side = STBD or FULLSWATH calculate output bathymetry
-              - add alongtrack offset to port data from previous ping */
+          /* if side = STBD or FULLSWATH calculate the output pseudo-beam flags */
           if (side == SIDE_STBD || side == SIDE_FULLSWATH) {
-            dt = port_time_d - stbd_time_d;
-            if (dt > 0.0 && dt < 0.5)
-              alongtrackdistance = -(port_time_d - stbd_time_d) * speed / 3.6;
-            else
-              alongtrackdistance = 0.0;
             beams_bath = project->bin_beams_bath;
             for (int j = 0; j < project->bin_beams_bath; j++) {
-              /* fprintf(stderr,"j:%d angle:%f n:%d bath:%f %f %f\n",
-                 j,j*project->bin_pseudobeamwidth - 0.5 *
-                 project->bin_swathwidth,bin_nbath[j],bin_bath[j],bin_bathacrosstrack[j],bin_bathalongtrack[j]); */
-              if (bin_nbath[j] > 0) {
-                bath[j] = bin_bath[j] / bin_nbath[j];
-                bathacrosstrack[j] = bin_bathacrosstrack[j] / bin_nbath[j];
-                bathalongtrack[j] = bin_bathalongtrack[j] / bin_nbath[j];
-                beamflag[j] = MB_FLAG_NONE;
-                if (bin_bathacrosstrack[j] < 0.0)
-                  bathalongtrack[j] += alongtrackdistance;
-              }
-              else {
-                beamflag[j] = MB_FLAG_NULL;
-                bath[j] = 0.0;
-                bathacrosstrack[j] = 0.0;
-                bathalongtrack[j] = 0.0;
-              }
+              beamflag[j] = (bin_nbath[j] > 0) ? MB_FLAG_NONE : MB_FLAG_NULL;
             }
           }
 
-          /* if side = PORT set nonfatal error so that bathymetry isn't output until
+          /* if side = PORT set nonfatal error so that flags aren't output until
               the STBD data are read too */
           else if (side == SIDE_PORT) {
             *error = MB_ERROR_IGNORE;
           }
+          } /* bin_nbath != NULL */
         } /* interferometric */
         
         /* figure out which section this ping is in */
@@ -5915,197 +6474,403 @@ int mbnavadjust_reimport_file(int verbose, struct mbna_project *project,
 
         /* close old section if finished */
         if (section_initialized && new_section != current_section) {
+          /* copy any section pings not yet written (a saved ping and the
+              tail of the section) unchanged, so the updated section is not truncated */
+          bool copy_rest = true;
+          while (copy_rest) {
+            if (section_saved) {
+              section_saved = false;
+              status = MB_SUCCESS;
+            }
+            else {
+              status = mb_get_all(verbose, smbio_ptr, &sstore_ptr, &skind, stime_i, &stime_d, &snavlon, &snavlat, &sspeed, &sheading,
+                    &sdistance, &saltitude, &ssensordepth, &sbeams_bath, &sbeams_amp, &spixels_ss, sbeamflag, sbath, samp,
+                    sbathacrosstrack, sbathalongtrack, sss, sssacrosstrack, sssalongtrack, scomment, error);
+            }
+            if (status == MB_SUCCESS && skind == MB_DATA_DATA) {
+              for (int i = 0; i < sbeams_bath; i++) {
+                if (mb_beam_ok(sbeamflag[i]) && sbath[i] != 0.0) {
+                  if (!section_depth_set) {
+                    section_depthmin = sbath[i];
+                    section_depthmax = sbath[i];
+                    section_depth_set = true;
+                  }
+                  else {
+                    section_depthmin = MIN(section_depthmin, sbath[i]);
+                    section_depthmax = MAX(section_depthmax, sbath[i]);
+                  }
+                }
+              }
+              status = mb_put_all(verbose, ombio_ptr, sstore_ptr,
+                    true, MB_DATA_DATA, stime_i, stime_d, snavlon, snavlat,
+                    sspeed, sheading, sbeams_bath, 0, 0,
+                    sbeamflag, sbath, samp,
+                    sbathacrosstrack, sbathalongtrack,
+                    sss, sssacrosstrack, sssalongtrack, scomment, error);
+              if (status == MB_SUCCESS) {
+                current_section_num_pings++;
+              }
+              else {
+                section_write_ok = false;
+                copy_rest = false;
+              }
+            }
+            else if (status != MB_SUCCESS) {
+              copy_rest = false;
+            }
+          }
+
+          /* close the section files - the temporary section replaces the
+              original only if it was completely written and closed */
           status = mb_close(verbose, &smbio_ptr, error);
-          status = mb_close(verbose, &ombio_ptr, error);
-		
-		  /* delete old section file and related ancilliary files */
-		  snprintf(spath, sizeof(mb_path), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
-		  remove(spath);
-		  snprintf(opath, sizeof(mb_path), "%s.fnv", spath);
-		  remove(opath);
-		  snprintf(opath, sizeof(mb_path), "%s.inf", spath);
-		  remove(opath);
-		  snprintf(opath, sizeof(mb_path), "%s.tri", spath);
-		  remove(opath);
-		  
-		  /* rename the new section file and make ancilliary files */
-		  snprintf(opath, sizeof(mb_path), "%s/tmp_nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
-		  rename(opath, spath);
-		  status = mb_make_info(verbose, true, spath, MBF_MBLDEOIH, error);
-		  
-		  if (verbose > 0) {
-			struct mbna_section *section = &project->files[ifile].sections[current_section];
-			fprintf(stderr, " > Reimport section %4.4d:%4.4d - pings updated and expected: %d %d\n", 
-				  ifile, current_section, current_section_num_pings, section->num_pings);
-		  }
-		  reimport_sections++;
-		  reimport_pings += current_section_num_pings;
-		  section_initialized = false;
-		  current_section_num_pings = 0;
+          if (mb_close(verbose, &ombio_ptr, error) != MB_SUCCESS)
+            section_write_ok = false;
+          snprintf(spath, sizeof(mb_path), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
+          snprintf(opath, sizeof(mb_path), "%s/tmp_nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
+          if (section_write_ok) {
+            /* delete old section file and related ancilliary files */
+            remove(spath);
+            mb_path apath;
+            snprintf(apath, sizeof(mb_path), "%s.fnv", spath);
+            remove(apath);
+            snprintf(apath, sizeof(mb_path), "%s.inf", spath);
+            remove(apath);
+            snprintf(apath, sizeof(mb_path), "%s.tri", spath);
+            remove(apath);
+
+            /* rename the new section file and make ancilliary files */
+            rename(opath, spath);
+            status = mb_make_info(verbose, true, spath, MBF_MBLDEOIH, error);
+
+            /* record the updated depth range for this section, if any valid beams remain */
+            if (section_depth_set) {
+              struct mbna_section *depthsection = &project->files[ifile].sections[current_section];
+              depthsection->depthmin = section_depthmin;
+              depthsection->depthmax = section_depthmax;
+            }
+            updated_sections++;
+            updated_pings += current_section_num_pings;
+          }
+          else {
+            fprintf(stderr, "\nUnable to write updated section %4.4d:%4.4d - original section file %s kept\n",
+                    ifile, current_section, spath);
+            remove(opath);
+            update_failed = true;
+          }
+
+          if (verbose > 0) {
+            struct mbna_section *section = &project->files[ifile].sections[current_section];
+            fprintf(stderr, " > Update section %4.4d:%4.4d - pings updated and expected: %d %d\n",
+                    ifile, current_section, current_section_num_pings, section->num_pings);
+          }
+          section_initialized = false;
+          current_section_num_pings = 0;
         }
-        
+
         /* open new section if needed */
         if (!section_initialized && new_section >= 0) {
-          /* open existing section file for reading */
-		  snprintf(spath, sizeof(mb_path), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, new_section);
-		  if ((status = mb_read_init(verbose, spath, MBF_MBLDEOIH, pings, lonflip, bounds, btime_i, etime_i, speedmin, timegap,
-				&smbio_ptr, &btime_d, &etime_d, &sbeams_bath, &sbeams_amp, &spixels_ss, error)) != MB_SUCCESS) {
-			mb_error(verbose, *error, &error_message);
-			fprintf(stderr, "\nMBIO Error returned from function <mb_write_init>:\n%s\n", error_message);
-			fprintf(stderr, "\nSwath sonar File <%s> not initialized for writing\n", spath);
-		  }
-		  snprintf(opath, sizeof(mb_path), "%s/tmp_nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, new_section);
-		  if ((status = mb_write_init(verbose, opath, MBF_MBLDEOIH, &ombio_ptr, &obeams_bath, &obeams_amp, &opixels_ss,
-					error)) != MB_SUCCESS) {
-			mb_error(verbose, *error, &error_message);
-			fprintf(stderr, "\nMBIO Error returned from function <mb_write_init>:\n%s\n", error_message);
-			fprintf(stderr, "\nSwath sonar File <%s> not initialized for writing\n", opath);
-		  }
-		  if (status == MB_SUCCESS) {
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(char), (void **)&sbeamflag, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&sbath, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double), (void **)&samp, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&sbathacrosstrack, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&sbathalongtrack, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sss, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sssacrosstrack, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			 status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sssalongtrack, error);
-			if (*error == MB_ERROR_NO_ERROR)
-			
-			/* if error initializing memory then don't read the file */
-			if (*error != MB_ERROR_NO_ERROR) {
-			  mb_error(verbose, *error, &error_message);
-			  fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", error_message);
-			}
-		  }
-		  if (*error == MB_ERROR_NO_ERROR) {
+          /* open existing section file for reading, and the temporary updated
+              section file for writing only if that succeeded */
+          snprintf(spath, sizeof(mb_path), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, new_section);
+          if ((status = mb_read_init(verbose, spath, MBF_MBLDEOIH, pings, lonflip, bounds, btime_i, etime_i, speedmin, timegap,
+                &smbio_ptr, &btime_d, &etime_d, &sbeams_bath, &sbeams_amp, &spixels_ss, error)) != MB_SUCCESS) {
+            mb_error(verbose, *error, &error_message);
+            fprintf(stderr, "\nMBIO Error returned from function <mb_read_init>:\n%s\n", error_message);
+            fprintf(stderr, "\nSwath sonar File <%s> not initialized for reading\n", spath);
+          }
+          if (status == MB_SUCCESS) {
+            snprintf(opath, sizeof(mb_path), "%s/tmp_nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, new_section);
+            if ((status = mb_write_init(verbose, opath, MBF_MBLDEOIH, &ombio_ptr, &obeams_bath, &obeams_amp, &opixels_ss,
+                  error)) != MB_SUCCESS) {
+              mb_error(verbose, *error, &error_message);
+              fprintf(stderr, "\nMBIO Error returned from function <mb_write_init>:\n%s\n", error_message);
+              fprintf(stderr, "\nSwath sonar File <%s> not initialized for writing\n", opath);
+              int error_close = MB_ERROR_NO_ERROR;
+              mb_close(verbose, &smbio_ptr, &error_close);
+            }
+          }
+          if (status == MB_SUCCESS) {
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(char), (void **)&sbeamflag, error);
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&sbath, error);
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double), (void **)&samp, error);
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&sbathacrosstrack, error);
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&sbathalongtrack, error);
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sss, error);
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sssacrosstrack, error);
+            if (*error == MB_ERROR_NO_ERROR)
+             status = mb_register_array(verbose, smbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sssalongtrack, error);
+
+            /* if error initializing memory then don't use this section */
+            if (*error != MB_ERROR_NO_ERROR) {
+              mb_error(verbose, *error, &error_message);
+              fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", error_message);
+              int error_close = MB_ERROR_NO_ERROR;
+              mb_close(verbose, &smbio_ptr, &error_close);
+              mb_close(verbose, &ombio_ptr, &error_close);
+              remove(opath);
+            }
+          }
+          if (status == MB_SUCCESS && *error == MB_ERROR_NO_ERROR) {
             section_initialized = true;
             current_section = new_section;
             section_saved = false;
-		  }
+            section_write_ok = true;
+            section_depthmin = 0.0;
+            section_depthmax = 0.0;
+            section_depth_set = false;
+          }
+          else {
+            update_failed = true;
+          }
         }
 
-        /* read and write next ping from existing current section file */
-        if (section_initialized) {
+        /* read and write section pings from the existing current section file */
+        bool ping_done = !section_initialized;
+        while (!ping_done) {
           /* read the next section ping */
           if (section_saved) {
             section_saved = false;
+            status = MB_SUCCESS;
           }
           else {
-			status = mb_get_all(verbose, smbio_ptr, &sstore_ptr, &skind, stime_i, &stime_d, &snavlon, &snavlat, &sspeed, &sheading,
-					  &sdistance, &saltitude, &ssensordepth, &sbeams_bath, &sbeams_amp, &spixels_ss, sbeamflag, sbath, samp,
-					  sbathacrosstrack, sbathalongtrack, sss, sssacrosstrack, sssalongtrack, scomment, error);
+            status = mb_get_all(verbose, smbio_ptr, &sstore_ptr, &skind, stime_i, &stime_d, &snavlon, &snavlat, &sspeed, &sheading,
+                  &sdistance, &saltitude, &ssensordepth, &sbeams_bath, &sbeams_amp, &spixels_ss, sbeamflag, sbath, samp,
+                  sbathacrosstrack, sbathalongtrack, sss, sssacrosstrack, sssalongtrack, scomment, error);
           }
-              		
+
           if (status == MB_SUCCESS) {
-            /* write out the ping substituting the bathymetry arrays read from the current 
-               processed file for the arrays read from the existing section file, but only
-               after correcting for any change in sensordepth between the original section
-               and the current processed data */
-            if (fabs(stime_d - time_d) <= reimport_ping_maxtimediff) {
-              double sensordepthcorrection = ssensordepth - sensordepth;
-              for (int i = 0; i < beams_bath; i++) {
-                bath[i] += sensordepthcorrection;
+            /* update beam flags from the current processed data when timestamps match,
+               but always write out the section's own position, bathymetry, amplitude,
+               and sidescan values unchanged - only the flag byte may change */
+            const bool have_processed_match = (fabs(stime_d - time_d) <= update_ping_maxtimediff);
+            if (have_processed_match) {
+              if (beams_bath == sbeams_bath) {
+                /* only adjust beams that already carry real geometry in the section
+                   (sbath != 0) - beams with sbath == 0 are structural placeholders
+                   (never had a real sounding) and must stay MB_FLAG_NULL, since
+                   mbsys_ldeoih_insert() treats any non-null flag as "real data to
+                   scale and encode": marking a placeholder beam non-null would make
+                   it write a bogus scaled depth and can blow out the ping's whole
+                   depth_scale (as every null slot's implicit "depth" is -sensordepth) */
+                for (int i = 0; i < sbeams_bath; i++) {
+                  if (sbath[i] != 0.0) {
+                    sbeamflag[i] = beamflag[i];
+                  }
+                }
+                updated_flag_pings++;
               }
-			  /* write out data */
-			  status = mb_put_all(verbose, ombio_ptr, sstore_ptr,
-					  true, MB_DATA_DATA, stime_i, stime_d, snavlon, snavlat,
-					  sspeed, sheading, beams_bath, 0, 0,
-					  beamflag, bath, amp,
-					  bathacrosstrack, bathalongtrack,
-					  ss, ssacrosstrack, ssalongtrack, comment, error);
-			  if (status == MB_SUCCESS) {
-				current_section_num_pings++;
-			  }
-		    }
-		    
-		    /* if section timestamp later than processed file timestamp then save the section data */
-		    else if (stime_d > time_d) {
-		      section_saved = true;
-              fprintf(stderr, "%s:%d:%s: Skipped writing ping to section: status:%d timediff:%f\n", 
-            		__FILE__, __LINE__, __FUNCTION__, status, (stime_d - time_d));
-		    }
-		    
-		    /* if section timestamp earlier than processed file timestamp then write out the existing section data */
-		    else {
-			  /* write out data */
-			  status = mb_put_all(verbose, ombio_ptr, sstore_ptr,
-					  true, MB_DATA_DATA, stime_i, stime_d, snavlon, snavlat,
-					  sspeed, sheading, sbeams_bath, 0, 0,
-					  sbeamflag, sbath, samp,
-					  sbathacrosstrack, sbathalongtrack,
-					  sss, sssacrosstrack, sssalongtrack, scomment, error);
-			  if (status == MB_SUCCESS) {
-				current_section_num_pings++;
-			  }
-		    }
+              else {
+                fprintf(stderr, "Warning: beam count mismatch (processed:%d section:%d) at time %.3f"
+                        " - flags not updated for this ping\n", beams_bath, sbeams_bath, stime_d);
+              }
+            }
+
+            /* if section timestamp later than processed file timestamp then save the section
+               data and retry it against the next processed ping */
+            if (!have_processed_match && stime_d > time_d) {
+              section_saved = true;
+              ping_done = true;
+              fprintf(stderr, "%s:%d:%s: Skipped writing ping to section: status:%d timediff:%f\n",
+                    __FILE__, __LINE__, __FUNCTION__, status, (stime_d - time_d));
+            }
+
+            /* otherwise write out the section ping now, with any updated flags - if the
+               section ping is earlier than the processed ping and has no match, keep
+               copying section pings until the section stream catches up */
+            else {
+              /* accumulate the depth range over beams left valid by the flag update */
+              for (int i = 0; i < sbeams_bath; i++) {
+                if (mb_beam_ok(sbeamflag[i]) && sbath[i] != 0.0) {
+                  if (!section_depth_set) {
+                    section_depthmin = sbath[i];
+                    section_depthmax = sbath[i];
+                    section_depth_set = true;
+                  }
+                  else {
+                    section_depthmin = MIN(section_depthmin, sbath[i]);
+                    section_depthmax = MAX(section_depthmax, sbath[i]);
+                  }
+                }
+              }
+
+              /* write out data */
+              status = mb_put_all(verbose, ombio_ptr, sstore_ptr,
+                    true, MB_DATA_DATA, stime_i, stime_d, snavlon, snavlat,
+                    sspeed, sheading, sbeams_bath, 0, 0,
+                    sbeamflag, sbath, samp,
+                    sbathacrosstrack, sbathalongtrack,
+                    sss, sssacrosstrack, sssalongtrack, scomment, error);
+              if (status == MB_SUCCESS) {
+                current_section_num_pings++;
+              }
+              else {
+                section_write_ok = false;
+              }
+              if (have_processed_match || status != MB_SUCCESS)
+                ping_done = true;
+            }
           }
-          
-          /* else write out ping from processed file */
+
+          /* the section file has no more pings for this processed ping */
           else {
-            fprintf(stderr, "%s:%d:%s: Not writing ping to section because it is missing from the existing section file:\n", 
-            		__FILE__, __LINE__, __FUNCTION__);
-		  }
+            ping_done = true;
+            fprintf(stderr, "%s:%d:%s: Not writing ping to section because it is missing from the existing section file:\n",
+                  __FILE__, __LINE__, __FUNCTION__);
+          }
         }
       } /* kind == MB_DATA_DATA */
 
-	  /* close open section */
-	  if (section_initialized && done) {
-		status = mb_close(verbose, &smbio_ptr, error);
-		status = mb_close(verbose, &ombio_ptr, error);
-		
-		/* delete old section file and related ancilliary files */
-		snprintf(spath, sizeof(mb_path), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
-		remove(spath);
-		snprintf(opath, sizeof(mb_path), "%s.fnv", spath);
-		remove(opath);
-		snprintf(opath, sizeof(mb_path), "%s.inf", spath);
-		remove(opath);
-		snprintf(opath, sizeof(mb_path), "%s.tri", spath);
-		remove(opath);
-		
-		/* rename the new section file and make ancilliary files */
-		snprintf(opath, sizeof(mb_path), "%s/tmp_nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
-		rename(opath, spath);
-		status = mb_make_info(verbose, true, spath, MBF_MBLDEOIH, error);
-		
-		if (verbose > 0) {
-          struct mbna_section *section = &project->files[ifile].sections[current_section];
-          fprintf(stderr, " > Reimport section %4.4d:%4.4d - pings updated and expected: %d %d\n", 
-				ifile, current_section, current_section_num_pings, section->num_pings);
-		}
-		reimport_sections++;
-		reimport_pings += current_section_num_pings;
-		section_initialized = false;
-		current_section_num_pings = 0;
-	  }
+      /* close open section */
+      if (section_initialized && done) {
+            /* copy any section pings not yet written (a saved ping and the
+                tail of the section) unchanged, so the updated section is not truncated */
+            bool copy_rest = true;
+            while (copy_rest) {
+              if (section_saved) {
+                section_saved = false;
+                status = MB_SUCCESS;
+              }
+              else {
+                status = mb_get_all(verbose, smbio_ptr, &sstore_ptr, &skind, stime_i, &stime_d, &snavlon, &snavlat, &sspeed, &sheading,
+                      &sdistance, &saltitude, &ssensordepth, &sbeams_bath, &sbeams_amp, &spixels_ss, sbeamflag, sbath, samp,
+                      sbathacrosstrack, sbathalongtrack, sss, sssacrosstrack, sssalongtrack, scomment, error);
+              }
+              if (status == MB_SUCCESS && skind == MB_DATA_DATA) {
+                for (int i = 0; i < sbeams_bath; i++) {
+                  if (mb_beam_ok(sbeamflag[i]) && sbath[i] != 0.0) {
+                    if (!section_depth_set) {
+                      section_depthmin = sbath[i];
+                      section_depthmax = sbath[i];
+                      section_depth_set = true;
+                    }
+                    else {
+                      section_depthmin = MIN(section_depthmin, sbath[i]);
+                      section_depthmax = MAX(section_depthmax, sbath[i]);
+                    }
+                  }
+                }
+                status = mb_put_all(verbose, ombio_ptr, sstore_ptr,
+                      true, MB_DATA_DATA, stime_i, stime_d, snavlon, snavlat,
+                      sspeed, sheading, sbeams_bath, 0, 0,
+                      sbeamflag, sbath, samp,
+                      sbathacrosstrack, sbathalongtrack,
+                      sss, sssacrosstrack, sssalongtrack, scomment, error);
+                if (status == MB_SUCCESS) {
+                  current_section_num_pings++;
+                }
+                else {
+                  section_write_ok = false;
+                  copy_rest = false;
+                }
+              }
+              else if (status != MB_SUCCESS) {
+                copy_rest = false;
+              }
+            }
+
+            /* close the section files - the temporary section replaces the
+                original only if it was completely written and closed */
+            status = mb_close(verbose, &smbio_ptr, error);
+            if (mb_close(verbose, &ombio_ptr, error) != MB_SUCCESS)
+              section_write_ok = false;
+            snprintf(spath, sizeof(mb_path), "%s/nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
+            snprintf(opath, sizeof(mb_path), "%s/tmp_nvs_%4.4d_%4.4d.mb71", project->datadir, ifile, current_section);
+            if (section_write_ok) {
+              /* delete old section file and related ancilliary files */
+              remove(spath);
+              mb_path apath;
+              snprintf(apath, sizeof(mb_path), "%s.fnv", spath);
+              remove(apath);
+              snprintf(apath, sizeof(mb_path), "%s.inf", spath);
+              remove(apath);
+              snprintf(apath, sizeof(mb_path), "%s.tri", spath);
+              remove(apath);
+
+              /* rename the new section file and make ancilliary files */
+              rename(opath, spath);
+              status = mb_make_info(verbose, true, spath, MBF_MBLDEOIH, error);
+
+              /* record the updated depth range for this section, if any valid beams remain */
+              if (section_depth_set) {
+                struct mbna_section *depthsection = &project->files[ifile].sections[current_section];
+                depthsection->depthmin = section_depthmin;
+                depthsection->depthmax = section_depthmax;
+              }
+              updated_sections++;
+              updated_pings += current_section_num_pings;
+            }
+            else {
+              fprintf(stderr, "\nUnable to write updated section %4.4d:%4.4d - original section file %s kept\n",
+                      ifile, current_section, spath);
+              remove(opath);
+              update_failed = true;
+            }
+
+            if (verbose > 0) {
+              struct mbna_section *section = &project->files[ifile].sections[current_section];
+              fprintf(stderr, " > Update section %4.4d:%4.4d - pings updated and expected: %d %d\n",
+                      ifile, current_section, current_section_num_pings, section->num_pings);
+            }
+            section_initialized = false;
+            current_section_num_pings = 0;
+      }
 	} /* loop over input data and variable done */
-	
-	/* close the file that was reimported */
+
+	/* close the file whose flags were being read for the update */
 	status = mb_close(verbose, &imbio_ptr, error);
+
+	/* deallocate the interferometric-sonar binning array, if it was used */
+	if (bin_nbath != NULL) {
+	  status = mb_freed(verbose, __FILE__, __LINE__, (void **)&bin_nbath, error);
+	}
+
+	/* the set of valid soundings may have changed, so recompute the coverage mask and
+	   regenerate the triangulated surface for every section of this file */
+	struct mbna_file *ufile = &project->files[ifile];
+	for (int isection = 0; isection < ufile->num_sections; isection++) {
+	  struct mbna_section *usection = &ufile->sections[isection];
+	  for (int i = 0; i < MBNA_MASK_DIM * MBNA_MASK_DIM; i++) {
+	    usection->coverage[i] = 0;
+	  }
+	  status = mbnavadjust_coverage_mask(verbose, project, ifile, isection, error);
+
+	  mb_pathplus trianglefile;
+	  snprintf(trianglefile, sizeof(mb_pathplus), "%s/nvs_%4.4d_%4.4d.mb71.tri", project->datadir, ifile, isection);
+	  remove(trianglefile);
+	  struct mbna_swathraw *swathraw = NULL;
+	  struct swath *swath = NULL;
+	  status = mbnavadjust_section_load(verbose, project, ifile, isection, (void **)&swathraw, (void **)&swath, error);
+	  status = mbnavadjust_section_unload(verbose, (void **)&swathraw, (void **)&swath, error);
+	}
+
+	/* report failure if any section could not be updated */
+	if (update_failed) {
+	  status = MB_FAILURE;
+	  if (*error == MB_ERROR_NO_ERROR)
+	    *error = MB_ERROR_WRITE_FAIL;
+	}
 
 	if (verbose > 0) {
       mb_path message;
-      snprintf(message, sizeof(mb_path), " > Updated total %d pings in %d sections\n", 
-    			reimport_pings, reimport_sections);
+      snprintf(message, sizeof(mb_path), " > Updated beam flags in %d of %d pings across %d sections\n",
+    			updated_flag_pings, updated_pings, updated_sections);
       mbnavadjust_info_add(verbose, project, message, true, error);
 	}
-  } /* reimport */
-  
-  /* file cannot be reimported */
+  } /* update */
+
+  /* file's current processed version cannot be found and read, so flags cannot be updated */
   else {
     *error = MB_ERROR_BAD_DATA;
     status = MB_FAILURE;
     mb_pathplus message;
-    snprintf(message, sizeof(mb_pathplus), "Unable to reimport format %d file: %s\n", iformat, ipath);
+    snprintf(message, sizeof(mb_pathplus), "Unable to update beam flags for format %d file: %s\n", iformat, ipath);
     mbnavadjust_info_add(verbose, project, message, true, error);
   }
 
@@ -6340,7 +7105,8 @@ int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int re
     fprintf(stderr, "dbg2       project->datadir:                       %s\n", project->datadir);
     fprintf(stderr, "dbg2       project->refgrid_status:                %d\n", project->refgrid_status);
     fprintf(stderr, "dbg2       refgrid_select:                         %d\n", refgrid_select);
-    fprintf(stderr, "dbg2       project->refgrid_names[refgrid_select]: %s\n", project->refgrid_names[project->refgrid_select]);
+    if (refgrid_select >= 0 && refgrid_select < project->num_refgrids)
+      fprintf(stderr, "dbg2       project->refgrid_names[refgrid_select]: %s\n", project->refgrid_names[refgrid_select]);
     fprintf(stderr, "dbg2       section:                                %p\n", section);
     fprintf(stderr, "dbg2       swath_ptr:                              %p  %p\n", swath_ptr, *swath_ptr);
   }
@@ -6349,19 +7115,28 @@ int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int re
   if (project->refgrid_status == MBNA_REFGRID_LOADED
       && refgrid_select != project->refgrid_loaded) {
     if (project->refgrid.val != NULL) {
-      free(project->refgrid.val);
+      /* the grid values are allocated by mb_read_gmt_grd() with mb_mallocd() */
+      int error_free = MB_ERROR_NO_ERROR;
+      mb_freed(verbose, __FILE__, __LINE__, (void **)&project->refgrid.val, &error_free);
       project->refgrid.val = NULL;
     }
     project->refgrid_status = MBNA_REFGRID_UNLOADED;
     project->refgrid_loaded = 0;
   }
 
-  /* load reference grid if needed */
-  if (project->num_refgrids > 0 && refgrid_select < project->num_refgrids) {
+  /* load reference grid if needed (not if the selected grid is already loaded) */
+  if (project->refgrid_status != MBNA_REFGRID_LOADED
+      && project->num_refgrids > 0 && refgrid_select >= 0 && refgrid_select < project->num_refgrids) {
     mb_pathplusplus path;
     int grid_projection_mode;
     int nxy;
     project->refgrid_loaded = refgrid_select;
+    /* free any grid values left over from a grid marked unloaded without being freed */
+    if (project->refgrid.val != NULL) {
+      int error_free = MB_ERROR_NO_ERROR;
+      mb_freed(verbose, __FILE__, __LINE__, (void **)&project->refgrid.val, &error_free);
+      project->refgrid.val = NULL;
+    }
     snprintf(path, sizeof(mb_pathplusplus), "%s/%s", project->datadir, project->refgrid_names[project->refgrid_loaded]);
     status = mb_read_gmt_grd(verbose, path, &grid_projection_mode,
                project->refgrid.projection_id,
@@ -6512,7 +7287,7 @@ int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int re
         ping->time_i[ii] = 0;
       ping->time_d = 0.0;
       ping->navlon = 0.5 * (section->lonmin + section->lonmax);
-      ping->navlat = section->latmin + iping * (section->latmax - section->latmin) / (swath->npings - 1);
+      ping->navlat = section->latmin + iping * project->refgrid.dy;
       ping->heading = 0.0;
       ping->beams_bath = swath->beams_bath;
       for (int i = imin; i <= imax; i++) {
@@ -6521,13 +7296,13 @@ int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int re
         if (project->refgrid.val[k] != project->refgrid.nodatavalue) {
           ping->beamflag[jbeam] = MB_FLAG_NONE;
           ping->bath[jbeam] = (double) project->refgrid.val[k];
-          ping->bathlon[jbeam] = section->lonmin + jbeam * (section->lonmax - section->lonmin) / (swath->beams_bath - 1);;
+          ping->bathlon[jbeam] = section->lonmin + jbeam * project->refgrid.dx;
           ping->bathlat[jbeam] = ping->navlat;
         }
         else {
           ping->beamflag[jbeam] = MB_FLAG_NULL;
           ping->bath[jbeam] = 0.0;
-          ping->bathlon[jbeam] = section->lonmin + jbeam * (section->lonmax - section->lonmin) / (swath->beams_bath - 1);;
+          ping->bathlon[jbeam] = section->lonmin + jbeam * project->refgrid.dx;
           ping->bathlat[jbeam] = ping->navlat;
         }
       }
@@ -6574,7 +7349,7 @@ int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int re
     swath->npts = 0;
     for (int iping = 0; iping < swath->npings; iping++) {
       struct ping *ping = &swath->pings[iping];
-      for (int jbeam = 0; jbeam < ping->beams_bath - 1; jbeam++) {
+      for (int jbeam = 0; jbeam < ping->beams_bath; jbeam++) {
         if (mb_beam_ok(ping->beamflag[jbeam])) {
           swath->x[swath->npts] = ping->bathlon[jbeam];
           swath->y[swath->npts] = ping->bathlat[jbeam];
@@ -6659,7 +7434,9 @@ int mbnavadjust_refgrid_unload(int verbose, struct mbna_project *project, int *e
   /* unload reference grid if necessary */
   if (project->refgrid_status == MBNA_REFGRID_LOADED) {
     if (project->refgrid.val != NULL) {
-      free(project->refgrid.val);
+      /* the grid values are allocated by mb_read_gmt_grd() with mb_mallocd() */
+      int error_free = MB_ERROR_NO_ERROR;
+      mb_freed(verbose, __FILE__, __LINE__, (void **)&project->refgrid.val, &error_free);
       project->refgrid.val = NULL;
     }
     project->refgrid_status = MBNA_REFGRID_UNLOADED;
@@ -6806,8 +7583,8 @@ int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int
       const double lonmax2 = section2->lonmax + lonoffset2;
       const double latmin2 = section2->latmin + latoffset2;
       const double latmax2 = section2->latmax + latoffset2;
-      const double dx2 = (section2->lonmax - section2->lonmin) / (MBNA_MASK_DIM - 1);
-      const double dy2 = (section2->latmax - section2->latmin) / (MBNA_MASK_DIM - 1);
+      const double dx2 = (section2->lonmax - section2->lonmin) / MBNA_MASK_DIM;
+      const double dy2 = (section2->latmax - section2->latmin) / MBNA_MASK_DIM;
 
       /* now loop over all previous sections looking for crossings */
       for (int jfile = 0; jfile <= ifile; jfile++) {
@@ -6823,8 +7600,8 @@ int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int
           const double lonmax1 = section1->lonmax + lonoffset1;
           const double latmin1 = section1->latmin + latoffset1;
           const double latmax1 = section1->latmax + latoffset1;
-          const double dx1 = (section1->lonmax - section1->lonmin) / (MBNA_MASK_DIM - 1);
-          const double dy1 = (section1->latmax - section1->latmin) / (MBNA_MASK_DIM - 1);
+          const double dx1 = (section1->lonmax - section1->lonmin) / MBNA_MASK_DIM;
+          const double dy1 = (section1->latmax - section1->latmin) / MBNA_MASK_DIM;
 
           /* check if there is overlap given the current navigation model */
           int overlap = 0;
@@ -6853,7 +7630,7 @@ int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int
                       if (section1->coverage[kk1] == 1) {
                         const double cell1lonmin = lonmin1 + ii1 * dx1;
                         const double cell1lonmax = lonmin1 + (ii1 + 1) * dx1;
-                        const double cell1latmin = latmin1 + jj1 * dy2;
+                        const double cell1latmin = latmin1 + jj1 * dy1;
                         const double cell1latmax = latmin1 + (jj1 + 1) * dy1;
 
                         /* check if these two cells overlap */
@@ -6886,10 +7663,12 @@ int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int
             if (!found) {
               /* allocate mbna_crossing array if needed */
               if (project->num_crossings_alloc <= project->num_crossings) {
-                project->crossings = (struct mbna_crossing *)realloc(
+                void *tptr = realloc(
                   project->crossings, sizeof(struct mbna_crossing) * (project->num_crossings_alloc + ALLOC_NUM));
-                if (project->crossings != NULL)
+                if (tptr != NULL) {
+                  project->crossings = (struct mbna_crossing *)tptr;
                   project->num_crossings_alloc += ALLOC_NUM;
+                }
                 else {
                   status = MB_FAILURE;
                   *error = MB_ERROR_MEMORY_FAIL;
@@ -6897,19 +7676,21 @@ int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int
               }
 
               /* add crossing to list */
-              struct mbna_crossing *crossing = (struct mbna_crossing *)&project->crossings[project->num_crossings];
-              crossing->status = MBNA_CROSSING_STATUS_NONE;
-              crossing->truecrossing = false;
-              crossing->overlap = 0;
-              crossing->file_id_1 = file1->id;
-              crossing->section_1 = jsection;
-              crossing->file_id_2 = file2->id;
-              crossing->section_2 = isection;
-              crossing->num_ties = 0;
-              project->num_crossings++;
+              if (status == MB_SUCCESS) {
+                struct mbna_crossing *crossing = (struct mbna_crossing *)&project->crossings[project->num_crossings];
+                crossing->status = MBNA_CROSSING_STATUS_NONE;
+                crossing->truecrossing = false;
+                crossing->overlap = 0;
+                crossing->file_id_1 = file1->id;
+                crossing->section_1 = jsection;
+                crossing->file_id_2 = file2->id;
+                crossing->section_2 = isection;
+                crossing->num_ties = 0;
+                project->num_crossings++;
 
-              fprintf(stderr, "added crossing: %d  %4d %4d   %4d %4d\n", project->num_crossings - 1,
-                crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2);
+                fprintf(stderr, "added crossing: %d  %4d %4d   %4d %4d\n", project->num_crossings - 1,
+                  crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2);
+              }
             }
             /*else
                fprintf(stderr,"no new crossing:    %4d %4d   %4d %4d   duplicate\n",
@@ -6963,25 +7744,31 @@ int mbnavadjust_addcrossing(int verbose, struct mbna_project *project, int ifile
       struct mbna_crossing *crossing = (struct mbna_crossing *)&project->crossings[icrossing];
       if ((ifile1 == crossing->file_id_1 && isection1 == crossing->section_1 && ifile2 == crossing->file_id_2 &&
            isection2 == crossing->section_2) ||
-          (ifile1 == crossing->file_id_1 && isection1 == crossing->section_1 && ifile2 == crossing->file_id_2 &&
-           isection2 == crossing->section_2))
+          (ifile1 == crossing->file_id_2 && isection1 == crossing->section_2 && ifile2 == crossing->file_id_1 &&
+           isection2 == crossing->section_1))
         disqualify = true;
     }
   }
 
   int status = MB_SUCCESS;
+  char *error_message;
 
   /* if crossing ok and not yet defined then create it */
   if (!disqualify) {
     /* allocate mbna_crossing array if needed */
     if (project->num_crossings_alloc <= project->num_crossings) {
-      project->crossings = (struct mbna_crossing *)realloc(project->crossings, sizeof(struct mbna_crossing) *
+      void *tptr = realloc(project->crossings, sizeof(struct mbna_crossing) *
                        (project->num_crossings_alloc + ALLOC_NUM));
-      if (project->crossings != NULL)
+      if (tptr != NULL) {
+        project->crossings = (struct mbna_crossing *)tptr;
         project->num_crossings_alloc += ALLOC_NUM;
+      }
       else {
         status = MB_FAILURE;
         *error = MB_ERROR_MEMORY_FAIL;
+        mb_error(verbose, *error, &error_message);
+        fprintf(stderr, "\nError in function <%s>:\n%s\n", __func__, error_message);
+        fprintf(stderr, "\nUnable to allocate additional crossing array space\n");
       }
     }
 
@@ -7072,6 +7859,18 @@ bool mbnavadjust_sections_intersect(int verbose, struct mbna_project *project, i
   /* get crossing */
   struct mbna_crossing *crossing = (struct mbna_crossing *)&project->crossings[crossing_id];
 
+  /* sections without snav points have no endpoints to test */
+  if (project->files[crossing->file_id_1].sections[crossing->section_1].num_snav < 1
+      || project->files[crossing->file_id_2].sections[crossing->section_2].num_snav < 1) {
+    if (verbose >= 2) {
+      fprintf(stderr, "\ndbg2  MBnavadjust function <%s> completed\n", __func__);
+      fprintf(stderr, "dbg2  Return values:\n");
+      fprintf(stderr, "dbg2       error:       %d\n", *error);
+      fprintf(stderr, "dbg2       answer:      %d\n", false);
+    }
+    return (false);
+  }
+
   /* get section endpoints */
   struct mbna_file *file = &project->files[crossing->file_id_1];
   struct mbna_section *section = &file->sections[crossing->section_1];
@@ -7113,13 +7912,15 @@ int mbnavadjust_crossing_compare(const void *a, const void *b) {
   struct mbna_crossing *aa = (struct mbna_crossing *)a;
   struct mbna_crossing *bb = (struct mbna_crossing *)b;
 
-  const int a1id = aa->file_id_1 * 1000 + aa->section_1;
-  const int a2id = aa->file_id_2 * 1000 + aa->section_2;
-  const int aid = a1id > a2id ? a1id : a2id;
+  /* combined file:section ids - 64 bit so that ids do not collide when
+      a file has 1000 or more sections */
+  const long long a1id = (long long)aa->file_id_1 * 2147483648LL + aa->section_1;
+  const long long a2id = (long long)aa->file_id_2 * 2147483648LL + aa->section_2;
+  const long long aid = a1id > a2id ? a1id : a2id;
 
-  const int b1id = bb->file_id_1 * 1000 + bb->section_1;
-  const int b2id = bb->file_id_2 * 1000 + bb->section_2;
-  const int bid =  b1id > b2id ? b1id : b2id;
+  const long long b1id = (long long)bb->file_id_1 * 2147483648LL + bb->section_1;
+  const long long b2id = (long long)bb->file_id_2 * 2147483648LL + bb->section_2;
+  const long long bid =  b1id > b2id ? b1id : b2id;
 
   if (aid > bid)
     return (1);
@@ -7144,18 +7945,24 @@ int mbnavadjust_tie_compare(const void *a, const void *b) {
   struct mbna_tie *tie_a = *((struct mbna_tie **)a);
   struct mbna_tie *tie_b = *((struct mbna_tie **)b);
 
+  const bool a_valid = tie_a->inversion_status != MBNA_INVERSION_NONE;
+  const bool b_valid = tie_b->inversion_status != MBNA_INVERSION_NONE;
+
   /* return according to the misfit magnitude */
-  if (tie_a->inversion_status != MBNA_INVERSION_NONE
-      && tie_b->inversion_status != MBNA_INVERSION_NONE) {
+  if (a_valid && b_valid) {
     if (tie_a->sigma_m > tie_b->sigma_m) {
       return(1);
-    } else {
+    } else if (tie_a->sigma_m < tie_b->sigma_m) {
       return(-1);
+    } else {
+      return(0);
     }
-  } else if (tie_a->inversion_status != MBNA_INVERSION_NONE) {
+  } else if (a_valid && !b_valid) {
     return(1);
-  } else {
+  } else if (!a_valid && b_valid) {
     return(-1);
+  } else {
+    return(0);
   }
 }
 /*--------------------------------------------------------------------*/
@@ -7166,18 +7973,24 @@ int mbnavadjust_globaltie_compare(const void *a, const void *b) {
   struct mbna_section *section_a = *((struct mbna_section **)a);
   struct mbna_section *section_b = *((struct mbna_section **)b);
 
+  const bool a_valid = section_a->globaltie.inversion_status != MBNA_INVERSION_NONE;
+  const bool b_valid = section_b->globaltie.inversion_status != MBNA_INVERSION_NONE;
+
   /* return according to the misfit magnitude */
-  if (section_a->globaltie.inversion_status != MBNA_INVERSION_NONE
-      && section_b->globaltie.inversion_status != MBNA_INVERSION_NONE) {
+  if (a_valid && b_valid) {
     if (section_a->globaltie.sigma_m > section_b->globaltie.sigma_m) {
       return(1);
-    } else {
+    } else if (section_a->globaltie.sigma_m < section_b->globaltie.sigma_m) {
       return(-1);
+    } else {
+      return(0);
     }
-  } else if (section_a->globaltie.inversion_status != MBNA_INVERSION_NONE) {
+  } else if (a_valid && !b_valid) {
     return(1);
-  } else {
+  } else if (!a_valid && b_valid) {
     return(-1);
+  } else {
+    return(0);
   }
 }
 

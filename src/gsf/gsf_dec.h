@@ -44,10 +44,10 @@
    int OPTLK gsfDecodeHeader(gsfHeader *header,  const unsigned char *sptr);
    int OPTLK gsfDecodeSwathBathySummary(gsfSwathBathySummary *summ, const unsigned char *sptr);
    int OPTLK gsfDecodeSwathBathymetryPing(gsfSwathBathyPing *ping, const unsigned char *sptr, GSF_FILE_TABLE *ft, int handle, int record_size);
-   int OPTLK gsfDecodeSoundVelocityProfile(gsfSVP *svp, GSF_FILE_TABLE *ft, const unsigned char *sptr);
-   int OPTLK gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr);
-   int OPTLK gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr);
-   int OPTLK gsfDecodeComment(gsfComment *comment, GSF_FILE_TABLE *ft, const unsigned char *sptr);
+   int OPTLK gsfDecodeSoundVelocityProfile(gsfSVP *svp, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size);
+   int OPTLK gsfDecodeProcessingParameters(gsfProcessingParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size);
+   int OPTLK gsfDecodeSensorParameters(gsfSensorParameters *param, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size);
+   int OPTLK gsfDecodeComment(gsfComment *comment, GSF_FILE_TABLE *ft, const unsigned char *sptr, int record_size);
    int OPTLK gsfDecodeHistory(gsfHistory *history, GSF_FILE_TABLE *ft, const unsigned char *sptr);
    int OPTLK gsfDecodeNavigationError(gsfNavigationError *nav_error, const unsigned char *sptr);
    int OPTLK gsfDecodeHVNavigationError(gsfHVNavigationError *hv_nav_error, GSF_FILE_TABLE *ft, const unsigned char *sptr);

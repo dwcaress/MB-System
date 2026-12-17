@@ -1,0 +1,466 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbnavedit-qt</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbnavedit-qt</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  29 November 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbnavedit-qt</B> - Interactive navigation editor for swath sonar data.
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbnavedit-qt</B>
+<BR>
+
+[--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}
+<BR>
+
+--browse {-D}
+<BR>
+
+--end-time=yr/mo/da/hr/mn/sc {-Eyr/mo/da/hr/mn/sc}
+<BR>
+
+--format=format_id {-Fformat_id}
+<BR>
+
+--gui-mode {-G}
+<BR>
+
+--help {-H}
+<BR>
+
+--input=file {-Ifile}
+<BR>
+
+--strip-comments {-N}
+<BR>
+
+--use-ping-data {-P}
+<BR>
+
+--run-mbprocess {-X}
+<BR>
+
+--verbose {-V}]
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<B>MBnavedit-qt</B> is an interactive editor used to identify and fix
+problems with the navigation of swath sonar data.
+<P>
+In the default mode the edited navigation is output to
+a file with the suffix &quot;.nve&quot; appended to the input swath
+data filename. The program can also be operated
+in a &quot;browse&quot; mode where no navigation is output.
+If saved, the edited navigation can be merged
+with the swath data using the program <B>mbprocess</B>, which
+outputs a processed swath data file.
+The <B>mbprocess</B> program is also used to apply
+bathymetry edits, recalculate bathymetry, and apply
+other corrections to swath bathymetry data. Users
+may cause <B>mbprocess</B> to be run automatically by
+specifying the <B>-X</B> option when starting <B>MBnavedit-qt</B>.
+<P>
+In previous versions of <B>MB-System</B>
+(version 4.6.10 or earlier), <B>MBnavedit-qt</B>
+produced output swath data files directly by reading and
+storing all of the swath data information in memory (including
+non-survey data records). This approach limited the
+amount of data that could be handled
+at once, frequently requiring users to process files in
+small pieces. The current version only stores
+and outputs the navigation data.
+<P>
+Once the navigation
+from a swath data file has been
+read in, <B>MBnavedit-qt</B> displays autoscaled plots of the longitude,
+latitude, speed, heading, and sonar depth time series, along with a plot of
+the time interval between navigation values. The user may select
+outliers and interpolate over them or, in the case of heading or
+speed data, replace the erroneous values with estimates derived
+from &quot;course-made-good&quot; or &quot;speed-made-good&quot;, respectively.
+Data can only be selected and altered in a single
+plot at a time (this avoids confusion and prevents mistakes).
+<P>
+The nature of the navigation data being edited depends upon the
+data format. Some data formats include the navigation in the
+same data records as the ping or survey data. This synchronous
+navigation implies that either in the sonar or in later processing,
+the raw navigation has been interpolated to yield values at the
+same time stamps as the sonar pings. Other data formats do not
+hold navigation values in the survey data records, and instead use
+separate navigation records with different time stamps. This
+asynchronous navigation requires that MBIO interpolate or
+extrapolate the navigation as the survey data records are read.
+For data formats with synchronous navigation, the navigation
+values edited using <B>MBnavedit-qt</B> are those in the survey data
+records. For data formats with only asynchronous navigation,
+<B>MBnavedit-qt</B> displays and operates on the values from the
+navigation records. The <B>MBIO</B> manual page includes a listing
+of which type of navigation is used by the supported data formats.
+<P>
+For some data formats, the user can also
+inspect plots of roll, pitch, and heaved
+data to determine if the ship's vertical reference sensors
+were working properly.
+<P>
+The edited data is usually output to a file, but the program
+can be operated in a &quot;browse&quot; mode where no data is output.
+<P>
+<B>MBnavedit-qt</B> is the Qt6 version of <B>mbnavedit</B>. It differs from that
+program in these ways. The &quot;.nve&quot; file stays as it is until the edits are saved, and the
+new navigation is written beside it and replaces it at that moment, so that a crash or a
+discarded session leaves the earlier &quot;.nve&quot; untouched. A session with no changes writes nothing.
+Closing the window or opening another file with unsaved edits asks whether to save.
+Every edit can be undone and redone. Plots can be resized with the window, and a slider moves through
+the buffer. Interpolation of heading follows the shorter way around north.
+The time interpolation and bad time deletion tools recalculate the time intervals,
+the speed and course made good, and the navigation model.
+Interpolating a sonar depth does not mark the position of that record as bad.
+Roll and pitch can be selected, interpolated and reverted like the other values, and the
+edited values are used by <B>mbprocess</B>. Heave is only shown, because
+<B>mbprocess</B> calculates depths from the heave stored in the data,
+so that an edited heave would not change the bathymetry.
+Spikes in sonar depth can be selected automatically.
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H2>SMOOTHING NAVIGATION</H2>
+
+<P>
+Three algorithms for obtaining and using smooth navigation models are
+available. Replacing the original navigation with a smoothed
+version can be advantageous in some cases of very noisy
+navigation (typically from sonars on towed platforms or
+submerged vehicles). The first smoothing scheme is the covolution
+of a Gaussian kernal of user-defined time width with the data.
+Users may select and flag outlier navigation points; any flagged
+points are not used to calculate the Gaussian-weighted mean
+navigation values.
+The second approach is simple dead reckoning
+from the initial position using the current (possibly edited)
+heading and speed values. The dead reckoning navigation can also
+incorporate user-specified longitude and latitude drift rates.
+The third algorithm is an inversion for a smooth
+navigation that minimizes
+speed and acceleration while fitting the original navigation
+in a least squares sense. The inversion weighting against
+speed and acceleration are user specified, and only unflagged
+navigation values are used in the inversion.
+<P>
+<A NAME="lbAG">&nbsp;</A>
+<H2>HANDLING BAD TIME STAMPS</H2>
+
+<P>
+The time interval plot allows
+users to spot problems with time stamps and to change the
+time stamps, if necessary. The most obvious time stamp errors
+are multiple pings with the same time stamps (producing a zero
+time interval value), or
+sequential pings with decreasing time stamps (resulting in
+negative time interval values). <B>MBnavedit-qt</B>
+provides two tools for dealing with zero or negative time intervals:
+time stamp interpolation or deletion of the affected pings. Control
+dialogs allow users to apply either to the entire buffer at once.
+Time stamp interpolation may also be accomplished by selecting
+the relevant values in the time interval display, and then
+selecting interpolation.
+<P>
+If the navigation is
+asynchronous, that generally means the time interval should be
+constant since navigation systems are set to output values at
+a uniform rate. A problem with the time stamps of asynchronous
+navigation should produce spikes in both the time interval plot
+and the speed-made-good plot, and can be solved by selecting
+the offending point in the time interval plot and interpolating
+to reset the time stamp.
+<P>
+If the navigation is synchronous with the sonar
+pings, then the time interval will likely vary because the ping
+rate for most sonars varies with the sonars altitude above the
+seafloor. In this case, time stamp problems will
+not produce spikes in the speed-made-good plot
+because the navigation has been interpolated
+using the existing time stamps. Time interval spikes may also
+reflect problems with the sonar (e.g. occasional failure to ping
+at the appropriate time) rather than erroneous time stamps.
+<P>
+<A NAME="lbAH">&nbsp;</A>
+<H2>MB-SYSTEM AUTHORSHIP</H2>
+
+David W. Caress
+<BR>
+
+<BR>&nbsp;&nbsp;Monterey&nbsp;Bay&nbsp;Aquarium&nbsp;Research&nbsp;Institute
+<BR>
+
+Dale N. Chayes
+<BR>
+
+<BR>&nbsp;&nbsp;Center&nbsp;for&nbsp;Coastal&nbsp;and&nbsp;Ocean&nbsp;Mapping
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;New&nbsp;Hampshire
+<BR>
+
+Christian dos Santos Ferreira
+<BR>
+
+<BR>&nbsp;&nbsp;MARUM&nbsp;-&nbsp;Center&nbsp;for&nbsp;Marine&nbsp;Environmental&nbsp;Sciences
+<BR>
+
+<BR>&nbsp;&nbsp;University&nbsp;of&nbsp;Bremen
+<P>
+<A NAME="lbAI">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>--begin-time=yr/mo/da/hr/mn/sc -Byr/mo/da/hr/mn/sc</B>
+
+<DD>
+Sets the starting time for data allowed in the input data; pings
+with times before the starting time will be ignored.
+Default: <I>yr/mo/da/hr/mn/sc</I> = 1962/2/21/10/30/0.
+<DT><B>--browse -D</B>
+
+<DD>
+Starts up the program in &quot;browse&quot; mode. If a file is opened
+in browse mode (either at startup or later), none
+of the edited data will be output to a file. The default
+is to output the edited data to a file.
+<DT><B>--end-time=yr/mo/da/hr/mn/sc -Eyr/mo/da/hr/mn/sc</B>
+
+<DD>
+Sets the ending time for data allowed in the input data; pings
+with times after the ending time will be ignored.
+Default: <I>yr/mo/da/hr/mn/sc</I> = 2062/2/21/10/30/0.
+<DT><B>--format=format_id -Fformat_id</B>
+
+<DD>
+Sets the format at startup for the input and output swath sonar data using
+<B>MBIO</B> integer format identifiers. This value can also be set
+interactively when specifying the input file.
+This program uses the <B>MBIO</B> library and will read or write any swath sonar
+format supported by <B>MBIO</B>. A list of the swath sonar data formats
+currently supported by <B>MBIO</B> and their identifier values
+is given in the <B>MBIO</B> manual page.
+By default the <I>format</I> id value is inferred using the <B>MB-System</B>
+convention of an &quot;.mbXX&quot; suffix (the XX corresponds to the <B>MBIO</B> format id).
+<DT><B>--gui-mode -G</B>
+
+<DD>
+This flag causes <B>MBnavedit-qt</B> to treat the <B>Done</B> button as
+equivalent to the <B>Quit</B> button. This option is used when
+<B>MBnavedit-qt</B> is started automatically by some other process and
+only a single file is to edited.
+<DT><B>--help -H</B>
+
+<DD>
+This &quot;help&quot; flag cause the program to print out a description
+of its operation and then exit immediately.
+<DT><B>--input=file -Ifile</B>
+
+<DD>
+Sets the data file from which the input data will be read at startup.
+This value can also be set interactively.
+<DT><B>--strip-comments -N</B>
+
+<DD>
+Normally, all <B>MB-System</B> processing
+programs embed comment records describing the processing actions
+and parameters into output swath data files.
+This flag, when used in conjunction with the <B>-X</B> flag,
+causes <B>MBnavedit-qt</B> to invoke <B>mbprocess</B> with it's
+<B>-N</B> option. In turn, this causes <B>mbprocess</B> to
+generate an output, processed swath data file without any
+comment records.
+<DT><B>--use-ping-data -P</B>
+
+<DD>
+Causes <B>MBnavedit-qt</B> to load and work with navigation from
+survey data records even if the data format uses asynchronous
+navigation records. In this case, the only edits which will
+actually be applied to the output data are changes to the
+time stamps of the survey records.
+<DT><B>--verbose -V</B>
+
+<DD>
+Normally, <B>MBnavedit-qt</B> outputs information to the stderr stream
+regarding the number of records loaded and dumped.  If the
+<B>-V</B> flag is given, then <B>MBnavedit-qt</B> works in a &quot;verbose&quot; mode and
+outputs the program version being used, all error status messages,
+and a large amount of other information including all of the
+beams flagged or zeroed.
+<DT><B>--run-mbprocess -X</B>
+
+<DD>
+This option causes <B>mbprocess</B> to run automatically
+on an input swath data file when the <B>MBnavedit-qt</B> editing session
+is completed. The <B>-X</B> option effectively means that the
+corresponding processed swath data is generated or updated immediately.
+The program <B>mbprocess</B> will not be invoked if the
+editing session is in the browse mode.
+<P>
+</DL>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>INTERACTIVE CONTROLS</H2>
+
+<DL COMPACT>
+<DT><B>File menu</B>
+
+<DD>
+<B>Open</B> asks for a swath file or datalist. The format is taken from the name of the file, or asked
+for when that is not possible. <B>File Selection List</B> shows the files given to the program,
+each marked <B>&lt;loaded&gt;</B> or <B>&lt;Locked&gt;</B>, and <B>&lt;nve&gt;</B> if it has edited navigation; a selected file can be edited or
+removed from the list. <B>Save</B> writes the edits once the whole file has been read.
+<B>Browse Only</B> means that the next file opened will not be written.
+<DT><B>Edit menu</B>
+
+<DD>
+<B>Undo</B> and <B>Redo</B>. Undo and redo reach back to the last Next Buffer. Besides the edits they take
+back the selection: all of the points selected since the last edit are one step, which makes nothing unsaved.
+<DT><B>View menu</B>
+
+<DD>
+Turns on and off each plot, the original values in each plot, the model in the longitude and latitude
+plots, and speed made good and course made good. Roll, pitch and heave are shown together.
+<DT><B>Controls menu</B>
+
+<DD>
+<B>Time Stepping</B> sets the time span shown and the time step, in seconds; a slider
+doubles or halves its range at its ends.
+<B>Nav Modeling</B> selects Off, Gaussian Mean, Dead Reckoning or Inversion, and sets the width of the Gaussian
+window, the drift rates in longitude and latitude and the weights
+against speed and acceleration (with <B>Apply</B>).
+<B>Time Interpolation</B> and <B>Delete Bad Times</B> treat all repeated or reversed time stamps of the buffer, and can
+be applied only when such time stamps have been found.
+<B>Position Offset</B> adds a longitude and latitude offset to the records in memory and
+to those read later.
+<B>Despike Sonar Depth</B> selects the sonar depths in view that are further than a threshold in meters from
+the median of the records within a time window around them. Their squares turn
+red, and the largest distance from the median in view is reported to help in choosing the threshold.
+<B>Interpolate</B> replaces them and hides the line of original sonar depths, which would otherwise still show the spikes and
+keep the vertical range wide. A spike must be shorter than half of the window.
+<DT><B>Start, Reverse, Forward, End</B>
+
+<DD>
+Move to the start of the buffer, back or forward by the time step, or to the end of the buffer.
+<DT><B>Show All, Pick Zoom</B>
+
+<DD>
+<B>Show All</B> shows the whole buffer. After <B>Pick Zoom</B> the left mouse button sets one
+edge of the time interval to be shown and the middle button, or a second left click, the other edge; the
+right button applies them.
+<DT><B>Pick, Select, Deselect, Select All, Deselect All</B>
+
+<DD>
+The edit modes, described under <B>MOUSE ACTIONS</B>.
+<DT><B>Next Buffer</B>
+
+<DD>
+Writes all but the end of the buffer and reads more of the file.
+<DT><B>Done / Next File</B>
+
+<DD>
+Writes the edits without asking, closes the file, and opens the next file of the list if there is one.
+<DT><B>Quit</B>
+
+<DD>
+Closes the program, asking first if there are unsaved edits.
+<DT><B>Interpolate, Interpolate Repeats</B>
+
+<DD>
+<B>Interpolate</B> replaces selected values by values interpolated in time
+from their nearest unselected neighbours. <B>Interpolate Repeats</B> does this only for selected values which repeat the previous one.
+<DT><B>Revert</B>
+
+<DD>
+Returns selected values to their original values.
+<DT><B>Flag, Unflag</B>
+
+<DD>
+Marks or unmarks the selected positions as bad, so that the models leave them out.
+<DT><B>Use Solution, Use Speed-Made-Good, Use Course-Made-Good</B>
+
+<DD>
+Replace selected longitudes and latitudes by the model, selected speeds by the speed
+made good, and selected headings by the course made good.
+<DT><B>Slider</B>
+
+<DD>
+Moves through the buffer, one record per wheel notch.
+<P>
+</DL>
+<A NAME="lbAK">&nbsp;</A>
+<H2>MOUSE ACTIONS</H2>
+
+In the <B>Pick</B> mode the left button turns on or off the selection of the nearest point within 50 pixels.
+In the <B>Select</B> and <B>Deselect</B> modes the left button changes the points within 10 pixels, and follows the pointer while it is held.
+<B>Select All</B> and <B>Deselect All</B> act on all points in view of the plot clicked and of all plots, respectively.
+Selecting in one plot clears selections in the others, and leaving the view clears a selection.
+The keys Y and Q choose Pick, U and W Select, I and E Deselect, O and R Select All, and P and T Deselect All.
+The middle button moves back and the right button moves forward by the time step.
+For trackpads without middle and right buttons, the left button with Shift acts as the middle button and with
+Control (Command on macOS) as the right button, also in the <B>Pick Zoom</B> mode.
+When all of the plots fit in the window the mouse wheel does the same; otherwise it moves the plots up and down.
+<P>
+<A NAME="lbAL">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbnavedit.html">mbnavedit</A></B>(1), <B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbio.html">mbio</A></B>(1), <B><A HREF="mbprocess.html">mbprocess</A></B>(1), <B><A HREF="mbset.html">mbset</A></B>(1),
+<B><A HREF="mbedit.html">mbedit</A></B>(1), <B><A HREF="mbeditviz.html">mbeditviz</A></B>(1), <B><A HREF="mbinfo.html">mbinfo</A></B>(1)
+<P>
+<A NAME="lbAM">&nbsp;</A>
+<H2>BUGS</H2>
+
+Heave cannot be edited.
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAF">SMOOTHING NAVIGATION</A><DD>
+<DT><A HREF="#lbAG">HANDLING BAD TIME STAMPS</A><DD>
+<DT><A HREF="#lbAH">MB-SYSTEM AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAI">OPTIONS</A><DD>
+<DT><A HREF="#lbAJ">INTERACTIVE CONTROLS</A><DD>
+<DT><A HREF="#lbAK">MOUSE ACTIONS</A><DD>
+<DT><A HREF="#lbAL">SEE ALSO</A><DD>
+<DT><A HREF="#lbAM">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 29 November 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>
