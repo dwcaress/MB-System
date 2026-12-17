@@ -56,6 +56,10 @@ volatile sig_atomic_t mbsvp_interrupted = 0;
 /* Exit codes of a shell whose command was stopped by SIGINT or SIGTERM. */
 #define MBSVP_SHELL_SIGINT 130
 #define MBSVP_SHELL_SIGTERM 143
+#ifdef _WIN32
+/* Exit code of a Windows program stopped by Ctrl-C (STATUS_CONTROL_C_EXIT). */
+#define MBSVP_WIN_CONTROL_C_EXIT ((int)0xC000013AU)
+#endif
 
 /*--------------------------------------------------------------------*/
 void mbsvp_set_message(char *message, const char *format, ...) {
@@ -472,6 +476,11 @@ int mbsvp_run_shell(int verbose, const char *command, int *exit_code, int *error
 #endif
   if (*exit_code == MBSVP_SHELL_SIGINT || *exit_code == MBSVP_SHELL_SIGTERM)
     mbsvp_interrupted = 1;
+#ifdef _WIN32
+  /* the own SIGINT handler runs in another thread and may not have run yet */
+  if (*exit_code == MBSVP_WIN_CONTROL_C_EXIT)
+    mbsvp_interrupted = 1;
+#endif
   if (*exit_code != 0) {
     *error = MB_ERROR_OTHER;
     return MB_FAILURE;
