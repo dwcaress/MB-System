@@ -2788,7 +2788,7 @@ int main(int argc, char **argv) {
     /* read in data */
     fprintf(outfp, "\nDoing second pass to generate final grid...\n");
     ndata = 0;
-    if (mb_datalist_open(verbose, &datalist, dfile, look_processed, &error) != MB_SUCCESS) {
+    if (mb_datalist_open(verbose, &datalist, filelist, look_processed, &error) != MB_SUCCESS) {
       error = MB_ERROR_OPEN_FAIL;
       fprintf(outfp, "\nUnable to open data list file: %s\n", filelist);
       fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
@@ -5899,7 +5899,7 @@ int main(int argc, char **argv) {
     /* read in data */
     fprintf(outfp, "\nDoing second pass to generate final grid...\n");
     ndata = 0;
-    if (mb_datalist_open(verbose, &datalist, dfile, look_processed, &error) != MB_SUCCESS) {
+    if (mb_datalist_open(verbose, &datalist, filelist, look_processed, &error) != MB_SUCCESS) {
       error = MB_ERROR_OPEN_FAIL;
       fprintf(outfp, "\nUnable to open data list file: %s\n", filelist);
       fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
