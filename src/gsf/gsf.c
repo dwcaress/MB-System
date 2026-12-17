@@ -203,8 +203,17 @@
 #define GSF_S_INT_MIN   (-2147483648.0)
 #define GSF_S_INT_MAX    (2147483647.0)
 
+/* MB-System issue #1741: the ping beam-array decoders read number_beams values
+ *  (at most 32767 values of at most four bytes) without checking that they fit
+ *  in the record, so a crafted array near the end of a maximum size record could
+ *  read past the end of streamBuff. Pad streamBuff by the largest such read plus
+ *  room for the fixed size sensor specific subrecords. The pad is never filled
+ *  from the file; record sizes are still limited to GSF_MAX_RECORD_SIZE.
+ */
+#define GSF_STREAM_BUFF_PAD (4 * 32768 + 8192)
+
 /* Static Global data for this module */
-static unsigned char streamBuff[GSF_MAX_RECORD_SIZE];
+static unsigned char streamBuff[GSF_MAX_RECORD_SIZE + GSF_STREAM_BUFF_PAD];
 static int      numOpenFiles;
 static GSF_FILE_TABLE gsfFileTable[GSF_MAX_OPEN_FILES];
 
@@ -1260,7 +1269,7 @@ gsfUnpackStream (int handle, int desiredRecord, gsfDataID *dataID, gsfRecords *r
             break;
 
         case (GSF_RECORD_SOUND_VELOCITY_PROFILE):
-            ret = gsfDecodeSoundVelocityProfile(&rptr->svp, &gsfFileTable[handle - 1], dptr);
+            ret = gsfDecodeSoundVelocityProfile(&rptr->svp, &gsfFileTable[handle - 1], dptr, dataSize);
             if (ret < 0)
             {
                 gsfError = GSF_SVP_RECORD_DECODE_FAILED;
@@ -1269,7 +1278,7 @@ gsfUnpackStream (int handle, int desiredRecord, gsfDataID *dataID, gsfRecords *r
             break;
 
         case (GSF_RECORD_PROCESSING_PARAMETERS):
-            ret = gsfDecodeProcessingParameters(&rptr->process_parameters, &gsfFileTable[handle - 1], dptr);
+            ret = gsfDecodeProcessingParameters(&rptr->process_parameters, &gsfFileTable[handle - 1], dptr, dataSize);
             if (ret < 0)
             {
                 gsfError = GSF_PROCESS_PARAM_RECORD_DECODE_FAILED;
@@ -1278,7 +1287,7 @@ gsfUnpackStream (int handle, int desiredRecord, gsfDataID *dataID, gsfRecords *r
             break;
 
         case (GSF_RECORD_SENSOR_PARAMETERS):
-            ret = gsfDecodeSensorParameters(&rptr->sensor_parameters, &gsfFileTable[handle - 1], dptr);
+            ret = gsfDecodeSensorParameters(&rptr->sensor_parameters, &gsfFileTable[handle - 1], dptr, dataSize);
             if (ret < 0)
             {
                 gsfError = GSF_SENSOR_PARAM_RECORD_DECODE_FAILED;
@@ -1287,7 +1296,7 @@ gsfUnpackStream (int handle, int desiredRecord, gsfDataID *dataID, gsfRecords *r
             break;
 
         case (GSF_RECORD_COMMENT):
-            ret = gsfDecodeComment(&rptr->comment, &gsfFileTable[handle - 1], dptr);
+            ret = gsfDecodeComment(&rptr->comment, &gsfFileTable[handle - 1], dptr, dataSize);
             if (ret < 0)
             {
                 gsfError = GSF_COMMENT_RECORD_DECODE_FAILED;
@@ -2273,7 +2282,8 @@ gsfFree (gsfRecords *rec)
     }
 
     /* Free the dynamically allocated memory from the processing parameters */
-    for (i=0; i<rec->process_parameters.number_parameters; i++)
+    /* MB-System issue #1741: never index past the end of the param[] array */
+    for (i=0; (i<rec->process_parameters.number_parameters) && (i<GSF_MAX_PROCESSING_PARAMETERS); i++)
     {
         if (rec->process_parameters.param[i] != (char *) NULL)
         {
@@ -2284,7 +2294,8 @@ gsfFree (gsfRecords *rec)
     rec->process_parameters.number_parameters = 0;
 
     /* Free the dynamically allocated memory from the sensor parameters */
-    for (i=0; i<rec->sensor_parameters.number_parameters; i++)
+    /* MB-System issue #1741: never index past the end of the param[] array */
+    for (i=0; (i<rec->sensor_parameters.number_parameters) && (i<GSF_MAX_SENSOR_PARAMETERS); i++)
     {
         if (rec->sensor_parameters.param[i] != (char *) NULL)
         {
@@ -7961,7 +7972,7 @@ gsfNumberParams (const char *params)
 
     if (params)
     {
-        char *s = strchr (params, '=');
+        const char *s = strchr (params, '=');
 
         while (s)
         {

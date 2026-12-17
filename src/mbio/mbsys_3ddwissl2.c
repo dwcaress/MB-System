@@ -617,10 +617,20 @@ int mbsys_3ddwissl2_preprocess
   /* get kluges */
   bool kluge_beampatternsnell = false;
   double kluge_beampatternsnellfactor = 1.0;
+  bool kluge_scalerange = false;
+  double kluge_scalerangefactor = 1.0;
+  bool kluge_fixwissl2ranges = false;
   for (int i = 0; i < pars->n_kluge; i++) {
     if (pars->kluge_id[i] == MB_PR_KLUGE_BEAMTWEAK) {
       kluge_beampatternsnell = true;
       kluge_beampatternsnellfactor = *((double *)&pars->kluge_pars[i * MB_PR_KLUGE_PAR_SIZE]);
+    }
+    if (pars->kluge_id[i] == MB_PR_KLUGE_RANGESCALE) {
+      kluge_scalerange = true;
+      kluge_scalerangefactor = *((double *)&pars->kluge_pars[i * MB_PR_KLUGE_PAR_SIZE]);
+    }
+    if (pars->kluge_id[i] == MB_PR_KLUGE_FIXWISSL2RANGES) {
+      kluge_fixwissl2ranges = true;
     }
   }
 
@@ -654,6 +664,13 @@ int mbsys_3ddwissl2_preprocess
       if (pars->kluge_id[i] == MB_PR_KLUGE_BEAMTWEAK) {
         fprintf(stderr, "dbg2       kluge_beampatternsnell:        %d\n", kluge_beampatternsnell);
         fprintf(stderr, "dbg2       kluge_beampatternsnellfactor:  %f\n", kluge_beampatternsnellfactor);
+      }
+      if (pars->kluge_id[i] == MB_PR_KLUGE_RANGESCALE) {
+        fprintf(stderr, "dbg2       kluge_scalerange:              %d\n", kluge_scalerange);
+        fprintf(stderr, "dbg2       kluge_scalerangefactor:        %f\n", kluge_scalerangefactor);
+      }
+      if (pars->kluge_id[i] == MB_PR_KLUGE_FIXWISSL2RANGES) {
+        fprintf(stderr, "dbg2       kluge_fixwissl2ranges:          %d\n", kluge_fixwissl2ranges);
       }
     }
   }
@@ -761,6 +778,17 @@ int mbsys_3ddwissl2_preprocess
         &interp_error);
       }
 
+    /* save the platform navigation and attitude of the scan, which are the
+       starting values for each sounding below, so that the lever arm and
+       mount angle corrections are applied only once even when no
+       navigation, sensordepth, heading or attitude data are available */
+    const double scan_navlon = mbarirange->navlon;
+    const double scan_navlat = mbarirange->navlat;
+    const double scan_sensordepth = mbarirange->sensordepth;
+    const double scan_heading = mbarirange->heading;
+    const double scan_roll = mbarirange->roll;
+    const double scan_pitch = mbarirange->pitch;
+
     /* do lever arm correction */
     if (platform_ptr != NULL)
       {
@@ -810,13 +838,13 @@ int mbsys_3ddwissl2_preprocess
 			// int interp_status = MB_SUCCESS;
 			int interp_error = MB_ERROR_NO_ERROR;
       double time_d = mbarirange->time_d + (double)sounding->time_offset;
-      double navlon = mbarirange->navlon;
-      double navlat = mbarirange->navlat;
+      double navlon = scan_navlon;
+      double navlat = scan_navlat;
       double speed = mbarirange->speed;
-      double sensordepth = mbarirange->sensordepth;
-      double heading = mbarirange->heading;
-      double roll = mbarirange->roll;
-      double pitch = mbarirange->pitch;
+      double sensordepth = scan_sensordepth;
+      double heading = scan_heading;
+      double roll = scan_roll;
+      double pitch = scan_pitch;
 			if (pars->n_nav > 0)
 				{
 				/* interp_status = */ mb_linear_interp_longitude(verbose,
@@ -930,6 +958,16 @@ int mbsys_3ddwissl2_preprocess
         /* if requested apply kluge scaling of rx beam angles */
         if (kluge_beampatternsnell) {
           sounding->angle_az = RTD * asin(MAX(-1.0, MIN(1.0, kluge_beampatternsnellfactor * sin(DTR * sounding->angle_az))));
+        }
+
+        /* if requested apply kluge scaling of range values */
+        if (kluge_scalerange) {
+          sounding->range = kluge_scalerangefactor * sounding->range;
+        }
+        if (kluge_fixwissl2ranges) {
+					double indexwater = mbarirange->lineIndex * 2.0 / 65535.0;
+					double rangeoffset = 24 *1e-9 * 299792458.0 / (2*indexwater);
+          sounding->range = sounding->range - rangeoffset;
         }
 			}
 			

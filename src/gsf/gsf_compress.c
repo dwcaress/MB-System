@@ -79,7 +79,7 @@ static void SignDecode (gsfsLong *out, const gsfuLong *in, const size_t n);
 static size_t RleEncode (gsfuLong *out, const gsfuLong *in, const size_t n);
 static size_t RleDecode (gsfuLong *out, const gsfuLong *in, const size_t n, const size_t m);
 static size_t S16Encode (gsfuLong *out, const gsfuLong *in, const size_t n);
-static size_t S16Decode (gsfuLong *out, const gsfuLong *in, const size_t m);
+static size_t S16Decode (gsfuLong *out, const gsfuLong *in, const size_t m, const size_t n);
 static size_t S16Pack (gsfuLong *out, const gsfuLong *in, const size_t n);
 static size_t S16Unpack (gsfuLong *out, const gsfuLong in);
 
@@ -509,6 +509,15 @@ DecodeCompressedArray (double **array, const unsigned char *sptr, int num_beams,
         return (-1);
     }
 
+    /* MB-System issue #1741: as in DecodeCompressedUnsignedShortArray, the
+     *  compressed data must be longer than the one order/version byte.
+     */
+    if (compressed_size - 1 <= 0)
+    {
+        gsfError = GSF_COMPRESSION_FAILED;
+        return (-1);
+    }
+
     /* Allocate memory for the array if none has been allocated yet. */
     if (*array == (double *) NULL)
     {
@@ -886,6 +895,11 @@ UncompressIntArray (gsfsLong *out, const gsfuLong *in, const size_t m,
     int i;
 
 
+    /* MB-System issue #1741: the model order is read from the file, so it must
+     *  not exceed the length of either the compressed or uncompressed array.
+     */
+    if ((p < 0) || ((size_t) p > m) || ((size_t) p > n)) return (0);
+
     /* Copy the first p values directly to the output. */
     for (i = 0; i < p; i++)
     {
@@ -895,8 +909,14 @@ UncompressIntArray (gsfsLong *out, const gsfuLong *in, const size_t m,
     out_u32 = out_u32 + p;
     in = in + p;
 
-    /* Uncompress the array from the Simple-16 compression method. */
-    nn = S16Decode (out_u32, in, m - p);
+    /* Uncompress the array from the Simple-16 compression method.
+     *  MB-System issue #1741: a valid stream never decodes to more than n - p
+     *  values (run length encoding only shortens the data), so S16Decode is
+     *  limited to that many and corrupt input is rejected instead of being
+     *  written past the end of OUT.
+     */
+    nn = S16Decode (out_u32, in, m - p, n - p);
+    if (nn > n - p) return (0);
 
     /* Decode the run length encoding. */
     nn = RleDecode (out_u32, out_u32, nn, n - p);
@@ -1438,30 +1458,35 @@ S16Encode (gsfuLong *out, const gsfuLong *in, const size_t n)
  *   out = Pointer to an array large enough to hold the uncompressed output.
  *   in  = An array of the input numbers to be uncompressed.
  *   m   = Length of the compressed input array IN.
+ *   n   = Number of values OUT can hold (MB-System issue #1741).
  *
  * Outputs :
  *   out = Array of the uncompressed numbers.
  *
  * Returns :
- *   Length of the uncompressed output array OUT.
+ *   Length of the uncompressed output array OUT, or n + 1 if the input
+ *   would decode to more than n values (nothing is written past out[n-1]).
  *
  ********************************************************************/
 
 static size_t
-S16Decode (gsfuLong *out, const gsfuLong *in, const size_t m)
+S16Decode (gsfuLong *out, const gsfuLong *in, const size_t m, const size_t n)
 {
 
-    /* TODO: Should modify this function to pass uncompressed size and
-       check array bound overflow due to corrupt data.  Also, modify
-       to uncompress in-place. */
+    /* MB-System issue #1741: unpack each word into a scratch array and only copy
+       the values if they fit in OUT, which holds n values. */
 
     gsfuLong *start = out;
-    size_t i;
+    gsfuLong tmp[16];
+    size_t i, k;
 
 
     for (i = 0; i < m; i++)
     {
-        out += S16Unpack (out, in[i]);
+        k = S16Unpack (tmp, in[i]);
+        if (k > n - (size_t) (out - start)) return (n + 1);
+        memcpy (out, tmp, k * sizeof (gsfuLong));
+        out += k;
     }
 
     return (out - start);

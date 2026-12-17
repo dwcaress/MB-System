@@ -1,0 +1,735 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbmesh</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbmesh</H1>
+Section: User Commands  (1)<BR>Updated:  7 September 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+mbmesh - reconstruct triangle meshes from swath bathymetry data
+<A NAME="lbAC">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbmesh</B> <B>-I</B><I> datalist</I> [<B>-O</B><I> outputdir</I>]
+[<B>-R</B><I> west/east/south/north</I>] [<B>-L</B><I> meters</I>]
+[<B>--info</B>] [<I>output options</I>] [<B>-V</B>] [<B>-H</B>]
+<A NAME="lbAD">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<P>
+
+<B>mbmesh</B> reads swath sonar data through the MB-System datalist
+processing framework and reconstructs a triangle mesh from accepted
+bathymetry soundings. The program estimates local point spacing, derives
+default reconstruction settings, estimates oriented normals, reconstructs a
+signed scalar field with screened Poisson, extracts a surface with marching
+cubes, trims unsupported mesh regions, and writes the result as a binary glTF
+mesh.
+<P>
+
+The output mesh vertices are WGS84 Earth-Centered, Earth-Fixed (ECEF)
+coordinates in meters, following the conventions of <B>mbgrd2gltf</B>. Without
+<B>--geoorigin</B> the vertices are absolute ECEF coordinates. With
+<B>--geoorigin</B> they are offsets from the ECEF position of a GeoOrigin; the
+axes stay aligned with ECEF. An <B>mbmesh</B> product and an <B>mbgrd2gltf</B>
+product made with the same GeoOrigin therefore line up directly. GLB positions
+are 32-bit floats, so absolute ECEF coordinates resolve only about 0.5 m; use a
+GeoOrigin to preserve finer detail.
+<P>
+
+Reconstruction itself runs in a local east-north-up frame tangent to the WGS84
+ellipsoid at the point below the centroid of the accepted soundings. Soundings
+are converted to ECEF and rigidly translated and rotated into this frame, so no
+map-projection distortion is introduced, and results are converted back to ECEF
+exactly on output. This frame does not depend on <B>--geoorigin</B>.
+<P>
+
+The default output is:
+<DL COMPACT><DT><DD>
+<DL COMPACT>
+<DT><B>mesh.glb</B>
+
+<DD>
+Final triangle mesh in binary glTF format using the <B>mbmesh</B> local
+Cartesian coordinate frame.
+</DL></DL>
+
+<P>
+
+Point cloud, diagnostic, and HTML viewer files are written only when requested
+with command-line output options.
+<A NAME="lbAE">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>-I</B><I> datalist</I>, <B>--input</B> <I>datalist</I>
+
+<DD>
+Input MB-System datalist file. This option is required unless the datalist path
+is supplied as the first non-option argument. If it names a directory instead,
+<B>mbmesh</B> reconstructs nothing and writes <B>mbmesh_survey.html</B> in the current
+directory: a viewer page with a check box for every .glb file beneath that directory,
+in accordions that mirror its layout, for example a survey directory with
+<I>multibeam</I> and <I>lidar</I> subdirectories. The chunk files and the tiles of a tileset are left out and its
+tileset.json is offered. The track.glb files are switched on when the page opens, the other GLBs are not. The page has an overview viewpoint over all the mbmesh GLBs found, as the page of a run does,
+with the GeoOrigin of the first. A GLB with another GeoOrigin, or with absolute vertices, does not line up
+with it, and is logged as an ERROR that names it. <B>--geoviewpoint</B> adds GeoViewpoints to its
+Viewpoint menu, without <B>--html</B>. With <B>--cesium-html</B> it also writes <I>mbmesh_survey_cesium.html</I> for CesiumJS. Run <B>mbmesh</B> in the
+survey directory or above it and serve that directory.
+<DT><B>-O</B><I> outputdir</I>, <B>--output</B> <I>outputdir</I>
+
+<DD>
+Output directory for generated files. The directory is created if needed.
+The default is <I>mbmesh_output</I> in the directory of the input datalist, so
+<B>-I multibeam/datalistp.mb-1</B> writes <I>multibeam/mbmesh_output</I>.
+<DT><B>-R</B><I> west/east/south/north</I>, <B>--bounds</B> <I>west/east/south/north</I>
+
+<DD>
+Restrict accepted soundings to a geographic bounding box in degrees longitude
+and latitude.
+<DT><B>-L</B><I> meters</I>, <B>--lod</B> <I>meters</I>, <B>--level-of-detail</B> <I>meters</I>
+
+<DD>
+Requested smallest feature size in local meters. The Poisson cell is a quarter
+of it, but no finer than half the point spacing, so <B>-L 0.2</B> gives a 5 cm
+cell even where the soundings are much denser. If omitted, <B>mbmesh</B>
+derives level of detail from the measured point spacing (twice the spacing),
+raised if needed to keep the reconstruction within about 500 million Poisson
+cells across the survey, and logs that it did so. A level of detail given here is
+never limited, but a warning is printed when it needs more than about 2 billion
+cells, which may take hours. The implementation clamps the resolved value to a
+supported range and uses it to derive default normal-estimation, Poisson, and
+trimming parameters. Use <B>--info</B> to see the resulting cell size and
+chunk plan before running.
+<DT><B>--geoorigin[=</B><I>lon,lat,elev</I>], -G[<I>lon,lat,elev</I>]
+
+<DD>
+Write vertices as ECEF offsets from a GeoOrigin, with the same syntax and meaning
+as in <B>mbgrd2gltf</B>. With a value, longitude and latitude in decimal degrees
+and elevation in meters above the WGS84 ellipsoid are all required. With no
+value, the GeoOrigin is the center of the data bounds at the mean sounding
+elevation. If the option is not given, vertices are absolute ECEF coordinates.
+GLB positions are 32-bit floats, so absolute ECEF (magnitudes of about 6.4
+million meters) resolves only about 0.5 m; use a GeoOrigin to preserve
+sub-meter detail.
+As in <B>mbgrd2gltf</B> the value must be attached to the option: for the long
+form write an equals sign and no spaces, as in <B>--geoorigin=-122.4,36.6,0</B>;
+for the short form put the value directly after <B>-G</B>, as in
+<B>-G-122.4,36.6,0</B>. A value given as a separate argument, such as
+<B>--geoorigin -122.4,36.6,0</B>, is not accepted, and neither is a value with
+spaces unless it is quoted so that the shell passes it as one argument. With
+<B>--html</B>, the viewer page positions the model with GeoOrigin and
+GeoViewpoint nodes.
+<DT><B>--geoviewpoint=</B><I>VALUES</I>
+
+<DD>
+With <B>--html</B>, add a GeoViewpoint to the page; the option can be repeated, and each
+adds a GeoViewpoint, written with its position as latitude, longitude and elevation and the GeoOrigin used again, named USER_GEOVIEW_1, USER_GEOVIEW_2 and so on, to the Viewpoint menu of the
+page, after the two overview viewpoints, where Page Down also steps through them. The
+values are geodetic, in the order of <B>--geoorigin</B>, longitude first, so they do not depend on the
+GeoOrigin or the data and can be used again in another run: <I>lon,lat,elev,clon,clat,celev</I>, the camera
+position and the point it looks at, or <I>lon,lat,elev,ax,ay,az,angle,clon,clat,celev</I>, with the
+orientation as an axis and an angle, as a GeoViewpoint takes it. Heights are above the
+ellipsoid. Without an orientation the top of the view is toward local up. The
+<B>Copy GeoViewpoint</B> button of the page gives the ten-number form for the view on the screen, on
+the clipboard and in the X3DOM log. The value must be attached to the option, with an
+equals sign and no spaces, for example <B>--geoviewpoint=-122.4,36.6,-900,-122.39,36.61,-950</B>.
+<DT><B>--pointcloud-colormap=</B><I>NAME</I>
+
+<DD>
+How <B>pointcloud.glb</B> is colored by height, with the Haxby color table that <B>mbm_grdplot</B>
+uses, 11 colors from dark blue to white: <B>linear</B> (the default), 11 equal steps between rounded
+heights chosen from the range, as <B>mbm_grdplot -G5</B> does; <B>equalized</B>, steps with equal
+numbers of points, as <B>mbm_grdplot -G5 -S</B> does; or <B>none</B>, one orange. The heights the color
+changes between are in the description of the file's MB-System.content metadata.
+<DT><B>--no-colors</B>
+
+<DD>
+With <B>--tileset</B>, do not color the tiles by height. By default every vertex has a color (<B>COLOR_0</B>) from the Haxby table over the heights of the whole survey, so that all tiles agree, with a white base color; <B>tileset.json</B> records the bounds as <B>heightColors</B>, and the page of <B>--html</B> has a &quot;color by height&quot; checkbox that turns the colors off, which shows the tiles in gray.
+<DT><B>--lift</B>[=<I>METERS</I>]
+
+<DD>
+With <B>--tileset</B>, lift the tileset above the ellipsoid along the local vertical, in the
+transform of <B>tileset.json</B>. As <B>--geoorigin</B> works, without the option the tileset has the true heights (a warning says so
+if any are below the ellipsoid), the option alone takes the default, and a value must be attached, as in <B>--lift=900</B>. X3DOM's GeoTileset takes the height of the camera as at least 1 m, so tiles
+below the ellipsoid, as seafloor is, never get near enough to refine. The default lift puts the lowest point of the
+mesh 10 m above the ellipsoid, to a meter, if it is lower. The lift is logged and written as <B>liftMeters</B> in
+the extras of <B>tileset.json</B>. The page of <B>--html</B> puts its other models in GeoTransform nodes that lift
+them the same, raises the viewpoints, and sets the maximumScreenSpaceError of the GeoTileset to 1 pixel. The
+<B>Copy GeoViewpoint</B> button takes the lift off again, so the option it gives is for the true heights.
+<DT><B>--chunk-size </B><I>meters</I>
+
+<DD>
+Reconstruct in square horizontal chunks of about this size (rounded up to a whole
+number of Poisson cells) instead of in one pass. Chunking turns on
+automatically when a single Poisson grid would exceed about 8 million cells.
+See <B>Chunked reconstruction</B> below.
+<DT><B>--chunk-halo </B><I>meters</I>
+
+<DD>
+Read this many meters of neighboring points beyond the edge of each chunk, rounded up to a whole
+number of Poisson cells. The default is the reach of the normal estimation, splatting and
+trimming. A halo smaller than that reach is used, with a warning. A larger halo needs more memory,
+disk and time, because every chunk reconstructs its halo again, and it changes the chunk size; it
+did not improve the match of neighboring chunks at their edges. It has an effect only when the run is chunked.
+<DT><B>--no-draco</B>
+
+<DD>
+Write the triangle meshes of the GLB files as arrays of 32-bit floats and integers. By default
+<I>mesh.glb</I>, <I>raw_mesh.glb</I>, the chunks and the tileset tiles are compressed with Draco
+(the glTF extension <B>KHR_draco_mesh_compression</B>), which makes them about a tenth of the size.
+The point cloud, normals, sensor positions and track are never compressed, since the extension is for triangles.
+<DT><B>--draco-precision </B><I>meters</I>
+
+<DD>
+With Draco, keep the positions to this many meters (default 0.001). Each file gets the number of bits
+(8 to 30) that makes the step of its quantization no more than this over its extent.
+<DT><B>--draco-normal-bits </B><I>n</I>
+
+<DD>
+With Draco, the bits of each normal, 2 to 30 (default 10).
+<DT><B>--seam-method </B><I>name</I>
+
+<DD>
+How chunks are matched on the edges they share: <B>solve</B> (the default) solves each chunk with the final fields of its west and south neighbors held
+fixed on the shared edges, which removes the edge effect on those sides, but a chunk
+waits for those neighbors before its solve, so fewer chunks are solved at the same time, and
+the threads without a chunk to solve share the sweeps of the solver of those that have one.
+The output does not depend on the number of threads.
+<B>blend</B> solves each chunk free, all of them at the same time, and then blends its field to the neighbors'
+over <B>--seam-blend</B>.
+<DT><B>--seam-blend </B><I>meters</I>
+
+<DD>
+With <B>--seam-method blend</B>, over this width on each side of an edge between two chunks, the Poisson field of a chunk is made
+to match the final field of the chunk to its west or to its south on that edge, so that the two
+meshes meet exactly, with no step and no gap. The fields of neighboring chunks are solved apart and
+differ where they meet (by about 2 cm on one multibeam survey at <B>-L 0.1</B>). The chunks share one
+lattice of grid nodes, so with the same field values on the nodes of an edge, marching cubes makes
+the same vertices along it; the correction is the difference on the edge, fading smoothly to zero
+over the width. The vertices that the chunks have in common are merged in <B>mesh.glb</B>. The default
+is 1 m, or a quarter of the chunk size if that is less. Zero does not match the chunks, and lets
+them be started in any order; with a width the chunks are started in order, since a chunk waits
+for its neighbors. It has an effect only when the run is chunked.
+<DT><B>--label-chunks</B>
+
+<DD>
+With <B>--html</B>, the page draws the outline of each chunk, at the mean height of its surface,
+and its file name, for example <B>chunk_2_-10.glb</B>, as text that faces the viewer, one text height above
+the highest point of the chunk. A check box
+switches them off. It is for finding which chunk a seam, a void or an overhang belongs to. It
+needs a chunked run. The survey page that a directory input writes draws them too, for the chunk files
+in the <B>chunks</B> directories beneath it that say where their chunk is (each carries it in
+<B>MB-System.content.chunkLabel</B>); those of a run made before that was written are not drawn.
+<DT><B>--chunk </B><I>i,j</I>
+
+<DD>
+Reconstruct only chunk (i,j). Chunk (i,j) covers x from i*size to (i+1)*size and y
+from j*size to (j+1)*size in the local east-north frame. Intended for testing. Each of
+<I>i</I> and <I>j</I> can be a range <I>first</I>..<I>last</I>, both included, so that
+<B>--chunk 2..3,-11..-10</B> is four chunks, and the option can be repeated, to add chunks:
+<B>--chunk 2,-10 --chunk 3,-10</B> is two neighbors, for looking at the seam between them.
+<B>mesh.glb</B> and the pages then hold only those chunks.
+<DT><B>--max-chunks </B><I>n</I>
+
+<DD>
+Stop after n chunks. Intended for testing.
+<DT><B>--threads </B><I>n</I>
+
+<DD>
+Number of chunks reconstructed at the same time when chunking. The default is the
+smaller of the number of processor cores and 4. Each chunk holds its own Poisson
+grid, so memory use grows with this value. With automatic chunking, a larger value
+also gives smaller chunks, since at least two chunks per thread are wanted. The
+output does not depend on it.
+<DT><B>--void-size </B><I>m</I>
+
+<DD>
+Put back voids of up to <I>m</I> meters across (default 2) that support trimming
+would remove from inside the surface. The sonar returns thin out in the depressions
+of the seafloor and under overhangs, so the surface bridging such a gap has too few
+soundings near it and is trimmed, leaving a hole in a surface that is otherwise there.
+A raster of the soundings of the whole survey, with their heights, shows where they are. A mesh vertex that was rejected only for too few neighbors
+is kept if it has a sounding within three support radii, or if its nearest sounding is within half this size, soundings are all around it in the tangent plane
+of the mesh, and the nearest soundings are beside it and not above it. Pieces of the surface that are not joined to the rest and are smaller than a quarter of the area of a disk of this size are taken out. Gaps at the edge of the survey stay trimmed,
+as does surface that disagrees with the soundings, except for holes that are entirely surrounded by surface that is kept, which are filled up to the area of a disk of this size. Zero trims all of them.
+<DT><B>--island-size </B><I>m</I>
+
+<DD>
+When the survey is reconstructed in chunks, remove from <I>mesh.glb</I> the pieces of the
+merged mesh that are not joined to the rest and have an area of up to that of a disk
+<I>m</I> meters across (default 2), if fewer than half of their vertices have a
+sounding within a support radius, in three dimensions, as the raster of the soundings knows
+them. Small pieces with soundings under them, such as rock that the trimming cut from the rest, stay. Zero
+keeps all of them. <I>raw_mesh.glb</I> is not cleaned.
+<DT><B>--primitive-size </B><I>m</I>
+
+<DD>
+Write <I>mesh.glb</I> and <I>raw_mesh.glb</I> as one mesh of many primitives, one for each
+square of this many meters of the local east-north frame (anchored at its origin), as <B>mbgrd2gltf</B>
+writes blocks of 256 cells. Each primitive has the vertices that its triangles use and, with Draco, its
+own compressed stream, so a viewer decodes and draws the surface in parts and not as one array of tens of
+millions of vertices. The default is 256 Poisson cells. Zero writes one primitive. The vertices
+on the edges of the squares are in both primitives. The chunk files and the tiles of a tileset are one
+primitive each.
+<DT><B>--spill-points </B><I>n</I>
+
+<DD>
+A survey with more than <I>n</I> accepted soundings (default 50000000) is not held
+in memory. The soundings are written to a file in a directory <B>mbmesh_work</B>
+beside the results, and then sorted into one file per chunk, each holding the
+points of the chunk and of its halo, so that memory use follows the size of a chunk
+and not of the survey. Each chunk is reconstructed from its file and gives the same
+mesh as from memory. The directory is deleted when the run ends. The disk needs
+28 bytes for each sounding for the spill file, and 48 bytes for each point,
+about 1.3 times as many as there are, for the chunk files, which are small when
+<B>--decimate</B> is on. Use <B>-O</B> to put the work directory on a disk with room. 0 always spills. Chunking, which this needs, is turned on for such a
+survey. The files that hold points as one file, <B>pointcloud.glb</B>,
+<B>origins.glb</B>, <B>normals.glb</B> and the oriented PLY, then hold one point in n,
+so that there are at most 5 million; the xyz files hold every point. The log gives
+the peak memory of the process after each stage.
+<DT><B>--poisson-solver </B><I>name</I>
+
+<DD>
+Select how the Poisson grid equation is solved: <B>sor</B>, the default, which is
+red-black successive over-relaxation, updated in place, or <B>jacobi</B>. An iteration
+of either costs about the same, but <B>sor</B> converges in far fewer, so it needs
+a much smaller number of iterations, which it chooses itself; on a test survey
+about 100 of its iterations reached the residual of 473 Jacobi iterations.
+<DT><B>--poisson-iterations </B><I>n</I>
+
+<DD>
+Number of iterations of the solver, from 1 to 100000, for either solver. By
+default <B>sor</B> takes one iteration per cell across the longest edge of
+each chunk's grid, but at least 50, and <B>jacobi</B> takes a count chosen from the
+level of detail, between 200 and 500. The relative residual after the iterations,
+which shows how far the solver converged, is logged with <B>-V</B> for each chunk
+and at INFO level in a single pass.
+<DT><B>--decimate </B><I>meters</I>
+
+<DD>
+Enable voxel-grid point decimation with the specified cell size in local meters.
+The legacy single-dash form <B>-decimate</B> is also accepted.
+<DT><B>--info</B>
+
+<DD>
+Print dataset information and the reconstruction plan, and exit before mesh
+reconstruction. This includes input counts, geodetic bounds, the estimated point
+spacing, and the resulting Poisson cell size, chunk plan and cell count. This
+option was called <B>--metadata</B> in earlier versions; <B>--metadata</B> is no
+longer accepted.
+<DT><B>-V, --verbose</B>
+
+<DD>
+Enable progress and diagnostic logging. Messages use the same line format as
+<B>mbgrd2gltf</B>: level, local date and time, source file, function and line,
+then the message, for example
+<B>INFO 2026-10-19 14:35:15.419 mbmesh.cpp main():151 [startup] ...</B>.
+Without <B>-V</B>, INFO, WARN and ERROR lines are shown. When chunking, these
+include at most one progress line a minute (chunks finished, percentage, elapsed
+time and an estimate of the time left) and a final line with the time spent in
+each stage, added up over all chunks; in a single pass they include one line for
+each finished stage. <B>-V</B> adds DEBUG lines with the start of each stage and
+a line for each chunk. All messages go to standard error.
+<DT><B>-H, -h, --help</B>
+
+<DD>
+Display help message and exit.
+</DL>
+<A NAME="lbAF">&nbsp;</A>
+<H2>OUTPUT OPTIONS</H2>
+
+<P>
+
+Every long option in this section also accepts a legacy single-dash form
+(e.g. <B>-html</B>, <B>-diagnostics</B>, <B>-all-outputs</B>) for backward
+compatibility.
+<DL COMPACT>
+<DT><B>--html</B>
+
+<DD>
+Also write an X3DOM viewer page, in the parent of the output directory and named
+after it (for example <B>mbmesh_output.html</B> beside <B>mbmesh_output</B>), and
+print the command to serve and view it. The page is laid out like the one
+<B>mbgrd2gltf</B> writes: a heads-up display with the navigation mode, the debug
+displays and the view controls, a check box for each GLB, and a panel with the
+processing log of the run (see <B>OUTPUT FILES</B>). <B>mbmesh</B> does not start
+a web server or a browser; run the printed command
+(<B>python3 -m http.server 8000 --bind 127.0.0.1 --directory</B> <I>webroot</I>,
+where the web root is the parent of the output directory) in a terminal, press
+Ctrl-C to stop it, and open the printed URL.
+<DT><B>--xyz</B>
+
+<DD>
+Also write both local and ECEF XYZ point cloud files.
+<DT><B>--local-xyz</B>
+
+<DD>
+Also write <B>pointcloud-local.xyz</B>, containing accepted and decimated
+soundings in the local Cartesian coordinate frame used for reconstruction.
+This is the same coordinate frame used by <B>mesh.glb</B>.
+<DT><B>--ecef-xyz</B>
+
+<DD>
+Also write <B>pointcloud-ecef.xyz</B>, containing accepted and decimated
+soundings in WGS84 Earth-Centered, Earth-Fixed coordinates.
+<DT><B>--oriented-ply</B>
+
+<DD>
+Also write <B>oriented-pointcloud-ecef.ply</B>, an oriented point cloud suitable
+for inspection.
+<DT><B>--pointcloud-glb</B>
+
+<DD>
+Also write <B>pointcloud.glb</B>, a diagnostic GLB point cloud for smaller
+datasets. The points are colored by their height in the local frame, in a COLOR_0 attribute, the way
+<B>mbm_grdplot -G5 -S</B> colors a grid: the Haxby color table, 11 colors from dark blue to white,
+changing linearly between heights that divide the points into 11 cells of equal numbers. Those heights
+are in the description of the file's MB-System.content metadata.
+<DT><B>--normal-glb</B>
+
+<DD>
+Also write <B>normals.glb</B>, diagnostic normal vectors for smaller datasets.
+<DT><B>--origin-glb</B>
+
+<DD>
+Also write <B>origins.glb</B>, diagnostic sensor-origin rays for smaller
+datasets.
+<DT><B>--track-glb</B>
+
+<DD>
+Also write <B>track.glb</B>, the sensor track as a black 3D line, with one position per
+ping. The positions are in the same coordinates as <B>mesh.glb</B>, including any
+<B>--geoorigin</B> offset, so the two overlay directly.
+<DT><B>--tileset</B>
+
+<DD>
+Also write the surface as an OGC 3D Tiles 1.1 tileset, <B>tileset/tileset.json</B> and
+one <B>tileset/L0/tile_I_J.glb</B> for each reconstruction chunk (one tile, <B>tile_0_0.glb</B>, if
+reconstruction is not chunked), so that a viewer can load a part of a survey at a
+time; a browser will not load a GLB of more than 2 GiB. The vertices of a tile are in the
+local east-north-up frame of the reconstruction, written Y-up as glTF requires (X east,
+Y up, Z south), and the transform of the root tile places that frame on the Earth in
+WGS 84 ECEF, so the tileset does not depend on <B>--geoorigin</B>. The root has no content
+and its children are the tiles, each with a box bounding volume and a geometric error of
+0; the geometric error of the root is the diagonal of its box. The <B>georeference</B>,
+<B>provenance</B> and <B>MB-System</B> blocks are written in the extras of the tiles and
+of <B>tileset.json</B>, with <B>vertexCoordinates</B> <B>localFrame</B>. With <B>--html</B> the page
+shows the tileset with a GeoTileset node in place of <B>mesh.glb</B>; X3DOM has that node only
+in its master of October 2026, so use <B>--x3dom-url</B>.
+<DT><B>--cesium-html</B>
+
+<DD>
+Also write a viewer page for CesiumJS, with a check box for each GLB and tileset, beside the output directory (<I>mbmesh_output_cesium.html</I>) and inside it
+(<I>mbmesh_cesium.html</I>). The globe of Cesium would hide data below the ellipsoid, so the page starts with it hidden and has a check box that shows it,
+translucent. Tilesets are shown at their true height whatever <B>--lift</B> says. The page has the Viewpoint menu, the <B>--geoviewpoint</B> viewpoints, a Copy viewpoint
+button and the scale axes, but no chunk outlines or labels. It must be served over HTTP, like the <B>--html</B> page. With a directory input it also writes <I>mbmesh_survey_cesium.html</I>.
+<DT><B>--cesium-url </B><I>url</I>
+
+<DD>
+The directory of the CesiumJS build that the <B>--cesium-html</B> page loads, with Cesium.js and Widgets/widgets.css in it (default
+<A HREF="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium).">https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium).</A>
+<DT><B>--x3dom-url </B><I>url</I>
+
+<DD>
+The X3DOM script that the page written by <B>--html</B> loads, and the stylesheet <B>x3dom.css</B> beside
+it. The default is the build on <A HREF="http://www.x3dom.org">www.x3dom.org</A>, which has no GeoTileset node.
+<DT><B>--raw-mesh-glb</B>
+
+<DD>
+Also write <B>raw_mesh.glb</B>, the untrimmed triangle mesh produced by marching
+cubes before support trimming.
+<DT><B>--diagnostics</B>
+
+<DD>
+Also write <B>pointcloud.glb</B>, <B>normals.glb</B>, and <B>origins.glb</B>.
+<DT><B>--all-outputs</B>
+
+<DD>
+Write all optional output files.
+</DL>
+<A NAME="lbAG">&nbsp;</A>
+<H2>EXAMPLES</H2>
+
+<P>
+
+Reconstruct a mesh and write the default <B>mesh.glb</B>:
+<DL COMPACT><DT><DD>
+<B>mbmesh -Idatalist.mb-1</B>
+
+</DL>
+
+<P>
+
+Write the mesh, X3DOM viewer, and local/ECEF XYZ point clouds:
+<DL COMPACT><DT><DD>
+<B>mbmesh -Idatalist.mb-1 -O output/mbmesh_run --html --xyz -V</B>
+
+</DL>
+
+<P>
+
+Restrict processing to a geographic region and request a coarser level of
+detail:
+<DL COMPACT><DT><DD>
+<B>mbmesh -Idatalist.mb-1 -R-122.5/-121.8/36.5/37.2 -L 0.5 -V</B>
+
+</DL>
+
+<P>
+
+Print dataset information and the reconstruction plan without reconstructing a mesh:
+<DL COMPACT><DT><DD>
+<B>mbmesh -Idatalist.mb-1 --info</B>
+
+</DL>
+
+<A NAME="lbAH">&nbsp;</A>
+<H2>OUTPUT FILES</H2>
+
+<P>
+
+<B>mbmesh</B> always writes <B>mesh.glb</B>. Optional files are written only when
+their corresponding output options are supplied.
+<DL COMPACT>
+<DT><B>mesh.glb</B>
+
+<DD>
+Final trimmed triangle mesh in binary glTF format. Vertex positions are ECEF
+coordinates, or ECEF offsets from the GeoOrigin when <B>--geoorigin</B> is
+used. When reconstruction is chunked this is the merged mesh of all chunks.
+<DT><DD>
+Every GLB records where it is and how it was made in its glTF <B>asset.extras</B>, in
+three blocks. <B>georeference</B> gives the coordinate reference system
+(<B>EPSG:4978</B>), whether the vertices are <B>absolute</B> or <B>relativeToCenter</B>,
+the <B>center</B> (the GeoOrigin as ECEF meters, with absolute = vertex + center), the same
+point as <B>geodeticCenter</B> (longitude, latitude, height), the <B>heightReference</B>
+(the ellipsoid) and the <B>extent</B> of the data. <B>provenance</B> gives the software and
+version, the time of execution (UTC), the command line, working directory, user and host,
+and the input datalist, formats and swath files. <B>MB-System</B> gives what the file holds
+(mesh, chunk, track, and so on), the sounding counts, the reconstruction settings and the
+vertical reference. The page written by <B>--html</B> holds the same in X3D
+<B>GeoMetadata</B> and <B>WorldInfo</B> nodes. See <B>src/mbmesh/GEOREFERENCE.md</B> for the
+names. The vertical reference has no geoid correction: a sounding's depth, negated, is used
+as a height above the WGS 84 ellipsoid.
+<DT><B>chunks/chunk_I_J.glb</B>
+
+<DD>
+Written only when reconstruction is chunked: one file per chunk, with vertices
+placed exactly as in <B>mesh.glb</B>.
+<DT><B>tileset/tileset.json, tileset/L0/tile_I_J.glb</B>
+
+<DD>
+Optional OGC 3D Tiles tileset of the surface; see <B>--tileset</B>. <B>mbglb2tiles</B> writes the same layout into the same directory by
+default, with coarser levels as well, and replaces this tileset.
+<DT><B>raw_mesh.glb</B>
+
+<DD>
+Optional untrimmed triangle mesh before support trimming.
+<DT><B>&lt;outputdir&gt;/mbmesh.html</B>
+
+<DD>
+The same page inside the output directory: it refers to its models by their names there
+and offers none from beside the directory, so it works when the web server is rooted
+higher up, for example at a survey directory. Written with <B>--html</B>.
+<DT><B>&lt;outputdir&gt;.html</B>
+
+<DD>
+Optional X3DOM viewer page, written in the parent of the output directory and named
+after it, for example <B>mbmesh_output.html</B>. The parent is the root of the web
+server, so the page refers to its models by paths relative to it, such as
+<B>mbmesh_output/mesh.glb</B>. It is titled with the last three directories of the
+web root, which identify the survey, for example
+<B>OceanImaging2018/20180923d1/multibeam</B>. It is laid out in the style of the page
+<B>mbgrd2gltf</B> writes, with a heads-up display and a Processing Log panel,
+opened with the button at the bottom left, which shows every message of the run
+up to DEBUG level, whether or not <B>-V</B> was used: the command line, the
+settings, the timing of each stage and, when chunking, of each chunk. At most
+20,000 messages are kept, and the log says how many were left out. The log is
+written to <I>mbmesh.log</I> in the output directory, one message a line, and not
+into the page, which it would make large and hard to edit; the page loads it when
+the panel is first opened, so it must be served over HTTP. The log is written
+last so that it is complete.
+<DT><DD>
+The page has a check box for every GLB it can show: the .glb files in the output
+directory, with <B>mesh.glb</B> and <B>track.glb</B> first, and then the .glb files in the
+web root beside the output directory, such as the product of <B>mbgrd2gltf</B>.
+<B>mesh.glb</B> and <B>track.glb</B> are shown when the page opens; the others are
+loaded when first switched on. The chunk files are not listed. GLBs from the web
+root line up with the mesh only if they use the same GeoOrigin. Browsers will not
+load GLB files from a file URL, so the page must be served.
+<DT><B>pointcloud-local.xyz</B>
+
+<DD>
+Optional XYZ point cloud in the same local Cartesian coordinate frame as
+<B>mesh.glb</B>.
+<DT><B>pointcloud-ecef.xyz</B>
+
+<DD>
+Optional WGS84 Earth-Centered, Earth-Fixed XYZ point cloud.
+<DT><B>oriented-pointcloud-ecef.ply</B>
+
+<DD>
+Optional oriented ECEF point cloud.
+<DT><B>pointcloud.glb</B>
+
+<DD>
+Optional diagnostic point cloud GLB, colored by height.
+<DT><B>normals.glb</B>
+
+<DD>
+Optional diagnostic normal-vector GLB.
+<DT><B>origins.glb</B>
+
+<DD>
+Optional diagnostic sensor-origin-ray GLB.
+<DT><B>track.glb</B>
+
+<DD>
+Optional sensor track, drawn as line segments through the sensor position of each
+ping that contributes an accepted sounding. The track is broken where the swath
+file changes, where the time runs backwards, and where the time between two pings
+is more than ten times the median ping interval of the file, so that it does not
+run straight across the turns between survey lines or across gaps in the data.
+</DL>
+<A NAME="lbAI">&nbsp;</A>
+<H2>PROCESSING NOTES</H2>
+
+<P>
+
+<B>Sounding filtering</B>
+
+<BR>
+
+<B>mbmesh</B> uses MB-System datalist processing and accepts valid bathymetry
+soundings. Geographic filtering is applied when <B>-R</B> is specified.
+<P>
+
+<B>Coordinate frame</B>
+
+<BR>
+
+<B>mbmesh</B> converts each sounding and sensor position to WGS84 ECEF
+coordinates and then to a local east-north-up frame (see above). Sounding
+elevation is taken as negative bathymetry, and sensor elevation as negative
+sensor depth, both treated as heights above the WGS84 ellipsoid. The optional
+ECEF point-cloud outputs apply the exact inverse transform.
+<P>
+
+<B>Chunked reconstruction</B>
+
+<BR>
+
+A single screened-Poisson grid covers the bounding box of its input, so memory
+and run time grow quickly with survey size and level of detail. In chunked mode
+the survey is divided into square horizontal chunks on a fixed lattice anchored at
+the local-frame origin. Each chunk is reconstructed from its own points plus a
+surrounding halo of neighboring points, on a Poisson grid aligned to a lattice
+shared by all chunks, and keeps only the triangles whose centroids fall inside
+it. Chunks are reconstructed in parallel and delivered in chunk order. All
+soundings are still read into memory before chunking, and chunk edges are not
+welded, so small steps or cracks can occur where chunks meet.
+<P>
+
+<B>Automatic settings</B>
+
+<BR>
+
+The program estimates point spacing from nearest-neighbor distances inside blocks
+of consecutive soundings, which does not depend on the number of soundings, and derives
+default normal-estimation, screened-Poisson, marching-cubes, and support
+trimming settings from the data and requested level of detail.
+<P>
+
+<B>Support trimming</B>
+
+<BR>
+
+Unsupported mesh regions are removed after marching cubes, except for the voids
+inside the surveyed surface that <B>--void-size</B> puts back. If trimming removes
+the entire mesh, <B>mbmesh</B> exits with an error rather than writing an empty
+surface.
+<P>
+
+<A NAME="lbAJ">&nbsp;</A>
+<H2>MB-SYSTEM INTEGRATION</H2>
+
+<P>
+
+<B>mbmesh</B> integrates with the MB-System datalist processing framework and can
+read swath files in MB-System supported formats.
+<A NAME="lbAK">&nbsp;</A>
+<H2>AUTHOR</H2>
+
+<P>
+
+Led by Mike McCann, Monterey Bay Aquarium Research Institute, who also leads <B>mbgrd2gltf</B> and <B>mbglb2tiles</B>, the other programs of this suite, within the MB-System architecture of David W. Caress and Dale N. Chayes.
+<BR>
+
+Initial mbmesh implementation (PR #1584: reading swath datalists, projected and ECEF XYZ and GLB point clouds, the X3DOM
+viewer page, build, documentation and the mbm_tmap tiling macro): CSUMB Capstone - Spring 2026:
+Jorge Barrera-Simental, Kevin Crapo, Joceline Cortez-Arellano, Noah Mckegney, Lyn Larson, Metztli Herrera, Andre Gutierrez and David Martinez
+<BR>
+
+Construction and architectural layout of the mesh reconstruction pipeline (datalist reader, normal estimation, screened
+Poisson reconstruction, marching cubes, support trimming and the output writers): CSUMB Capstone - Summer 2026, Daniel
+Karnofel and Benjamin Shimek
+<BR>
+
+Continued refinement: Mike McCann (supervising Claude, an AI coding agent from Anthropic), MBARI (issues #1559 and #1629): ECEF frame and <B>--geoorigin</B>, chunked threaded
+reconstruction, Draco compression, OGC 3D Tiles tilesets with levels of detail for X3DOM (<B>mbglb2tiles</B>), viewer
+and survey pages, height colors
+<A NAME="lbAL">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mb-system.html">mb-system</A></B>(1),
+
+<B><A HREF="mbglb2tiles.html">mbglb2tiles</A></B>(1),
+
+<B><A HREF="mbgrid.html">mbgrid</A></B>(1),
+
+<B><A HREF="mbgrd2gltf.html">mbgrd2gltf</A></B>(1),
+
+<B><A HREF="mbgrdviz.html">mbgrdviz</A></B>(1)
+
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAD">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAE">OPTIONS</A><DD>
+<DT><A HREF="#lbAF">OUTPUT OPTIONS</A><DD>
+<DT><A HREF="#lbAG">EXAMPLES</A><DD>
+<DT><A HREF="#lbAH">OUTPUT FILES</A><DD>
+<DT><A HREF="#lbAI">PROCESSING NOTES</A><DD>
+<DT><A HREF="#lbAJ">MB-SYSTEM INTEGRATION</A><DD>
+<DT><A HREF="#lbAK">AUTHOR</A><DD>
+<DT><A HREF="#lbAL">SEE ALSO</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 7 September 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

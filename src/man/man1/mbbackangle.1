@@ -9,12 +9,49 @@ the grazing angle with the seafloor.
 Version 5.0
 
 .SH SYNOPSIS
-\fBmbbackangle\fP [\fB\-A\fIkind\fP
-\fB\-C\fP \fB\-D\fP \fB\-F\fIformat\fP
-\fB\-G\fIkind/angle/min/max/nx/ny\fP
-\fB\-I\fIfile\fP
-\fB\-N\fInangle/anglemax\fP \fB\-P\fIpings\fP \fB\-Q\fP
-\fB\-R\fIrefangle\fP \fB-S\fP \fB\-T\fItopogridfile\fP \fB\-Z\fIaltitude\fP \fB\-V \-H\fP]
+\fBmbbackangle\fP
+.br
+[--data-kind=kind {-Akind}
+.br
+--beam-pattern-mode=mode[/beamwidth/depression] {-Bmode[/beamwidth/depression]}
+.br
+--symmetric-correction {-C}
+.br
+--dump-output {-D}
+.br
+--format=format {-Fformat}
+.br
+--output-grid=gridmode/angle/min/max/n_columns/n_rows {-Ggridmode/angle/min/max/n_columns/n_rows}
+.br
+--help {-H}
+.br
+--input=file {-Ifile}
+.br
+--angle-bins=nangles/angle_max {-Nnangles/angle_max}
+.br
+--average=db|linear {-Mdb|linear}
+.br
+--response=file {-Ofile}
+.br
+--response-only
+.br
+--remove-lambert
+.br
+--pings-average=pings {-Ppings}
+.br
+--slope-correction {-Q}
+.br
+--reference-angle=refangle {-Rrefangle}
+.br
+--reference-interval=min/max {-Emin/max}
+.br
+--skip-existing {-S}
+.br
+--topography-grid=topogridfile {-Ttopogridfile}
+.br
+--verbose {-V}
+.br
+--altitude=altitude {-Zaltitude}]
 
 .SH DESCRIPTION
 The program \fBmbbackangle\fP reads a swath sonar data file
@@ -48,6 +85,24 @@ of the pings used to generate that table. The swath file's
 \fBmbprocess\fP parameter file is also modified (or created if necessary)
 so that sidescan or amplitude correction is enabled.
 
+If a swath file's parameter file asks \fBmbprocess\fP to reduce the
+amplitude and sidescan to backscattering strength (BSLEVELMODE 1, see
+\fBmbprocess\fP), \fBmbbackangle\fP applies the same reduction, with the
+same seafloor, beamwidths and Lambert setting, before it builds the tables,
+so that the tables describe the values they will correct. The grazing
+angles of the tables still follow the \fB\-Q\fP and \fB\-T\fP options;
+a warning is given when they differ from the reduction's seafloor
+(BSLEVELSLOPE), since values are then reduced and corrected at
+different angles.
+
+Likewise, if the parameter file asks \fBmbprocess\fP to recalculate the
+sidescan (SSRECALCMODE 1), \fBmbbackangle\fP recalculates it in the same
+way, with the same pixel size, swath width and interpolation, before it
+builds the sidescan tables. \fBmbprocess\fP applies the tables to the
+recalculated sidescan, which can differ from the sidescan stored in the
+file (for example after beams were edited, or when the file was
+preprocessed with an older version).
+
 The correction tables are read and interpolated according to ping time
 by \fBmbprocess\fP. The correction value for each amplitude or sidescan
 sample is also interpolated using the samples apparent grazing angle.
@@ -76,6 +131,11 @@ shellscripts that, when executed, will generate plots of the gridded
 histograms overlain with the amplitude versus grazing angle tables in
 the ".aga" and ".sga" files.
 
+If the \fB\-\-response\fP option is used, then \fBmbbackangle\fP also writes
+the angular response of the data, the backscatter as a function of
+the incidence angle, as a product of its own (section ANGULAR RESPONSE
+FILE below). The correction tables are not changed by this option.
+
 If the \fB-S\fP option is used, then \fBmbbackangle\fP skips processing of any swath
 files that have existing amplitude and/or sidecan correction files from a prior use of
 the program.
@@ -99,14 +159,24 @@ Christian do Santos Ferreira
 
 .SH OPTIONS
 .TP
-.B \-A
-\fIkind\fP
-.br
+.B \-\-data\-kind=kind \-Akind
 Determines if beam amplitude (\fIkind\fP = 1)
 and/or sidescan (\fIkind\fP = 2) data will be processed.
 Default: both amplitude and sidescan data are processed.
 .TP
-.B \-C
+.B \-\-beam\-pattern\-mode=mode[/beamwidth/depression] \-Bmode[/beamwidth/depression]
+Sets the algorithm used to represent the sonar's beam pattern when
+generating the amplitude and/or sidescan versus grazing angle tables.
+If \fImode\fP = 0, an empirical correction is used: the table is defined
+directly by the average amplitude or sidescan value observed at each
+grazing angle bin. If \fImode\fP = 1, a parametric model combining a
+Gaussian transmit/receive beam pattern with spherical spreading is used
+instead; in this case \fIssbeamwidth\fP sets the effective angular beam
+width in degrees of the sidescan sonar, and \fIssdepression\fP sets the
+sonar's depression angle from the horizontal in degrees.
+Default: \fImode\fP = 0; \fIssbeamwidth\fP = 50.0; \fIssdepression\fP = 20.0.
+.TP
+.B \-\-symmetric\-correction \-C
 Normally, \fBmbbackangle\fP produces a table of amplitude vs
 grazing angle values which is asymmetric about the vertical
 (zero angle) axis. If \fB\-C\fP is specified, the amplitude
@@ -115,22 +185,18 @@ Generally, it is better to not use this option in \fBmbbackangle\fP,
 and to instead use \fBmbset\fP to set symmetric or asymmetric
 sidescan correction in the \fBmbprocess\fP parameter file.
 .TP
-.B \-D
+.B \-\-dump\-output \-D
 This option causes \fBmbbackangle\fP to dump the output to
 stdout rather than to ".sga" or ".aga" files..
 .TP
-.B \-F
-\fIformat\fP
-.br
+.B \-\-format=format \-Fformat
 Sets the \fBMBIO\fP integer format identifier
 for the input file specified with the
 \fB\-I\fP option. By default, \fBmbbackangle\fP
 infers the format from the "*.mbXX" \fBMB-System\fP suffix
 convention.
 .TP
-.B \-G
-\fIkind/angle/min/max/nx/ny\fP
-.br
+.B \-\-output\-grid=gridmode/angle/min/max/n_columns/n_rows \-Ggridmode/angle/min/max/n_columns/n_rows
 This option causes \fBmbbackangle\fP to output gridded histograms
 of the amplitude versus grazing angle data for each swath file
 processed. The program also generates a shellscript to produce a
@@ -145,13 +211,11 @@ x-dimension, and \fIny\fP bins of backscatter value extending from \fImin\fP to 
 y-dimension. The values of the histogram are normalized so that they sum
 to 1000.0 within each angle bin.
 .TP
-.B \-H
+.B \-\-help \-H
 This "help" flag causes the program to print out a description
 of its operation and then exit immediately.
 .TP
-.B \-I
-\fIfilename\fP
-.br
+.B \-\-input=file \-Ifile
 Sets the input filename. If \fIformat\fP > 0 (set with the
 \fB\-F\fP option) then the swath sonar data contained in \fIinfile\fP
 is read and processed. If \fIformat\fP < 0, then \fIinfile\fP
@@ -169,9 +233,7 @@ format supported by \fBMBIO\fP. A list of the swath sonar data formats
 currently supported by \fBMBIO\fP and their identifier values
 is given in the \fBMBIO\fP manual page. Default: \fIinfile\fP = "datalist.mb-1".
 .TP
-.B \-N
-\fInangle/angle\fP
-.br
+.B \-\-angle\-bins=nangles/angle_max \-Nnangles/angle_max
 The amplitude vs grazing angle table is calculated by binning the
 amplitude values according to their grazing angles and averaging
 the amplitudes within each bin. This option sets the number of
@@ -182,9 +244,7 @@ grazing angle bins (\fInangle\fP) and the maximum angle considered
 so that the middle bin is centered on the angle 0.0.
 Default: \fInangle\fP = 81, \fIangle\fP = 80.0.
 .TP
-.B \-P
-\fIpings\fP
-.br
+.B \-\-pings\-average=pings \-Ppings
 Sets the number of pings to be read and averaged for each
 amplitude vs grazing angle table. The output "*.sga" or ".aga" files
 will generally contain many tables, each with a timestamp
@@ -193,41 +253,83 @@ each table. A table may be output averaged over a lesser number
 of beams if a time gap is encountered in the data, and also at
 the end of the file. Default: \fIpings\fP = 50.
 .TP
-.B \-Q
+.B \-\-average=db|linear \-Mdb|linear
+Sets how the values of an angle bin are averaged into the table. With
+\fBdb\fP (the default, and the behaviour of earlier versions) the
+values in dB are averaged. With \fBlinear\fP the table value is the
+mean of the linear intensities 10^(value/10), given in dB, which is
+what a mean backscattering strength is; for speckle the dB mean lies
+up to 2.5 dB below it, by an amount that can change with the angle.
+The standard deviation in the table stays that of the dB values.
+Tables made with \fBlinear\fP carry the comment line "## Averaging:
+linear". Values of formats stored as linear amplitudes are averaged as
+they are in either case.
+.TP
+.B \-\-response=file \-Ofile
+Writes the angular response of the data to \fIfile\fP (suggested
+suffix ".bar"): for each correction table window, and for the whole
+input, the number of values, the mean of the linear intensities, the
+mean and the standard deviation in dB per angle bin. The windows are
+the same as those of the correction tables (\fB\-P\fP), so the angles
+and the values are exactly those the tables are made from. One file
+is written for the whole input; each window names its swath file.
+.TP
+.B \-\-response\-only
+With \fB\-\-response\fP: writes only the angular response. No correction
+tables, grids or plots are made, and parameter files are not changed.
+.TP
+.B \-\-remove\-lambert
+With \fB\-\-response\-only\fP: removes the sonar's Lambert's law flattening
+in the backscatter level reduction of this run (as BSLEVELLAMBERT 1 would, see
+\fBmbprocess\fP(1)), whatever the parameter files say. This gives the
+backscattering strength against incidence angle that \fBmbbackara\fP(1)
+needs while the imagery chain keeps Lambert's law. Files whose level reduction
+is off are not affected (a warning names them). Not allowed without
+\fB\-\-response\-only\fP, so that correction tables are never made from values
+\fBmbprocess\fP does not produce.
+.TP
+.B \-\-slope\-correction \-Q
 By default, \fBmbbackangle\fP does not use seafloor slopes in
 calculating the grazing angles for each amplitude beam and sidescan
 pixel. This option causes the program to calculate acrosstrack slopes
 from swath bathymetry, if available, and to factor these slopes
 into the grazing angle calculation for each data point.
 .TP
-.B \-R
-\fIrefangle\fP
+.B \-\-reference\-angle=refangle \-Rrefangle
 Sets the reference angle that will be used by \fBmbprocess\fP in
 applying the amplitude and/or sidescan correction tables generated
 by \fBmbbackangle\fP. Default: \fIrefangle\fP = 30.0 degrees.
 .TP
-.B \-S
+.B \-\-reference\-interval=min/max \-Emin/max
+Sets a reference interval (degrees) in the parameter files
+(AMPCORRREFERENCE, SSCORRREFERENCE): \fBmbprocess\fP then brings
+the corrected values to the mean of the correction table from
+\fImin\fP to \fImax\fP on both sides, instead of to its value at
+the reference angle. An interval on the oblique plateau, for example
+30/50, averages many angle bins and so carries less noise than a
+single angle. \fImax\fP not above \fImin\fP (e.g. 0/0) removes
+the interval. Without this option the parameter files keep any
+interval they have.
+.TP
+.B \-\-skip\-existing \-S
 This option causes \fBmbbackangle\fP to skip processing of input raw swath files that have 
 previously processed and are up to date, as evidenced by the existence of amplitude 
 and/or sidescan correction table files older than the raw files and beam edits.
 .TP
-.B \-T
-\fItopogridfile\fP
+.B \-\-topography\-grid=topogridfile \-Ttopogridfile
 By default, \fBmbbackangle\fP does not use seafloor slopes in
 calculating the grazing angles for each amplitude beam and sidescan
 pixel. This option causes the program to calculate acrosstrack slopes
 using the topography grid \fItopogridfile\fP, and to factor these slopes
 into the grazing angle calculation for each data point.
 .TP
-.B \-V
+.B \-\-verbose \-V
 Normally, \fBmbbackangle\fP works "silently" without outputting
 anything to the stderr stream.  If the
 \fB\-V\fP flag is given, then \fBmbmask\fP works in a "verbose" mode and
 outputs the program version being used and all error status messages.
 .TP
-.B \-Z
-\fIdepth\fP
-.br
+.B \-\-altitude=altitude \-Zaltitude
 This option specifies a default sonar altitude value in meters to be
 used whenever bathymetry values are unavailable. A flat seafloor
 (zero slope) will be assumed wherever the default depth needs
@@ -237,6 +339,60 @@ than the bathymetry). If this option is not specified, any
 amplitude or sidescan values without associated bathymetry
 information will not be used in calculating the amplitude
 vs grazing angle table.
+
+.SH ANGULAR RESPONSE FILE
+The file written with \fB\-\-response\fP is a text file. Lines
+beginning with "##" describe the run. Each window then begins with
+comment lines giving, in this order:
+.br
+# window: the table number within its swath file, or "total"
+.br
+# data: "beam amplitude" or "sidescan"
+.br
+# file: the swath file (for "total", the input)
+.br
+# pings: the number of pings
+.br
+# time: the mean time (date and seconds since 1970)
+.br
+# position: the mean longitude and latitude of the sonar
+.br
+# heading: the mean heading (degrees)
+.br
+# depth: the mean depth below the sonar plus the sonar depth (m)
+.br
+# slope: the mean and standard deviation of the across-track seafloor
+slope of the pings (degrees, from a straight-line fit of the soundings,
+positive when the seafloor is deeper to starboard)
+.br
+# level_state: the processing level of the values, as the MB_RADIO_*
+bits of \fBmb_extract_radiometry\fP (\fBmbio\fP(3)), followed by
+"mixed" if the pings of the window differ; "unknown" for formats
+without this information
+.br
+# bslevel: BSLEVELMODE, BSLEVELSLOPE and BSLEVELLAMBERT of the parameter file
+.br
+# bspattern: BSPATTERNMODE and BSPATTERNFILE of the parameter file
+.br
+# side: for each side of the swath (port, starboard) with values, the mean
+longitude, latitude, depth (m) and across-track distance (m, positive to
+starboard) of its values, and their number (file format 1.1)
+.br
+(the last three are not given for the window "total"). Then one line per
+angle bin with values: the angle at the bin centre (degrees, negative
+to port), the number of values, the mean of the linear intensities
+10^(value/10) given in dB, the mean of the values in dB, and their
+standard deviation in dB. A line with a single "#" ends the window.
+Values of formats stored as linear amplitudes are converted to dB.
+
+The angles are the grazing angles \fBmbbackangle\fP uses for the
+tables (with \fB\-Q\fP or \fB\-T\fP, on the seafloor slope).
+The values are those the tables are made from: after the backscatter
+level reduction and the beam pattern calibration when the parameter
+file asks for them (BSLEVELMODE, BSPATTERNMODE), and before any
+angle correction. For speckle that follows Rayleigh statistics the mean
+in dB lies about 2.5 dB below the mean of the linear intensities; a
+smaller difference shows values that were already averaged.
 
 .SH EXAMPLE
 Suppose one has a Simrad EM300 data file called
@@ -396,7 +552,8 @@ in mbari_1998_988_msn.mb57.sga looks like:
  	#
 
 .SH SEE ALSO
-\fBmbsystem\fP(1), \fBmbprocess\fP(1), \fBmbset\fP(1), \fBmbfilter\fP(1)
+\fBmbsystem\fP(1), \fBmbprocess\fP(1), \fBmbset\fP(1), \fBmbfilter\fP(1),
+\fBmbbackara\fP(1), \fBmbbackpattern\fP(1)
 
 .SH BUGS
 None worth bragging about.

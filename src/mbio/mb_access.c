@@ -29,6 +29,7 @@
  * Date:  October 1, 2000
  */
 
+#include <assert.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@
 #include "mb_define.h"
 #include "mb_format.h"
 #include "mb_io.h"
+#include "mb_process.h"
 #include "mb_segy.h"
 #include "mb_status.h"
 
@@ -324,7 +326,7 @@ int mb_sonartype(int verbose, void *mbio_ptr, void *store_ptr, int *sonartype, i
 
   /* Some systems are definitively sidescans */
   else if (mb_io_ptr->system == MB_SYS_MSTIFF || mb_io_ptr->system == MB_SYS_JSTAR || mb_io_ptr->system == MB_SYS_BENTHOS ||
-           mb_io_ptr->system == MB_SYS_IMAGE83P) {
+           mb_io_ptr->system == MB_SYS_IMAGE83P || mb_io_ptr->system == MB_SYS_HISAS) {
     *sonartype = MB_TOPOGRAPHY_TYPE_SIDESCAN;
   }
 
@@ -409,20 +411,271 @@ int mb_preprocess(int verbose, void *mbio_ptr, void *store_ptr, void *platform_p
   /* get mbio descriptor */
   struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
 
-  /* call the appropriate mbsys_ extraction routine */
+  /* call the appropriate mbsys_ extraction routine, falling back on the
+   * generic (format-independent) preprocessing implementation if this
+   * format has not registered its own - this makes platform-based
+   * preprocessing available for every format, not just those with a
+   * dedicated mb_io_preprocess function
+   * - a NULL store_ptr indicates the pre-reading call used by some formats
+   *   to set special read behavior; there is nothing for the generic
+   *   implementation to do in that case */
   int status = MB_SUCCESS;
+  *error = MB_ERROR_NO_ERROR;
   if (mb_io_ptr->mb_io_preprocess != NULL) {
     status = (*mb_io_ptr->mb_io_preprocess)(verbose, mbio_ptr, store_ptr, platform_ptr, preprocess_pars_ptr, error);
   }
 
-  else {
-    status = MB_FAILURE;
-    *error = MB_ERROR_BAD_SYSTEM;
+  else if (store_ptr != NULL) {
+    status = mb_preprocess_generic(verbose, mbio_ptr, store_ptr, platform_ptr, preprocess_pars_ptr, error);
   }
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
     fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:         %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:        %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+/* 	function mb_preprocess_generic implements the standard,
+	format-independent attitude/navigation/bathymetry recalculation
+	applied when the i/o module for the current format has not
+	registered its own mb_io_preprocess function. It is installed as
+	the fallback used by mb_preprocess() (see above) so that
+	platform-based preprocessing - lever arm repositioning and
+	attitude-driven rigid rotation of the already-extracted bathymetry -
+	is available for every format, not just those with a dedicated
+	preprocess function. This mirrors the "standard preprocessing" that
+	mbpreprocess applied inline when mb_preprocess() returned failure. */
+int mb_preprocess_generic(int verbose, void *mbio_ptr, void *store_ptr, void *platform_ptr, void *preprocess_pars_ptr, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:                    %d\n", verbose);
+    fprintf(stderr, "dbg2       mbio_ptr:                   %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:                  %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       platform_ptr:               %p\n", (void *)platform_ptr);
+    fprintf(stderr, "dbg2       preprocess_pars_ptr:        %p\n", (void *)preprocess_pars_ptr);
+  }
+
+  assert(mbio_ptr != NULL);
+  assert(preprocess_pars_ptr != NULL);
+
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+  struct mb_preprocess_struct *pars = (struct mb_preprocess_struct *)preprocess_pars_ptr;
+
+  *error = MB_ERROR_NO_ERROR;
+  int status = MB_SUCCESS;
+
+  /* a NULL store_ptr indicates the pre-reading call - there is no
+     stored record to recalculate, so do nothing */
+  if (store_ptr == NULL) {
+    if (verbose >= 2) {
+      fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+      fprintf(stderr, "dbg2       status:        %d\n", status);
+    }
+    return status;
+  }
+
+  /* make sure the scratch arrays used to extract/reinsert bathymetry are large enough */
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(char),
+                              (void **)&mb_io_ptr->generic_preprocess_beamflag, error);
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double),
+                              (void **)&mb_io_ptr->generic_preprocess_bath, error);
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double),
+                              (void **)&mb_io_ptr->generic_preprocess_amp, error);
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double),
+                              (void **)&mb_io_ptr->generic_preprocess_bathacrosstrack, error);
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double),
+                              (void **)&mb_io_ptr->generic_preprocess_bathalongtrack, error);
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double),
+                              (void **)&mb_io_ptr->generic_preprocess_ss, error);
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double),
+                              (void **)&mb_io_ptr->generic_preprocess_ssacrosstrack, error);
+  status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double),
+                              (void **)&mb_io_ptr->generic_preprocess_ssalongtrack, error);
+  if (status != MB_SUCCESS)
+    return status;
+
+  char *beamflag = mb_io_ptr->generic_preprocess_beamflag;
+  double *bath = mb_io_ptr->generic_preprocess_bath;
+  double *amp = mb_io_ptr->generic_preprocess_amp;
+  double *bathacrosstrack = mb_io_ptr->generic_preprocess_bathacrosstrack;
+  double *bathalongtrack = mb_io_ptr->generic_preprocess_bathalongtrack;
+  double *ss = mb_io_ptr->generic_preprocess_ss;
+  double *ssacrosstrack = mb_io_ptr->generic_preprocess_ssacrosstrack;
+  double *ssalongtrack = mb_io_ptr->generic_preprocess_ssalongtrack;
+  char comment[MB_COMMENT_MAXLINE];
+
+  /* extract the currently stored survey record */
+  int kind;
+  int time_i[7];
+  double time_d;
+  double navlon, navlat, speed, heading;
+  int nbath, namp, nss;
+  status = mb_extract(verbose, mbio_ptr, store_ptr, &kind, time_i, &time_d, &navlon, &navlat, &speed, &heading, &nbath,
+                      &namp, &nss, beamflag, bath, amp, bathacrosstrack, bathalongtrack, ss, ssacrosstrack, ssalongtrack,
+                      comment, error);
+
+  /* only survey-type records with bathymetry are recalculated here */
+  if (status != MB_SUCCESS ||
+      !(kind == MB_DATA_DATA || kind == MB_DATA_SUBBOTTOM_MCS || kind == MB_DATA_SUBBOTTOM_CNTRBEAM ||
+        kind == MB_DATA_SUBBOTTOM_SUBBOTTOM || kind == MB_DATA_SIDESCAN2 || kind == MB_DATA_SIDESCAN3 ||
+        kind == MB_DATA_WATER_COLUMN)) {
+    if (verbose >= 2) {
+      fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+      fprintf(stderr, "dbg2       status:        %d\n", status);
+    }
+    return status;
+  }
+
+  /* get the raw (as stored) navigation, attitude, and altitude */
+  double draft_org, roll_org, pitch_org, heave_org;
+  status = mb_extract_nav(verbose, mbio_ptr, store_ptr, &kind, time_i, &time_d, &navlon, &navlat, &speed, &heading,
+                          &draft_org, &roll_org, &pitch_org, &heave_org, error);
+  double sensordepth_org, altitude_org;
+  status &= mb_extract_altitude(verbose, mbio_ptr, store_ptr, &kind, &sensordepth_org, &altitude_org, error);
+  const double navlon_org = navlon;
+  const double navlat_org = navlat;
+  const double speed_org = speed;
+  const double heading_org = heading;
+
+  /* apply a timestamp correction requested by the caller (e.g. a duplicate-
+     timestamp or time-jump kluge applied upstream) */
+  if (pars->timestamp_changed) {
+    time_d = pars->time_d;
+    mb_get_date(verbose, time_d, time_i);
+  }
+
+  /* interpolate corrected navigation, sensordepth, heading, altitude, and
+     attitude from the (already platform-corrected, see
+     mb_platform_apply_flipsign_attitude/heading) merged asynchronous series
+     supplied by the caller, evaluated at this ping's own timestamp - this is
+     the same pattern used internally by format-specific preprocess functions
+     such as mbsys_reson7k3_preprocess() */
+  int jnav = 0, jsensordepth = 0, jheading = 0, jaltitude = 0, jattitude = 0;
+  int interp_error = MB_ERROR_NO_ERROR;
+  bool nav_changed = false;
+  if (pars->n_nav > 0) {
+    mb_linear_interp_longitude(verbose, pars->nav_time_d - 1, pars->nav_lon - 1, pars->n_nav, time_d, &navlon, &jnav,
+                                &interp_error);
+    mb_linear_interp_latitude(verbose, pars->nav_time_d - 1, pars->nav_lat - 1, pars->n_nav, time_d, &navlat, &jnav,
+                              &interp_error);
+    if (pars->nav_speed != NULL)
+      mb_linear_interp(verbose, pars->nav_time_d - 1, pars->nav_speed - 1, pars->n_nav, time_d, &speed, &jnav,
+                        &interp_error);
+    nav_changed = (navlon != navlon_org || navlat != navlat_org || speed != speed_org);
+  }
+  double sensordepth = sensordepth_org;
+  bool sensordepth_changed = false;
+  if (pars->n_sensordepth > 0) {
+    mb_linear_interp(verbose, pars->sensordepth_time_d - 1, pars->sensordepth_sensordepth - 1, pars->n_sensordepth, time_d,
+                      &sensordepth, &jsensordepth, &interp_error);
+    sensordepth_changed = (sensordepth != sensordepth_org);
+  }
+  bool heading_changed = false;
+  if (pars->n_heading > 0) {
+    mb_linear_interp_heading(verbose, pars->heading_time_d - 1, pars->heading_heading - 1, pars->n_heading, time_d,
+                              &heading, &jheading, &interp_error);
+    heading_changed = (heading != heading_org);
+  }
+  double altitude = altitude_org;
+  bool altitude_changed = false;
+  if (pars->n_altitude > 0) {
+    mb_linear_interp(verbose, pars->altitude_time_d - 1, pars->altitude_altitude - 1, pars->n_altitude, time_d, &altitude,
+                      &jaltitude, &interp_error);
+    altitude_changed = (altitude != altitude_org);
+  }
+  double roll = roll_org;
+  double pitch = pitch_org;
+  double heave = heave_org;
+  bool attitude_changed = false;
+  if (pars->n_attitude > 0) {
+    mb_linear_interp(verbose, pars->attitude_time_d - 1, pars->attitude_roll - 1, pars->n_attitude, time_d, &roll,
+                      &jattitude, &interp_error);
+    mb_linear_interp(verbose, pars->attitude_time_d - 1, pars->attitude_pitch - 1, pars->n_attitude, time_d, &pitch,
+                      &jattitude, &interp_error);
+    mb_linear_interp(verbose, pars->attitude_time_d - 1, pars->attitude_heave - 1, pars->n_attitude, time_d, &heave,
+                      &jattitude, &interp_error);
+    attitude_changed = (roll != roll_org || pitch != pitch_org || heave != heave_org);
+  }
+  double draft = draft_org;
+  if (sensordepth_changed || attitude_changed) {
+    draft = sensordepth - heave;
+  }
+
+  /* if a platform model is available, reposition and reorient from the
+     roll-pitch/heading sensor to the target sensor (typically the sonar) */
+  double roll_delta = 0.0;
+  double pitch_delta = 0.0;
+  if (platform_ptr != NULL && pars->target_sensor >= 0) {
+    status = mb_platform_position(verbose, platform_ptr, pars->target_sensor, 0, navlon, navlat, sensordepth, heading,
+                                  roll, pitch, &navlon, &navlat, &sensordepth, error);
+    draft = sensordepth - heave;
+    nav_changed = true;
+    sensordepth_changed = true;
+
+    status = mb_platform_orientation_target(verbose, platform_ptr, pars->target_sensor, 0, heading, roll, pitch,
+                                            &heading, &roll, &pitch, error);
+    roll_delta = roll - roll_org;
+    pitch_delta = pitch - pitch_org;
+    if (roll_delta != 0.0 || pitch_delta != 0.0)
+      attitude_changed = true;
+  }
+
+  /* if attitude changed apply rigid rotations to the already-extracted bathymetry */
+  if (attitude_changed) {
+    for (int i = 0; i < nbath; i++) {
+      if (beamflag[i] != MB_FLAG_NULL) {
+        /* strip off original heave + draft */
+        bath[i] -= sensordepth_org;
+        /* rotate beam by the change in roll and pitch (heading held fixed) */
+        mb_platform_math_attitude_rotate_beam(verbose, bathacrosstrack[i], bathalongtrack[i], bath[i], roll_delta,
+                                              pitch_delta, 0.0, &(bathacrosstrack[i]), &(bathalongtrack[i]), &(bath[i]),
+                                              error);
+        /* add heave and draft back in */
+        bath[i] += sensordepth_org;
+      }
+    }
+  }
+
+  /* recalculate bathymetry for the change in sensor depth */
+  if (sensordepth_changed) {
+    const double depth_offset_change = draft - draft_org;
+    for (int i = 0; i < nbath; i++) {
+      if (beamflag[i] != MB_FLAG_NULL) {
+        bath[i] += depth_offset_change;
+      }
+    }
+  }
+
+  /* reinsert the corrected navigation and attitude */
+  if (pars->timestamp_changed || nav_changed || heading_changed || sensordepth_changed || attitude_changed) {
+    status = mb_insert_nav(verbose, mbio_ptr, store_ptr, time_i, time_d, navlon, navlat, speed, heading, draft, roll,
+                            pitch, heave, error);
+  }
+
+  /* reinsert the corrected altitude */
+  if (altitude_changed) {
+    status = mb_insert_altitude(verbose, mbio_ptr, store_ptr, sensordepth, altitude, error);
+    if (status == MB_FAILURE) {
+      status = MB_SUCCESS;
+      *error = MB_ERROR_NO_ERROR;
+    }
+  }
+
+  /* reinsert the corrected bathymetry */
+  if (!pars->no_change_survey && (attitude_changed || sensordepth_changed)) {
+    status = mb_insert(verbose, mbio_ptr, store_ptr, kind, time_i, time_d, navlon, navlat, speed, heading, nbath, namp,
+                        nss, beamflag, bath, amp, bathacrosstrack, bathalongtrack, ss, ssacrosstrack, ssalongtrack,
+                        comment, error);
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
     fprintf(stderr, "dbg2       error:         %d\n", *error);
     fprintf(stderr, "dbg2  Return status:\n");
     fprintf(stderr, "dbg2       status:        %d\n", status);
@@ -503,16 +756,12 @@ int mb_extract_platform(int verbose, void *mbio_ptr, void *store_ptr, int *kind,
       fprintf(stderr, "dbg2       platform->sensors[%2d].capability2:          %d\n", i, platform->sensors[i].capability2);
       fprintf(stderr, "dbg2       platform->sensors[%2d].num_offsets:          %d\n", i, platform->sensors[i].num_offsets);
       for (int j = 0; j < platform->sensors[i].num_offsets; j++) {
-        fprintf(stderr, "dbg2       platform->sensors[%2d].offsets[%d].position_offset_mode:          %d\n", i, j,
-                platform->sensors[i].offsets[j].position_offset_mode);
         fprintf(stderr, "dbg2       platform->sensors[%2d].offsets[%d].position_offset_x:          %f\n", i, j,
                 platform->sensors[i].offsets[j].position_offset_x);
         fprintf(stderr, "dbg2       platform->sensors[%2d].offsets[%d].position_offset_y:          %f\n", i, j,
                 platform->sensors[i].offsets[j].position_offset_y);
         fprintf(stderr, "dbg2       platform->sensors[%2d].offsets[%d].position_offset_z:          %f\n", i, j,
                 platform->sensors[i].offsets[j].position_offset_z);
-        fprintf(stderr, "dbg2       platform->sensors[%2d].offsets[%d].attitude_offset_mode:          %d\n", i, j,
-                platform->sensors[i].offsets[j].attitude_offset_mode);
         fprintf(stderr, "dbg2       platform->sensors[%2d].offsets[%d].attitude_offset_heading:      %f\n", i, j,
                 platform->sensors[i].offsets[j].attitude_offset_heading);
         fprintf(stderr, "dbg2       platform->sensors[%2d].offsets[%d].attitude_offset_roll:          %f\n", i, j,
@@ -1660,6 +1909,59 @@ int mb_gains(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *tr
   return (status);
 }
 /*--------------------------------------------------------------------*/
+int mb_sonarsettings(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *frequency,
+                     double *sample_rate, double *tx_pulse_width, double *power_selection, double *gain_selection,
+                     double *absorption, double *spreading, double *sound_velocity, double *beamwidth_tx,
+                     double *beamwidth_rx, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+  }
+
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+  /* call the appropriate mbsys_ extraction routine (NULL for formats that do not
+     record per-ping sonar settings; reson7k3 is the first to implement it) */
+  int status = MB_SUCCESS;
+  if (mb_io_ptr->mb_io_sonarsettings != NULL) {
+    status = (*mb_io_ptr->mb_io_sonarsettings)(verbose, mbio_ptr, store_ptr, kind, frequency, sample_rate,
+                                               tx_pulse_width, power_selection, gain_selection, absorption,
+                                               spreading, sound_velocity, beamwidth_tx, beamwidth_rx, error);
+  }
+  else {
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_SYSTEM;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:       %d\n", *kind);
+  }
+  if (verbose >= 2 && *error == MB_ERROR_NO_ERROR) {
+    fprintf(stderr, "dbg2       frequency:       %f\n", *frequency);
+    fprintf(stderr, "dbg2       sample_rate:     %f\n", *sample_rate);
+    fprintf(stderr, "dbg2       tx_pulse_width:  %f\n", *tx_pulse_width);
+    fprintf(stderr, "dbg2       power_selection: %f\n", *power_selection);
+    fprintf(stderr, "dbg2       gain_selection:  %f\n", *gain_selection);
+    fprintf(stderr, "dbg2       absorption:      %f\n", *absorption);
+    fprintf(stderr, "dbg2       spreading:       %f\n", *spreading);
+    fprintf(stderr, "dbg2       sound_velocity:  %f\n", *sound_velocity);
+    fprintf(stderr, "dbg2       beamwidth_tx:    %f\n", *beamwidth_tx);
+    fprintf(stderr, "dbg2       beamwidth_rx:    %f\n", *beamwidth_rx);
+  }
+  if (verbose >= 2) {
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
   int mb_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error) {
   if (verbose >= 2) {
@@ -1828,6 +2130,211 @@ int mb_insert_rawss(int verbose, void *mbio_ptr, void *store_ptr, int kind, int 
     fprintf(stderr, "dbg2       error:             %d\n", *error);
     fprintf(stderr, "dbg2  Return status:\n");
     fprintf(stderr, "dbg2       status:            %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+int mb_extract_wcdimensions(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, int *nsamples_max,
+                            int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+  }
+
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+  /* call the appropriate mbsys_ extraction routine */
+  int status = MB_SUCCESS;
+  if (mb_io_ptr->mb_io_extract_wcdimensions != NULL) {
+    status = (*mb_io_ptr->mb_io_extract_wcdimensions)(verbose, mbio_ptr, store_ptr, kind, nbeams, nsamples_max, error);
+  }
+  else {
+    *nbeams = 0;
+    *nsamples_max = 0;
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_SYSTEM;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:              %d\n", *kind);
+    fprintf(stderr, "dbg2       nbeams:            %d\n", *nbeams);
+    fprintf(stderr, "dbg2       nsamples_max:      %d\n", *nsamples_max);
+    fprintf(stderr, "dbg2       error:             %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:            %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+int mb_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int nsamples_alloc, int *kind,
+                  int time_i[7], double *time_d, int *nbeams, int *nsamples_max, int *swath, double *angle_across,
+                  double *angle_along, double *sample_interval, double *soundspeed, int *start_sample, int *nsamples,
+                  double *detect_sample, float *amplitude, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       nbeams_alloc:   %d\n", nbeams_alloc);
+    fprintf(stderr, "dbg2       nsamples_alloc: %d\n", nsamples_alloc);
+  }
+
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+  /* call the appropriate mbsys_ extraction routine */
+  int status = MB_SUCCESS;
+  if (mb_io_ptr->mb_io_extract_wc != NULL) {
+    status = (*mb_io_ptr->mb_io_extract_wc)(verbose, mbio_ptr, store_ptr, nbeams_alloc, nsamples_alloc, kind, time_i,
+                                            time_d, nbeams, nsamples_max, swath, angle_across, angle_along,
+                                            sample_interval, soundspeed, start_sample, nsamples, detect_sample,
+                                            amplitude, error);
+  }
+  else {
+    *nbeams = 0;
+    *nsamples_max = 0;
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_SYSTEM;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:              %d\n", *kind);
+    fprintf(stderr, "dbg2       nbeams:            %d\n", *nbeams);
+    fprintf(stderr, "dbg2       nsamples_max:      %d\n", *nsamples_max);
+    if (status == MB_SUCCESS) {
+      fprintf(stderr, "dbg2       time_d:            %f\n", *time_d);
+      for (int i = 0; i < *nbeams; i++)
+        fprintf(stderr, "dbg2       beam:%d swath:%d angle_across:%f angle_along:%f sample_interval:%g soundspeed:%f "
+                "start_sample:%d nsamples:%d detect_sample:%f\n", i, swath[i], angle_across[i], angle_along[i],
+                sample_interval[i], soundspeed[i], start_sample[i], nsamples[i], detect_sample[i]);
+    }
+    fprintf(stderr, "dbg2       error:             %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:            %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+/* mb_extract_radiometry() reports what the stored backscatter values of a survey
+   ping already contain and the acquisition parameters they were made with.
+   Per ping: amp_state and ss_state hold MB_RADIO_* bits (mb_status.h) for the
+   beam amplitude and the sidescan; bs_normal, bs_oblique (dB), crossover_angle
+   (degrees from vertical) and range_normal (m) describe the manufacturer's
+   model of the angular response, if any; calibration_offset (dB) is a
+   user or manufacturer offset applied to every value of the ping, and
+   soundspeed (m/s) the sound speed at the transducer.
+   Per beam, in the order of the amplitude array of mb_extract(): sector is the
+   transmit sector (unique within the ping, -1 if unknown), frequency (Hz),
+   pulse_length (effective, s), absorption (dB/km), source_level
+   (dB re 1 uPa at 1 m), receive_sensitivity (dB) and tvg (dB) are the values
+   used by the sonar, ss_mean (dB) is the mean of the beam's own sidescan
+   (seabed image) samples where the format records them per beam, and rx_angle
+   (degrees) the beam pointing angle relative to the receive array. Values a
+   format does not record are returned as NAN. */
+int mb_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                          int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                          double *range_normal, double *calibration_offset, double *soundspeed, int *sector,
+                          double *frequency, double *pulse_length, double *absorption, double *source_level,
+                          double *receive_sensitivity, double *tvg, double *ss_mean, double *rx_angle, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       nbeams_alloc:   %d\n", nbeams_alloc);
+  }
+
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+  /* call the appropriate mbsys_ extraction routine */
+  int status = MB_SUCCESS;
+  if (mb_io_ptr->mb_io_extract_radiometry != NULL) {
+    status = (*mb_io_ptr->mb_io_extract_radiometry)(verbose, mbio_ptr, store_ptr, nbeams_alloc, kind, nbeams, amp_state,
+                                                    ss_state, bs_normal, bs_oblique, crossover_angle, range_normal,
+                                                    calibration_offset, soundspeed, sector, frequency, pulse_length,
+                                                    absorption, source_level, receive_sensitivity, tvg, ss_mean,
+                                                    rx_angle, error);
+  }
+  else {
+    *nbeams = 0;
+    *amp_state = MB_RADIO_UNKNOWN;
+    *ss_state = MB_RADIO_UNKNOWN;
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_SYSTEM;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:               %d\n", *kind);
+    fprintf(stderr, "dbg2       nbeams:             %d\n", *nbeams);
+    fprintf(stderr, "dbg2       amp_state:          0x%x\n", *amp_state);
+    fprintf(stderr, "dbg2       ss_state:           0x%x\n", *ss_state);
+    if (status == MB_SUCCESS) {
+      fprintf(stderr, "dbg2       bs_normal:          %f\n", *bs_normal);
+      fprintf(stderr, "dbg2       bs_oblique:         %f\n", *bs_oblique);
+      fprintf(stderr, "dbg2       crossover_angle:    %f\n", *crossover_angle);
+      fprintf(stderr, "dbg2       range_normal:       %f\n", *range_normal);
+      fprintf(stderr, "dbg2       calibration_offset: %f\n", *calibration_offset);
+      fprintf(stderr, "dbg2       soundspeed:         %f\n", *soundspeed);
+      for (int i = 0; i < *nbeams; i++)
+        fprintf(stderr, "dbg2       beam:%d sector:%d frequency:%f pulse_length:%g absorption:%f source_level:%f "
+                "receive_sensitivity:%f tvg:%f ss_mean:%f rx_angle:%f\n", i, sector[i], frequency[i], pulse_length[i],
+                absorption[i], source_level[i], receive_sensitivity[i], tvg[i], ss_mean[i], rx_angle[i]);
+    }
+    fprintf(stderr, "dbg2       error:              %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:             %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+/* mb_insert_radiometry() records in the current survey record the level states
+   (MB_RADIO_* bits, mb_status.h) of the beam amplitude and sidescan values after
+   a program has changed them (e.g. mbprocess reducing them to backscattering
+   strength), so that mb_extract_radiometry() reports them when the written file
+   is read again. A state of 0 means the values as recorded by the sonar. */
+int mb_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       amp_state:      0x%x\n", amp_state);
+    fprintf(stderr, "dbg2       ss_state:       0x%x\n", ss_state);
+  }
+
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+  /* call the appropriate mbsys_ insertion routine */
+  int status = MB_SUCCESS;
+  if (mb_io_ptr->mb_io_insert_radiometry != NULL) {
+    status = (*mb_io_ptr->mb_io_insert_radiometry)(verbose, mbio_ptr, store_ptr, amp_state, ss_state, error);
+  }
+  else {
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_SYSTEM;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:          %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:         %d\n", status);
   }
 
   return (status);

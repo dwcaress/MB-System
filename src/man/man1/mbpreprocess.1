@@ -1,4 +1,4 @@
-.TH mbpreprocess 1 "28 January 2025" "MB-System 5.0" "MB-System 5.0"
+.TH mbpreprocess 1 "16 October 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbpreprocess\fP \- performs preprocessing of swath sonar data as part of setting
 up an MB-System processing structure for a dataset.
@@ -149,7 +149,7 @@ Version 5.0
 .br
 \fB--kluge-ignore-snippets\fP
 .br
-\fB--kluge-sonardepth-from-heave\fP
+\fB--kluge-sensordepth-from-heave\fP
 .br
 \fB--kluge-flipsign-roll\fP
 .br
@@ -233,19 +233,48 @@ which provides a complete description of the relative geometry of sensors on a
 survey platform. Platform files can be constructed using the program \fBmbmakeplatform\fP.
 Most datasets do not require the use of a platform file, and only a few data formats
 are supported with preprocessing functionality utilizing platform files (e.g. the
-Reson 7k format 88, the Teledyne 7k3 format 89, the 3D at Depth lidar formats
+Kongsberg kmall format 261, the Reson 7k format 88, the Teledyne 7k3 format 89, the 3D at Depth lidar formats
 232 and 233). Platform files are needed only when survey data have been collected
 without integrating the asynchronous navigation and attitude data and when the
 positional and angular offsets between the survey sensor (e.g. multibeam sonar,
 lidar, stereo camera rig) have not been specified in the data stream. Most often
 this situation is associated with survey systems on submerged platforms like
 autonomous underwater vehicles (AUVs) or remotely operated vehicles (ROVs).
+.br
+For Kongsberg kmall data (format 261), the installation parameters are logged in the
+#IIP datagram at the start of each file. If no platform file is specified,
+\fBmbpreprocess\fP extracts a platform model from the #IIP datagram of the first input
+file and uses it exactly as if it had been read from a platform file, including the
+\fB--nav-sensor\fP, \fB--sensordepth-sensor\fP, \fB--heading-sensor\fP,
+\fB--attitude-sensor\fP and \fB--platform-target-sensor\fP options. A platform file
+specified with \fB--platform-file\fP always takes precedence.
+.br
+For kmall data the origin of the platform model is the vessel reference point, which is the
+point to which the navigation and soundings logged in the MRZ datagrams refer. The navigation
+and distances reported by \fBMB-System\fP for any data format are those of the mapping
+sensor, so for kmall data they are converted to the sonar reference point, which is at the
+alongtrack position of the transmit array and the acrosstrack position of the receive array.
+The platform model is used in three ways. First, merged navigation is moved from the location of the
+navigation sensor to the vessel reference point before it replaces the position logged in the
+MRZ datagrams. Second, heading, roll, and pitch measured by the heading and attitude sensors
+are converted to the vessel frame. The installation angles that Kongsberg reports for
+these sensors (the ATTI lines of the installation datagram) are corrections that are added
+to the measured angles, and are handled accordingly. Third, the horizontal displacement of the
+sonar reference point from the vessel reference point (the lever arm), together with the array
+mounting angles, is used to construct the #XMT datagrams that \fBmbprocess\fP uses to recalculate
+bathymetry by raytracing. The lever arm is stored in the #XMT datagram, whose navigation is the
+position of the sonar reference point, while the MRZ datagrams keep the position of the vessel
+reference point. Without a platform model the lever arm is zero, and the navigation reported
+is that of the vessel reference point. The datagrams written by \fBmbpreprocess\fP
+are version 1 #XMT datagrams; version 0 datagrams written by earlier versions of
+\fBMB-System\fP are still read and used, but do not contain the sonar lever arm.
 In cases where the sonar control and data logging software have a full platform
 description and apply that to fully correct the survey data in real time, no
 platform file is needed for the preprocessing stage in \fBMB-System\fP. Specifically,
-all datasets collected using Kongsberg multibeam sonars do not require use of a
-platform file (the only exception to this would be if the positional offsets between
-sensors were incorrectly specified in the multibeam configuration).
+datasets collected using Kongsberg multibeam sonars do not require that a
+platform file be specified (the only exception to this would be if the positional offsets between
+sensors were incorrectly specified in the multibeam configuration); kmall data use the
+platform model extracted from the file itself, as described above.
 .TP
 .B --platform-target-sensor=\fISENSORID\fP
 If a platform file has been specified, this option defines the id of the sensor
@@ -339,13 +368,6 @@ value are:
       mmmmmmm is minutes * 100000, and N is 'N' for north and 'S' for south latitude.
       The longitude is given as dddmmmmmmmE where ddd are integer degrees,
       mmmmmmm is minutes * 100000, and E is 'E' for east and 'W' for west longitude.
-
-
-      day_minute values are integers,
-      the second value is decimal, and longitude and latitude are in decimal
-      degrees. The longitude is given as
-      Edddmmmmmmand where E is 'E' for east and 'W' for west, ddd are integer
-      degrees, and mmmmm is minutes * 10000.
 .br
    9: ASCCI text file with white-space delimited lines of the form:
         yr mon day hour min sec time_d lon lat heading speed sensordepth
@@ -364,8 +386,32 @@ value are:
       of the form:
          yyyy-mm-ddThh:mm:ss.sssZ lon lat quality nsat dilution height
       where the lon and lat fields are in decimal degrees with south latitudes
-      and west longitudes negative, and the last four quantities relating to
+      and west longitudes negative, and the last four quantities relate to
       GPS fix quality.
+.br
+   11: RVDAS (Research Vessel Data Acquisition System) navigation format with
+      ASCII text lines of the form:
+        yyyy-mm-ddThh:mm:ss.sssZ,$SPRINT,roll,pitch,heading,attitude_status,lat,lon,
+        position_status,vel_fwd,vel_stbd,vel_down,altitude,altitude_status,depth,depth_status
+      where the date-time string precedes the $SPRINT sentence containing roll,
+      pitch, heading, latitude, longitude, velocity components, altitude, and depth.
+      All angular values are in decimal degrees and velocities are in meters per second.
+.br
+   12: Kongsberg Navlab smoothed navigation binary file (typically named
+      navlab_smooth.bin). Records consist of 21 IEEE 754 double-precision
+      floating-point values in little-endian byte order with no file header.
+      The fields used for navigation are:
+        field 0: time in decimal epoch seconds (seconds since 1970)
+        field 1: latitude in decimal degrees (positive north)
+        field 2: longitude in decimal degrees (positive east)
+      Speed is computed from the north and east velocities in fields 7 and 8
+      (m/s).
+.br
+   13: Kongsberg kmall file with #SKM (sensor KM binary) records, for
+      example the NavLab and real-time navigation files written with Kongsberg
+      AUV data. Time, latitude and longitude are taken from each sample, and the
+      speed from the north and east velocities. Records that end with a
+      length of 0 instead of the repeated datagram length are accepted.
 .TP
 .B \-\-nav-async\fP=\fIrecord_kind\fP
 .br
@@ -383,6 +429,34 @@ What types of data records are present is format-dependent, as is the default
 choice of which record type is used as the navigation source. The
 program \fBmbinfo\fP can be used with the \fB-N\fP option to determine the numbers
 of different record types present in a data file.
+.br
+For Kongsberg kmall data (format 261), navigation, heading, and attitude are all
+carried together in #SKM datagrams, which can be logged from up to two
+independent sensor systems (MB_DATA_NAV1 and MB_DATA_NAV2); the sonar's own
+real-time processing uses only one of these, as recorded in the file's own #IIP
+installation datagram. If \fB\-\-nav-async\fP is not specified for kmall data,
+\fBmbpreprocess\fP automatically determines from that installation record whether
+MB_DATA_NAV1 or MB_DATA_NAV2 is the active sensor system and uses it as the
+navigation source, falling back to MB_DATA_NAV1 if the installation record does
+not unambiguously mark one sensor system as active. Specifying \fB\-\-nav-async\fP
+explicitly always overrides this automatic selection. The merged navigation replaces the
+longitude and latitude logged in the MRZ datagrams, which are the position of the vessel
+reference point rather than of the sonar; the navigation reported by \fBMB-System\fP is the position
+of the sonar reference point derived from it. Reading kmall data without \fBmbpreprocess\fP
+leaves the logged MRZ navigation, heading, and sensor depth unchanged.
+.br
+For Teledyne Reson 7k data (format 89), each of \fB\-\-nav-async\fP, \fB\-\-sensordepth-async\fP,
+\fB\-\-heading-async\fP and \fB\-\-attitude-async\fP that is not specified is chosen from the
+records found in the data, in the order of priority used by the format 89 reader itself:
+position from Navigation records (1015, MB_DATA_NAV), else Position records (1003,
+MB_DATA_NAV1); sensor depth from Navigation records, else Depth records (1008,
+MB_DATA_SENSORDEPTH); heading from Navigation records, else Attitude records (1016,
+MB_DATA_ATTITUDE), else Heading records (1013, MB_DATA_HEADING), else Custom Attitude
+records (1004, MB_DATA_ATTITUDE2); roll, pitch and heave from Attitude records, else Roll
+Pitch Heave records (1012, MB_DATA_ATTITUDE1), else Custom Attitude records. Values from
+two record types are never mixed. As when a source is specified explicitly, the bathymetry
+is then recalculated with the merged data. A warning is printed if none of these records is
+found for a value.
 .TP
 .B --nav-sensor=\fISENSORID\fP
 If a platform file has been specified, this option defines the id of the sensor
@@ -437,6 +511,16 @@ value are:
       South latitudes are negative. Longitude may be defined on either the
       -180.0 to +180.0 or 0.0 to 360.0 domains. If present, roll and pitch are in
       decimal degrees and heave is in meters.
+.br
+   11: RVDAS (Research Vessel Data Acquisition System) navigation format (same
+      as nav format 11). The sensor depth is extracted from the depth field of
+      the $SPRINT sentence.
+.br
+   12: Kongsberg Navlab smoothed navigation binary file (typically named
+      navlab_smooth.bin). Records consist of 21 IEEE 754 double-precision
+      floating-point values in little-endian byte order with no file header.
+      Sensor depth is taken from field 3 (depth in meters, positive down).
+      Field 0 provides the time in decimal epoch seconds (seconds since 1970).
 .TP
 .B --sensordepth-async=\fIRECORDTYPE\fP
 Specifies the type of data records from which sensor depth values
@@ -445,11 +529,11 @@ are derived (as defined with \fB\-\-sensordepth-file-format\fP). Options for the
 .br
     MB_DATA_DATA:  1 (survey data)
     MB_DATA_NAV:  12 (navigation data)
-    MB_DATA_HEIGHT 16 (sensor height data)
+    MB_DATA_HEIGHT: 16 (sensor height data)
     MB_DATA_NAV1: 29 (navigation data from navigation system 1)
     MB_DATA_NAV2: 30 (navigation data from navigation system 2)
     MB_DATA_NAV3: 31 (navigation data from navigation system 3)
-    MB_DATA_SONARDEPTH 59 (sensor depth data)
+    MB_DATA_SENSORDEPTH: 59 (sensor depth data)
 .br
 What types of data records are present is format-dependent, as is the default
 choice of which record type is used as the sensor depth source. The
@@ -504,10 +588,20 @@ value are:
       month, min is the minute, second is the decimal seconds, time_d is time in
       decimal epoch seconds (seconds since 1970), lon is the longitude
       in decimal degrees, lat is the latitude in decimal degrees, heading is in
-      decimal degrees, speed is in km/hour, and heading is in meters.
+      decimal degrees, speed is in km/hour, and sensordepth is in meters.
       South latitudes are negative. Longitude may be defined on either the
       -180.0 to +180.0 or 0.0 to 360.0 domains. If present, roll and pitch are in
       decimal degrees and heave is in meters.
+.br
+   11: RVDAS (Research Vessel Data Acquisition System) navigation format (same
+      as nav format 11). The heading is extracted from the heading field of
+      the $SPRINT sentence.
+.br
+   12: Kongsberg Navlab smoothed navigation binary file (typically named
+      navlab_smooth.bin). Records consist of 21 IEEE 754 double-precision
+      floating-point values in little-endian byte order with no file header.
+      Heading is taken from field 6 (degrees, 0 to 360, clockwise from north).
+      Field 0 provides the time in decimal epoch seconds (seconds since 1970).
 .TP
 .B --heading-async=\fIRECORDTYPE\fP
 Specifies the type of data records from which heading values
@@ -525,6 +619,14 @@ What types of data records are present is format-dependent, as is the default
 choice of which record type is used as the heading source. The
 program \fBmbinfo\fP can be used with the \fB-N\fP option to determine the numbers
 of different record types present in a data file.
+.br
+For Kongsberg kmall data (format 261), if \fB\-\-heading-async\fP is not specified,
+\fBmbpreprocess\fP automatically determines from the file's own #IIP installation
+datagram whether MB_DATA_NAV1 or MB_DATA_NAV2 is the active attitude/heading
+sensor system (see \fB\-\-nav-async\fP above) and uses it as the heading source,
+falling back to MB_DATA_NAV1 if the installation record does not unambiguously
+mark one sensor system as active. Specifying \fB\-\-heading-async\fP explicitly
+always overrides this automatic selection.
 .TP
 .B --heading-sensor=\fISENSORID\fP
 If a platform file has been specified, this option defines the id of the sensor
@@ -602,23 +704,23 @@ value are:
 .br
    1: ASCCI text file with lines of the form:
         time_d roll pitch heave
-      where time_d is time in decimal epoch seconds (seconds since 1970), and
-      sensordepth values are in meters positive down.
+      where time_d is time in decimal epoch seconds (seconds since 1970),
+      roll and pitch are in decimal degrees, and heave is in meters.
 .br
    2: ASCCI text file with lines of the form:
         year month day hour minute second roll pitch heave
       where year, month, day, hour, and minute values are integers, the second
-      value is decimal, and sensordepth values are in meters positive down.
+      value is decimal, roll and pitch are in decimal degrees, and heave is in meters.
 .br
    3: ASCCI text file with lines of the form:
         year julian_day hour minute second roll pitch heave
       where year, julian_day, hour, and minute values are integers, the second
-      value is decimal, and sensordepth values are in meters positive down.
+      value is decimal, roll and pitch are in decimal degrees, and heave is in meters.
 .br
    4: ASCCI text file with lines of the form:
         year julian_day day_minute second roll pitch heave
       where year, julian_day, and day_minute values are integers, the second
-      value is decimal, and sensordepth values are in meters positive down.
+      value is decimal, roll and pitch are in decimal degrees, and heave is in meters.
 .br
    9: ASCCI text file with white-space delimited lines of the form:
         yr mon day hour min sec time_d lon lat heading speed sensordepth roll pitch heave
@@ -630,6 +732,19 @@ value are:
       South latitudes are negative. Longitude may be defined on either the
       -180.0 to +180.0 or 0.0 to 360.0 domains. Roll and pitch are in
       decimal degrees and heave is in meters.
+.br
+   11: RVDAS (Research Vessel Data Acquisition System) navigation format (same
+      as nav format 11). Roll and pitch are extracted from the $SPRINT sentence;
+      heave is set to zero.
+.br
+   12: Kongsberg Navlab smoothed navigation binary file (typically named
+      navlab_smooth.bin). Records consist of 21 IEEE 754 double-precision
+      floating-point values in little-endian byte order with no file header.
+      Roll is taken from field 4 (degrees, same values and sign as the roll
+      of the Kongsberg kmall attitude written with the same data) and pitch
+      from field 5 (degrees, positive bow up). Heave is not available in this
+      format and is set to zero. Field 0 provides the time in decimal epoch
+      seconds (seconds since 1970).
 .TP
 .B --attitude-async=\fIRECORDTYPE\fP
 Specifies the type of data records from which attitude values
@@ -645,11 +760,19 @@ are derived (as defined with \fB\-\-attitude-file-format\fP). Options for the
     MB_DATA_ATTITUDE1: 56 (attitude data from attitude system 1)
     MB_DATA_ATTITUDE2: 57 (attitude data from attitude system 2)
     MB_DATA_ATTITUDE3: 58 (attitude data from attitude system 3)
-#.br
+.br
 What types of data records are present is format-dependent, as is the default
 choice of which record type is used as the attitude source. The
 program \fBmbinfo\fP can be used with the \fB-N\fP option to determine the numbers
 of different record types present in a data file.
+.br
+For Kongsberg kmall data (format 261), if \fB\-\-attitude-async\fP is not specified,
+\fBmbpreprocess\fP automatically determines from the file's own #IIP installation
+datagram whether MB_DATA_NAV1 or MB_DATA_NAV2 is the active attitude/heading
+sensor system (see \fB\-\-nav-async\fP above) and uses it as the attitude source,
+falling back to MB_DATA_NAV1 if the installation record does not unambiguously
+mark one sensor system as active. Specifying \fB\-\-attitude-async\fP explicitly
+always overrides this automatic selection.
 .TP
 .B --attitude-sensor=\fISENSORID\fP
 If a platform file has been specified, this option defines the id of the sensor
@@ -657,6 +780,9 @@ description associated with the navigation data being used, whether that
 derives from asynchronous records in the data stream or from an external
 navigation file.
 .br
+.TP
+.B --attitude-zero-heave
+Sets all heave values in the attitude time series to zero.
 .TP
 .B --soundspeed-file=\fIFILE\fP
 Specifies an external time series file from which to merge sound speed data,
@@ -699,7 +825,7 @@ are derived (as defined with \fB\-\-soundspeed-file-format\fP). Options for the
     MB_DATA_DATA:       1 (survey data)
     MB_DATA_SSV:       19 (sound speed data)
     MB_DATA_CTD:       34 (sound speed data)
-#.br
+.br
 What types of data records are present is format-dependent, as is the default
 choice of which record type is used as the sound speed source. The
 program \fBmbinfo\fP can be used with the \fB-N\fP option to determine the numbers
@@ -826,7 +952,9 @@ records will be used. If \fISOURCE\fP = C or c, then the source records will be
 calibrated snippets. If \fISOURCE\fP = B or b, then the source will be wide
 beam backscatter that is provided in a sidescan-like port and starboard time
 series. Finally, if \fISOURCE\fP = W or w, then the source records will be
-calibrated wide beam backscatter. By default, for the relevant formats
+calibrated wide beam backscatter. For Teledyne 7k3 data, sidescan made from
+calibrated snippets is backscattering strength in dB (averaged as power),
+while sidescan made from snippets is linear amplitude. By default, for the relevant formats
 \fBmbpreprocess\fP will attempt to use the best available source, with a
 preference order of calibrated snippets, then snippets, then calibrated wide
 beam, then wide beam.
@@ -886,17 +1014,25 @@ When \fB--kluge-ignore-snippets\fP is specified, \fBmbpreprocess\fP creates an e
 snippet record for each ping, and ignores any snippet records actually in the
 input datastream.
 .TP
-.B --kluge-sonardepth-from-heave
+.B --kluge-sensordepth-from-heave
 This option causes heave values to be moved to the sonardepth (sometimes sensordepth)
 field, leaving the heave value as zero, for each survey ping. This is currently
 only relevant to the preprocessing of Imagenex DeltaT multibeam data in the vendor
 83P format (191). The output of preprocessing format 191 data are format 192 files.
 .TP
-.B --kluge-early-mbari-mapping-auv
+.B --kluge-early-MBARI-Mapping-AUV
 This option pertains only to Reson 7125 200 kHz multibeam data collected on the first
 MBARI Mapping AUV from 2006 through 2009. Invoking this kluge triggers \fBmbpreprocess\fP
 to modify the beam quality factors to be consistent with the later (>2009) standard for
 the original bathymetry records in Reson s7k format data.
+.TP
+\fB--kluge-auv-sentry-sensordepth\fP
+For Kongsberg kmall data (format 261) from platforms such as the AUV Sentry, for which
+the transducer depth logged in the MRZ datagrams does not give the depth of the vehicle,
+this option replaces the sensor depth with the negative of the ellipsoid height of the
+vessel reference point (-ellipsoidHeightReRefPoint_m) logged in the MRZ datagrams and sets
+the heave to zero. Sensor depth data merged with
+\fB--sensordepth-file\fP or \fB--sensordepth-async\fP take precedence over this replacement.
 .TP
 \fB--kluge-flipsign-roll\fP
 This option multiplies the roll values to merged by -1, flipping the sign.
@@ -932,10 +1068,19 @@ the sensor height recorded in height datagrams (usually from a pressure sensor f
 submerged platforms).
 .TP
 .B --kluge-xducer-depth-from-heave-and-sensordepth\fP
-This option overrides settings in the installation parameters record in third generation 
-Kongsberg multibeam data (formats 58 and 59) so that the transducer depth derives from 
+This option overrides settings in the installation parameters record in third generation
+Kongsberg multibeam data (formats 58 and 59) so that the transducer depth derives from
 a combination of the sensor height recorded in height datagrams, heave from a motion
 sensor and the draft from the installation offsets.
+.TP
+.B --kluge-rangescale=\fIFACTOR\fP
+This option multiplies the range values of 3D at Depth WiSSL2 lidar soundings (format 234)
+by \fIFACTOR\fP.
+.TP
+.B --kluge-fix-wissl2-ranges
+This option corrects the range values of 3D at Depth WiSSL2 lidar soundings (format 234)
+by subtracting a range offset calculated from the scan line index and the water
+refractive index.
 
 .SH EXAMPLES
 To be written.....

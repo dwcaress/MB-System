@@ -80,7 +80,7 @@ int mbr_info_kemkmall(int verbose, int *system, int *beams_bath_max, int *beams_
   *variable_beams = true;
   *traveltime = true;
   *beam_flagging = true;
-  *platform_source = MB_DATA_NONE;
+  *platform_source = MB_DATA_INSTALLATION;
   *nav_source = MB_DATA_DATA;
   *sensordepth_source = MB_DATA_DATA;
   *heading_source = MB_DATA_DATA;
@@ -263,6 +263,7 @@ int mbr_kemkmall_create_dgm_index_table(int verbose, void *mbio_ptr, void *store
 
   if (status == MB_SUCCESS) {
     dgm_index_table->dgm_count = 0;
+    dgm_index_table->num_mrz = 0;
 
     /* allocate the datagram index table array */
     size_bytes = MBSYS_KMBES_INDEX_TABLE_BLOCK_SIZE * sizeof(struct mbsys_kmbes_index);
@@ -713,7 +714,7 @@ int mbr_kemkmall_rd_spo(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                 %u\n", spo->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                     %s\n", spo->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                     %.4s\n", spo->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                  %u\n", spo->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                    %u\n", spo->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:               %u\n", spo->header.echoSounderID);
@@ -827,7 +828,7 @@ int mbr_kemkmall_rd_spe(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                 %u\n", spe->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                     %s\n", spe->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                     %.4s\n", spe->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                  %u\n", spe->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                    %u\n", spe->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:               %u\n", spe->header.echoSounderID);
@@ -936,7 +937,7 @@ int mbr_kemkmall_rd_spd(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                 %u\n", spd->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                     %s\n", spd->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                     %.4s\n", spd->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                  %u\n", spd->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                    %u\n", spd->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:               %u\n", spd->header.echoSounderID);
@@ -1101,7 +1102,7 @@ int mbr_kemkmall_rd_skm(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                %u\n", skm->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                    %s\n", skm->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                    %.4s\n", skm->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                 %u\n", skm->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                   %u\n", skm->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:              %u\n", skm->header.echoSounderID);
@@ -1359,7 +1360,7 @@ int mbr_kemkmall_rd_svt(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:             %u\n", svt->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                 %s\n", svt->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                 %.4s\n", svt->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:              %u\n", svt->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                %u\n", svt->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:           %u\n", svt->header.echoSounderID);
@@ -1461,7 +1462,7 @@ int mbr_kemkmall_rd_scl(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:         %u\n", scl->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:             %s\n", scl->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:             %.4s\n", scl->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:          %u\n", scl->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:            %u\n", scl->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:       %u\n", scl->header.echoSounderID);
@@ -1545,20 +1546,23 @@ int mbr_kemkmall_rd_sde(int verbose, char *buffer, void *store_ptr, void *header
   // sensor data block
   mb_get_binary_float(true, &buffer[index], &(sde->sensorData.depthUsed_m));
   index += 4;
+  mb_get_binary_float(true, &buffer[index], &(sde->sensorData.depthRaw_m));
+  index += 4;
   mb_get_binary_float(true, &buffer[index], &(sde->sensorData.offset));
   index += 4;
   mb_get_binary_float(true, &buffer[index], &(sde->sensorData.scale));
   index += 4;
-  mb_get_binary_float(true, &buffer[index], &(sde->sensorData.latitude_deg));
-  index += 4;
-  mb_get_binary_float(true, &buffer[index], &(sde->sensorData.longitude_deg));
-  index += 4;
+  mb_get_binary_double(true, &buffer[index], &(sde->sensorData.latitude_deg));
+  index += 8;
+  mb_get_binary_double(true, &buffer[index], &(sde->sensorData.longitude_deg));
+  index += 8;
   memcpy(&(sde->sensorData.dataFromSensor), &buffer[index], numBytesRawSensorData);
+  index += numBytesRawSensorData;
 
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", sde->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", sde->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", sde->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", sde->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", sde->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", sde->header.echoSounderID);
@@ -1571,6 +1575,7 @@ int mbr_kemkmall_rd_sde(int verbose, char *buffer, void *store_ptr, void *header
     fprintf(stderr, "dbg5       padding:          %u\n", sde->cmnPart.padding);
 
     fprintf(stderr, "dbg5       depthUsed_m:      %f\n", sde->sensorData.depthUsed_m);
+    fprintf(stderr, "dbg5       depthRaw_m:       %f\n", sde->sensorData.depthRaw_m);
     fprintf(stderr, "dbg5       offset:           %f\n", sde->sensorData.offset);
     fprintf(stderr, "dbg5       scale:            %f\n", sde->sensorData.scale);
     fprintf(stderr, "dbg5       latitude_deg:     %f\n", sde->sensorData.latitude_deg);
@@ -1653,7 +1658,7 @@ int mbr_kemkmall_rd_shi(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", shi->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", shi->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", shi->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", shi->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", shi->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", shi->header.echoSounderID);
@@ -1756,7 +1761,7 @@ int mbr_kemkmall_rd_sha(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:            %u\n", sha->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                %s\n", sha->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                %.4s\n", sha->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:             %u\n", sha->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:               %u\n", sha->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:          %u\n", sha->header.echoSounderID);
@@ -2474,6 +2479,58 @@ int mbr_kemkmall_rd_mrz(int verbose, char *buffer, void *store_ptr, void *header
 
 /*--------------------------------------------------------------------*/
 
+/* Check that the counts and size fields of an #MWC datagram locate all of its data
+   inside the datagram, whose last 4 bytes repeat the datagram size */
+static bool mbr_kemkmall_mwc_valid(char *buffer, unsigned int numBytesDgm) {
+  unsigned short numBytesCmnPart, numBytesTxInfo, numTxSectors, numBytesPerTxSector;
+  unsigned short numBytesRxInfo, numBeams, numSampleData;
+  const size_t index_end = (numBytesDgm >= 4) ? (size_t)numBytesDgm - 4 : 0;
+
+  /* EMdgmMbody follows the header and the 2 shorts of EMdgmMpartition */
+  size_t index = MBSYS_KMBES_HEADER_SIZE + 4;
+  if (index + 2 > index_end)
+    return false;
+  mb_get_binary_short(true, &buffer[index], &numBytesCmnPart);
+  if (numBytesCmnPart < 12)
+    return false;
+
+  /* EMdgmMWCtxInfo and EMdgmMWCtxSectorData */
+  index += numBytesCmnPart;
+  if (index + 12 > index_end)
+    return false;
+  mb_get_binary_short(true, &buffer[index], &numBytesTxInfo);
+  mb_get_binary_short(true, &buffer[index + 2], &numTxSectors);
+  mb_get_binary_short(true, &buffer[index + 4], &numBytesPerTxSector);
+  if (numBytesTxInfo < 12 || numTxSectors > MBSYS_KMBES_MAX_NUM_TX_PULSES || numBytesPerTxSector < 16)
+    return false;
+  index += numBytesTxInfo + (size_t)numTxSectors * numBytesPerTxSector;
+
+  /* EMdgmMWCrxInfo */
+  if (index + 16 > index_end)
+    return false;
+  mb_get_binary_short(true, &buffer[index], &numBytesRxInfo);
+  mb_get_binary_short(true, &buffer[index + 2], &numBeams);
+  const mb_u_char numBytesPerBeamEntry = buffer[index + 4];
+  const mb_u_char phaseFlag = buffer[index + 5];
+  if (numBytesRxInfo < 16 || numBytesPerBeamEntry < 12 || phaseFlag > 2)
+    return false;
+  index += numBytesRxInfo;
+
+  /* EMdgmMWCrxBeamData followed by the amplitude and optional phase samples of each beam */
+  const size_t bytes_per_sample = (phaseFlag == 0) ? 1 : ((phaseFlag == 1) ? 2 : 3);
+  for (int i = 0; i < numBeams; i++) {
+    if (index + numBytesPerBeamEntry > index_end)
+      return false;
+    mb_get_binary_short(true, &buffer[index + 10], &numSampleData);
+    index += numBytesPerBeamEntry + (size_t)numSampleData * bytes_per_sample;
+    if (index > index_end)
+      return false;
+  }
+
+  return true;
+}
+/*--------------------------------------------------------------------*/
+
 int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header_ptr, int *imwc, int *error) {
   struct mbsys_kmbes_mwc *mwc = NULL;
   struct mbsys_kmbes_m_partition partition;
@@ -2493,6 +2550,21 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
   struct mbsys_kmbes_struct *store = (struct mbsys_kmbes_struct *)store_ptr;
   struct mbsys_kmbes_header *header = (struct mbsys_kmbes_header *)header_ptr;
 
+  /* skip a datagram whose counts and size fields do not fit inside it */
+  *imwc = 0;
+  if (!mbr_kemkmall_mwc_valid(buffer, header->numBytesDgm)) {
+    store->kind = MB_DATA_NONE;
+    *error = MB_ERROR_UNINTELLIGIBLE;
+    if (verbose >= 2) {
+      fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+      fprintf(stderr, "dbg2  Return values:\n");
+      fprintf(stderr, "dbg2       error:      %d\n", *error);
+      fprintf(stderr, "dbg2  Return status:\n");
+      fprintf(stderr, "dbg2       status:  %d\n", MB_FAILURE);
+    }
+    return (MB_FAILURE);
+  }
+
   /* get the data */
   int index = MBSYS_KMBES_HEADER_SIZE;
 
@@ -2509,6 +2581,7 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
   }
 
   /* EMdgmMbody - information of transmitter and receiver used to find data in datagram */
+  const int index_EMdgmMbody = index;
   mb_get_binary_short(true, &buffer[index], &(cmnPart.numBytesCmnPart));
   index += 2;
   mb_get_binary_short(true, &buffer[index], &(cmnPart.pingCnt));
@@ -2552,7 +2625,11 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
   mwc->partition = partition;
   mwc->cmnPart = cmnPart;
 
-  /* EMdgmMWCtxInfo - transmit sectors, general info for all sectors */
+  /* EMdgmMWCtxInfo - transmit sectors, general info for all sectors - the structures
+     are located using their size fields so that fields added in later datagram
+     versions are skipped */
+  index = index_EMdgmMbody + cmnPart.numBytesCmnPart;
+  const int index_txInfo = index;
   mb_get_binary_short(true, &buffer[index], &(mwc->txInfo.numBytesTxInfo));
   index += 2;
   mb_get_binary_short(true, &buffer[index], &(mwc->txInfo.numTxSectors));
@@ -2574,7 +2651,9 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
   }
 
   /* EMdgmMWCtxSectorData - transmit sector data, loop for all i = numTxSectors */
+  const int index_sectorData = index_txInfo + mwc->txInfo.numBytesTxInfo;
   for (int i=0; i<(mwc->txInfo.numTxSectors); i++) {
+    index = index_sectorData + i * mwc->txInfo.numBytesPerTxSector;
     mb_get_binary_float(true, &buffer[index], &(mwc->sectorData[i].tiltAngleReTx_deg));
     index += 4;
     mb_get_binary_float(true, &buffer[index], &(mwc->sectorData[i].centreFreq_Hz));
@@ -2598,6 +2677,8 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
   }
 
   /* EMdgmMWCrxInfo - receiver, general info */
+  index = index_sectorData + mwc->txInfo.numTxSectors * mwc->txInfo.numBytesPerTxSector;
+  const int index_rxInfo = index;
   mb_get_binary_short(true, &buffer[index], &(mwc->rxInfo.numBytesRxInfo));
   index += 2;
   mb_get_binary_short(true, &buffer[index], &(mwc->rxInfo.numBeams));
@@ -2630,12 +2711,14 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
   int status = MB_SUCCESS;
 
   /* EMdgmMWCrxBeamData - receiver, specific info for each beam */
+  index = index_rxInfo + mwc->rxInfo.numBytesRxInfo;
   alloc_size = (size_t)(mwc->rxInfo.numBeams * sizeof(struct mbsys_kmbes_mwc_rx_beam_data));
   if (mwc->beamData_p_alloc_size < alloc_size) {
     status = mb_reallocd(verbose, __FILE__, __LINE__, alloc_size, (void **)&(mwc->beamData_p), error);
     if (status == MB_SUCCESS) {
+      /* zero only the newly allocated bytes, keeping the sample arrays of existing beams */
+      memset((char *)mwc->beamData_p + mwc->beamData_p_alloc_size, 0, alloc_size - mwc->beamData_p_alloc_size);
       mwc->beamData_p_alloc_size = alloc_size;
-      memset(mwc->beamData_p, 0, alloc_size);
     } else {
       mwc->beamData_p_alloc_size = 0;
     }
@@ -2643,6 +2726,7 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
 
   if (status == MB_SUCCESS) {
     for (int i=0; i<(mwc->rxInfo.numBeams) && status == MB_SUCCESS; i++) {
+      const int index_beamData = index;
       mb_get_binary_float(true, &buffer[index], &(mwc->beamData_p[i].beamPointAngReVertical_deg));
       index += 4;
       mb_get_binary_short(true, &buffer[index], &(mwc->beamData_p[i].startRangeSampleNum));
@@ -2653,12 +2737,13 @@ int mbr_kemkmall_rd_mwc(int verbose, char *buffer, void *store_ptr, void *header
       index += 2;
       mb_get_binary_short(true, &buffer[index], &(mwc->beamData_p[i].numSampleData));
       index += 2;
-      if (mwc->header.dgmVersion >= 1) {
+      if (mwc->header.dgmVersion >= 1 && mwc->rxInfo.numBytesPerBeamEntry >= 16) {
         mb_get_binary_float(true, &buffer[index], &(mwc->beamData_p[i].detectedRangeInSamplesHighResolution));
         index += 4;
       } else {
         mwc->beamData_p[i].detectedRangeInSamplesHighResolution = mwc->beamData_p[i].detectedRangeInSamples;
       }
+      index = index_beamData + mwc->rxInfo.numBytesPerBeamEntry;
 
       /* Allocate sample amplitude array. Sample amplitudes are in 0.5 dB resolution */
       alloc_size = (size_t)(mwc->beamData_p[i].numSampleData);
@@ -2913,7 +2998,7 @@ int mbr_kemkmall_rd_cpo(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                  %u\n", cpo->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                      %s\n", cpo->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                      %.4s\n", cpo->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                   %u\n", cpo->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                     %u\n", cpo->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:                %u\n", cpo->header.echoSounderID);
@@ -3104,10 +3189,16 @@ int mbr_kemkmall_rd_iip(int verbose, char *buffer, void *store_ptr, void *header
   memcpy(&iip->install_txt, &buffer[index], numBytesRawSensorData);
 //fprintf(stderr, "\niip->install_txt:\n%s\n", iip->install_txt);
 
+  /* populate store->active_attitude_system (MB_DATA_NAV1, MB_DATA_NAV2, or -1)
+      from the ATTI_<n> U=ACTIVE/PASSIVE flags just read above - see
+      mbsys_kmbes_active_attitude_system() - purely informational, does not
+      itself affect which of MB_DATA_NAV1/MB_DATA_NAV2 mbpreprocess merges */
+  mbsys_kmbes_active_attitude_system(store);
+
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", iip->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", iip->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", iip->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", iip->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", iip->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", iip->header.echoSounderID);
@@ -3264,7 +3355,7 @@ int mbr_kemkmall_rd_ibe(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                %u\n", ibe->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                    %s\n", ibe->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                    %.4s\n", ibe->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                 %u\n", ibe->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                   %u\n", ibe->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:              %u\n", ibe->header.echoSounderID);
@@ -3428,7 +3519,7 @@ int mbr_kemkmall_rd_ibs(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                %u\n", ibs->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                    %s\n", ibs->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                    %.4s\n", ibs->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                 %u\n", ibs->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                   %u\n", ibs->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:              %u\n", ibs->header.echoSounderID);
@@ -3520,7 +3611,7 @@ int mbr_kemkmall_rd_fcf(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                %u\n", fcf->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                    %s\n", fcf->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                    %.4s\n", fcf->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                 %u\n", fcf->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                   %u\n", fcf->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:              %u\n", fcf->header.echoSounderID);
@@ -3610,7 +3701,7 @@ int mbr_kemkmall_rd_xmb(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:    %u\n", xmb->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:        %s\n", xmb->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:        %.4s\n", xmb->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:     %u\n", xmb->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:       %u\n", xmb->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:  %u\n", xmb->header.echoSounderID);
@@ -3755,7 +3846,7 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:    %u\n", header->numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:        %s\n", header->dgmType);
+    fprintf(stderr, "dbg5       dgmType:        %.4s\n", header->dgmType);
     fprintf(stderr, "dbg5       dgmVersion:     %u\n", header->dgmVersion);
     fprintf(stderr, "dbg5       systemID:       %u\n", header->systemID);
     fprintf(stderr, "dbg5       echoSounderID:  %u\n", header->echoSounderID);
@@ -3851,8 +3942,36 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
   index += 4;
   mb_get_binary_float(true, &buffer[index], &(xmt->xmtPingInfo.heave));
   index += 4;
-  mb_get_binary_float(true, &buffer[index], &(xmt->xmtPingInfo.numSoundings));
+  mb_get_binary_int(true, &buffer[index], &(xmt->xmtPingInfo.numSoundings));
   index += 4;
+
+  /* the sonar lever arm was added in version 1 - older datagrams (numBytesInfoData == 60)
+      do not have it and so it is zero, which means no lever arm correction */
+  xmt->xmtPingInfo.lever_acrosstrack = 0.0;
+  xmt->xmtPingInfo.lever_alongtrack = 0.0;
+  if (xmt->xmtPingInfo.numBytesInfoData >= MBSYS_KMBES_XMT_PINGINFO_DATALENGTH_V1) {
+    mb_get_binary_float(true, &buffer[index], &(xmt->xmtPingInfo.lever_acrosstrack));
+    index += 4;
+    mb_get_binary_float(true, &buffer[index], &(xmt->xmtPingInfo.lever_alongtrack));
+    index += 4;
+  }
+
+  /* the backscatter level states were added in version 2 - older datagrams
+      do not have them and so they are zero, the levels as recorded by the sonar */
+  xmt->xmtPingInfo.bsAmpState = 0;
+  xmt->xmtPingInfo.bsSsState = 0;
+  xmt->xmtPingInfo.bsAmpStateHigh = 0;
+  xmt->xmtPingInfo.bsSsStateHigh = 0;
+  if (xmt->xmtPingInfo.numBytesInfoData >= MBSYS_KMBES_XMT_PINGINFO_DATALENGTH) {
+    xmt->xmtPingInfo.bsAmpState = buffer[index];
+    index++;
+    xmt->xmtPingInfo.bsSsState = buffer[index];
+    index++;
+    xmt->xmtPingInfo.bsAmpStateHigh = buffer[index];
+    index++;
+    xmt->xmtPingInfo.bsSsStateHigh = buffer[index];
+    index++;
+  }
 
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
@@ -3868,6 +3987,12 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
     fprintf(stderr, "dbg5       pitch:                       %f\n", xmt->xmtPingInfo.pitch);
     fprintf(stderr, "dbg5       heave:                       %f\n", xmt->xmtPingInfo.heave);
     fprintf(stderr, "dbg5       numSoundings:                %d\n", xmt->xmtPingInfo.numSoundings);
+    fprintf(stderr, "dbg5       lever_acrosstrack:           %f\n", xmt->xmtPingInfo.lever_acrosstrack);
+    fprintf(stderr, "dbg5       lever_alongtrack:            %f\n", xmt->xmtPingInfo.lever_alongtrack);
+    fprintf(stderr, "dbg5       bsAmpState:                  %u\n", xmt->xmtPingInfo.bsAmpState);
+    fprintf(stderr, "dbg5       bsSsState:                   %u\n", xmt->xmtPingInfo.bsSsState);
+    fprintf(stderr, "dbg5       bsAmpStateHigh:              %u\n", xmt->xmtPingInfo.bsAmpStateHigh);
+    fprintf(stderr, "dbg5       bsSsStateHigh:               %u\n", xmt->xmtPingInfo.bsSsStateHigh);
   }
 
   /* calculate index at start of sounding using rxInfo.numExtraDetectionClasses & rxInfo.numBytesPerClass
@@ -3896,6 +4021,15 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
     mb_get_binary_float(true, &buffer[index], &(xmt->xmtSounding[i].alongtrack_offset));
     index += 4;
 
+    /* Version 0 #XMT datagrams were written with an alongtrack_offset equal to the vessel
+        advance between the ping reference time and the beam receive time, i.e.
+        (sector transmit delay + two way travel time) * speed. The travel time part is
+        already contained in the soundings and must not be added again, so remove it to leave
+        the advance up to the sector transmit time that version 1 datagrams contain
+        (the XMT twtt is exactly the two way travel time used in that calculation). */
+    if (header->dgmVersion == 0)
+      xmt->xmtSounding[i].alongtrack_offset -= xmt->xmtSounding[i].twtt * xmt->xmtPingInfo.speed;
+
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
       fprintf(stderr, "dbg5       soundingIndex:                   %d\n", xmt->xmtSounding[i].soundingIndex);
@@ -3907,6 +4041,9 @@ int mbr_kemkmall_rd_xmt(int verbose, char *buffer, void *store_ptr, void *header
       fprintf(stderr, "dbg5       alongtrack_offset:               %f\n", xmt->xmtSounding[i].alongtrack_offset);
     }
   }
+
+  /* the alongtrack offsets have now been converted to the current definition */
+  xmt->header.dgmVersion = MBSYS_KMBES_XMT_VERSION;
 
   int status = MB_SUCCESS;
 
@@ -3968,7 +4105,9 @@ int mbr_kemkmall_rd_xms(int verbose, char *buffer, void *store_ptr, void *header
   index += 4;
   mb_get_binary_int(true, &buffer[index], &xms->pixels_ss);
   index += 4;
-  for (int i=0;i<32;i++) {
+  mb_get_binary_int(true, &buffer[index], &xms->num_swaths);
+  index += 4;
+  for (int i=0;i<28;i++) {
     xms->unused[i] = buffer[index];
     index++;
   }
@@ -3980,11 +4119,17 @@ int mbr_kemkmall_rd_xms(int verbose, char *buffer, void *store_ptr, void *header
     mb_get_binary_float(true, &buffer[index], &xms->ss_alongtrack[i]);
     index += 4;
   }
+  
+  /* fix num_swaths for older data in which it was not defined */
+  if (xms->num_swaths <= 0)
+		xms->num_swaths = (store->n_mrz_read > 0)
+													 ? store->mrz[0].cmnPart.swathsPerPing
+													 : 1;
 
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values read in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:    %u\n", xms->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:        %s\n", xms->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:        %.4s\n", xms->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:     %u\n", xms->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:       %u\n", xms->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:  %u\n", xms->header.echoSounderID);
@@ -3995,6 +4140,7 @@ int mbr_kemkmall_rd_xms(int verbose, char *buffer, void *store_ptr, void *header
     fprintf(stderr, "dbg5       spare:          %d\n", xms->spare);
     fprintf(stderr, "dbg5       pixel_size:     %f\n", xms->pixel_size);
     fprintf(stderr, "dbg5       pixels_ss:      %d\n", xms->pixels_ss);
+    fprintf(stderr, "dbg5       num_swaths:     %d\n", xms->num_swaths);
     for (int i=0;i<32;i++)
       fprintf(stderr, "dbg5       unused[%2d]:    %u\n", i, xms->unused[i]);
     for (int i=0;i<xms->pixels_ss;i++)
@@ -4111,6 +4257,7 @@ int mbr_kemkmall_index_data(int verbose, void *mbio_ptr, void *store_ptr, int *e
   /* now get the index table from the mbio descriptor field saveptr1 */
   dgm_index_table = (struct mbsys_kmbes_index_table *)mb_io_ptr->saveptr1;
   dgm_index_table->dgm_count = 0;
+  dgm_index_table->num_mrz = 0;
   dgm_id = (int *)&mb_io_ptr->save1;
   *dgm_id = 0;
   file_indexed = (int *)&mb_io_ptr->save2;
@@ -4265,6 +4412,8 @@ int mbr_kemkmall_index_data(int verbose, void *mbio_ptr, void *store_ptr, int *e
 #endif
 
               status = mbr_kemkmall_add_dgm_to_dgm_index_table(verbose, dgm_index_table, &dgm_index, error);
+              if (status == MB_SUCCESS && emdgm_type == MRZ)
+                dgm_index_table->num_mrz++;
             }
 
             if (status == MB_SUCCESS) {
@@ -4495,10 +4644,12 @@ int mbr_kemkmall_index_data(int verbose, void *mbio_ptr, void *store_ptr, int *e
     qsort((void *)dgm_index_table->indextable, dgm_index_table->dgm_count,
         sizeof(struct mbsys_kmbes_index), (void *)mbr_kemkmall_indextable_compare);
 
-  	/* set timestamps of secondary ping datagrams to the save value as the first MRZ */
+  	/* set timestamps of secondary ping datagrams to the save value as the first MRZ,
+  	   or as the first MWC in a water column only file (e.g. *.kmwcd) */
   	for (unsigned int i=0; i<dgm_index_table->dgm_count; i++) {
   	  struct mbsys_kmbes_index *aa = &(dgm_index_table->indextable[i]);
-  	  if (aa->emdgm_type == MRZ && aa->rx_index == 0) {
+  	  if ((aa->emdgm_type == MRZ || (dgm_index_table->num_mrz == 0 && aa->emdgm_type == MWC))
+  	      && aa->rx_index == 0) {
   	  	bool done = false;
   		for (unsigned int j=i+1; j<dgm_index_table->dgm_count && !done; j++) {
   	  	  struct mbsys_kmbes_index *bb = &(dgm_index_table->indextable[j]);
@@ -4888,6 +5039,48 @@ numOfDgms, dgmNum, header.numBytesDgm, dgm_index->index_org, dgm_index->ping_num
           /* if MWC set flag indicating water column records are present */
           if (status == MB_SUCCESS) {
             store->xmb.watercolumn = 1;
+            store->mwc_pingCnt = store->mwc[jmwc].cmnPart.pingCnt;
+          }
+
+          /* water column only file (e.g. *.kmwcd, no #MRZ in the index): return each ping
+             as a water column record once all of its MWC datagrams have been read, or when
+             the next MWC datagram in the index belongs to another ping (a ping cut at the
+             start or end of the file) */
+          if (mb_io_ptr->mbfp != NULL && dgm_index_table->num_mrz == 0) {
+            /* an unreadable MWC datagram is dropped - the ping is finished with the
+               MWC datagrams already read if the next MWC belongs to another ping */
+            if (status != MB_SUCCESS) {
+              fprintf(stderr, "Dropping unreadable MWC datagram size:%12d cnt:%d ping:%10d time_d:%.9f\n",
+                      header.numBytesDgm, dgm_index->index_org, dgm_index->ping_num,
+                      ((double)header.time_sec + MBSYS_KMBES_NANO * header.time_nanosec));
+              status = MB_SUCCESS;
+              *error = MB_ERROR_NO_ERROR;
+              if (store->n_mwc_read == 0 || dgm_index->ping_num != store->mwc_pingCnt) {
+                done = false;
+                break;
+              }
+            }
+            store->n_mwc_read = 0;
+            store->n_mwc_needed = dgm_index->rx_per_ping;
+            for (int imwc = 0; imwc < store->n_mwc_needed; imwc++) {
+              if (store->mwc[imwc].cmnPart.rxFansPerPing > 0
+                  && store->mwc[imwc].cmnPart.pingCnt == store->mwc_pingCnt)
+                store->n_mwc_read++;
+            }
+            done = (store->n_mwc_read >= store->n_mwc_needed);
+            if (!done) {
+              done = true;
+              for (unsigned int idgm = *dgm_id + 1; idgm < dgm_index_table->dgm_count; idgm++) {
+                if (dgm_index_table->indextable[idgm].emdgm_type == MWC) {
+                  if (dgm_index_table->indextable[idgm].ping_num == dgm_index->ping_num)
+                    done = false;
+                  break;
+                }
+              }
+            }
+            if (done)
+              store->kind = MB_DATA_WATER_COLUMN;
+            break;
           }
 
           /* check to see if done - first check if mrz datagrams have all been read */
@@ -5025,8 +5218,8 @@ numOfDgms, dgmNum, header.numBytesDgm, dgm_index->index_org, dgm_index->ping_num
       status = MB_FAILURE;
     }
     
-    /* if done and survey data then set flag */
-    if (status == MB_SUCCESS && done && store->kind == MB_DATA_DATA) {
+    /* if done and survey or water column data then set flag */
+    if (status == MB_SUCCESS && done && (store->kind == MB_DATA_DATA || store->kind == MB_DATA_WATER_COLUMN)) {
       store->ping_returned = true;
     }
 
@@ -5127,7 +5320,7 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
         for (int i=0; i<skm->infoPart.numSamplesArray; i++) {
           skm_time_d = skm->sample[i].KMdefault.time_sec + 0.000000001 * skm->sample[i].KMdefault.time_nanosec;
           if (!(skm->sample[i].KMdefault.status & 0x00000008)) {
-            skm_heave = -skm->sample[i].KMdefault.heave_m;
+            skm_heave = skm->sample[i].KMdefault.heave_m;
           } else {
             skm_heave = 0.0;
           }
@@ -5186,7 +5379,7 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		  for (int i=0; i<skm->infoPart.numSamplesArray; i++) {
 			skm_time_d = skm->sample[i].KMdefault.time_sec + 0.000000001 * skm->sample[i].KMdefault.time_nanosec;
 			if (!(skm->sample[i].KMdefault.status & 0x00000008)) {
-			  skm_heave = -skm->sample[i].KMdefault.heave_m;
+			  skm_heave = skm->sample[i].KMdefault.heave_m;
 			} else {
 			  skm_heave = 0.0;
 			}
@@ -5281,7 +5474,25 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
   if (status == MB_SUCCESS && store->kind == MB_DATA_DATA
       && !store->xmb.mbsystem_extensions) {
 
-    /* set preprocess parameters */
+    /* The first time a ping is read the XMT and XMS datagrams are constructed from the
+       values logged in the MRZ datagram, with no platform model. The MRZ has no roll,
+       pitch, heave or speed, so those come from the asynchronous data accumulated in
+       the mb_io_struct: the attitude arrays and the navigation arrays, where the
+       navigation arrays are only used by mbsys_kmbes_preprocess() to calculate speed
+       when it is called with these mb_io_struct preprocess parameters. No navigation,
+       sensordepth or heading replacement arrays are defined, so the MRZ values of
+       those are left unchanged. Replacement of the MRZ values by interpolated values,
+       with lever arm corrections from a platform model, is done by mbpreprocess. */
+    /* a file without MB-System extensions carries no backscatter level states of
+       MB-System processing: clear those left in the store by the previous ping (set by
+       mbsys_kmbes_insert_radiometry()), so that each ping starts with the sonar's own */
+    for (int imrz = 0; imrz < MBSYS_KMBES_MAX_NUM_MRZ_DGMS; imrz++) {
+      store->xmt[imrz].xmtPingInfo.bsAmpState = 0;
+      store->xmt[imrz].xmtPingInfo.bsSsState = 0;
+      store->xmt[imrz].xmtPingInfo.bsAmpStateHigh = 0;
+      store->xmt[imrz].xmtPingInfo.bsSsStateHigh = 0;
+    }
+
     struct mb_preprocess_struct *preprocess_pars_ptr = &mb_io_ptr->preprocess_pars;
     preprocess_pars_ptr->target_sensor = 0;
     preprocess_pars_ptr->timestamp_changed = false;
@@ -5291,12 +5502,12 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
     preprocess_pars_ptr->nav_lon = mb_io_ptr->fix_lon;
     preprocess_pars_ptr->nav_lat = mb_io_ptr->fix_lat;
     preprocess_pars_ptr->nav_speed = NULL;
-    preprocess_pars_ptr->n_sensordepth = mb_io_ptr->nsensordepth;
-    preprocess_pars_ptr->sensordepth_time_d = mb_io_ptr->sensordepth_time_d;
-    preprocess_pars_ptr->sensordepth_sensordepth = mb_io_ptr->sensordepth_sensordepth;
-    preprocess_pars_ptr->n_heading = mb_io_ptr->nheading;
-    preprocess_pars_ptr->heading_time_d = mb_io_ptr->heading_time_d;
-    preprocess_pars_ptr->heading_heading = mb_io_ptr->heading_heading;
+    preprocess_pars_ptr->n_sensordepth = 0;
+    preprocess_pars_ptr->sensordepth_time_d = NULL;
+    preprocess_pars_ptr->sensordepth_sensordepth = NULL;
+    preprocess_pars_ptr->n_heading = 0;
+    preprocess_pars_ptr->heading_time_d = NULL;
+    preprocess_pars_ptr->heading_heading = NULL;
     preprocess_pars_ptr->n_altitude = mb_io_ptr->naltitude;
     preprocess_pars_ptr->altitude_time_d = mb_io_ptr->altitude_time_d;
     preprocess_pars_ptr->altitude_altitude = mb_io_ptr->altitude_altitude;
@@ -5311,7 +5522,7 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
     preprocess_pars_ptr->no_change_survey = false;
     preprocess_pars_ptr->multibeam_sidescan_source = MB_PR_SSSOURCE_SNIPPET;
     preprocess_pars_ptr->modify_soundspeed = false;
-    preprocess_pars_ptr->recalculate_bathymetry = false;
+    preprocess_pars_ptr->recalculate_bathymetry = true;
     preprocess_pars_ptr->sounding_amplitude_filter = false;
     preprocess_pars_ptr->sounding_amplitude_threshold = 0.0;
     preprocess_pars_ptr->sounding_altitude_filter = false;
@@ -5333,10 +5544,8 @@ int mbr_rt_kemkmall(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
     preprocess_pars_ptr->head2_offsets_pitch = 0.0;
     preprocess_pars_ptr->n_kluge = 0;
 
-    // call the preprocess routine
-    //  - this will fill in information for xmt record and generate pseudosidescan
-    status = mbsys_kmbes_preprocess(verbose, mbio_ptr, store_ptr, NULL,
-                                    preprocess_pars_ptr, error);
+    // call the preprocess routine - this fills in the XMT record and generates pseudosidescan
+    status = mbsys_kmbes_preprocess(verbose, mbio_ptr, store_ptr, NULL, preprocess_pars_ptr, error);
   }
 
   /* set error and kind in mb_io_ptr */
@@ -5378,7 +5587,7 @@ int mbr_kemkmall_wr_header(int verbose, char **bufferptr, void *header_ptr, int 
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:    %u\n", header->numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:        %s\n", header->dgmType);
+    fprintf(stderr, "dbg5       dgmType:        %.4s\n", header->dgmType);
     fprintf(stderr, "dbg5       dgmVersion:     %u\n", header->dgmVersion);
     fprintf(stderr, "dbg5       systemID:       %u\n", header->systemID);
     fprintf(stderr, "dbg5       echoSounderID:  %u\n", header->echoSounderID);
@@ -5579,7 +5788,7 @@ int mbr_kemkmall_wr_spe(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                 %u\n", spe->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                     %s\n", spe->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                     %.4s\n", spe->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                  %u\n", spe->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                    %u\n", spe->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:               %u\n", spe->header.echoSounderID);
@@ -5712,7 +5921,7 @@ int mbr_kemkmall_wr_spd(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                 %u\n", spd->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                     %s\n", spd->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                     %.4s\n", spd->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                  %u\n", spd->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                    %u\n", spd->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:               %u\n", spd->header.echoSounderID);
@@ -5835,7 +6044,7 @@ int mbr_kemkmall_wr_skm(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                %u\n", skm->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                    %s\n", skm->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                    %.4s\n", skm->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                 %u\n", skm->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                   %u\n", skm->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:              %u\n", skm->header.echoSounderID);
@@ -6177,7 +6386,7 @@ int mbr_kemkmall_wr_svt(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:              %u\n", svt->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                  %s\n", svt->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                  %.4s\n", svt->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:               %u\n", svt->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                 %u\n", svt->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:            %u\n", svt->header.echoSounderID);
@@ -6309,7 +6518,7 @@ int mbr_kemkmall_wr_scl(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:         %u\n", scl->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:             %s\n", scl->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:             %.4s\n", scl->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:          %u\n", scl->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:            %u\n", scl->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:       %u\n", scl->header.echoSounderID);
@@ -6419,7 +6628,7 @@ int mbr_kemkmall_wr_sde(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", sde->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", sde->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", sde->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", sde->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", sde->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", sde->header.echoSounderID);
@@ -6432,6 +6641,7 @@ int mbr_kemkmall_wr_sde(int verbose, size_t *bufferalloc, char **bufferptr, void
     fprintf(stderr, "dbg5       padding:          %u\n", sde->cmnPart.padding);
 
     fprintf(stderr, "dbg5       depthUsed_m:      %f\n", sde->sensorData.depthUsed_m);
+    fprintf(stderr, "dbg5       depthRaw_m:       %f\n", sde->sensorData.depthUsed_m);
     fprintf(stderr, "dbg5       offset:           %f\n", sde->sensorData.offset);
     fprintf(stderr, "dbg5       scale:            %f\n", sde->sensorData.scale);
     fprintf(stderr, "dbg5       latitude_deg:     %f\n", sde->sensorData.latitude_deg);
@@ -6480,6 +6690,8 @@ int mbr_kemkmall_wr_sde(int verbose, size_t *bufferalloc, char **bufferptr, void
     /* sensor data block */
     mb_put_binary_float(true, sde->sensorData.depthUsed_m, &buffer[index]);
     index += 4;
+    mb_put_binary_float(true, sde->sensorData.depthRaw_m, &buffer[index]);
+    index += 4;
     mb_put_binary_float(true, sde->sensorData.offset, &buffer[index]);
     index += 4;
     mb_put_binary_float(true, sde->sensorData.scale, &buffer[index]);
@@ -6488,7 +6700,7 @@ int mbr_kemkmall_wr_sde(int verbose, size_t *bufferalloc, char **bufferptr, void
     index += 8;
     mb_put_binary_double(true, sde->sensorData.longitude_deg, &buffer[index]);
     index += 8;
-    memcpy(&(sde->sensorData.dataFromSensor), &buffer[index], numBytesRawSensorData);
+    memcpy(&buffer[index], &(sde->sensorData.dataFromSensor), numBytesRawSensorData);
     index += numBytesRawSensorData;
 
     /* insert closing byte count */
@@ -6538,7 +6750,7 @@ int mbr_kemkmall_wr_shi(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", shi->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", shi->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", shi->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", shi->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", shi->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", shi->header.echoSounderID);
@@ -6647,7 +6859,7 @@ int mbr_kemkmall_wr_sha(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:            %u\n", sha->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                %s\n", sha->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                %.4s\n", sha->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:             %u\n", sha->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:               %u\n", sha->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:          %u\n", sha->header.echoSounderID);
@@ -6820,7 +7032,7 @@ int mbr_kemkmall_wr_mrz(int verbose, size_t *bufferalloc, char **bufferptr, void
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
       fprintf(stderr, "dbg5       numBytesDgm:    %u\n", mrz->header.numBytesDgm);
-      fprintf(stderr, "dbg5       dgmType:        %s\n", mrz->header.dgmType);
+      fprintf(stderr, "dbg5       dgmType:        %.4s\n", mrz->header.dgmType);
       fprintf(stderr, "dbg5       dgmVersion:     %u\n", mrz->header.dgmVersion);
       fprintf(stderr, "dbg5       systemID:       %u\n", mrz->header.systemID);
       fprintf(stderr, "dbg5       echoSounderID:  %u\n", mrz->header.echoSounderID);
@@ -7658,7 +7870,7 @@ int mbr_kemkmall_wr_msc(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:                  %u\n", msc->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                      %s\n", msc->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                      %.4s\n", msc->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:                   %u\n", msc->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                     %u\n", msc->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:                %u\n", msc->header.echoSounderID);
@@ -7900,7 +8112,7 @@ int mbr_kemkmall_wr_che(int verbose, size_t *bufferalloc, char **bufferptr, void
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
       fprintf(stderr, "dbg5       numBytesDgm:    %u\n", che->header.numBytesDgm);
-      fprintf(stderr, "dbg5       dgmType:        %s\n", che->header.dgmType);
+      fprintf(stderr, "dbg5       dgmType:        %.4s\n", che->header.dgmType);
       fprintf(stderr, "dbg5       dgmVersion:     %u\n", che->header.dgmVersion);
       fprintf(stderr, "dbg5       systemID:       %u\n", che->header.systemID);
       fprintf(stderr, "dbg5       echoSounderID:  %u\n", che->header.echoSounderID);
@@ -8000,7 +8212,7 @@ int mbr_kemkmall_wr_iip(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", iip->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", iip->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", iip->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", iip->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", iip->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", iip->header.echoSounderID);
@@ -8098,7 +8310,7 @@ int mbr_kemkmall_wr_iop(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", iop->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", iop->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", iop->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", iop->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", iop->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", iop->header.echoSounderID);
@@ -8194,7 +8406,7 @@ int mbr_kemkmall_wr_ibe(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", ibe->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", ibe->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", ibe->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", ibe->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", ibe->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", ibe->header.echoSounderID);
@@ -8294,7 +8506,7 @@ int mbr_kemkmall_wr_ibr(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", ibr->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", ibr->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", ibr->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", ibr->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", ibr->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", ibr->header.echoSounderID);
@@ -8394,7 +8606,7 @@ int mbr_kemkmall_wr_ibs(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:      %u\n", ibs->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:          %s\n", ibs->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:          %.4s\n", ibs->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:       %u\n", ibs->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:         %u\n", ibs->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:    %u\n", ibs->header.echoSounderID);
@@ -8526,7 +8738,7 @@ int mbr_kemkmall_wr_fcf(int verbose, size_t *bufferalloc, char **bufferptr, void
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
       fprintf(stderr, "dbg5       numBytesDgm:                %u\n", fcf->header.numBytesDgm);
-      fprintf(stderr, "dbg5       dgmType:                    %s\n", fcf->header.dgmType);
+      fprintf(stderr, "dbg5       dgmType:                    %.4s\n", fcf->header.dgmType);
       fprintf(stderr, "dbg5       dgmVersion:                 %u\n", fcf->header.dgmVersion);
       fprintf(stderr, "dbg5       systemID:                   %u\n", fcf->header.systemID);
       fprintf(stderr, "dbg5       echoSounderID:              %u\n", fcf->header.echoSounderID);
@@ -8632,7 +8844,7 @@ int mbr_kemkmall_wr_xmb(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:             %u\n", xmb->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:                 %s\n", xmb->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:                 %.4s\n", xmb->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:              %u\n", xmb->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:                %u\n", xmb->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:           %u\n", xmb->header.echoSounderID);
@@ -8735,7 +8947,7 @@ int mbr_kemkmall_wr_xmc(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:    %u\n", xmc->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:        %s\n", xmc->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:        %.4s\n", xmc->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:     %u\n", xmc->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:       %u\n", xmc->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:  %u\n", xmc->header.echoSounderID);
@@ -8860,7 +9072,7 @@ int mbr_kemkmall_wr_xmt(int verbose, size_t *bufferalloc, char **bufferptr, void
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
       fprintf(stderr, "dbg5       numBytesDgm:    %u\n", xmt->header.numBytesDgm);
-      fprintf(stderr, "dbg5       dgmType:        %s\n", xmt->header.dgmType);
+      fprintf(stderr, "dbg5       dgmType:        %.4s\n", xmt->header.dgmType);
       fprintf(stderr, "dbg5       dgmVersion:     %u\n", xmt->header.dgmVersion);
       fprintf(stderr, "dbg5       systemID:       %u\n", xmt->header.systemID);
       fprintf(stderr, "dbg5       echoSounderID:  %u\n", xmt->header.echoSounderID);
@@ -8947,6 +9159,18 @@ int mbr_kemkmall_wr_xmt(int verbose, size_t *bufferalloc, char **bufferptr, void
     index += 4;
     mb_put_binary_int(true, xmt->xmtPingInfo.numSoundings, &buffer[index]);
     index += 4;
+    mb_put_binary_float(true, xmt->xmtPingInfo.lever_acrosstrack, &buffer[index]);
+    index += 4;
+    mb_put_binary_float(true, xmt->xmtPingInfo.lever_alongtrack, &buffer[index]);
+    index += 4;
+    buffer[index] = xmt->xmtPingInfo.bsAmpState;
+    index++;
+    buffer[index] = xmt->xmtPingInfo.bsSsState;
+    index++;
+    buffer[index] = xmt->xmtPingInfo.bsAmpStateHigh;
+    index++;
+    buffer[index] = xmt->xmtPingInfo.bsSsStateHigh;
+    index++;
 
     if (verbose >= 5) {
       fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
@@ -8962,6 +9186,10 @@ int mbr_kemkmall_wr_xmt(int verbose, size_t *bufferalloc, char **bufferptr, void
       fprintf(stderr, "dbg5       pitch:                       %f\n", xmt->xmtPingInfo.pitch);
       fprintf(stderr, "dbg5       heave:                       %f\n", xmt->xmtPingInfo.heave);
       fprintf(stderr, "dbg5       numSoundings:                %d\n", xmt->xmtPingInfo.numSoundings);
+      fprintf(stderr, "dbg5       bsAmpState:                  %u\n", xmt->xmtPingInfo.bsAmpState);
+      fprintf(stderr, "dbg5       bsSsState:                   %u\n", xmt->xmtPingInfo.bsSsState);
+      fprintf(stderr, "dbg5       bsAmpStateHigh:              %u\n", xmt->xmtPingInfo.bsAmpStateHigh);
+      fprintf(stderr, "dbg5       bsSsStateHigh:               %u\n", xmt->xmtPingInfo.bsSsStateHigh);
     }
 
     /* EMdgmMRZ_sounding - Data for each sounding */
@@ -9043,7 +9271,7 @@ int mbr_kemkmall_wr_xms(int verbose, size_t *bufferalloc, char **bufferptr, void
   if (verbose >= 5) {
     fprintf(stderr, "\ndbg5  Values to be written in MBIO function <%s>\n", __func__);
     fprintf(stderr, "dbg5       numBytesDgm:    %u\n", xms->header.numBytesDgm);
-    fprintf(stderr, "dbg5       dgmType:        %s\n", xms->header.dgmType);
+    fprintf(stderr, "dbg5       dgmType:        %.4s\n", xms->header.dgmType);
     fprintf(stderr, "dbg5       dgmVersion:     %u\n", xms->header.dgmVersion);
     fprintf(stderr, "dbg5       systemID:       %u\n", xms->header.systemID);
     fprintf(stderr, "dbg5       echoSounderID:  %u\n", xms->header.echoSounderID);
@@ -9054,6 +9282,7 @@ int mbr_kemkmall_wr_xms(int verbose, size_t *bufferalloc, char **bufferptr, void
     fprintf(stderr, "dbg5       spare:          %d\n", xms->spare);
     fprintf(stderr, "dbg5       pixel_size:     %f\n", xms->pixel_size);
     fprintf(stderr, "dbg5       pixels_ss:      %d\n", xms->pixels_ss);
+    fprintf(stderr, "dbg5       num_swaths:     %d\n", xms->num_swaths);
     for (int i=0;i<32;i++)
       fprintf(stderr, "dbg5       unused[%2d]:    %u\n", i, xms->unused[i]);
     for (int i=0;i<xms->pixels_ss;i++)
@@ -9094,7 +9323,9 @@ int mbr_kemkmall_wr_xms(int verbose, size_t *bufferalloc, char **bufferptr, void
     index += 4;
     mb_put_binary_int(true, xms->pixels_ss, &buffer[index]);
     index += 4;
-    for (int i=0;i<32;i++) {
+    mb_put_binary_int(true, xms->num_swaths, &buffer[index]);
+    index += 4;
+    for (int i=0;i<28;i++) {
       buffer[index] = xms->unused[i];
       index++;
     }
@@ -9339,8 +9570,12 @@ int mbr_kemkmall_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
       break;
 
     case MB_DATA_WATER_COLUMN:
-      /* #MWC - multibeam water column datagram */
-      for (int imwc=0;imwc< store->n_mwc_read;imwc++) {
+      /* #MWC - multibeam water column datagram - write only the datagrams of the current
+         ping (a fan may be missing at the start or end of a file) */
+      for (int imwc=0;imwc< store->n_mwc_needed;imwc++) {
+        if (store->mwc[imwc].cmnPart.rxFansPerPing == 0
+            || store->mwc[imwc].cmnPart.pingCnt != store->mwc_pingCnt)
+          continue;
         status = mbr_kemkmall_wr_mwc(verbose, bufferalloc, bufferptr, store_ptr, imwc, &size, error);
         if (status == MB_SUCCESS)
           status = mb_fileio_put(verbose, mbio_ptr, (char *)(*bufferptr), &size, error);
@@ -9482,6 +9717,7 @@ int mbr_register_kemkmall(int verbose, void *mbio_ptr, int *error) {
   mb_io_ptr->mb_io_sonartype = &mbsys_kmbes_sonartype;
   mb_io_ptr->mb_io_sidescantype =&mbsys_kmbes_sidescantype;
   mb_io_ptr->mb_io_preprocess = &mbsys_kmbes_preprocess;
+  mb_io_ptr->mb_io_extract_platform = &mbsys_kmbes_extract_platform;
   mb_io_ptr->mb_io_extract = &mbsys_kmbes_extract;
   mb_io_ptr->mb_io_insert = &mbsys_kmbes_insert;
   mb_io_ptr->mb_io_extract_nav = &mbsys_kmbes_extract_nav;
@@ -9499,6 +9735,10 @@ int mbr_register_kemkmall(int verbose, void *mbio_ptr, int *error) {
   mb_io_ptr->mb_io_makess = &mbsys_kmbes_makess;
   mb_io_ptr->mb_io_extract_rawss = NULL;
   mb_io_ptr->mb_io_insert_rawss = NULL;
+  mb_io_ptr->mb_io_extract_wcdimensions = &mbsys_kmbes_extract_wcdimensions;
+  mb_io_ptr->mb_io_extract_wc = &mbsys_kmbes_extract_wc;
+  mb_io_ptr->mb_io_extract_radiometry = &mbsys_kmbes_extract_radiometry;
+  mb_io_ptr->mb_io_insert_radiometry = &mbsys_kmbes_insert_radiometry;
   mb_io_ptr->mb_io_extract_segytraceheader = NULL;
   mb_io_ptr->mb_io_extract_segy = NULL;
   mb_io_ptr->mb_io_insert_segy = NULL;
@@ -9547,6 +9787,8 @@ int mbr_register_kemkmall(int verbose, void *mbio_ptr, int *error) {
     fprintf(stderr, "dbg2       makess:             %p\n", (void *)mb_io_ptr->mb_io_makess);
     fprintf(stderr, "dbg2       extract_rawss:      %p\n", (void *)mb_io_ptr->mb_io_extract_rawss);
     fprintf(stderr, "dbg2       insert_rawss:       %p\n", (void *)mb_io_ptr->mb_io_insert_rawss);
+    fprintf(stderr, "dbg2       extract_wcdimensions: %p\n", (void *)mb_io_ptr->mb_io_extract_wcdimensions);
+    fprintf(stderr, "dbg2       extract_wc:         %p\n", (void *)mb_io_ptr->mb_io_extract_wc);
     fprintf(stderr, "dbg2       extract_segytraceheader: %p\n", (void *)mb_io_ptr->mb_io_extract_segytraceheader);
     fprintf(stderr, "dbg2       extract_segy:       %p\n", (void *)mb_io_ptr->mb_io_extract_segy);
     fprintf(stderr, "dbg2       insert_segy:        %p\n", (void *)mb_io_ptr->mb_io_insert_segy);

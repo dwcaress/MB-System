@@ -33,6 +33,7 @@
  */
 
 #include <ctype.h>
+#include <getopt.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,12 +54,17 @@
 #include <windows.h>
 #endif
 
+#ifndef MBVIEW_NO_MOTIF
 #include <X11/StringDefs.h>
 #include <Xm/Xm.h>
+#endif
 #include "mbview.h"
 
 #define MBEDITVIZ_DECLARE_GLOBALS
 #include "mbeditviz.h"
+
+/* maximum iterations of each bias optimization search loop */
+#define MBEV_BIAS_ITERATION_MAX 100
 
 /* No isinf() os VS, so make one */
 #ifdef _MSC_VER
@@ -227,8 +233,39 @@ int mbeditviz_init(int argc, char **argv,
   int c;
   int help = 0;
 
-  while ((c = getopt(argc, argv, "VvHhF:f:GgI:i:Rr")) != -1)
+  static struct option options[] = {{"verbose", no_argument, NULL, 0},
+                                     {"help", no_argument, NULL, 0},
+                                     {"delete-input-file", no_argument, NULL, 0},
+                                     {"format", required_argument, NULL, 0},
+                                     {"input", required_argument, NULL, 0},
+                                     {"simple-mean-grid", no_argument, NULL, 0},
+                                     {NULL, 0, NULL, 0}};
+  int option_index;
+
+  while ((c = getopt_long(argc, argv, "VvHhF:f:GgI:i:Rr", options, &option_index)) != -1)
     switch (c) {
+    /* long options all return c=0 */
+    case 0:
+      if (strcmp("verbose", options[option_index].name) == 0) {
+        mbev_verbose++;
+      }
+      else if (strcmp("help", options[option_index].name) == 0) {
+        help++;
+      }
+      else if (strcmp("delete-input-file", options[option_index].name) == 0) {
+        delete_input_file = true;
+      }
+      else if (strcmp("format", options[option_index].name) == 0) {
+        sscanf(optarg, "%d", &mbdef_format);
+      }
+      else if (strcmp("input", options[option_index].name) == 0) {
+        sscanf(optarg, "%1023s", ifile);
+        input_file_set = true;
+      }
+      else if (strcmp("simple-mean-grid", options[option_index].name) == 0) {
+        mbev_grid_algorithm = MBEV_GRID_ALGORITHM_SIMPLEMEAN;
+      }
+      break;
     case 'H':
     case 'h':
       help++;
@@ -247,7 +284,7 @@ int mbeditviz_init(int argc, char **argv,
       break;
     case 'I':
     case 'i':
-      sscanf(optarg, "%s", ifile);
+      sscanf(optarg, "%1023s", ifile);
       input_file_set = true;
       break;
     case 'R':
@@ -304,9 +341,8 @@ int mbeditviz_init(int argc, char **argv,
   if (input_file_set) {
     mbev_status = mbeditviz_open_data(ifile, mbdef_format);
     if (delete_input_file) {
-      mb_pathplus shell_command;
-      snprintf(shell_command, sizeof(shell_command), "rm %s &", ifile);
-      system(shell_command);
+      if (remove(ifile) != 0)
+        fprintf(stderr, "Unable to delete input file %s\n", ifile);
     }
   }
 
@@ -387,6 +423,17 @@ int mbeditviz_open_data(char *path, int format) {
           }
         }
       }
+      else {
+        /* could not open the datalist - do not loop forever retrying */
+        done = true;
+      }
+    }
+    else {
+      /* format unrecognized (e.g. 0, or any other value not handled
+          above) - bail out instead of spinning forever */
+      mbev_status = MB_FAILURE;
+      mbev_error = MB_ERROR_BAD_FORMAT;
+      done = true;
     }
   }
   (*hideMessage)();
@@ -430,8 +477,13 @@ int mbeditviz_import_file(char *path, int format) {
       mbev_files = (struct mbev_file_struct *)nptr;
       mbev_num_files_alloc += MBEV_ALLOC_NUM;
     } else {
-      free(mbev_files);
-      mbev_files = NULL;
+      /* realloc() failure leaves the original block untouched and still
+          owned by mbev_files - freeing it here would discard every
+          already-loaded file (and leak each one's own pings/esf/async
+          arrays in the process) while leaving mbev_num_files non-zero
+          and mbev_files NULL, so any later loop over mbev_files[] would
+          dereference NULL. Just report the failure and keep the
+          existing array intact. */
       mbev_status = MB_FAILURE;
       mbev_error = MB_ERROR_MEMORY_FAIL;
     }
@@ -440,12 +492,23 @@ int mbeditviz_import_file(char *path, int format) {
   /* set new file structure */
   if (mbev_status == MB_SUCCESS) {
     struct mbev_file_struct *file = &(mbev_files[mbev_num_files]);
+
+    /* zero every field first - a freshly grown slot comes from a plain
+        realloc() and is uninitialized, and a slot reused after a prior
+        deletion is zeroed by mbeditviz_delete_file() but this does not
+        rely on that; either way every field must start from a known
+        state rather than relying on the explicit sets below to cover
+        every field that matters (e.g. processed_info_loaded and the
+        async_sensordepth arrays have no non-zero default and were
+        previously left uninitialized here) */
+    memset(file, 0, sizeof(struct mbev_file_struct));
+
     file->load_status = false;
     file->load_status_shown = false;
     file->locked = false;
     file->esf_exists = false;
-    strcpy(file->path, path);
-    strcpy(file->name, root);
+    snprintf(file->path, sizeof(file->path), "%s", path);
+    snprintf(file->name, sizeof(file->name), "%s", root);
     file->format = format;
     file->raw_info_loaded = false;
     file->esf_open = false;
@@ -508,6 +571,61 @@ int mbeditviz_import_file(char *path, int format) {
   return (mbev_status);
 }
 /*--------------------------------------------------------------------*/
+/* Make sure the reverse edit save file (*.resf) generated by mbprocess
+ * exists and is up to date for a file whose processed version will be
+ * loaded. The *.resf file is written by mbprocess along with the processed
+ * file, and allows mbeditviz to recreate the original raw beam states. If
+ * the *.resf file is missing, or older than either the raw file or the
+ * processed file, mbprocess is rerun to regenerate both. This must be done
+ * before mbeditviz locks the raw file, because mbprocess sets its own lock
+ * on the raw file and will refuse to process a file that is already locked.
+ * Running mbprocess first also ensures the processed file subsequently read
+ * by mbeditviz is the same one the *.resf file corresponds to. */
+static void mbeditviz_check_resf(struct mbev_file_struct *file) {
+  if (!file->processed_info_loaded)
+    return;
+
+  struct stat file_status;
+  const time_t rawmodtime =
+      (stat(file->path, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) ? file_status.st_mtime : 0;
+  const time_t ofilemodtime =
+      (stat(file->process.mbp_ofile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) ? file_status.st_mtime : 0;
+  mb_pathplus resffile = "";
+  snprintf(resffile, sizeof(resffile), "%s.resf", file->path);
+  const time_t resfmodtime =
+      (stat(resffile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) ? file_status.st_mtime : 0;
+
+  if (resfmodtime > 0 && resfmodtime >= rawmodtime && resfmodtime >= ofilemodtime)
+    return;
+
+  mb_pathplusplus command = "";
+  snprintf(command, sizeof(command), "mbprocess -I \"%s\" -P", file->path);
+  fprintf(stderr, "Generating *.resf file by rerunning mbprocess:\n\t%s\n", command);
+  const int shellstatus = system(command);
+
+  /* check that the *.resf file now exists and is up to date - mbprocess returns
+      a zero exit status even if it declines to process a locked file */
+  const time_t newresfmodtime =
+      (stat(resffile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) ? file_status.st_mtime : 0;
+  if (shellstatus != 0 || newresfmodtime == 0 || newresfmodtime < rawmodtime || newresfmodtime < ofilemodtime) {
+    fprintf(stderr, "WARNING: Unable to generate an up to date reverse edit save file:\n\t%s\n", resffile);
+    fprintf(stderr, "\tThe original beam flag states of %s cannot be recreated;\n", file->path);
+    fprintf(stderr, "\tthe beam flags of the processed file will be treated as the original states.\n");
+  }
+}
+/*--------------------------------------------------------------------*/
+/* free up to three asynchronous data arrays (any may be NULL) so that a
+ * fallback source can allocate them anew without leaking */
+static void mbeditviz_free_async_arrays(double **array1, double **array2, double **array3) {
+  double **arrays[3] = {array1, array2, array3};
+  for (int i = 0; i < 3; i++) {
+    if (arrays[i] != NULL && *arrays[i] != NULL) {
+      free(*arrays[i]);
+      *arrays[i] = NULL;
+    }
+  }
+}
+/*--------------------------------------------------------------------*/
 int mbeditviz_load_file(int ifile, bool assertLock) {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -523,6 +641,10 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
   if (ifile >= 0 && ifile < mbev_num_files && !mbev_files[ifile].load_status &&
       mbev_files[ifile].raw_info.nrecords > 0) {
     file = &(mbev_files[ifile]);
+
+    /* make sure the *.resf file is up to date before locking the file,
+        because mbprocess will not process a locked file */
+    mbeditviz_check_resf(file);
 
     /* try to lock file */
     if (assertLock && mbdef_uselockfiles) {
@@ -699,11 +821,14 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       }
     }
 
-    /* set the topo_type and beamwidths */
-    struct mb_io_struct *imb_io_ptr = (struct mb_io_struct *)imbio_ptr;
-    file->beamwidth_xtrack = imb_io_ptr->beamwidth_xtrack;
-    file->beamwidth_ltrack = imb_io_ptr->beamwidth_ltrack;
-    mbev_status = mb_sonartype(mbev_verbose, imbio_ptr, imb_io_ptr->store_data, &file->topo_type, &mbev_error);
+    /* set the topo_type and beamwidths - only if the file was actually
+        opened above; imbio_ptr is still NULL if mb_read_init() failed */
+    if (mbev_status == MB_SUCCESS) {
+      struct mb_io_struct *imb_io_ptr = (struct mb_io_struct *)imbio_ptr;
+      file->beamwidth_xtrack = imb_io_ptr->beamwidth_xtrack;
+      file->beamwidth_ltrack = imb_io_ptr->beamwidth_ltrack;
+      mbev_status = mb_sonartype(mbev_verbose, imbio_ptr, imb_io_ptr->store_data, &file->topo_type, &mbev_error);
+    }
 
     struct mbev_ping_struct *ping;
     struct stat file_status;
@@ -712,7 +837,6 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
     mb_pathplus resffile = "";
     mb_path buffer = "";
     char *result = NULL;
-    mb_pathplus command = "";
     int nread;
     int n_unused;
 
@@ -720,11 +844,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
     void *istore_ptr = NULL;
     int kind;
     double draft;
-    int nbeams;
     char comment[MB_COMMENT_MAXLINE];
-
-    int rawmodtime = 0;
-    int resfmodtime = 0;
 
     int sensorhead = 0;
     int sensorhead_status = MB_SUCCESS;
@@ -744,6 +864,17 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
     if (mbev_status == MB_SUCCESS) {
       file->num_pings = 0;
       while (mbev_error <= MB_ERROR_NO_ERROR) {
+        /* stop if the ping array (sized from the *.inf file's reported
+            record count) is already full - guards against a stale or
+            incorrect *.inf undercounting the actual number of records
+            and overflowing file->pings */
+        if (file->num_pings >= file->num_pings_alloc) {
+          fprintf(stderr,
+                  "\nWarning: file %s contains more pings than reported by its *.inf file; truncating at %d pings\n",
+                  file->path, file->num_pings);
+          break;
+        }
+
         /* get pointer to next ping */
         ping = &(file->pings[file->num_pings]);
 
@@ -800,18 +931,6 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             mbev_error = MB_ERROR_MEMORY_FAIL;
           if ((ping->bathy = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
             mbev_error = MB_ERROR_MEMORY_FAIL;
-          if ((ping->angles = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
-            mbev_error = MB_ERROR_MEMORY_FAIL;
-          if ((ping->angles_forward = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
-            mbev_error = MB_ERROR_MEMORY_FAIL;
-          if ((ping->angles_null = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
-            mbev_error = MB_ERROR_MEMORY_FAIL;
-          if ((ping->ttimes = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
-            mbev_error = MB_ERROR_MEMORY_FAIL;
-          if ((ping->bheave = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
-            mbev_error = MB_ERROR_MEMORY_FAIL;
-          if ((ping->alongtrack_offset = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
-            mbev_error = MB_ERROR_MEMORY_FAIL;
           if (mbev_error == MB_ERROR_MEMORY_FAIL) {
             fprintf(stderr, "MEMORY FAILURE in mbeditviz_load_file\n");
             mbev_status = MB_FAILURE;
@@ -862,30 +981,6 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             if (ping->bathy != NULL) {
               free(ping->bathy);
               ping->bathy = NULL;
-            }
-            if (ping->angles != NULL) {
-              free(ping->angles);
-              ping->angles = NULL;
-            }
-            if (ping->angles_forward != NULL) {
-              free(ping->angles_forward);
-              ping->angles_forward = NULL;
-            }
-            if (ping->angles_null != NULL) {
-              free(ping->angles_null);
-              ping->angles_null = NULL;
-            }
-            if (ping->ttimes != NULL) {
-              free(ping->ttimes);
-              ping->ttimes = NULL;
-            }
-            if (ping->bheave != NULL) {
-              free(ping->bheave);
-              ping->bheave = NULL;
-            }
-            if (ping->alongtrack_offset != NULL) {
-              free(ping->alongtrack_offset);
-              ping->alongtrack_offset = NULL;
             }
           }
         }
@@ -993,13 +1088,6 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
                                        &ping->pitch, &ping->heave, &mbev_error);
         }
 
-        /* extract some more values */
-        if (mbev_error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
-          mbev_status = mb_ttimes(mbev_verbose, imbio_ptr, istore_ptr, &kind, &nbeams, ping->ttimes, ping->angles,
-                                  ping->angles_forward, ping->angles_null, ping->bheave, ping->alongtrack_offset,
-                                  &ping->draft, &ping->ssv, &mbev_error);
-        }
-
         /* get swathbounds */
         if (mbev_error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
           if (format == MBF_MBPRONAV) {
@@ -1066,23 +1154,9 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       /* if processed file read, then reset the beam edits to the original raw state
        * by reading in an *.resf (reverse edit save file) generated by mbprocess */
       if (file->processed_info_loaded) {
-        /* check if reverse edit save file (*.resf) exists and is up to date */
-        if (stat(file->path, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR)
-          rawmodtime = file_status.st_mtime;
-        else
-          rawmodtime = 0;
+        /* the *.resf file was regenerated if needed by mbeditviz_check_resf()
+            before the file was locked - now read and apply the reverse edits */
         snprintf(resffile, sizeof(resffile), "%s.resf", file->path);
-        if (stat(resffile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR)
-          resfmodtime = file_status.st_mtime;
-        else
-          resfmodtime = 0;
-        if (rawmodtime >= resfmodtime) {
-          snprintf(command, sizeof(command), "mbprocess -I %s -P", file->path);
-          fprintf(stderr, "Generating *.resf file by rerunning mbprocess:\n\t%s\n", command);
-          /* const int shellstatus = */ system(command);
-        }
-
-        /* now read and apply the reverse edits */
         mbev_status = mb_esf_open(mbev_verbose, program_name, resffile,
                       true, MBP_ESF_NOWRITE, &(file->esf),
                       &mbev_error);
@@ -1188,8 +1262,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
     /* load asynchronous data if available */
     if (mbev_status == MB_SUCCESS) {
       /* try to load asynchronous heading data from .bah file */
-      strcpy(asyncfile, file->path);
-      strcat(asyncfile, ".bah");
+      snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".bah");
       if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR &&
           file_status.st_size > 0) {
         /* allocate space for asynchronous heading */
@@ -1205,19 +1278,21 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             file->async_heading_time_d = NULL;
           }
         }
-        file->n_async_heading = file->n_async_heading_alloc;
+        file->n_async_heading = 0;
 
         /* read the asynchronous heading data */
-        if ((afp = fopen(asyncfile, "r")) != NULL) {
+        if ((afp = fopen(asyncfile, "rb")) != NULL) {
           read_size = sizeof(double) + sizeof(float);
-          for (int i = 0; i < file->n_async_heading; i++) {
-            fread(buffer, read_size, 1, afp);
+          for (int i = 0; i < file->n_async_heading_alloc; i++) {
+            if (fread(buffer, read_size, 1, afp) != 1)
+              break;
             index = 0;
             mb_get_binary_double(true, &buffer[index], &file->async_heading_time_d[i]);
             index += 8;
             mb_get_binary_float(true, &buffer[index], &value_float);
             // index += 4;
             file->async_heading_heading[i] = value_float;
+            file->n_async_heading++;
           }
           fclose(afp);
         }
@@ -1227,8 +1302,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
 
       /* if necessary try to load heading data from ath file */
       if (file->n_async_heading <= 0) {
-        strcpy(asyncfile, file->path);
-        strcat(asyncfile, ".ath");
+        mbeditviz_free_async_arrays(&file->async_heading_time_d, &file->async_heading_heading, NULL);
+        snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".ath");
         if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) {
           /* count the asynchronous heading data */
           file->n_async_heading = 0;
@@ -1257,7 +1332,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
           /* read the asynchronous heading data */
           file->n_async_heading = 0;
           if ((afp = fopen(asyncfile, "r")) != NULL) {
-            while ((result = fgets(buffer, MBP_FILENAMESIZE, afp)) == buffer) {
+            while (file->n_async_heading < file->n_async_heading_alloc
+                   && (result = fgets(buffer, sizeof(buffer), afp)) == buffer) {
               if (buffer[0] != '#') {
                 nread = sscanf(buffer, "%lf %lf", &(file->async_heading_time_d[file->n_async_heading]),
                                &(file->async_heading_heading[file->n_async_heading]));
@@ -1274,6 +1350,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
 
       /* if heading data not loaded from file extract from ping data */
       if (file->n_async_heading <= 0) {
+        mbeditviz_free_async_arrays(&file->async_heading_time_d, &file->async_heading_heading, NULL);
         if (file->num_pings > 0) {
           if ((file->async_heading_time_d = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
             if ((file->async_heading_heading = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
@@ -1285,7 +1362,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
               file->async_heading_time_d = NULL;
             }
           }
-          for (iping = 0; iping < file->num_pings; iping++) {
+          for (iping = 0; iping < file->n_async_heading; iping++) {
             ping = &(file->pings[iping]);
             file->async_heading_time_d[iping] = ping->time_d;
             file->async_heading_heading[iping] = ping->heading;
@@ -1296,8 +1373,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       }
 
       /* try to load asynchronous sensordepth data from .bas file */
-      strcpy(asyncfile, file->path);
-      strcat(asyncfile, ".bas");
+      snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".bas");
       if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR &&
           file_status.st_size > 0) {
         /* allocate space for asynchronous sensordepth */
@@ -1314,19 +1390,21 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             file->async_sensordepth_time_d = NULL;
           }
         }
-        file->n_async_sensordepth = file->n_async_sensordepth_alloc;
+        file->n_async_sensordepth = 0;
 
         /* read the asynchronous sensordepth data */
         if ((afp = fopen(asyncfile, "rb")) != NULL) {
           read_size = sizeof(double) + sizeof(float);
-          for (int i = 0; i < file->n_async_sensordepth; i++) {
-            fread(buffer, read_size, 1, afp);
+          for (int i = 0; i < file->n_async_sensordepth_alloc; i++) {
+            if (fread(buffer, read_size, 1, afp) != 1)
+              break;
             index = 0;
             mb_get_binary_double(true, &buffer[index], &file->async_sensordepth_time_d[i]);
             index += 8;
             mb_get_binary_float(true, &buffer[index], &value_float);
             // index += 4;
             file->async_sensordepth_sensordepth[i] = value_float;
+            file->n_async_sensordepth++;
           }
           fclose(afp);
         }
@@ -1335,13 +1413,25 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       }
 
       /* if necessary try to load sensordepth data from ats file */
-      if (file->n_async_heading <= 0) {
-        strcpy(asyncfile, file->path);
-        strcat(asyncfile, ".ats");
+      if (file->n_async_sensordepth <= 0) {
+        mbeditviz_free_async_arrays(&file->async_sensordepth_time_d, &file->async_sensordepth_sensordepth, NULL);
+        snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".ats");
         if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) {
           /* count the asynchronous sensordepth data */
           file->n_async_sensordepth = 0;
           file->n_async_sensordepth_alloc = 0;
+          /* free any sensordepth arrays allocated by an earlier attempt
+              (e.g. a partially successful .bas load above) before this
+              block reassigns the pointers via malloc() below, so that
+              attempt's buffer is not leaked */
+          if (file->async_sensordepth_time_d != NULL) {
+            free(file->async_sensordepth_time_d);
+            file->async_sensordepth_time_d = NULL;
+          }
+          if (file->async_sensordepth_sensordepth != NULL) {
+            free(file->async_sensordepth_sensordepth);
+            file->async_sensordepth_sensordepth = NULL;
+          }
           if ((afp = fopen(asyncfile, "r")) != NULL) {
             while ((result = fgets(buffer, MBP_FILENAMESIZE, afp)) == buffer)
               if (buffer[0] != '#')
@@ -1367,7 +1457,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
           /* read the asynchronous sensordepth data */
           file->n_async_sensordepth = 0;
           if ((afp = fopen(asyncfile, "r")) != NULL) {
-            while ((result = fgets(buffer, MBP_FILENAMESIZE, afp)) == buffer) {
+            while (file->n_async_sensordepth < file->n_async_sensordepth_alloc
+                   && (result = fgets(buffer, sizeof(buffer), afp)) == buffer) {
               if (buffer[0] != '#') {
                 nread = sscanf(buffer, "%lf %lf", &(file->async_sensordepth_time_d[file->n_async_sensordepth]),
                                &(file->async_sensordepth_sensordepth[file->n_async_sensordepth]));
@@ -1384,6 +1475,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
 
       /* if sensordepth data not loaded from file extract from ping data */
       if (file->n_async_sensordepth <= 0) {
+        mbeditviz_free_async_arrays(&file->async_sensordepth_time_d, &file->async_sensordepth_sensordepth, NULL);
         if (file->num_pings > 0) {
           if ((file->async_sensordepth_time_d = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
             if ((file->async_sensordepth_sensordepth = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
@@ -1395,7 +1487,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
               file->async_sensordepth_time_d = NULL;
             }
           }
-          for (iping = 0; iping < file->num_pings; iping++) {
+          for (iping = 0; iping < file->n_async_sensordepth; iping++) {
             ping = &(file->pings[iping]);
             file->async_sensordepth_time_d[iping] = ping->time_d;
             file->async_sensordepth_sensordepth[iping] = ping->sensordepth;
@@ -1407,8 +1499,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       }
 
       /* try to load asynchronous attitude data from .baa file */
-      strcpy(asyncfile, file->path);
-      strcat(asyncfile, ".baa");
+      snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".baa");
       if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR &&
           file_status.st_size > 0) {
         /* allocate space for asynchronous attitude */
@@ -1431,13 +1522,15 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             }
           }
         }
-        file->n_async_attitude = file->n_async_attitude_alloc;
+        file->n_async_attitude = 0;
 
         /* read the asynchronous attitude data */
         if ((afp = fopen(asyncfile, "rb")) != NULL) {
           read_size = sizeof(double) + 2 * sizeof(float);
-          for (int i = 0; i < file->n_async_attitude; i++) {
-            if (fread(buffer, read_size, 1, afp) == 1) {
+          for (int i = 0; i < file->n_async_attitude_alloc; i++) {
+            if (fread(buffer, read_size, 1, afp) != 1)
+              break;
+            {
               index = 0;
               mb_get_binary_double(true, &buffer[index], &file->async_attitude_time_d[i]);
               index += 8;
@@ -1447,6 +1540,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
               mb_get_binary_float(true, &buffer[index], &value_float);
               // index += 4;
               file->async_attitude_pitch[i] = value_float;
+              file->n_async_attitude++;
             }
             // fprintf(stderr,"Attitude: %d  %.6f %.3f
             // %.3f\n",i,file->async_attitude_time_d[i],file->async_attitude_roll[i],file->async_attitude_pitch[i]);
@@ -1459,8 +1553,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
 
       /* if necessary try to load asynchronous attitude data from ata file */
       if (file->n_async_attitude <= 0) {
-        strcpy(asyncfile, file->path);
-        strcat(asyncfile, ".ata");
+        mbeditviz_free_async_arrays(&file->async_attitude_time_d, &file->async_attitude_roll, &file->async_attitude_pitch);
+        snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".ata");
         if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) {
           /* count the asynchronous attitude data */
           file->n_async_attitude = 0;
@@ -1502,7 +1596,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
           /* read the asynchronous attitude data */
           file->n_async_attitude = 0;
           if ((afp = fopen(asyncfile, "r")) != NULL) {
-            while ((result = fgets(buffer, MBP_FILENAMESIZE, afp)) == buffer) {
+            while (file->n_async_attitude < file->n_async_attitude_alloc
+                   && (result = fgets(buffer, sizeof(buffer), afp)) == buffer) {
               if (buffer[0] != '#') {
                 nread = sscanf(buffer, "%lf %lf %lf", &(file->async_attitude_time_d[file->n_async_attitude]),
                                &(file->async_attitude_roll[file->n_async_attitude]),
@@ -1520,6 +1615,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
 
       /* if attitude data not loaded from file extract from ping data */
       if (file->n_async_attitude <= 0) {
+        mbeditviz_free_async_arrays(&file->async_attitude_time_d, &file->async_attitude_roll, &file->async_attitude_pitch);
         if (file->num_pings > 0) {
           if ((file->async_attitude_time_d = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
             if ((file->async_attitude_roll = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
@@ -1543,7 +1639,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
               file->async_attitude_time_d = NULL;
             }
           }
-          for (iping = 0; iping < file->num_pings; iping++) {
+          for (iping = 0; iping < file->n_async_attitude; iping++) {
             ping = &(file->pings[iping]);
             file->async_attitude_time_d[iping] = ping->time_d;
             file->async_attitude_roll[iping] = ping->roll;
@@ -1555,8 +1651,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       }
 
       /* try to load synchronous attitude data from .bsa file */
-      strcpy(asyncfile, file->path);
-      strcat(asyncfile, ".bsa");
+      snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".bsa");
       if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR &&
           file_status.st_size > 0) {
         /* allocate space for synchronous attitude */
@@ -1579,13 +1674,15 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             }
           }
         }
-        file->n_sync_attitude = file->n_sync_attitude_alloc;
+        file->n_sync_attitude = 0;
 
         /* read the synchronous attitude data */
         if ((afp = fopen(asyncfile, "rb")) != NULL) {
           read_size = sizeof(double) + 2 * sizeof(float);
-          for (int i = 0; i < file->n_sync_attitude; i++) {
-            if (fread(buffer, read_size, 1, afp) == 1) {
+          for (int i = 0; i < file->n_sync_attitude_alloc; i++) {
+            if (fread(buffer, read_size, 1, afp) != 1)
+              break;
+            {
               index = 0;
               mb_get_binary_double(true, &buffer[index], &file->sync_attitude_time_d[i]);
               index += 8;
@@ -1595,6 +1692,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
               mb_get_binary_float(true, &buffer[index], &value_float);
               // index += 4;
               file->sync_attitude_pitch[i] = value_float;
+              file->n_sync_attitude++;
             }
           }
           fclose(afp);
@@ -1605,8 +1703,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
 
       /* if necessary try to load synchronous attitude data from sta file */
       if (file->n_sync_attitude <= 0) {
-        strcpy(asyncfile, file->path);
-        strcat(asyncfile, ".sta");
+        mbeditviz_free_async_arrays(&file->sync_attitude_time_d, &file->sync_attitude_roll, &file->sync_attitude_pitch);
+        snprintf(asyncfile, sizeof(asyncfile), "%s%s", file->path, ".sta");
         if (stat(asyncfile, &file_status) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) {
           /* count the synchronous attitude data */
           file->n_sync_attitude = 0;
@@ -1647,7 +1745,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
           /* read the synchronous attitude data */
           file->n_sync_attitude = 0;
           if ((afp = fopen(asyncfile, "r")) != NULL) {
-            while ((result = fgets(buffer, MBP_FILENAMESIZE, afp)) == buffer) {
+            while (file->n_sync_attitude < file->n_sync_attitude_alloc
+                   && (result = fgets(buffer, sizeof(buffer), afp)) == buffer) {
               if (buffer[0] != '#') {
                 nread = sscanf(buffer, "%lf %lf %lf", &(file->sync_attitude_time_d[file->n_sync_attitude]),
                                &(file->sync_attitude_roll[file->n_sync_attitude]),
@@ -1665,6 +1764,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
 
       /* if attitude data not loaded from file extract from ping data */
       if (file->n_sync_attitude <= 0) {
+        mbeditviz_free_async_arrays(&file->sync_attitude_time_d, &file->sync_attitude_roll, &file->sync_attitude_pitch);
         if (file->num_pings > 0) {
           if ((file->sync_attitude_time_d = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
             if ((file->sync_attitude_roll = (double *)malloc(sizeof(double) * (file->num_pings))) != NULL) {
@@ -1688,7 +1788,7 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
               file->sync_attitude_time_d = NULL;
             }
           }
-          for (iping = 0; iping < file->num_pings; iping++) {
+          for (iping = 0; iping < file->n_sync_attitude; iping++) {
             ping = &(file->pings[iping]);
             file->sync_attitude_time_d[iping] = ping->time_d;
             file->sync_attitude_roll[iping] = ping->roll;
@@ -1710,6 +1810,13 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
     if (mbev_status == MB_SUCCESS) {
       file->load_status = true;
       mbev_num_files_loaded++;
+    }
+
+    /* release the memory (and any lock) of a file that failed to load */
+    else {
+      file->load_status = true;
+      mbev_num_files_loaded++;
+      mbeditviz_unload_file(ifile, assertLock);
     }
   }
 
@@ -2036,30 +2143,6 @@ int mbeditviz_unload_file(int ifile, bool assertUnlock) {
           free(ping->bathy);
           ping->bathy = NULL;
         }
-        if (ping->angles != NULL) {
-          free(ping->angles);
-          ping->angles = NULL;
-        }
-        if (ping->angles_forward != NULL) {
-          free(ping->angles_forward);
-          ping->angles_forward = NULL;
-        }
-        if (ping->angles_null != NULL) {
-          free(ping->angles_null);
-          ping->angles_null = NULL;
-        }
-        if (ping->ttimes != NULL) {
-          free(ping->ttimes);
-          ping->ttimes = NULL;
-        }
-        if (ping->bheave != NULL) {
-          free(ping->bheave);
-          ping->bheave = NULL;
-        }
-        if (ping->alongtrack_offset != NULL) {
-          free(ping->alongtrack_offset);
-          ping->alongtrack_offset = NULL;
-        }
       }
       free(file->pings);
       file->pings = NULL;
@@ -2150,10 +2233,18 @@ int mbeditviz_delete_file(int ifile) {
   }
 
   /* delete the file */
-  for (int i = ifile; i < mbev_num_files - 1; i++) {
-    mbev_files[i] = mbev_files[i + 1];
+  if (ifile >= 0 && ifile < mbev_num_files) {
+    for (int i = ifile; i < mbev_num_files - 1; i++) {
+      mbev_files[i] = mbev_files[i + 1];
+    }
+    mbev_num_files--;
+
+    /* zero the now-vacated trailing slot so it holds no leftover pointers -
+        after the shift above it is a byte-for-byte duplicate of what is now
+        the last live file, and if left uncleared a later mbeditviz_import_file()
+        call reusing this slot could alias its pointers/counts with that file */
+    memset(&mbev_files[mbev_num_files], 0, sizeof(struct mbev_file_struct));
   }
-  mbev_num_files--;
 
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -2381,7 +2472,7 @@ int mbeditviz_get_grid_bounds() {
     mbev_grid_boundsutm[0] = MIN(mbev_grid_boundsutm[0], xx);
     mbev_grid_boundsutm[1] = MAX(mbev_grid_boundsutm[1], xx);
     mbev_grid_boundsutm[2] = MIN(mbev_grid_boundsutm[2], yy);
-    mbev_grid_boundsutm[3] = MAX(mbev_grid.boundsutm[3], yy);
+    mbev_grid_boundsutm[3] = MAX(mbev_grid_boundsutm[3], yy);
     // fprintf(stderr,"Grid bounds: %f %f %f %f    %f %f %f %f\n",
     // mbev_grid_bounds[0],mbev_grid_bounds[1],mbev_grid_bounds[2],mbev_grid_bounds[3],
     // mbev_grid_boundsutm[0],mbev_grid_boundsutm[1],mbev_grid_boundsutm[2],mbev_grid_boundsutm[3]);
@@ -2539,22 +2630,41 @@ int mbeditviz_setup_grid() {
 
   /* allocate memory for grid */
   if (mbev_status == MB_SUCCESS) {
-    if ((mbev_grid.sum = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
+    /* Guard against bogus bounds (e.g. from a nav outlier in one of the
+       loaded files) or a too-small cell size producing a grid whose
+       column*row cell count overflows a 32-bit int. Left unchecked, that
+       overflow previously wrapped to a small positive number, so the
+       mallocs below "succeeded" with an undersized buffer while the
+       (correct, huge) n_columns/n_rows were still used to index into it,
+       causing out-of-bounds writes and a crash instead of a clean failure. */
+    const size_t ncells = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows;
+    if (mbev_grid.n_columns <= 0 || mbev_grid.n_rows <= 0 || ncells > MBEV_GRID_MAX_CELLS) {
+      fprintf(stderr, "\nMBeditviz: Requested grid is too large (%d columns x %d rows = %zu cells, max %d).\n"
+                      "This is usually caused by a bad navigation fix in the loaded data producing\n"
+                      "unreasonable grid bounds, or by too small a grid cell size. Aborting the grid.\n",
+              mbev_grid.n_columns, mbev_grid.n_rows, ncells, MBEV_GRID_MAX_CELLS);
       mbev_error = MB_ERROR_MEMORY_FAIL;
-    if ((mbev_grid.wgt = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
-      mbev_error = MB_ERROR_MEMORY_FAIL;
-    if ((mbev_grid.val = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
-      mbev_error = MB_ERROR_MEMORY_FAIL;
-    if ((mbev_grid.sgm = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
-      mbev_error = MB_ERROR_MEMORY_FAIL;
-    if (mbev_error == MB_ERROR_NO_ERROR) {
-      memset(mbev_grid.sum, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-      memset(mbev_grid.wgt, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-      memset(mbev_grid.val, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-      memset(mbev_grid.sgm, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-    }
-    else
       mbev_status = MB_FAILURE;
+    }
+    else {
+      const size_t gridbytes = ncells * sizeof(float);
+      if ((mbev_grid.sum = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if ((mbev_grid.wgt = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if ((mbev_grid.val = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if ((mbev_grid.sgm = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if (mbev_error == MB_ERROR_NO_ERROR) {
+        memset(mbev_grid.sum, 0, gridbytes);
+        memset(mbev_grid.wgt, 0, gridbytes);
+        memset(mbev_grid.val, 0, gridbytes);
+        memset(mbev_grid.sgm, 0, gridbytes);
+      }
+      else
+        mbev_status = MB_FAILURE;
+    }
   }
 
   if (mbev_verbose >= 2) {
@@ -2635,11 +2745,22 @@ int mbeditviz_make_grid() {
     fprintf(stderr, "Algorithm: Shoal Bias\n");
   fprintf(stderr, "Interpolation: %d\n\n", mbev_grid_interpolation);
 
+  /* if the preceding mbeditviz_setup_grid() call failed (e.g. it refused
+     to allocate an unreasonably large grid), the grid arrays are NULL or
+     stale - bail out here instead of using them */
+  if (mbev_status != MB_SUCCESS || mbev_grid.sum == NULL || mbev_grid.wgt == NULL ||
+      mbev_grid.val == NULL || mbev_grid.sgm == NULL) {
+    fprintf(stderr, "\nMBeditviz: Grid arrays not available - skipping grid generation.\n");
+    mbev_status = MB_FAILURE;
+    return (mbev_status);
+  }
+
   /* zero the grid arrays */
-  memset(mbev_grid.sum, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-  memset(mbev_grid.wgt, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-  /* memset(mbev_grid.val, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));*/
-  memset(mbev_grid.sgm, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
+  const size_t gridbytes = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows * sizeof(float);
+  memset(mbev_grid.sum, 0, gridbytes);
+  memset(mbev_grid.wgt, 0, gridbytes);
+  /* memset(mbev_grid.val, 0, gridbytes);*/
+  memset(mbev_grid.sgm, 0, gridbytes);
 
   /* loop over loaded files */
   int filecount = 0;
@@ -2663,7 +2784,7 @@ int mbeditviz_make_grid() {
   bool first = true;
   for (int i = 0; i < mbev_grid.n_columns; i++)
     for (int j = 0; j < mbev_grid.n_rows; j++) {
-      const int k = i * mbev_grid.n_rows + j;
+      const size_t k = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
       if (mbev_grid.wgt[k] > 0.0) {
         mbev_grid.val[k] = mbev_grid.sum[k] / mbev_grid.wgt[k];
         mbev_grid.sgm[k] = sqrt(fabs(mbev_grid.sgm[k] / mbev_grid.wgt[k] - mbev_grid.val[k] * mbev_grid.val[k]));
@@ -2731,7 +2852,7 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
     /* shoal bias gridding mode */
     if (mbev_grid_algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS) {
       /* get location in grid arrays */
-      const int kk = i * mbev_grid.n_rows + j;
+      const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
 
       if (isnan(ping->bathcorr[ibeam])) {
         fprintf(stderr, "\nFunction mbeditviz_grid_beam(): Encountered NaN value in swath data from file: %s\n",
@@ -2774,7 +2895,7 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
     /* simple gridding mode */
     else if (file->topo_type != MB_TOPOGRAPHY_TYPE_MULTIBEAM || mbev_grid_algorithm == MBEV_GRID_ALGORITHM_SIMPLEMEAN) {
       /* get location in grid arrays */
-      const int kk = i * mbev_grid.n_rows + j;
+      const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
 
       if (isnan(ping->bathcorr[ibeam])) {
         fprintf(stderr, "\nFunction mbeditviz_grid_beam(): Encountered NaN value in swath data from file: %s\n",
@@ -2898,7 +3019,7 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
           /* if beam affects cell apply using weight */
           if (use_weight == MBEV_USE_YES) {
             /* get location in grid arrays */
-            const int kk = ii * mbev_grid.n_rows + jj;
+            const size_t kk = (size_t)ii * (size_t)mbev_grid.n_rows + (size_t)jj;
 
             /* add to weights and sums */
             if (beam_ok) {
@@ -3104,22 +3225,38 @@ int mbeditviz_make_grid_simple() {
 
   /* allocate memory for grid */
   if (mbev_status == MB_SUCCESS) {
-    if ((mbev_grid.sum = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
+    /* see mbeditviz_setup_grid() for why this check is needed: an
+       unreasonable bounds/cell-size combination can produce a cell count
+       that overflows a 32-bit int, silently undersizing these mallocs
+       while indexing still uses the full (correct) n_columns/n_rows. */
+    const size_t ncells = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows;
+    if (mbev_grid.n_columns <= 0 || mbev_grid.n_rows <= 0 || ncells > MBEV_GRID_MAX_CELLS) {
+      fprintf(stderr, "\nMBeditviz: Requested grid is too large (%d columns x %d rows = %zu cells, max %d).\n"
+                      "This is usually caused by a bad navigation fix in the loaded data producing\n"
+                      "unreasonable grid bounds, or by too small a grid cell size. Aborting the grid.\n",
+              mbev_grid.n_columns, mbev_grid.n_rows, ncells, MBEV_GRID_MAX_CELLS);
       mbev_error = MB_ERROR_MEMORY_FAIL;
-    if ((mbev_grid.wgt = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
-      mbev_error = MB_ERROR_MEMORY_FAIL;
-    if ((mbev_grid.val = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
-      mbev_error = MB_ERROR_MEMORY_FAIL;
-    if ((mbev_grid.sgm = (float *)malloc(mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float))) == NULL)
-      mbev_error = MB_ERROR_MEMORY_FAIL;
-    if (mbev_error == MB_ERROR_NO_ERROR) {
-      memset(mbev_grid.sum, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-      memset(mbev_grid.wgt, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-      memset(mbev_grid.val, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-      memset(mbev_grid.sgm, 0, mbev_grid.n_columns * mbev_grid.n_rows * sizeof(float));
-    }
-    else
       mbev_status = MB_FAILURE;
+    }
+    else {
+      const size_t gridbytes = ncells * sizeof(float);
+      if ((mbev_grid.sum = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if ((mbev_grid.wgt = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if ((mbev_grid.val = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if ((mbev_grid.sgm = (float *)malloc(gridbytes)) == NULL)
+        mbev_error = MB_ERROR_MEMORY_FAIL;
+      if (mbev_error == MB_ERROR_NO_ERROR) {
+        memset(mbev_grid.sum, 0, gridbytes);
+        memset(mbev_grid.wgt, 0, gridbytes);
+        memset(mbev_grid.val, 0, gridbytes);
+        memset(mbev_grid.sgm, 0, gridbytes);
+      }
+      else
+        mbev_status = MB_FAILURE;
+    }
   }
 
   /* make grid */
@@ -3142,10 +3279,12 @@ int mbeditviz_make_grid_simple() {
             if (mb_beam_ok(ping->beamflag[ibeam])) {
               const int i = (ping->bathx[ibeam] - mbev_grid.boundsutm[0] + 0.5 * mbev_grid.dx) / mbev_grid.dx;
               const int j = (ping->bathy[ibeam] - mbev_grid.boundsutm[2] + 0.5 * mbev_grid.dy) / mbev_grid.dy;
-              const int k = i * mbev_grid.n_rows + j;
-              mbev_grid.sum[k] += (-ping->bathcorr[ibeam]);
-              mbev_grid.wgt[k] += 1.0;
-              mbev_grid.sgm[k] += ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+              if (i >= 0 && i < mbev_grid.n_columns && j >= 0 && j < mbev_grid.n_rows) {
+                const size_t k = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
+                mbev_grid.sum[k] += (-ping->bathcorr[ibeam]);
+                mbev_grid.wgt[k] += 1.0;
+                mbev_grid.sgm[k] += ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+              }
             }
           }
         }
@@ -3155,7 +3294,7 @@ int mbeditviz_make_grid_simple() {
     first = true;
     for (int i = 0; i < mbev_grid.n_columns; i++)
       for (int j = 0; j < mbev_grid.n_rows; j++) {
-        const int k = i * mbev_grid.n_rows + j;
+        const size_t k = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
         if (mbev_grid.wgt[k] > 0.0) {
           mbev_grid.val[k] = mbev_grid.sum[k] / mbev_grid.wgt[k];
           mbev_grid.sgm[k] = sqrt(fabs(mbev_grid.sgm[k] / mbev_grid.wgt[k] - mbev_grid.val[k] * mbev_grid.val[k]));
@@ -3213,7 +3352,10 @@ int mbeditviz_destroy_grid() {
       fprintf(stderr, "ifile:%d load_status:%d esf_open:%d esf_changed:%d\n",
               ifile, file->load_status, file->esf_open, file->esf_changed);
     if (file->load_status) {
-      for (iping = 0; iping < file->num_pings; iping++) {
+      /* Browse Only mode is read-only: save edits only in edit mode (as the
+       * live edit path does); an esf left open from an earlier edit mode
+       * session is still closed below */
+      for (iping = 0; iping < file->num_pings && mbev_mode_output == MBEV_OUTPUT_MODE_EDIT; iping++) {
         ping = &(file->pings[iping]);
         for (ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
           if (ping->beamflag[ibeam] != ping->beamflagorg[ibeam]) {
@@ -3390,10 +3532,12 @@ int mbeditviz_selectregion(size_t instance) {
     mbev_selected.bearing = 90.0;
     mbev_selected.sinbearing = sin(DTR * mbev_selected.bearing);
     mbev_selected.cosbearing = cos(DTR * mbev_selected.bearing);
-    mbev_selected.scale = 2.0 / sqrt((xmax - xmin) * (xmax - xmin) + (ymax - ymin) * (ymax - ymin));
+    const double dxy = sqrt((xmax - xmin) * (xmax - xmin) + (ymax - ymin) * (ymax - ymin));
+    mbev_selected.scale = dxy > 0.0 ? 2.0 / dxy : 1.0;
     mbev_selected.num_soundings = 0;
     mbev_selected.num_soundings_unflagged = 0;
     mbev_selected.num_soundings_flagged = 0;
+    bool soundings_alloc_failed = false;
 
     /* loop over all files */
     for (int ifile = 0; ifile < mbev_num_files; ifile++) {
@@ -3417,10 +3561,29 @@ int mbeditviz_selectregion(size_t instance) {
                   ping->bathy[ibeam] <= ymax) {
                 /* allocate memory if needed */
                 if (mbev_selected.num_soundings >= mbev_selected.num_soundings_alloc) {
-                  mbev_selected.num_soundings_alloc += MBEV_ALLOCK_NUM;
-                  mbev_selected.soundings =
-                      realloc(mbev_selected.soundings,
-                              mbev_selected.num_soundings_alloc * sizeof(struct mb3dsoundings_sounding_struct));
+                  if (soundings_alloc_failed)
+                    continue;
+                  const int num_soundings_alloc_new = mbev_selected.num_soundings_alloc + MBEV_ALLOCK_NUM;
+                  void *tmp_soundings = realloc(mbev_selected.soundings,
+                              num_soundings_alloc_new * sizeof(struct mb3dsoundings_sounding_struct));
+                  if (tmp_soundings != NULL) {
+                    mbev_selected.soundings = tmp_soundings;
+                    mbev_selected.num_soundings_alloc = num_soundings_alloc_new;
+                  }
+                  else {
+                    /* realloc() failure leaves the previous block (if any)
+                        untouched and still owned by mbev_selected.soundings;
+                        report the failure once and stop growing the
+                        selection rather than write through a NULL pointer
+                        or silently retry the same failing allocation for
+                        every remaining beam */
+                    soundings_alloc_failed = true;
+                    fprintf(stderr, "\nUnable to allocate memory for selected soundings - selection truncated at %d soundings\n",
+                            mbev_selected.num_soundings);
+                    (*showErrorDialog)("Unable to allocate memory", "for the selected soundings -",
+                                       "selection has been truncated.");
+                    continue;
+                  }
                 }
 
                 /* same beam ids */
@@ -3558,13 +3721,16 @@ int mbeditviz_selectarea(size_t instance) {
     mbev_selected.bearing = area->bearing;
     mbev_selected.sinbearing = sin(DTR * mbev_selected.bearing);
     mbev_selected.cosbearing = cos(DTR * mbev_selected.bearing);
-    mbev_selected.scale = 2.0 / sqrt(area->length * area->length + area->width * area->width);
+    const double dxy = sqrt(area->length * area->length + area->width * area->width);
+    mbev_selected.scale = dxy > 0.0 ? 2.0 / dxy : 1.0;
     mbev_selected.num_soundings = 0;
     mbev_selected.num_soundings_unflagged = 0;
     mbev_selected.num_soundings_flagged = 0;
+    bool soundings_alloc_failed = false;
 
-    double zmin;
-    double zmax;
+    /* z bounds default to the area center if no soundings are selected */
+    double zmin = mbev_selected.zorigin;
+    double zmax = mbev_selected.zorigin;
     // double heading, sensordepth;
     // double rolldelta, pitchdelta;
 
@@ -3594,10 +3760,29 @@ int mbeditviz_selectarea(size_t instance) {
                   yy <= mbev_selected.ymax) {
                 /* allocate memory if needed */
                 if (mbev_selected.num_soundings >= mbev_selected.num_soundings_alloc) {
-                  mbev_selected.num_soundings_alloc += MBEV_ALLOCK_NUM;
-                  mbev_selected.soundings =
-                      realloc(mbev_selected.soundings,
-                              mbev_selected.num_soundings_alloc * sizeof(struct mb3dsoundings_sounding_struct));
+                  if (soundings_alloc_failed)
+                    continue;
+                  const int num_soundings_alloc_new = mbev_selected.num_soundings_alloc + MBEV_ALLOCK_NUM;
+                  void *tmp_soundings = realloc(mbev_selected.soundings,
+                              num_soundings_alloc_new * sizeof(struct mb3dsoundings_sounding_struct));
+                  if (tmp_soundings != NULL) {
+                    mbev_selected.soundings = tmp_soundings;
+                    mbev_selected.num_soundings_alloc = num_soundings_alloc_new;
+                  }
+                  else {
+                    /* realloc() failure leaves the previous block (if any)
+                        untouched and still owned by mbev_selected.soundings;
+                        report the failure once and stop growing the
+                        selection rather than write through a NULL pointer
+                        or silently retry the same failing allocation for
+                        every remaining beam */
+                    soundings_alloc_failed = true;
+                    fprintf(stderr, "\nUnable to allocate memory for selected soundings - selection truncated at %d soundings\n",
+                            mbev_selected.num_soundings);
+                    (*showErrorDialog)("Unable to allocate memory", "for the selected soundings -",
+                                       "selection has been truncated.");
+                    continue;
+                  }
                 }
 
                 /* same beam ids */
@@ -3717,6 +3902,7 @@ int mbeditviz_selectnav(size_t instance) {
     mbev_selected.num_soundings = 0;
     mbev_selected.num_soundings_unflagged = 0;
     mbev_selected.num_soundings_flagged = 0;
+    bool soundings_alloc_failed = false;
 
     /* get sounding bearing */
     mbev_selected.bearing = 90.0;
@@ -3729,20 +3915,22 @@ int mbeditviz_selectnav(size_t instance) {
               mbev_pitchbias, mbev_headingbias, mbev_timelag, mbev_snell);
     int inavcount = 0;
     struct mbview_navpointw_struct *navpts;
-    double xmin;
-    double xmax;
-    double ymin;
-    double ymax;
-    double zmin;
-    double zmax;
+    double xmin = 0.0;
+    double xmax = 0.0;
+    double ymin = 0.0;
+    double ymax = 0.0;
+    double zmin = 0.0;
+    double zmax = 0.0;
     // double heading, sensordepth;
     // double rolldelta, pitchdelta;
 
     for (int ifile = 0; ifile < mbev_num_files; ifile++) {
       struct mbev_file_struct *file = &mbev_files[ifile];
-      if (file->load_status) {
+      /* mbview nav is only added for loaded files with pings */
+      if (file->load_status && file->num_pings > 0 && inavcount < mbviewshared->nnav) {
         navpts = (struct mbview_navpointw_struct *)mbviewshared->navs[inavcount].navpts;
-        for (int iping = 0; iping < file->num_pings; iping++) {
+        const int npings = MIN(file->num_pings, mbviewshared->navs[inavcount].npoints);
+        for (int iping = 0; iping < npings; iping++) {
           if (navpts[iping].selected) {
             struct mbev_ping_struct *ping = &(file->pings[iping]);
             double heading;
@@ -3759,10 +3947,29 @@ int mbeditviz_selectnav(size_t instance) {
 								|| (mbviewdata->state21 && mb_beam_check_flag_multipick(ping->beamflag[ibeam]))) {
 								/* allocate memory if needed */
 								if (mbev_selected.num_soundings >= mbev_selected.num_soundings_alloc) {
-									mbev_selected.num_soundings_alloc += MBEV_ALLOCK_NUM;
-									mbev_selected.soundings =
-											realloc(mbev_selected.soundings,
-															mbev_selected.num_soundings_alloc * sizeof(struct mb3dsoundings_sounding_struct));
+									if (soundings_alloc_failed)
+										continue;
+									const int num_soundings_alloc_new = mbev_selected.num_soundings_alloc + MBEV_ALLOCK_NUM;
+									void *tmp_soundings = realloc(mbev_selected.soundings,
+											num_soundings_alloc_new * sizeof(struct mb3dsoundings_sounding_struct));
+									if (tmp_soundings != NULL) {
+										mbev_selected.soundings = tmp_soundings;
+										mbev_selected.num_soundings_alloc = num_soundings_alloc_new;
+									}
+									else {
+										/* realloc() failure leaves the previous block (if any)
+										    untouched and still owned by mbev_selected.soundings;
+										    report the failure once and stop growing the
+										    selection rather than write through a NULL pointer
+										    or silently retry the same failing allocation for
+										    every remaining beam */
+										soundings_alloc_failed = true;
+										fprintf(stderr, "\nUnable to allocate memory for selected soundings - selection truncated at %d soundings\n",
+												mbev_selected.num_soundings);
+										(*showErrorDialog)("Unable to allocate memory", "for the selected soundings -",
+															"selection has been truncated.");
+										continue;
+									}
 								}
 	
 								/* same beam ids */
@@ -3853,7 +4060,8 @@ int mbeditviz_selectnav(size_t instance) {
     mbev_selected.xorigin = 0.5 * (xmin + xmax);
     mbev_selected.yorigin = 0.5 * (ymin + ymax);
     mbev_selected.zorigin = 0.5 * (zmin + zmax);
-    mbev_selected.scale = 2.0 / sqrt(dy * dy + dx * dx);
+    const double dxy = sqrt(dy * dy + dx * dx);
+    mbev_selected.scale = dxy > 0.0 ? 2.0 / dxy : 1.0;
     mbev_selected.zscale = mbev_selected.scale;
     mbev_selected.xmin = -0.5 * dx;
     mbev_selected.xmax = 0.5 * dx;
@@ -4143,8 +4351,9 @@ void mbeditviz_mb3dsoundings_bias(double rollbias, double pitchbias, double head
   mbev_selected.zorigin = 0.5 * (zmin + zmax);
   mbev_selected.zmin = -0.5 * dz;
   mbev_selected.zmax = 0.5 * dz;
-  for (int i = 0; i < mbev_selected.num_soundings; i++)
-    mbev_selected.soundings[i].z = mbev_selected.soundings[i].z - mbev_selected.zorigin;
+  /* sounding z values stay absolute (relative to zorigin only in the
+   * display), as set by the select functions, so recoloring by topography
+   * and the sparse voxel filter keep working after a bias change */
 
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -4297,13 +4506,15 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
       MB_SUCCESS)
     memset(ncoarsevoxels, 0, alloc_size);
   int *ncoarsevoxels_alloc = NULL;
-  if ((mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, alloc_size, (void **)&ncoarsevoxels_alloc, &mbev_error)) ==
+  if (mbev_status == MB_SUCCESS
+      && (mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, alloc_size, (void **)&ncoarsevoxels_alloc, &mbev_error)) ==
       MB_SUCCESS)
     memset(ncoarsevoxels_alloc, 0, alloc_size);
   alloc_size = cn_columns * cn_rows * cnz * sizeof(int *);
   // fprintf(stderr," %zu\n", alloc_size);
   int **coarsevoxels = NULL;
-  if ((mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, alloc_size, (void **)&coarsevoxels, &mbev_error)) ==
+  if (mbev_status == MB_SUCCESS
+      && (mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, alloc_size, (void **)&coarsevoxels, &mbev_error)) ==
       MB_SUCCESS)
     memset(coarsevoxels, 0, alloc_size);
   const int voxel_size = (mbev_nsoundingthreshold + 5);
@@ -4312,7 +4523,7 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
 
   /* loop over all soundings setting occupied voxels as needed */
   if (mbev_status == MB_SUCCESS) {
-    for (int isounding = 0; isounding < mbev_selected.num_soundings; isounding++) {
+    for (int isounding = 0; isounding < mbev_selected.num_soundings && mbev_status == MB_SUCCESS; isounding++) {
       struct mb3dsoundings_sounding_struct *sounding = &mbev_selected.soundings[isounding];
       if (mb_beam_ok(sounding->beamflag)) {
         const int i = (sounding->x - mbev_selected.xmin) / dx;
@@ -4328,16 +4539,16 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
         const int j1 = MIN(j + 1, n_rows - 1);
         const int k0 = MAX(k - 1, 0);
         const int k1 = MIN(k + 1, nz - 1);
-        for (int iii = i0; iii <= i1; iii++) {
-          for (int jjj = j0; jjj <= j1; jjj++) {
-            for (int kkk = k0; kkk <= k1; kkk++) {
+        for (int iii = i0; iii <= i1 && mbev_status == MB_SUCCESS; iii++) {
+          for (int jjj = j0; jjj <= j1 && mbev_status == MB_SUCCESS; jjj++) {
+            for (int kkk = k0; kkk <= k1 && mbev_status == MB_SUCCESS; kkk++) {
               /* is this the occupied voxel or a neighbor */
               bool occupied_voxel = i == iii && j == jjj && k == kkk;
 
-              /* get coarse voxel */
-              const int ii = i / 10;
-              const int jj = j / 10;
-              const int kk = k / 10;
+              /* get coarse voxel of this (occupied or neighbor) voxel */
+              const int ii = iii / 10;
+              const int jj = jjj / 10;
+              const int kk = kkk / 10;
               const int ll = ii + jj * cn_columns + kk * cn_columns * cn_rows;
 
               /* look for voxel already set in the appropriate coarse voxel */
@@ -4486,8 +4697,10 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
   }
 
   /* deallocate arrays */
-  for (int ll = 0; ll < cn_columns * cn_rows * cnz; ll++)
-    mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarsevoxels[ll], &mbev_error);
+  if (coarsevoxels != NULL) {
+    for (int ll = 0; ll < cn_columns * cn_rows * cnz; ll++)
+      mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarsevoxels[ll], &mbev_error);
+  }
   mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&ncoarsevoxels, &mbev_error);
   mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&ncoarsevoxels_alloc, &mbev_error);
   mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarsevoxels, &mbev_error);
@@ -5220,13 +5433,33 @@ void mbeditviz_mb3dsoundings_optimizebiasvalues(int mode, double *rollbias_best,
   double *local_grid_first = NULL;
   mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_double, (void **)&local_grid_first, &mbev_error);
   double *local_grid_sum = NULL;
-  mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_double, (void **)&local_grid_sum, &mbev_error);
+  if (mbev_status == MB_SUCCESS)
+    mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_double, (void **)&local_grid_sum, &mbev_error);
   double *local_grid_sum2 = NULL;
-  mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_double, (void **)&local_grid_sum2, &mbev_error);
+  if (mbev_status == MB_SUCCESS)
+    mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_double, (void **)&local_grid_sum2, &mbev_error);
   double *local_grid_variance = NULL;
-  mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_double, (void **)&local_grid_variance, &mbev_error);
+  if (mbev_status == MB_SUCCESS)
+    mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_double, (void **)&local_grid_variance, &mbev_error);
   int *local_grid_num = NULL;
-  mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_int, (void **)&local_grid_num, &mbev_error);
+  if (mbev_status == MB_SUCCESS)
+    mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, size_int, (void **)&local_grid_num, &mbev_error);
+
+  /* if any of the five allocations above failed, free whatever did
+      succeed and abort the optimization rather than run the
+      roll/pitch/heading/timelag/snell search loops (which memset() and
+      write into these buffers via mbeditviz_mb3dsoundings_getbiasvariance)
+      against partially-allocated or NULL buffers */
+  if (mbev_status != MB_SUCCESS) {
+    mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&local_grid_first, &mbev_error);
+    mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&local_grid_sum, &mbev_error);
+    mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&local_grid_sum2, &mbev_error);
+    mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&local_grid_variance, &mbev_error);
+    mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&local_grid_num, &mbev_error);
+    fprintf(stderr, "\nUnable to allocate memory for bias optimization grids - optimization aborted\n");
+    (*showErrorDialog)("Unable to allocate memory", "for bias optimization grids -", "optimization aborted.");
+    return;
+  }
 
   /* now loop over all different values of bias parameters looking for the
    * combination that minimizes the overall variance
@@ -5323,6 +5556,7 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 	(*showMessage)(message_string);
 
     if (variance_num > 0) {
+      int niter = 0;
       if (variance_a > variance_b && variance_b < variance_c) {
       	done = true;
       }
@@ -5376,10 +5610,19 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
         if (variance_a > variance_b && variance_b < variance_c) {
       	  done = true;
         }
+
+        /* give up expanding if there is no valid variance or no minimum can be
+         * bracketed (e.g. constant or zero variance) */
+        niter++;
+        if (variance_num <= 0 || (variance_a == variance_b && variance_b == variance_c)
+            || niter >= MBEV_BIAS_ITERATION_MAX) {
+          done = true;
+        }
       }
 
 	  /* Now iterate on reducing the bracket size */
-	  done = false;
+	  done = (variance_num <= 0);
+	  niter = 0;
 	  while (!done) {
 	  	if (variance_a > variance_c) {
 	  	  rollbias = rollbias_a + GOLDEN_MEAN_LARGE * (rollbias_b - rollbias_a);
@@ -5436,7 +5679,8 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 		snprintf(message_string, sizeof(message_string), "Optimizing Roll Bias:%.2f StdDev: %.3f %.3f", 
 		  			rollbias, sqrt(variance), sqrt(variance_best));
 		(*showMessage)(message_string);
-	  	if (rollbias_c - rollbias_a < target_width) {
+	  	niter++;
+	  	if (rollbias_c - rollbias_a < target_width || variance_num <= 0 || niter >= MBEV_BIAS_ITERATION_MAX) {
 	  	  done = true;
 	  	}
 	  }
@@ -5513,6 +5757,7 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 	(*showMessage)(message_string);
 
     if (variance_num > 0) {
+      int niter = 0;
       if (variance_a > variance_b && variance_b < variance_c) {
       	done = true;
       }
@@ -5566,10 +5811,19 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
         if (variance_a > variance_b && variance_b < variance_c) {
       	  done = true;
         }
+
+        /* give up expanding if there is no valid variance or no minimum can be
+         * bracketed (e.g. constant or zero variance) */
+        niter++;
+        if (variance_num <= 0 || (variance_a == variance_b && variance_b == variance_c)
+            || niter >= MBEV_BIAS_ITERATION_MAX) {
+          done = true;
+        }
       }
 
 	  /* Now iterate on reducing the bracket size */
-	  done = false;
+	  done = (variance_num <= 0);
+	  niter = 0;
 	  while (!done) {
 	  	if (variance_a > variance_c) {
 	  	  pitchbias = pitchbias_a + GOLDEN_MEAN_LARGE * (pitchbias_b - pitchbias_a);
@@ -5626,7 +5880,8 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 		snprintf(message_string, sizeof(message_string), "Optimizing Pitch Bias:%.2f StdDev: %.3f %.3f", 
 		  			pitchbias, sqrt(variance), sqrt(variance_best));
 		(*showMessage)(message_string);
-	  	if (pitchbias_c - pitchbias_a < target_width) {
+	  	niter++;
+	  	if (pitchbias_c - pitchbias_a < target_width || variance_num <= 0 || niter >= MBEV_BIAS_ITERATION_MAX) {
 	  	  done = true;
 	  	}
 	  }
@@ -5703,6 +5958,7 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 	(*showMessage)(message_string);
 
     if (variance_num > 0) {
+      int niter = 0;
       if (variance_a > variance_b && variance_b < variance_c) {
       	done = true;
       }
@@ -5756,10 +6012,19 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
         if (variance_a > variance_b && variance_b < variance_c) {
       	  done = true;
         }
+
+        /* give up expanding if there is no valid variance or no minimum can be
+         * bracketed (e.g. constant or zero variance) */
+        niter++;
+        if (variance_num <= 0 || (variance_a == variance_b && variance_b == variance_c)
+            || niter >= MBEV_BIAS_ITERATION_MAX) {
+          done = true;
+        }
       }
 
 	  /* Now iterate on reducing the bracket size */
-	  done = false;
+	  done = (variance_num <= 0);
+	  niter = 0;
 	  while (!done) {
 	  	if (variance_a > variance_c) {
 	  	  headingbias = headingbias_a + GOLDEN_MEAN_LARGE * (headingbias_b - headingbias_a);
@@ -5816,7 +6081,8 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 		snprintf(message_string, sizeof(message_string), "Optimizing Heading Bias:%.2f StdDev: %.3f %.3f", 
 		  			headingbias, sqrt(variance), sqrt(variance_best));
 		(*showMessage)(message_string);
-	  	if (headingbias_c - headingbias_a < target_width) {
+	  	niter++;
+	  	if (headingbias_c - headingbias_a < target_width || variance_num <= 0 || niter >= MBEV_BIAS_ITERATION_MAX) {
 	  	  done = true;
 	  	}
 	  }
@@ -5892,6 +6158,7 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 	(*showMessage)(message_string);
 
     if (variance_num > 0) {
+      int niter = 0;
       if (variance_a > variance_b && variance_b < variance_c) {
       	done = true;
       }
@@ -5945,10 +6212,19 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
         if (variance_a > variance_b && variance_b < variance_c) {
       	  done = true;
         }
+
+        /* give up expanding if there is no valid variance or no minimum can be
+         * bracketed (e.g. constant or zero variance) */
+        niter++;
+        if (variance_num <= 0 || (variance_a == variance_b && variance_b == variance_c)
+            || niter >= MBEV_BIAS_ITERATION_MAX) {
+          done = true;
+        }
       }
 
 	  /* Now iterate on reducing the bracket size */
-	  done = false;
+	  done = (variance_num <= 0);
+	  niter = 0;
 	  while (!done) {
 	  	if (variance_a > variance_c) {
 	  	  timelag = timelag_a + GOLDEN_MEAN_LARGE * (timelag_b - timelag_a);
@@ -6005,7 +6281,8 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 		snprintf(message_string, sizeof(message_string), "Optimizing Time Lag:%.2f StdDev: %.3f %.3f", 
 		  			timelag, sqrt(variance), sqrt(variance_best));
 		(*showMessage)(message_string);
-	  	if (timelag_c - timelag_a < target_width) {
+	  	niter++;
+	  	if (timelag_c - timelag_a < target_width || variance_num <= 0 || niter >= MBEV_BIAS_ITERATION_MAX) {
 	  	  done = true;
 	  	}
 	  }
@@ -6082,6 +6359,7 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 	(*showMessage)(message_string);
 
     if (variance_num > 0) {
+      int niter = 0;
       if (variance_a > variance_b && variance_b < variance_c) {
       	done = true;
       }
@@ -6135,10 +6413,19 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
         if (variance_a > variance_b && variance_b < variance_c) {
       	  done = true;
         }
+
+        /* give up expanding if there is no valid variance or no minimum can be
+         * bracketed (e.g. constant or zero variance) */
+        niter++;
+        if (variance_num <= 0 || (variance_a == variance_b && variance_b == variance_c)
+            || niter >= MBEV_BIAS_ITERATION_MAX) {
+          done = true;
+        }
       }
 
 	  /* Now iterate on reducing the bracket size */
-	  done = false;
+	  done = (variance_num <= 0);
+	  niter = 0;
 	  while (!done) {
 	  	if (variance_a > variance_c) {
 	  	  snell = snell_a + GOLDEN_MEAN_LARGE * (snell_b - snell_a);
@@ -6195,7 +6482,8 @@ if (mode == MB3DSDG_OPTIMIZEBIASVALUES_R)
 		snprintf(message_string, sizeof(message_string), "Optimizing Snell Factor:%.2f StdDev: %.3f %.3f", 
 		  			snell, sqrt(variance), sqrt(variance_best));
 		(*showMessage)(message_string);
-	  	if (snell_c - snell_a < target_width) {
+	  	niter++;
+	  	if (snell_c - snell_a < target_width || variance_num <= 0 || niter >= MBEV_BIAS_ITERATION_MAX) {
 	  	  done = true;
 	  	}
 	  }

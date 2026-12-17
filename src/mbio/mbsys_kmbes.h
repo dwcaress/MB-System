@@ -204,12 +204,14 @@
 #define MBSYS_KMBES_SPE_VAR_OFFSET 68
 #define MBSYS_KMBES_SPD_VAR_OFFSET 116
 #define MBSYS_KMBES_SCL_VAR_OFFSET 36
-#define MBSYS_KMBES_SDE_VAR_OFFSET 40
+#define MBSYS_KMBES_SDE_VAR_OFFSET 64
 #define MBSYS_KMBES_SHI_VAR_OFFSET 40
 #define MBSYS_KMBES_CPO_VAR_OFFSET 72
 #define MBSYS_KMBES_IIP_VAR_OFFSET 30
 #define MBSYS_KMBES_IOP_VAR_OFFSET 30
-#define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH 60
+#define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH 72
+#define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH_V1 68
+#define MBSYS_KMBES_XMT_PINGINFO_DATALENGTH_V0 60
 #define MBSYS_KMBES_XMT_SOUNDING_DATALENGTH 24
 
 /*---------------------------------------------------------------*/
@@ -741,6 +743,7 @@ struct mbsys_kmbes_sde_data_from_sensor {
     /* Part of depth datagram giving depth as used, offsets, scale factor and data as
      * received from sensor (uncorrected). */
     float depthUsed_m;      /* Depth as used. Corrected with installation parameters. Unit meter. */
+    float depthRaw_m;       /* Uncorrected Depth. Unit meter. */
     float offset;           /* Offset used measuring this sample. */
     float scale;            /* Scaling factor for depth. */
     double latitude_deg;    /* Latitude in degrees. Negative if southern hemisphere. Position extracted from the
@@ -1553,8 +1556,11 @@ struct mbsys_kmbes_xmt_ping_info {
     unsigned short numBytesInfoData;     /* Number of bytes in current struct (60). */
     unsigned short numBytesPerSounding;  /* Number of bytes per sounding entry (16) */
     int padding0;                        /* padding field */
-    double longitude;                   /* Sonar longtitude (degrees) */
-    double latitude;                     /* Sonar latitude (degrees) */
+    double longitude;                   /* Sonar longitude (degrees) - the position of the sonar reference point,
+                                            which is the reference point displaced from the position in the #MRZ
+                                            datagram (the vessel reference point) by lever_acrosstrack and
+                                            lever_alongtrack. This is the navigation reported by MB-System. */
+    double latitude;                     /* Sonar latitude (degrees) - see longitude */
     double sensordepth;                  /* Sonar depth (meters) */
     double heading;                       /* Sonar heading (degrees) */
     float speed;                         /* Sonar speed (m/s) */
@@ -1562,6 +1568,26 @@ struct mbsys_kmbes_xmt_ping_info {
     float pitch;                         /* Sonar pitch (degrees) */
     float heave;                         /* Sonar heave (meters) */
     int numSoundings;                    /* number of soundings */
+    /* Fields below were added in version 1 of the #XMT datagram. Version 0 datagrams have
+       numBytesInfoData == 60 and do not contain them - they are read as zero. */
+    float lever_acrosstrack;             /* Acrosstrack displacement (meters, positive starboard) of the sonar
+                                            reference point from the vessel reference point, in the surface
+                                            coordinate system. This is the acrosstrack position of the receive
+                                            array, which sets the acrosstrack position of the soundings. */
+    float lever_alongtrack;              /* Alongtrack displacement (meters, positive forward) of the sonar
+                                            reference point from the vessel reference point, in the surface
+                                            coordinate system. This is the alongtrack position of the transmit
+                                            array, which sets the alongtrack position of the soundings. */
+    /* Fields below were added in version 2 of the #XMT datagram. Older datagrams have
+       numBytesInfoData == 60 or 68 and do not contain them - they are read as zero. */
+    mb_u_char bsAmpState;                /* Backscatter level state of the beam amplitude (reflectivity1_dB) as
+                                            set by MB-System processing (MB_RADIO_* bits, mb_status.h);
+                                            0 = as recorded by the sonar (state from the #MRZ datagram). */
+    mb_u_char bsSsState;                 /* Backscatter level state of the sidescan (#XMS) as set by MB-System
+                                            processing; 0 = as made from the seabed image samples. */
+    mb_u_char bsAmpStateHigh;            /* Bits 8-15 of the beam amplitude level state (MB_RADIO_BEAM_PATTERN);
+                                            written as zero (byte alignment) before these bits were used. */
+    mb_u_char bsSsStateHigh;             /* Bits 8-15 of the sidescan level state. */
 };
 
 struct mbsys_kmbes_xmt_sounding {
@@ -1593,7 +1619,7 @@ struct mbsys_kmbes_xmt {
     struct mbsys_kmbes_xmt_sounding xmtSounding[MBSYS_KMBES_MAX_NUM_BEAMS+MBSYS_KMBES_MAX_EXTRA_DET];
 };
 
- #define MBSYS_KMBES_XMT_VERSION 0
+ #define MBSYS_KMBES_XMT_VERSION 2
 
 /************************************
 
@@ -1608,7 +1634,8 @@ struct mbsys_kmbes_xms {
     unsigned short spare;
     float pixel_size;                                  /* Pseudosidescan pixel width (meters) */
     int pixels_ss;                                     /* Number of pseudosidescan pixels */
-    mb_u_char unused[32];
+    int num_swaths;            /* NEW: 1 for single swath, 2 for dual swath */
+    mb_u_char unused[28];      /* reduced from 32 to keep struct size consistent */
     float ss[MBSYS_KMBES_MAX_PIXELS];           /* the processed sidescan values ordered port to starboard */
     float ss_alongtrack[MBSYS_KMBES_MAX_PIXELS]; /* the processed sidescan alongtrack distances (meters) */
 };
@@ -1656,6 +1683,8 @@ struct mbsys_kmbes_index
 struct mbsys_kmbes_index_table {
     size_t dgm_count;                       // count of indexed datagrams (dgmID)
     size_t num_alloc;                       // allocated capacity
+    size_t num_mrz;                         // count of indexed #MRZ datagrams (0 for a water column
+                                            // only file, e.g. *.kmwcd)
     struct mbsys_kmbes_index *indextable;   // points to index table array head
 };
 
@@ -1671,25 +1700,33 @@ struct mbsys_kmbes_struct {
     /* Type of most recently read data record */
     /* Translation of kind values:
         MB_DATA_DATA              =  1: Set of MRZ datagrams associated with a single ping
-        MB_DATA_COMMENT           =  2:
+        MB_DATA_COMMENT           =  2: #XMC datagram
         MB_DATA_NAV               = 12: #SPO datagram
-        MB_DATA_ATTITUDE          = 18: #SKM datagram
+        MB_DATA_NAVIGATION_ERROR  = 26: #SPE datagram
+        MB_DATA_DATUM             = 75: #SPD datagram
+        MB_DATA_NAV1              = 29: #SKM datagram
+        MB_DATA_NAV2              = 30: #SKM datagram
         MB_DATA_VELOCITY_PROFILE  =  6: #SVP datagram
         MB_DATA_SSV               = 19: #SVT datagram
         MB_DATA_CLOCK             = 14: #SCL datagram
         MB_DATA_SENSORDEPTH       = 59: #SDE datagram
         MB_DATA_HEIGHT            = 16: #SHI datagram
         MB_DATA_HEADING           = 17: #SHA datagram
-        MB_DATA_DATA              = 12: #MRZ datagram
+        MB_DATA_DATA              = 1:  #MRZ datagram
         MB_DATA_WATER_COLUMN      = 46: #MWC datagram
-        MB_DATA_NAV1              = 29: #CPO datagram
+        MB_DATA_DATA              = 1:  #MSC datagram
+        MB_DATA_NAV3              = 31: #CPO datagram
         MB_DATA_HEAVE             = 64: #CHE datagram
         MB_DATA_INSTALLATION      = 45: #IIP datagram
         MB_DATA_RUN_PARAMETER     = 13: #IOP datagram
         MB_DATA_BIST              = 65: #IBE datagram
         MB_DATA_BIST1             = 66: #IBR datagram
-        MB_DATA_BIST2             = 67: #IBS datagram */
-
+        MB_DATA_BIST2             = 67: #IBS datagram
+        MB_DATA_BSCALIBRATIONFILE = 69: #FCF datagram
+        MB_DATA_MBSYSTEM          = 68: #XMB datagram
+        MB_DATA_DATA              = 1:  #XMT datagram
+        MB_DATA_DATA              = 1:  #XMS datagram */
+        
     int kind; /* MB-System record ID */
 
     /* MB-System time stamp of most recently read record */
@@ -1747,6 +1784,8 @@ struct mbsys_kmbes_struct {
     /* #MWC - Multibeam Water Column data */
     int n_mwc_read;
     int n_mwc_needed;  // Number of MWC datagrams for the current ping = mrz[mrz.cmnPart.rxFanIndex].cmnPart.rxFansPerPing
+    unsigned short mwc_pingCnt; // Ping counter of the most recently read MWC datagram (the current ping) -
+                                // mwc[] slots with another pingCnt (or rxFansPerPing == 0) are not part of it
     struct mbsys_kmbes_mwc mwc[MBSYS_KMBES_MAX_NUM_MWC_DGMS];
     
     /* #MSC = Multibeam MSC unknown datagram */
@@ -1761,6 +1800,17 @@ struct mbsys_kmbes_struct {
 
     /* #IIP - Info Installation PU */
     struct mbsys_kmbes_iip iip;
+
+    /* Indicates whether MB_DATA_NAV1 (#SKM sensorSystem 0) or MB_DATA_NAV2
+        (#SKM sensorSystem 1) is the attitude/heading sensor marked
+        "U=ACTIVE" in iip.install_txt's ATTI_<n> line, cached the first time
+        it is parsed. -1 means not yet parsed (or install_txt not yet read,
+        or no line unambiguously marked active). This is purely
+        informational - it does not itself select which of MB_DATA_NAV1/
+        MB_DATA_NAV2 mbpreprocess merges; that is controlled by the
+        --nav-async, --heading-async, and --attitude-async options. See
+        mbsys_kmbes_active_attitude_system(). */
+    int active_attitude_system;
 
     /* #IOP -  Runtime datagram */
     struct mbsys_kmbes_iop iop;
@@ -1814,10 +1864,11 @@ int mbsys_kmbes_dimensions(int verbose, void *mbio_ptr, void *store_ptr, int *ki
 int mbsys_kmbes_pingnumber(int verbose, void *mbio_ptr, unsigned int *pingnumber, int *error);
 int mbsys_kmbes_sonartype(int verbose, void *mbio_ptr, void *store_ptr, int *sonartype, int *error);
 int mbsys_kmbes_sidescantype(int verbose, void *mbio_ptr, void *store_ptr, int *ss_type, int *error);
+int mbsys_kmbes_active_attitude_system(void *store_ptr);
 int mbsys_kmbes_preprocess(int verbose, void *mbio_ptr, void *store_ptr,
                             void *platform_ptr, void *preprocess_pars_ptr, int *error);
-// int mbsys_kmbes_extract_platform(int verbose, void *mbio_ptr, void *store_ptr,
-//		int *kind, void **platform_ptr, int *error);
+int mbsys_kmbes_extract_platform(int verbose, void *mbio_ptr, void *store_ptr,
+                                   int *kind, void **platform_ptr, int *error);
 int mbsys_kmbes_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int time_i[7], double *time_d,
                                  double *navlon, double *navlat, double *speed, double *heading, int *nbath, int *namp, int *nss,
                                  char *beamflag, double *bath, double *amp, double *bathacrosstrack, double *bathalongtrack,
@@ -1894,6 +1945,20 @@ int mbsys_kmbes_gains(int verbose, void *mbio_ptr, void *store_ptr,
 //			double *sensor1, double *sensor2, double *sensor3,
 //			double *sensor4, double *sensor5, double *sensor6,
 //			double *sensor7, double *sensor8, int *error);
+int mbsys_kmbes_extract_wcdimensions(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams,
+                                     int *nsamples_max, int *error);
+int mbsys_kmbes_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int nsamples_alloc,
+                           int *kind, int time_i[7], double *time_d, int *nbeams, int *nsamples_max,
+                           int *swath, double *angle_across, double *angle_along, double *sample_interval,
+                           double *soundspeed, int *start_sample, int *nsamples, double *detect_sample,
+                           float *amplitude, int *error);
+int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind,
+                                   int *nbeams, int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique,
+                                   double *crossover_angle, double *range_normal, double *calibration_offset,
+                                   double *soundspeed, int *sector, double *frequency, double *pulse_length,
+                                   double *absorption, double *source_level, double *receive_sensitivity, double *tvg,
+                                   double *ss_mean, double *rx_angle, int *error);
+int mbsys_kmbes_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error);
 int mbsys_kmbes_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error);
 int mbsys_kmbes_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error);

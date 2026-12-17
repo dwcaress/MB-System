@@ -6,8 +6,23 @@
 Version 5.0
 
 .SH SYNOPSIS
-\fBmbset\fP \fB\-I\fIinfile\fP
-[\fB\-E \-L\fP \fB\-P\fIPARAMETER:value\fP \-V \-H\fP]
+\fBmbset\fP
+.br
+--input=file {-Ifile}
+.br
+[--explicit {-E}
+.br
+--format=format_id {-Fformat_id}
+.br
+--look-for-files {-L}
+.br
+--remove-nav-adjust {-N}
+.br
+--parameter=PARAMETER:value {-PPARAMETER:value}
+.br
+--verbose {-V}
+.br
+--help {-H}]
 
 .SH DESCRIPTION
 \fBmbset\fP is a utility for creating and
@@ -523,6 +538,23 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
    AMPCORRANGLE constant
         sets amplitude correction reference angle
         (deg) [30.0]
+   AMPCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
+   AMPCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the amplitude
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the AMPCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the AMPCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    AMPCORRSLOPE mode
         sets amplitude correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -550,6 +582,23 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
    SSCORRANGLE constant
         sets sidescan correction reference angle
         (deg) [30.0]
+   SSCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
+   SSCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the sidescan
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the SSCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the SSCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    SSCORRSLOPE mode
         sets sidescan correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -561,6 +610,80 @@ The \fBmbprocess\fP parameter file commands modified by \fBmbset\fP are:
    AMPSSCORRTOPOFILE
         Sets topography grid used for correcting amplitude
         and sidescan
+
+ BACKSCATTER LEVEL REDUCTION (written to the parameter file only when on):
+   BSLEVELMODE boolean
+        reduces the amplitude and sidescan to backscattering
+        strength with the insonified area of the actual
+        seafloor, before any amplitude or sidescan correction,
+        for formats recording the sonar gain per beam
+        (Kongsberg kmall) or using the sonar's flat
+        seafloor gain with the range to normal incidence
+        (Kongsberg .all, formats 58 and 59, and EM3002
+        data of formats 56 and 57) [0]. Copy EM3002 data
+        of format 56 to format 57 first (mbcopy -F56/57):
+        format 56 files keep neither the reduced sidescan
+        nor the record of what was applied
+          0: off
+          1: on
+   BSLEVELSLOPE mode
+        sets the seafloor used for incidence angles and
+        insonified area [0]
+          0: flat seafloor at the swath depth
+          1: across track slope from the swath
+          2: topography grid (AMPSSCORRTOPOFILE),
+             slope ignored
+          3: slopes from the topography grid
+        With BSLEVELMODE 1, mbprocess warns when the grazing
+        angle corrections (AMPCORRSLOPE, SSCORRSLOPE) use
+        another mode.
+   BSLEVELBEAMWIDTH along/across
+        sets the transmit (along track) and receive (across
+        track) beamwidths (deg); 0 takes them from the
+        data [0.0/0.0]
+   BSLEVELLAMBERT boolean
+        removes the sonar's Lambert's law flattening from
+        values carrying its angle model [0]; with the
+        sonar's BSN, BSO and crossover angle (Kongsberg)
+        its normal incidence correction is removed too.
+        Kongsberg kmall pings with lambertsLawApplied
+        record the model in their gain (TVG_dB), whose
+        removal takes it out; with 0 it is put back, so
+        both kinds of ping keep the flattening
+          0: off, for imagery: angle tables then flatten
+             what is left, while restoring the specular
+             peak would leave part of it at nadir
+          1: on, for backscattering strength and the
+             angular response (mbbackangle --response)
+   BSLEVELABSORPTION mode
+        sets the absorption of the range loss [0]
+          0: as logged by the sonar
+          1: from the CTD cast of BSLEVELABSORPTIONFILE
+             (Francois and Garrison, pH 8), averaged
+             from the sonar down to each beam's depth;
+             for formats that log their absorption
+             (Kongsberg kmall and .all: 261, 58, 59, and
+             EM3002 data of 56 and 57);
+             the logged absorption still rebuilds a
+             gain the data do not record
+   BSLEVELABSORPTIONFILE filename
+        sets the CTD cast: a text file of lines
+        "depth temperature salinity" (m, deg C, psu),
+        '#' comment lines; the shallowest and deepest
+        samples are held above and below the cast;
+        also turns BSLEVELABSORPTION on
+
+ BACKSCATTER BEAM PATTERN CALIBRATION:
+   BSPATTERNMODE boolean
+        subtracts the residual beam pattern per transmit
+        sector and beam angle, made by mbbackpattern,
+        after the level reduction and before the
+        grazing angle tables [0]
+          0: off
+          1: on
+   BSPATTERNFILE filename
+        sets the beam pattern table file written by
+        mbbackpattern; also turns BSPATTERNMODE on
 
  SIDESCAN RECALCULATION:
    SSRECALCMODE  boolean
@@ -798,7 +921,7 @@ Christian do Santos Ferreira
 
 .SH OPTIONS
 .TP
-.B \-E
+.B \-\-explicit \-E
 .br
 This option causes \fBmbset\fP to require all
 processing modes to be explicitly set by \fB\-P\fP
@@ -808,9 +931,14 @@ if a user applies \fB\-P\fP\fISVPFILE:best.svp\fP, \fBmbset\fP
 would normally set the bathymetry recalculation mode
 on so that the SVP file specified actually gets used.
 .TP
-.B \-I
-\fIinfile\fP
-.br
+.B \-\-format=format_id \-Fformat_id
+Sets the data format id used to read the swath data file(s) specified with
+the \fB\-I\fP option, overriding the default automatic format detection
+based on the \fIinfile\fP name (or the ".mbio_defaults" file). See the
+\fBMBIO\fP manual page for a list of the supported data formats and their
+id numbers.
+.TP
+.B \-\-input=file \-Ifile
 Swath data file for which an \fBmbprocess\fP parameter file
 will be created or updated, or
 a datalist file containing a list of input swath data files
@@ -820,36 +948,30 @@ update or create the parameter files for all swath data
 files identified by recursively reading \fIinfile\fP.
 Default \fIinfile\fP: datalist.mb-1
 .TP
-.B \-L
+.B \-\-look\-for\-files \-L
 .br
-If given once, this option causes \fBmbset\fP to look for any edit save
-files and navigation files with expected names
-and set the \fBmbprocess\fP parameters so that these files
-are used. If multiple navigation files are available
-(reflecting use of \fBmbnavedit\fP and one or more
-uses of \fBmbnavadjust\fP), then the latest (highest numbered)
-\fBmbnavadjust\fP solution is used.
-If \fB\-L\fP is given twice, \fBmbset\fP will also look
-for any SVP files with expected names
-and set the \fBmbprocess\fP parameters so that these files
-are used for recalculating bathymetry by raytracing.
-If multiple SVP files are available
-(reflecting use of \fBmbsvplist\fP and \fBmbvelocitytool\fP),
-then the file derived from \fBmbvelocitytool\fP
-is used.
-If \fB\-L\fP is given three times or more, then \fBmbset\fP will
-not look for any ancillary files, but instead reset
-the paths to all output files to be "local", meaning located
-in the same directory as the input file. This special option
-allows users to fix parameter files containing full paths for
-output files (as generated by early versions of this program).
+This option causes \fBmbset\fP to look for any edit save file and
+navigation file with expected names (based on the input file name)
+and, if found, set the \fBmbprocess\fP parameters so that these files
+are used. This is a simple on/off flag; it has no additional effect
+if given more than once. By default (i.e. without \fB\-L\fP), \fBmbset\fP
+does not search for these ancillary files and only uses parameter
+values already present in the existing \fBmbprocess\fP parameter file
+or explicitly set with the \fB\-P\fP option.
 .TP
-.B \-H
+.B \-\-remove\-nav\-adjust \-N
+.br
+This option causes \fBmbset\fP to remove any reference to an adjusted
+navigation file generated by \fBmbnavadjust\fP. If an \fBmbnavadjust\fP
+navigation adjustment file (NAVADJFILE) is referenced in the
+\fBmbprocess\fP parameter file, that file is deleted and the NAVADJFILE
+and NAVADJMODE parameters are reset to their off/empty defaults.
+.TP
+.B \-\-help \-H
 This "help" flag causes the program to print out a description
 of its operation and then exit immediately.
 .TP
-.B \-P
-\fIPARAMETER:value\fP
+.B \-\-parameter=PARAMETER:value \-PPARAMETER:value
 The \fB\-P\fP option of \fBmbset\fP is used to modify a single
 \fBmbprocess\fP parameter command. Here \fIPARAMETER\fP may be
 any of the processing parameter names listed above, and \fIvalue\fP
@@ -860,7 +982,7 @@ The separater between \fIPARAMETER\fP and \fIvalue\fP can be
 either ':' or '='. Only the first ':' or '=' acts as a separater;
 later instances of these characters are taken as part of \fIvalue\fP.
 .TP
-.B \-V
+.B \-\-verbose \-V
 Normally, \fBmbset\fP works "silently" without outputting
 anything to the stderr stream.  If the
 \fB\-V\fP flag is given, then \fBmbset\fP works in a "verbose" mode and

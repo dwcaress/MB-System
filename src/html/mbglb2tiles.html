@@ -1,0 +1,256 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbglb2tiles</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbglb2tiles</H1>
+Section: User Commands  (1)<BR>Updated:  7 November 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+mbglb2tiles - make an OGC 3D Tiles tileset of levels of detail from a GLB mesh of mbmesh or mbgrd2gltf
+<A NAME="lbAC">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbglb2tiles</B> <B>-I</B><I> mesh.glb</I> [<B>-O</B><I> outputdir</I>]
+[<B>--tile-size</B><I> meters</I>] [<B>--weld-tolerance</B><I> meters</I>] [<B>--threads</B><I> n</I>]
+[<B>--no-draco</B>] [<B>--draco-precision</B><I> meters</I>] [<B>--draco-normal-bits</B><I> n</I>]
+[<B>--html</B> [<B>--x3dom-url</B><I> url</I>] [<B>--sse</B><I> pixels</I>]] [<B>--cesium-html</B> [<B>--cesium-url</B><I> url</I>]] [<B>--geoviewpoint</B><I> lon,lat,elev,clon,clat,celev</I>]... [<B>--lift</B>[=<I>meters</I>]] [<B>--no-colors</B>] [<B>-V</B>] [<B>-h</B>]
+<A NAME="lbAD">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<P>
+
+<B>mbglb2tiles</B> turns a triangle mesh in a binary glTF (GLB) file written by <B>mbmesh</B> or
+<B>mbgrd2gltf</B> into an OGC 3D Tiles tileset that a viewer loads a part at a time, at a level of detail
+that depends on the distance. A mesh of tens of millions of vertices, which a browser cannot decode and
+hold at once, is shown as the few tiles that are near enough to need their detail and coarser tiles for the rest.
+Nothing is reconstructed: the mesh is read, coarsened, and cut into tiles.
+<P>
+
+The GLB must carry the georeference that <B>mbmesh</B> and <B>mbgrd2gltf</B> write in the extras of the
+asset (<I>georeference</I>, with the vertices either absolute WGS84 ECEF coordinates or relative to a center),
+because that says where the mesh is on the Earth. Any other GLB is refused. The mesh may have many primitives, as the GLB of
+<B>mbgrd2gltf</B> and, by default, the <I>mesh.glb</I> of <B>mbmesh</B> have, Draco-compressed
+(KHR_draco_mesh_compression) or not. A GLB whose vertices are absolute ECEF coordinates in 32-bit floats resolves only
+about 0.5 m, and the program warns; make the mesh with a GeoOrigin (<B>--geoorigin</B> of <B>mbmesh</B> or <B>mbgrd2gltf</B>).
+<P>
+
+The program works as follows.
+<DL COMPACT><DT><DD>
+<DL COMPACT>
+<DT><B>Weld</B>
+
+<DD>
+The primitives of a GLB each have their own copies of the vertices on their edges, each quantized on its own. Vertices closer than
+the weld tolerance are made one, and the normals are made again from the whole surface, so the shading is smooth across the
+edges of primitives and tiles.
+<DT><B>Frame</B>
+
+<DD>
+The mesh is put in the east-north-up frame at the middle of its bounds. The tiles are in that frame, written Y-up as glTF requires, and the
+transform of the root tile of <I>tileset.json</I> places it on the Earth.
+<DT><B>Levels</B>
+
+<DD>
+The finest level is the mesh. Each level above clusters the vertices of the mesh in cubes whose side is the spacing of the mesh
+times two to the power of the level, each cluster becoming the mean of its vertices, and drops the triangles that collapse or repeat. The
+spacing is the square root of the area of the triangles seen from above divided by the number of vertices. The whole mesh is
+coarsened and then cut, so that the tiles of a level meet exactly along their edges.
+<DT><B>Tiles</B>
+
+<DD>
+The tiles of a level are the squares of a lattice, anchored at a corner of the bounds of the mesh, whose side is the tile size times
+two to the power of the level, and each triangle goes to the tile that has its center. Four tiles of a level are replaced by one of the next level,
+until one tile holds everything, so every tile has about as many vertices as any other. A tile is a GLB of one primitive, compressed with Draco
+unless <B>--no-draco</B> is given.
+<DT><B>tileset.json</B>
+
+<DD>
+Version 1.1, with the refinement REPLACE, a box bounding volume for each tile that holds its content and its children, and a geometric error
+that is the cube size of its level (0 for the finest tiles). The tileset has the georeference and provenance of the run in its extras, as the tiles do in
+the extras of their assets.
+</DL></DL>
+
+<A NAME="lbAE">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>-I</B><I> mesh.glb</I>, <B>--input</B> <I>mesh.glb</I>
+
+<DD>
+The GLB mesh. Required.
+<DT><B>-O</B><I> outputdir</I>, <B>--output</B> <I>outputdir</I>
+
+<DD>
+Where <I>tileset.json</I> and the tiles go. The directory is created if needed. The tiles are in a directory <I>L0</I>,
+<I>L1</I> and so on for each level, <I>L0</I> being the finest, named <I>tile_I_J.glb</I> after the position of the tile in the lattice of its level.
+The default is <I>tileset</I> in the directory of the input, which is where <B>mbmesh --tileset</B> writes its tileset, in the same layout. A tileset
+already in the directory, from either program, is replaced: its <I>tileset.json</I>, <I>L</I>level directories and flat <I>tile_I_J.glb</I> files are
+removed first, and the log says so.
+<DT><B>--tile-size</B><I> meters</I>
+
+<DD>
+The side of the tiles of the finest level. The default is 256 times the spacing of the mesh, to two significant digits, as
+<B>mbgrd2gltf</B> writes blocks of 256 cells. The side doubles with each level.
+<DT><B>--weld-tolerance</B><I> meters</I>
+
+<DD>
+Vertices of the file this close to each other are one. The default is twice the Draco quantization step that the file records, or 0.001 if that is
+less.
+<DT><B>--threads</B><I> n</I>
+
+<DD>
+The number of threads that decode the Draco primitives of the input and write the tiles. The default is the number of cores, at most 8.
+<DT><B>--no-draco</B>
+
+<DD>
+Write the tiles as arrays, without compression. By default they are compressed with Draco.
+<DT><B>--draco-precision</B><I> meters</I>
+
+<DD>
+With Draco, keep positions to this many meters (default 0.001): each tile gets the bits that make the step of its quantization no more than
+this over its extent. The same option as <B>mbmesh</B> and <B>mbgrd2gltf</B> take.
+<DT><B>--draco-normal-bits</B><I> n</I>
+
+<DD>
+With Draco, the bits of each component of a normal, 2 to 30 (default 10).
+<DT><B>--html</B>
+
+<DD>
+Also write a viewer page, <I>outputdir</I>.html in the directory that holds the output directory, which shows the tileset with an X3DOM GeoTileset node, with a
+GeoOrigin at the origin of the frame and an overview viewpoint from above. The processing log is in <I>mbglb2tiles.log</I> in the output
+directory, which the page loads when its log panel is opened. The page must be served over HTTP, as it loads the tiles; the program prints
+the command that serves it (<B>python3 -m http.server</B>), and does not start it.
+<DT><B>--x3dom-url</B><I> url</I>
+
+<DD>
+The X3DOM script that the <B>--html</B> page loads (default <A HREF="https://www.x3dom.org/x3dom/dist/x3dom-full.js).">https://www.x3dom.org/x3dom/dist/x3dom-full.js).</A> A GeoTileset needs a build of X3DOM
+that has it, which that one may not.
+<DT><B>--cesium-html</B>
+
+<DD>
+Also write a viewer page for CesiumJS, <I>outputdir</I>_cesium.html in the directory that holds the output directory. The globe of Cesium hides data that are below
+the ellipsoid, so the page starts with the globe hidden and has a check box that shows it, translucent. The page takes the lift of <B>--lift</B> off again, so that the
+tileset is at its true height. It must be served over HTTP, like the <B>--html</B> page.
+<DT><B>--cesium-url</B><I> url</I>
+
+<DD>
+The directory of the CesiumJS build that the <B>--cesium-html</B> page loads, with Cesium.js and Widgets/widgets.css in it (default
+<A HREF="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium).">https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium).</A>
+<DT><B>--geoviewpoint</B><I> lon,lat,elev,clon,clat,celev</I>
+
+<DD>
+Add a viewpoint to the Viewpoint menu of the <B>--html</B> and <B>--cesium-html</B> pages; the option can be repeated. The values are geodetic, longitude first, with true
+heights whatever <B>--lift</B> says: the position of the camera and the point it looks at. Ten numbers, <I>lon,lat,elev,ax,ay,az,angle,clon,clat,celev</I>, give the
+orientation as well, as an axis and an angle in the local frame (X east, Y up, Z south) as a GeoViewpoint takes it; <I>1 0 0 -1.5708</I> looks straight down.
+The Copy GeoViewpoint button of the X3DOM page and the Copy viewpoint button of the Cesium page give the option for the view on the screen.
+<DT><B>--no-colors</B>
+
+<DD>
+Do not color the tiles by height. By default every vertex has a color (<B>COLOR_0</B>) from the Haxby table over the heights of the whole mesh, so that all tiles and levels agree, with a white base color; <B>tileset.json</B> records the bounds as <B>heightColors</B>, and the <B>--html</B> page has a &quot;color by height&quot; checkbox that turns the colors off, which shows the tiles in gray.
+<DT><B>--lift</B>[=<I>meters</I>]
+
+<DD>
+Put the tileset above the ellipsoid, along the local vertical, in the transform of <B>tileset.json</B>. As <B>--geoorigin</B> of <B>mbmesh</B> does, without the option there is no lift and the tileset has the true heights (a warning says so if any are below the ellipsoid), the option alone takes the default below, and a value must be attached, as in <B>--lift=900</B>. X3DOM's GeoTileset takes the
+height of the camera as at least 1 m, so a camera below the ellipsoid, as over the seafloor, never gets close enough to refine a tile and only the root tile
+loads. The default lift is enough to put the lowest point of the mesh 10 m above the ellipsoid, to a meter, if it is lower. The lift is logged
+and written as <B>liftMeters</B> in the extras of the tileset, and the viewpoints of the <B>--html</B> page have it added.
+<DT><B>--sse</B><I> pixels</I>
+
+<DD>
+With <B>--html</B>, the maximumScreenSpaceError of the page's GeoTileset: a tile is replaced by its children when its geometric error would show larger than
+this (default 1; X3DOM's own default of 8 refines tiles of centimeter errors only within a few meters).
+<DT><B>-V</B>, <B>--verbose</B>
+
+<DD>
+Log the debug messages as well as the information messages. The log always says what each stage does and which options are in effect, default or not.
+<DT><B>-h</B>, <B>--help</B>
+
+<DD>
+Print the usage and exit.
+</DL>
+<A NAME="lbAF">&nbsp;</A>
+<H2>EXAMPLES</H2>
+
+<P>
+
+Make the tiles of a mesh from <B>mbmesh</B>, and a page to look at them with:
+<BR>
+
+mbmesh -I datalist.mb-1 -L 0.1 --geoorigin
+<BR>
+
+mbglb2tiles -I mbmesh_output/mesh.glb --html
+<BR>
+
+python3 -m http.server 8000 --directory .
+<P>
+
+Tiles of 50 m at the finest level, not compressed:
+<BR>
+
+mbglb2tiles -I ZTopo.glb --tile-size 50 --no-draco
+<A NAME="lbAG">&nbsp;</A>
+<H2>NOTES</H2>
+
+<P>
+
+The whole mesh is held in memory, about 100 bytes for each vertex while it is welded and clustered; a mesh of 38 million vertices
+needed 12 GB. The tiles are in one frame for the whole tileset, which is fine for a survey a few kilometers across. The coarse levels are made by
+clustering vertices, not by collapsing edges with an error measure, so thin features and sharp edges round off. <B>3d-tiles-validator</B>
+reports no errors or warnings for the tilesets, only that it cannot validate the Draco extension.
+<A NAME="lbAH">&nbsp;</A>
+<H2>AUTHOR</H2>
+
+<P>
+
+Mike McCann (supervising Claude, an AI coding agent from Anthropic), Monterey Bay Aquarium Research Institute: levels of detail, OGC 3D Tiles tilesets and the viewer pages (issue #1629, a sub-issue of #1559).
+<BR>
+
+Part of the suite with <B>mbgrd2gltf</B> and <B>mbmesh</B>, which Mike McCann leads, within the MB-System architecture of David W. Caress and Dale N. Chayes.
+<A NAME="lbAI">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mb-system.html">mb-system</A></B>(1),
+
+<B><A HREF="mbmesh.html">mbmesh</A></B>(1),
+
+<B><A HREF="mbgrd2gltf.html">mbgrd2gltf</A></B>(1)
+
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAD">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAE">OPTIONS</A><DD>
+<DT><A HREF="#lbAF">EXAMPLES</A><DD>
+<DT><A HREF="#lbAG">NOTES</A><DD>
+<DT><A HREF="#lbAH">AUTHOR</A><DD>
+<DT><A HREF="#lbAI">SEE ALSO</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 7 November 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

@@ -34,6 +34,7 @@
  * Date:        June 6, 1993
  */
 
+#include <getopt.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -63,6 +64,7 @@
 
 #include <X11/Intrinsic.h>
 #include "mb_xgraphics.h"
+#include "mb_xmutil.h"
 #include "mbvelocity.h"
 
 static char program_name[] = "MBVELOCITYTOOL";
@@ -72,7 +74,15 @@ static char help_message[] = "MBVELOCITYTOOL is an interactive water velocity pr
                              "profiles obtained from XBTs, CTDs, or  \ndatabases, and to construct new profiles consistent with "
                              "these  \nvarious sources of information.";
 static char usage_message[] =
-    "mbvelocitytool [-Byr/mo/da/hr/mn/sc -Eyr/mo/da/hr/mn/sc \n\t-Fformat -Ifile -Ssvpfile -Wsvpfile -V -H]";
+    "mbvelocitytool\n"
+    "\t--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}\n"
+    "\t--display-svp-file=svpfile {-Ssvpfile}\n"
+    "\t--edit-svp-file=svpfile {-Wsvpfile}\n"
+    "\t--end-time=yr/mo/da/hr/mn/sc {-Eyr/mo/da/hr/mn/sc}\n"
+    "\t--format=format_id {-Fformat_id}\n"
+    "\t--help {-H}\n"
+    "\t--input=file {-Ifile}\n"
+    "\t--verbose {-V}\n\n";
 
 int error = MB_ERROR_NO_ERROR;
 int verbose = 0;
@@ -244,9 +254,49 @@ int mbvt_init(int argc, char **argv) {
 	strcpy(sfile, "");
 	strcpy(wfile, "");
 
+	static struct option options[] = {{"verbose", no_argument, NULL, 0},
+	                                   {"help", no_argument, NULL, 0},
+	                                   {"begin-time", required_argument, NULL, 0},
+	                                   {"display-svp-file", required_argument, NULL, 0},
+	                                   {"edit-svp-file", required_argument, NULL, 0},
+	                                   {"end-time", required_argument, NULL, 0},
+	                                   {"format", required_argument, NULL, 0},
+	                                   {"input", required_argument, NULL, 0},
+	                                   {NULL, 0, NULL, 0}};
+	int option_index;
+
 	/* process argument list */
-	while ((c = getopt(argc, argv, "B:b:E:e:F:f:I:i:S:s:W:w:VvHh")) != -1)
+	while ((c = getopt_long(argc, argv, "B:b:E:e:F:f:I:i:S:s:W:w:VvHh", options, &option_index)) != -1)
 		switch (c) {
+		/* long options all return c=0 */
+		case 0:
+			if (strcmp("verbose", options[option_index].name) == 0) {
+				verbose++;
+			}
+			else if (strcmp("help", options[option_index].name) == 0) {
+				help++;
+			}
+			else if (strcmp("begin-time", options[option_index].name) == 0) {
+				sscanf(optarg, "%d/%d/%d/%d/%d/%d", &btime_i[0], &btime_i[1], &btime_i[2], &btime_i[3], &btime_i[4], &btime_i[5]);
+				btime_i[6] = 0;
+			}
+			else if (strcmp("display-svp-file", options[option_index].name) == 0) {
+				sscanf(optarg, "%1023s", sfile);
+			}
+			else if (strcmp("edit-svp-file", options[option_index].name) == 0) {
+				sscanf(optarg, "%1023s", wfile);
+			}
+			else if (strcmp("end-time", options[option_index].name) == 0) {
+				sscanf(optarg, "%d/%d/%d/%d/%d/%d", &etime_i[0], &etime_i[1], &etime_i[2], &etime_i[3], &etime_i[4], &etime_i[5]);
+				etime_i[6] = 0;
+			}
+			else if (strcmp("format", options[option_index].name) == 0) {
+				sscanf(optarg, "%d", &format);
+			}
+			else if (strcmp("input", options[option_index].name) == 0) {
+				sscanf(optarg, "%1023s", ifile);
+			}
+			break;
 		case 'H':
 		case 'h':
 			help++;
@@ -271,15 +321,15 @@ int mbvt_init(int argc, char **argv) {
 			break;
 		case 'I':
 		case 'i':
-			sscanf(optarg, "%s", ifile);
+			sscanf(optarg, "%1023s", ifile);
 			break;
 		case 'S':
 		case 's':
-			sscanf(optarg, "%s", sfile);
+			sscanf(optarg, "%1023s", sfile);
 			break;
 		case 'W':
 		case 'w':
-			sscanf(optarg, "%s", wfile);
+			sscanf(optarg, "%1023s", wfile);
 			break;
 		case '?':
 			errflg++;
@@ -558,6 +608,7 @@ int mbvt_open_edit_profile(char *file) {
 	char *result;
 	struct profile *profile;
 	FILE *fp;
+	double dtmp, vtmp;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -589,7 +640,7 @@ int mbvt_open_edit_profile(char *file) {
 		return (status);
 	}
 	while ((result = fgets(buffer, MB_PATH_MAXLINE, fp)) == buffer)
-		if (buffer[0] != '#')
+		if (buffer[0] != '#' && sscanf(buffer, "%lf %lf", &dtmp, &vtmp) == 2)
 			profile->n++;
 	fclose(fp);
 
@@ -597,13 +648,16 @@ int mbvt_open_edit_profile(char *file) {
 	profile->nalloc = MAX(10 * profile->n, 60);
 	size = profile->nalloc * sizeof(int);
 	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&edit_x, &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&edit_y, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&edit_y, &error);
 	size = profile->nalloc * sizeof(double);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->depth), &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->velocity), &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->depth), &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->velocity), &error);
 
 	/* if error initializing memory then quit */
-	if (error != MB_ERROR_NO_ERROR) {
+	if (status != MB_SUCCESS) {
 		mb_error(verbose, error, &message);
 		fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
 		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
@@ -616,12 +670,16 @@ int mbvt_open_edit_profile(char *file) {
 	if ((fp = fopen(file, "r")) == NULL) {
 		status = MB_FAILURE;
 		fprintf(stderr, "\nUnable to Open Velocity Profile File <%s> for reading\n", file);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&edit_x, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&edit_y, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&profile->depth, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&profile->velocity, &error);
 		return (status);
 	}
 	strncpy(buffer, "", sizeof(buffer));
 	while ((result = fgets(buffer, MB_PATH_MAXLINE, fp)) == buffer) {
-		if (buffer[0] != '#') {
-			sscanf(buffer, "%lf %lf", &(profile->depth[profile->n]), &(profile->velocity[profile->n]));
+		if (buffer[0] != '#' && profile->n < profile->nalloc
+		    && sscanf(buffer, "%lf %lf", &(profile->depth[profile->n]), &(profile->velocity[profile->n])) == 2) {
 
 			/* output some debug values */
 			if (verbose >= 5) {
@@ -690,15 +748,18 @@ int mbvt_new_edit_profile() {
 	profile->nalloc = 10 * NUM_EDIT_START;
 	size = profile->nalloc * sizeof(int);
 	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&edit_x, &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&edit_y, &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&edit_y, &error);
 	size = profile->nalloc * sizeof(double);
 	profile->depth = NULL;
 	profile->velocity = NULL;
-	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->depth), &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->velocity), &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->depth), &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&(profile->velocity), &error);
 
 	/* if error initializing memory then quit */
-	if (error != MB_ERROR_NO_ERROR) {
+	if (status != MB_SUCCESS) {
 		mb_error(verbose, error, &message);
 		fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
 		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
@@ -949,7 +1010,7 @@ int mbvt_save_residuals(char *file) {
 		for (i = 0; i < nbeams; i++) {
 			rr = sqrt(residual_acrosstrack[i] * residual_acrosstrack[i] +
 			          (residual_altitude[i] + residual[i]) * (residual_altitude[i] + residual[i]));
-			xx = copysign(sqrt(rr * rr - residual_altitude[i] * residual_altitude[i]), residual_acrosstrack[i]);
+			xx = copysign(sqrt(MAX(rr * rr - residual_altitude[i] * residual_altitude[i], 0.0)), residual_acrosstrack[i]);
 			if (rr > 0.0)
 				dangle = asin(residual_acrosstrack[i] / rr) - asin(xx / rr);
 			else
@@ -984,6 +1045,7 @@ int mbvt_open_display_profile(char *file) {
 	char *result;
 	struct profile *profile;
 	FILE *fp;
+	double dtmp, vtmp;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -1012,19 +1074,26 @@ int mbvt_open_display_profile(char *file) {
 		return (status);
 	}
 	while ((result = fgets(buffer, MB_PATH_MAXLINE, fp)) == buffer)
-		if (buffer[0] != '#')
+		if (buffer[0] != '#' && sscanf(buffer, "%lf %lf", &dtmp, &vtmp) == 2)
 			profile->n++;
 	fclose(fp);
+	if (profile->n <= 0) {
+		status = MB_FAILURE;
+		fprintf(stderr, "\nNo velocity values found in Velocity Profile File <%s>\n", file);
+		do_error_dialog("Unable to read input SVP file.", "No depth and velocity values", "were found in the file!");
+		return (status);
+	}
 
 	/* allocate space for the velocity profile and raytracing tables */
 	profile->depth = NULL;
 	profile->velocity = NULL;
 	profile->nalloc = profile->n;
 	status = mb_mallocd(verbose, __FILE__, __LINE__, profile->nalloc * sizeof(double), (void **)&(profile->depth), &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, profile->nalloc * sizeof(double), (void **)&(profile->velocity), &error);
+	if (status == MB_SUCCESS)
+		status = mb_mallocd(verbose, __FILE__, __LINE__, profile->nalloc * sizeof(double), (void **)&(profile->velocity), &error);
 
 	/* if error initializing memory then quit */
-	if (error != MB_ERROR_NO_ERROR) {
+	if (status != MB_SUCCESS) {
 		mb_error(verbose, error, &message);
 		fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
 		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
@@ -1037,12 +1106,15 @@ int mbvt_open_display_profile(char *file) {
 	if ((fp = fopen(file, "r")) == NULL) {
 		status = MB_FAILURE;
 		fprintf(stderr, "\nUnable to Open Velocity Profile File <%s> for reading\n", file);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&profile->depth, &error);
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&profile->velocity, &error);
+		profile->n = 0;
 		return (status);
 	}
 	strncpy(buffer, "", sizeof(buffer));
 	while ((result = fgets(buffer, MB_PATH_MAXLINE, fp)) == buffer) {
-		if (buffer[0] != '#') {
-			sscanf(buffer, "%lf %lf", &(profile->depth[profile->n]), &(profile->velocity[profile->n]));
+		if (buffer[0] != '#' && profile->n < profile->nalloc
+		    && sscanf(buffer, "%lf %lf", &(profile->depth[profile->n]), &(profile->velocity[profile->n])) == 2) {
 
 			/* output some debug values */
 			if (verbose >= 5) {
@@ -1120,7 +1192,7 @@ int mbvt_get_display_names(int *nlist, char *list[MAX_PROFILES]) {
 int mbvt_delete_display_profile(int select) {
 	struct profile *profile;
 	int status = MB_SUCCESS;
-	int i, j;
+	int i;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -1138,16 +1210,13 @@ int mbvt_delete_display_profile(int select) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&profile->depth, &error);
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&profile->velocity, &error);
 
-		/* reorder remaining profiles */
+		/* reorder remaining profiles -- move each struct (including its
+		   depth/velocity pointers and nalloc) down as a unit rather than
+		   copying array elements into the previous slot's existing buffer,
+		   which was sized for that slot's own (possibly smaller) profile */
 		for (i = select + 1; i < ndisplay; i++) {
-			profile_display[i - 1].n = profile_display[i].n;
-			strcpy(profile_display[i - 1].name, profile_display[i].name);
-			for (j = 0; j < profile_display[i - 1].n; j++) {
-				profile_display[i - 1].depth[j] = profile_display[i].depth[j];
-				profile_display[i - 1].velocity[j] = profile_display[i].velocity[j];
-			}
+			profile_display[i - 1] = profile_display[i];
 		}
-		ndisplay--;
 	}
 	else
 		status = MB_FAILURE;
@@ -1339,6 +1408,8 @@ int mbvt_plot() {
 	xrminimum = beam_first - 1.0;
 	xrmaximum = beam_last + 1.0;
 	deltaxr = (int)(0.1 * (xrmaximum - xrminimum));
+	if (deltaxr < 1)
+		deltaxr = 1;
 	xrscale = (xrmax - xrmin) / (xrmaximum - xrminimum);
 	xr_int = deltaxr * xrscale;
 	nxr_int = (xrmaximum - xrminimum) / deltaxr + 1;
@@ -1509,6 +1580,8 @@ int mbvt_plot() {
 			if (nraypath[i] > 0) {
 				xxo = xpmin + (raypathx[i][0] - xpminimum) * xpscale;
 				yyo = ypmin + (raypathy[i][0] - ypminimum) * ypscale;
+				xx = xxo;
+				yy = yyo;
 				for (j = 1; j < nraypath[i]; j++) {
 					xx = xpmin + (raypathx[i][j] - xpminimum) * xpscale;
 					yy = ypmin + (raypathy[i][j] - ypminimum) * ypscale;
@@ -1813,7 +1886,7 @@ int mbvt_action_delete_node(int x, int y) {
 
 		/* delete the node */
 		if (delete > -1 && profile_edit.n > 2) {
-			for (i = delete; i < profile_edit.n; i++) {
+			for (i = delete; i < profile_edit.n - 1; i++) {
 				profile_edit.depth[i] = profile_edit.depth[i + 1];
 				profile_edit.velocity[i] = profile_edit.velocity[i + 1];
 				edit_x[i] = edit_x[i + 1];
@@ -1957,8 +2030,11 @@ int mbvt_open_swath_file(char *file, int form, int *numload) {
 		fprintf(stderr, "\nMBIO Error returned from function <mb_read_init>:\n%s\n", message);
 		fprintf(stderr, "\nSwath Sonar File <%s> not initialized for reading\n", swathfile);
 		status = MB_FAILURE;
-		do_error_dialog("Unable to open input swath file.", "File may not exist or you may not have",
-		                "read permission in this directory!");
+		char error1[MB_PATH_MAXLINE];
+		char error2[MB_PATH_MAXLINE];
+		char error3[MB_PATH_MAXLINE];
+		mb_file_open_error_message(swathfile, error1, error2, error3, sizeof(error1));
+		do_error_dialog(error1, error2, error3);
 		return (status);
 	}
 
@@ -2137,121 +2213,147 @@ int mbvt_open_swath_file(char *file, int form, int *numload) {
 		error = MB_ERROR_NO_ERROR;
 	}
 
-	/* allocate resicual arrays to accommodate greatest number of beams */
-	if (status == MB_SUCCESS) {
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&depth, &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&acrosstrack, &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&angle, &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&residual_acrosstrack, &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&residual_altitude, &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&residual, &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&res_sd, &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int), (void **)&nresidual, &error);
-	}
-
 	/* set error message */
 	if (nbuffer <= 0)
 		do_error_dialog("No data were read from the input", "swath file. You may have specified an",
 		                "incorrect MB-System format id!");
+	
+		/* turn message off */
+		do_message_off();
 
-	if (ssv_start <= 0.0)
-		ssv_start = 1500.0;
+	/* if successful, process and display */
+	if (status == MB_SUCCESS && nbuffer > 0) {
 
-	/* get approximate min max depths */
-	bath_min = 10000.0;
-	bath_max = 0.0;
-	for (k = 0; k < nbuffer; k++) {
-		/* loop over the beams */
-		for (i = 0; i < ping[k].beams_bath; i++) {
-			if (mb_beam_ok(ping[k].beamflag[i])) {
-				depth[i] = 750 * ping[k].ttimes[i] * cos(DTR * ping[k].angles[i]) + ping[k].sensordepth + ping[k].heave[i];
+		/* allocate resicual arrays to accommodate greatest number of beams
+		   (check status after every call -- mb_mallocd() resets *error to
+		   MB_ERROR_NO_ERROR on each successful call, so a later success would
+		   otherwise silently mask an earlier allocation failure and let the
+		   NULL result be used below) */
+		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&depth, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&acrosstrack, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&angle, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&residual_acrosstrack, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&residual_altitude, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&residual, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&res_sd, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int), (void **)&nresidual, &error);
 
-				/* get min max depths */
-				if (depth[i] < bath_min)
-					bath_min = depth[i];
-				if (depth[i] > bath_max)
-					bath_max = depth[i];
+		/* if error initializing memory then quit rather than use the NULL result below */
+		if (status != MB_SUCCESS) {
+			mb_error(verbose, error, &message);
+			fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(error);
+		}
+
+		if (ssv_start <= 0.0)
+			ssv_start = 1500.0;
+	
+		/* get approximate min max depths */
+		bath_min = 10000.0;
+		bath_max = 0.0;
+		for (k = 0; k < nbuffer; k++) {
+			/* loop over the beams */
+			for (i = 0; i < ping[k].beams_bath; i++) {
+				if (mb_beam_ok(ping[k].beamflag[i])) {
+					depth[i] = 750 * ping[k].ttimes[i] * cos(DTR * ping[k].angles[i]) + ping[k].sensordepth + ping[k].heave[i];
+	
+					/* get min max depths */
+					if (depth[i] < bath_min)
+						bath_min = depth[i];
+					if (depth[i] > bath_max)
+						bath_max = depth[i];
+				}
 			}
 		}
-	}
-
-	/* set maxdepth and apply */
-	if (bath_max > 0.0 && bath_max < 13000.0) {
-		maxdepth = 1.25 * bath_max;
-		resrange = 0.02 * bath_max;
-		if (resrange > 200.0)
-			resrange = 200.0;
-		else if (resrange < 0.1)
-			resrange = 0.1;
-		do_set_controls();
-	}
-
-	/* output info */
-	if (verbose >= 1) {
-		if (status == MB_SUCCESS)
-			fprintf(stderr, "\nSwath Sonar File <%s> read\n", swathfile);
-		else
-			fprintf(stderr, "\nSwath Sonar File <%s> not read\n", swathfile);
-		fprintf(stderr, "Swath Sonar Data Format ID:   %d\n", format);
-		fprintf(stderr, "Records loaded into buffer: %d\n", *numload);
-		fprintf(stderr, "Records in buffer:          %d\n", nbuffer);
-	}
-
-	/* turn message off */
-	do_message_off();
-
-	/* get editable svp if needed */
-	if (edit != true)
-		mbvt_new_edit_profile();
-
-	/* add Levitus display profile if nav available */
-	if (navlon_levitus != 0.0 || navlat_levitus != 0.0) {
-		sprintf(command, "mblevitus -R%f/%f -Ombvt_levitus_tmp.svp\n", navlon_levitus, navlat_levitus);
-		/* const int shellstatus = */ system(command);
-		mbvt_open_display_profile("mbvt_levitus_tmp.svp");
-		/* const int shellstatus = */ remove("mbvt_levitus_tmp.svp");
-	}
-
-	/* load svp files generated by mbsvplist if available */
-	bool done = false;
-	count = 0;
-	while (!done) {
-		sprintf(svp_file, "%s_%3.3d.svp", swathfile, count);
-		if ((fstat = stat(svp_file, &file_status)) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) {
-			mbvt_open_display_profile(svp_file);
+	
+		/* set maxdepth and apply */
+		if (bath_max > 0.0 && bath_max < 13000.0) {
+			maxdepth = 1.25 * bath_max;
+			resrange = 0.02 * bath_max;
+			if (resrange > 200.0)
+				resrange = 200.0;
+			else if (resrange < 0.1)
+				resrange = 0.1;
+			do_set_controls();
 		}
-		else if (count > 0)
-			done = true;
-		count++;
+	
+		/* output info */
+		if (verbose >= 1) {
+			if (status == MB_SUCCESS)
+				fprintf(stderr, "\nSwath Sonar File <%s> read\n", swathfile);
+			else
+				fprintf(stderr, "\nSwath Sonar File <%s> not read\n", swathfile);
+			fprintf(stderr, "Swath Sonar Data Format ID:   %d\n", format);
+			fprintf(stderr, "Records loaded into buffer: %d\n", *numload);
+			fprintf(stderr, "Records in buffer:          %d\n", nbuffer);
+		}
+	
+		/* get editable svp if needed */
+		if (edit != true)
+			mbvt_new_edit_profile();
+	
+		/* add Levitus display profile if nav available */
+		if (navlon_levitus != 0.0 || navlat_levitus != 0.0) {
+			sprintf(command, "mblevitus -R%f/%f -Ombvt_levitus_tmp.svp\n", navlon_levitus, navlat_levitus);
+			/* const int shellstatus = */ system(command);
+			mbvt_open_display_profile("mbvt_levitus_tmp.svp");
+			/* const int shellstatus = */ remove("mbvt_levitus_tmp.svp");
+		}
+	
+		/* load svp files generated by mbsvplist if available */
+		bool done = false;
+		count = 0;
+		while (!done) {
+			sprintf(svp_file, "%s_%3.3d.svp", swathfile, count);
+			if ((fstat = stat(svp_file, &file_status)) == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR) {
+				mbvt_open_display_profile(svp_file);
+			}
+			else if (count > 0)
+				done = true;
+			count++;
+		}
+	
+		/* allocate memory for raytracing arrays */
+		status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int), (void **)&nraypath, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double *), (void **)&raypathx, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double *), (void **)&raypathy, &error);
+		if (status == MB_SUCCESS)
+			status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double *), (void **)&raypatht, &error);
+		nraypathmax = 100 * profile_edit.n;
+		for (i = 0; status == MB_SUCCESS && i < beams_bath; i++) {
+			status = mb_mallocd(verbose, __FILE__, __LINE__, nraypathmax * sizeof(double), (void **)&(raypathx[i]), &error);
+			if (status == MB_SUCCESS)
+				status = mb_mallocd(verbose, __FILE__, __LINE__, nraypathmax * sizeof(double), (void **)&(raypathy[i]), &error);
+			if (status == MB_SUCCESS)
+				status = mb_mallocd(verbose, __FILE__, __LINE__, nraypathmax * sizeof(double), (void **)&(raypatht[i]), &error);
+		}
+
+		/* if error initializing memory then quit */
+		if (status != MB_SUCCESS) {
+			mb_error(verbose, error, &message);
+			fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
+			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+			exit(error);
+		}
+	
+		/* process the data */
+		if (status == MB_SUCCESS && edit)
+			status = mbvt_process_multibeam();
+	
+		/* plot everything */
+		mbvt_plot();
 	}
-
-	/* allocate memory for raytracing arrays */
-	status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int), (void **)&nraypath, &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double *), (void **)&raypathx, &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double *), (void **)&raypathy, &error);
-	status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double *), (void **)&raypatht, &error);
-	nraypathmax = 100 * profile_edit.n;
-	for (i = 0; i < beams_bath; i++) {
-		status = mb_mallocd(verbose, __FILE__, __LINE__, nraypathmax * sizeof(double), (void **)&(raypathx[i]), &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, nraypathmax * sizeof(double), (void **)&(raypathy[i]), &error);
-		status = mb_mallocd(verbose, __FILE__, __LINE__, nraypathmax * sizeof(double), (void **)&(raypatht[i]), &error);
-	}
-
-	/* if error initializing memory then quit */
-	if (error != MB_ERROR_NO_ERROR) {
-		mb_error(verbose, error, &message);
-		fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
-		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-		exit(error);
-	}
-
-	/* process the data */
-	if (status == MB_SUCCESS && edit)
-		status = mbvt_process_multibeam();
-
-	/* plot everything */
-	mbvt_plot();
-
+	
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2  Return values:\n");
@@ -2315,7 +2417,7 @@ int mbvt_deallocate_swath() {
 		nresidual = NULL;
 
 		for (i = 0; i < MBVT_BUFFER_SIZE; i++) {
-			if (ping[i].allocated > 0 && ping[i].allocated != 60) {
+			if (ping[i].allocated > 0) {
 				ping[i].allocated = 0;
 				free(ping[i].beamflag);
 				free(ping[i].bath);
@@ -2363,11 +2465,12 @@ int mbvt_process_multibeam() {
 	int ray_stat;
 	double factor;
 	double sx, sy, sxx, sxy;
-	double delta, a, b;
+	double delta, a = 0.0, b = 0.0;
 	int ns;
 	double depth_predict, res;
 	double sensordepth, sensordepthshift, heave_use;
 	bool found;
+	int *rt_ok = NULL;
 	int i, j, k;
 
 	if (verbose >= 2) {
@@ -2383,6 +2486,13 @@ int mbvt_process_multibeam() {
 	if (nbuffer <= 0) {
 		fprintf(stderr, "\nNo swath sonar data available - bathymetry processing aborted.\n");
 		status = MB_FAILURE;
+		return (status);
+	}
+
+	/* allocate flags marking beams successfully raytraced in the current ping */
+	status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(int), (void **)&rt_ok, &error);
+	if (status != MB_SUCCESS) {
+		fprintf(stderr, "\nUnable to allocate memory - bathymetry processing aborted.\n");
 		return (status);
 	}
 
@@ -2434,6 +2544,7 @@ int mbvt_process_multibeam() {
 
 		/* find a good heave value */
 		found = false;
+		heave_use = 0.0;
 		for (i = 0; i < ping[k].beams_bath && !found; i++) {
 			if (mb_beam_ok(ping[k].beamflag[i])) {
 				heave_use = ping[k].heave[i];
@@ -2452,6 +2563,8 @@ int mbvt_process_multibeam() {
 
 		/* loop over the beams */
 		for (i = 0; i < ping[k].beams_bath; i++) {
+			rt_ok[i] = false;
+
 			/* trace the ray */
 			if (mb_beam_ok(ping[k].beamflag[i])) {
 				/* get max beam id */
@@ -2478,9 +2591,21 @@ int mbvt_process_multibeam() {
 					               &acrosstrack[i], &depth[i], &ttime, &ray_stat, &error);
 
 					/* reset acrosstrack distances */
-					for (j = 0; j < nraypath[i]; j++)
-						raypathx[i][j] = factor * raypathx[i][j];
+					if (status == MB_SUCCESS) {
+						for (j = 0; j < nraypath[i]; j++)
+							raypathx[i][j] = factor * raypathx[i][j];
+					}
+					else
+						nraypath[i] = 0;
 				}
+
+				/* skip beams that could not be raytraced (e.g. sensor depth outside the SVP) */
+				if (status != MB_SUCCESS) {
+					status = MB_SUCCESS;
+					error = MB_ERROR_NO_ERROR;
+					continue;
+				}
+				rt_ok[i] = true;
 
 				/* get acrosstrack distance */
 				acrosstrack[i] = factor * acrosstrack[i];
@@ -2512,25 +2637,30 @@ int mbvt_process_multibeam() {
 			}
 		}
 
-		/* reset first flag */
-		first = false;
+		/* reset first flag once raypaths have been obtained from a ping
+		   with good beams */
+		if (ns > 0)
+			first = false;
 
-		/* get linear fit to ping */
-		if (ns > 0) {
+		/* get linear fit to ping -- need at least two points for a well-defined
+		   fit; with exactly one point delta is exactly zero (0/0 = NaN) */
+		if (ns > 1) {
 			delta = ns * sxx - sx * sx;
-			a = (sxx * sy - sx * sxy) / delta;
-			b = (ns * sxy - sx * sy) / delta;
+			if (delta != 0.0) {
+				a = (sxx * sy - sx * sxy) / delta;
+				b = (ns * sxy - sx * sy) / delta;
+			}
 		}
 
 		/* get residuals */
-		if (ns > 0) {
+		if (ns > 1) {
 			/* output some debug values */
 			if (verbose >= 5)
 				fprintf(stderr, "dbg5       beam   xtrack   depth     fit    residual\n");
 
 			/* loop over all beams */
 			for (i = 0; i < ping[k].beams_bath; i++)
-				if (mb_beam_ok(ping[k].beamflag[i])) {
+				if (mb_beam_ok(ping[k].beamflag[i]) && rt_ok[i]) {
 					depth_predict = a + b * acrosstrack[i];
 					res = depth[i] - depth_predict;
 					angle[i] += ping[k].angles[i];
@@ -2549,6 +2679,7 @@ int mbvt_process_multibeam() {
 
 	/* end raytracing */
 	status = mb_rt_deall(verbose, (void **)&rt_svp, &error);
+	mb_freed(verbose, __FILE__, __LINE__, (void **)&rt_ok, &error);
 
 	/* calculate final residuals */
 	beam_first = nbeams;
@@ -2559,7 +2690,7 @@ int mbvt_process_multibeam() {
 			residual_acrosstrack[i] = residual_acrosstrack[i] / nresidual[i];
 			residual_altitude[i] = residual_altitude[i] / nresidual[i];
 			residual[i] = residual[i] / nresidual[i];
-			res_sd[i] = sqrt(res_sd[i] / nresidual[i] - residual[i] * residual[i]);
+			res_sd[i] = sqrt(MAX(res_sd[i] / nresidual[i] - residual[i] * residual[i], 0.0));
 			if (i < beam_first)
 				beam_first = i;
 			if (i > beam_last)

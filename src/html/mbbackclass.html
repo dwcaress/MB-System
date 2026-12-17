@@ -1,0 +1,358 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<HTML VERSION="2.0">
+<HEAD>
+   <TITLE>MB-System Unix Manual Page: mbbackclass</TITLE>
+<!-- WEBMAGIC VERSION NUMBER="2.0.2" -->
+<!-- WEBMAGIC TRANSLATION NAME="ServerRoot" SRC="/var/www/htdocs/" DST="/" -->
+<!-- WEBMAGIC TRANSLATION NAME="ProjectRoot" SRC="./" DST="" -->
+</HEAD>
+<BODY TEXT="#000000" BGCOLOR="#FFFFFF" LINK="#336699" VLINK="#997040" ALINK="#CC9900">
+<BODY>
+<CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
+<PRE>
+<H1>mbbackclass</H1>
+Section:  MB-System 5.0  (1)<BR>Updated:  13 December 2026 <BR><A HREF="#index">Index</A>
+<HR>
+
+<A NAME="lbAB">&nbsp;</A>
+<H2>NAME</H2>
+
+<B>mbbackclass</B> - Classifies backscatter grids with sediment samples and
+validates the classification.
+<P>
+<A NAME="lbAC">&nbsp;</A>
+<H2>VERSION</H2>
+
+Version 5.0
+<P>
+<A NAME="lbAD">&nbsp;</A>
+<H2>SYNOPSIS</H2>
+
+<B>mbbackclass</B>
+<BR>
+
+--samples=file {-Sfile}
+<BR>
+
+--label-column=name {-Lname} | --grain-columns=gravel,sand,mud {-Ggravel,sand,mud}
+<BR>
+
+[--area=name {-Aname}]
+<BR>
+
+--level-grid=file {-Ifile}
+<BR>
+
+[--bootstrap=count {-Bcount}
+<BR>
+
+--class-map=file {-Cfile}
+<BR>
+
+--grain-rule=gravel/mud {-Qgravel/mud}
+<BR>
+
+--help {-H}
+<BR>
+
+--id-column=name {-Dname}
+<BR>
+
+--output=root {-Oroot}
+<BR>
+
+--position-columns=lon,lat {-Plon,lat}
+<BR>
+
+--radius=metres {-Rmetres}
+<BR>
+
+--smooth=cells {-Wcells}
+<BR>
+
+--theme-grid=file {-Tfile}
+<BR>
+
+--verbose {-V}]
+<P>
+<A NAME="lbAE">&nbsp;</A>
+<H2>DESCRIPTION</H2>
+
+<B>mbbackclass</B> turns a backscatter mosaic into a map of sediment classes
+with the user's own samples (grabs, cores or video stations), and measures how
+well that map predicts samples it was not fitted to.
+<P>
+The samples come from a text file with a header line naming the columns.
+Each sample has a longitude and latitude (decimal degrees, WGS84) and a class,
+given either as a label (<B>--label-column</B>, for instance a Folk class or
+a habitat code) or computed from the weight percentages of gravel and mud
+(<B>--grain-columns</B>): <I>coarse</I> if gravel is at least 5 %, else
+<I>mud-rich</I> if mud is at least 10 %, else <I>sand</I>
+(<B>--grain-rule</B> changes the two limits). A class map file
+(<B>--class-map</B>) merges labels into fewer classes.
+<P>
+The level of a backscatter grid (a beam amplitude or sidescan mosaic made by
+<B>mbmosaic</B>, in dB) at a sample is the median of the grid cells within a
+radius (<B>--radius</B>, 25 m by default) around the sample, after the grid
+has been smoothed with a moving mean over 5 x 5 cells (<B>--smooth</B>; a cell
+gets a mean where more than half of its window holds data). At least 5 cells
+with data must lie within the radius. The radius covers the position errors
+of ship and sampler and the size of the sample.
+<P>
+Each class gets the mean level of its samples, and each grid cell the class
+with the nearest mean: the class map. Classes in order of level are separated
+by limits half way between neighbouring means. Classes with fewer than 2
+samples are left out of the map.
+<P>
+The validation is leave-one-out: each sample in turn is predicted from the
+class means of the other samples only. The report gives the share of samples
+predicted right (accuracy), Cohen's kappa (the agreement beyond chance), the
+confusion matrix, and 90 % intervals of accuracy and kappa from bootstrap
+resamples of the samples (with a fixed seed, so runs repeat exactly). With
+fewer than about 5 samples per class the accuracies mean little;
+<B>mbbackclass</B> warns.
+<P>
+Several survey areas share one class fit: each <B>--area</B> option starts an
+area, and the <B>--level-grid</B> options after it belong to that area. A
+sample belongs to the first area whose first level grid holds its position.
+Several level grids per area (for instance mosaics from two processing
+chains) are each validated with the same samples, those with a level in every
+level grid, and the report lists the samples they predict differently. All
+areas need the same number of level grids, in the same order. The class map
+is made from the first level grid of each area.
+<P>
+With a grid of acoustic themes (<B>--theme-grid</B>, the theme grid
+written by <B>mbbackara</B> --theme-grid), each theme gets the class most
+common among its samples; on a tie the class with more samples overall, then
+the lower class number. A sample's theme is the theme of the grid cell it lies
+in. Themes of different areas come from separate <B>mbbackara</B> runs and are
+different themes, even with the same number. Themes without samples are listed
+with their share of the area: they are places to sample next. The
+leave-one-out validation predicts each sample from the other samples of its
+theme; samples alone in their theme cannot be predicted and are counted
+separately.
+<P>
+For plotting, <B>mbbackclass</B> writes a colour table of the class numbers,
+with the class names as labels, and the positions of the samples used, and
+prints the <B>mbm_grdplot</B> commands that draw each class map with the
+samples as black dots (see EXAMPLES).
+<P>
+The grids must be geographic GMT grids, as <B>mbmosaic</B> and
+<B>mbbackara</B> write them by default.
+<P>
+<A NAME="lbAF">&nbsp;</A>
+<H2>OPTIONS</H2>
+
+<DL COMPACT>
+<DT><B>--area=name -Aname</B>
+
+<DD>
+Starts the area <I>name</I>; the following <B>--level-grid</B> options
+belong to it. The name is used in the output file names. Without
+<B>--area</B> all level grids belong to one area.
+<DT><B>--bootstrap=count -Bcount</B>
+
+<DD>
+Number of bootstrap resamples for the 90 % intervals (default 2000; 0 = no
+intervals).
+<DT><B>--class-map=file -Cfile</B>
+
+<DD>
+With <B>--label-column</B>, merges labels into classes: lines
+&quot;<I>label</I> = <I>class</I>&quot; (labels compared without regard to case; lines
+starting with # are comments). Samples whose label is not in the file are left
+out and their labels listed in the report. The classes are numbered in order
+of their first line. Without a class map each label is a class, numbered in
+order of first appearance in the sample file.
+<DT><B>--grain-columns=gravel,sand,mud -Ggravel,sand,mud</B>
+
+<DD>
+The columns holding the weight percentages of gravel, sand and mud. Samples
+without a gravel or mud value are left out. The classes are numbered
+1 mud-rich, 2 sand, 3 coarse.
+<DT><B>--grain-rule=gravel/mud -Qgravel/mud</B>
+
+<DD>
+The limits of the grain size classes in percent (default 5/10).
+<DT><B>--help -H</B>
+
+<DD>
+Prints the program name, version, a short description and the usage, and
+exits.
+<DT><B>--id-column=name -Dname</B>
+
+<DD>
+The column holding the sample names (default: the first column).
+<DT><B>--label-column=name -Lname</B>
+
+<DD>
+The column holding the class label of each sample. Give either this option or
+<B>--grain-columns</B>.
+<DT><B>--level-grid=file -Ifile</B>
+
+<DD>
+A backscatter grid of the current area. May be given up to 10 times per area.
+<DT><B>--output=root -Oroot</B>
+
+<DD>
+The root of the output file names (default mbbackclass); see OUTPUT.
+<DT><B>--position-columns=lon,lat -Plon,lat</B>
+
+<DD>
+The columns holding longitude and latitude. Default: the first pair found of
+X,Y; LON,LAT; LONG,LAT; LONGITUDE,LATITUDE.
+<DT><B>--radius=metres -Rmetres</B>
+
+<DD>
+The radius around a sample within which its level is taken (default 25 m).
+<DT><B>--samples=file -Sfile</B>
+
+<DD>
+The sample file: comma-, tab- or space-separated text (the separator found
+in the header line), with a header line naming the columns. Fields of comma-
+or tab-separated files may be quoted with double quotes, which may hold
+separators and line breaks. Lines starting with # are comments.
+<DT><B>--smooth=cells -Wcells</B>
+
+<DD>
+The width of the moving mean applied to the level grids, an odd number of
+cells (default 5; 0 or 1 = no smoothing).
+<DT><B>--theme-grid=file -Tfile</B>
+
+<DD>
+The grid of acoustic themes (whole numbers from 1) of the current area, from
+<B>mbbackara</B>. At most one per area; areas without one have no theme
+classes.
+<DT><B>--verbose -V</B>
+
+<DD>
+Prints the progress; given twice, also debug output.
+<P>
+</DL>
+<A NAME="lbAG">&nbsp;</A>
+<H2>OUTPUT</H2>
+
+<DL COMPACT>
+<DT><I>root_level.grd</I>
+
+<DD>
+The class map (class numbers) from the first level grid; with several areas
+one map per area, <I>root_area_level.grd</I>.
+<DT><I>root_theme.grd</I>
+
+<DD>
+With <B>--theme-grid</B>, the class map from the themes: the class
+number of each cell's theme, 0 for themes without samples; with several areas
+<I>root_area_theme.grd</I>.
+<DT><I>root.cpt</I>
+
+<DD>
+A categorical GMT colour table of the class numbers, labelled with the class
+names: the grain size classes in brown (mud-rich), yellow (sand) and red
+(coarse), label classes in a set of 12 colours (repeated beyond 12 classes);
+with themes also 0 in grey for themes without samples.
+<DT><I>root_samples.xy</I>
+
+<DD>
+Longitude and latitude of the samples used, for <B>mbm_grdplot</B> -MXI.
+<DT><I>root_report.txt</I>
+
+<DD>
+The samples read and used, the classes and their numbers, per level grid the
+class means, standard deviations and limits, the leave-one-out accuracy,
+kappa, their 90 % intervals and the confusion matrix, the samples predicted
+differently by the level grids, with themes for each theme its cells, share,
+samples per class and class, and the leave-one-out validation of the themes,
+and the share of each class in the maps.
+<DT><I>root_samples.txt</I>
+
+<DD>
+One tab-separated line per sample with a position and a class: name, area,
+longitude, latitude, class, then level and leave-one-out class per level grid,
+with themes the theme and its leave-one-out class, and the status: used,
+outside (in no area) or too_few_cells.
+<P>
+</DL>
+<A NAME="lbAH">&nbsp;</A>
+<H2>EXAMPLES</H2>
+
+Grab samples with grain sizes in samples.csv, and beam amplitude mosaics of
+two survey areas, each made with the old and the new processing:
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackclass&nbsp;--samples=samples.csv&nbsp;--grain-columns=GRAVEL,SAND,MUD<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>--id-column=SAMPLE_ID&nbsp;--output=gt<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>--area=north&nbsp;--level-grid=north_new.grd&nbsp;--level-grid=north_old.grd<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>--area=south&nbsp;--level-grid=south_new.grd&nbsp;--level-grid=south_old.grd<BR>
+<P>
+This writes gt_north_level.grd, gt_south_level.grd, gt_report.txt and
+gt_samples.txt. With the themes of each area from <B>mbbackara</B>, add
+<B>--theme-grid=north_themes.grd</B> after the north level grids and
+<B>--theme-grid=south_themes.grd</B> after the south ones; this also
+writes gt_north_theme.grd and gt_south_theme.grd. The program prints the
+commands that plot each map, for instance
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbm_grdplot&nbsp;-Igt_north_level.grd&nbsp;-G1&nbsp;-Wgt.cpt&nbsp;-MXSc0.15&nbsp;-MXGblack<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>-MXIgt_samples.xy&nbsp;-Ogt_north_level_plot&nbsp;-V<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>./gt_north_level_plot.cmd<BR>
+<P>
+Video stations labelled with habitat codes, merged into three classes:
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>mbbackclass&nbsp;--samples=video.txt&nbsp;--label-column=HABITAT<BR>
+<BR>
+
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT><TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>--class-map=habitats.txt&nbsp;--level-grid=mosaic.grd&nbsp;--output=video<BR>
+<P>
+<A NAME="lbAI">&nbsp;</A>
+<H2>SEE ALSO</H2>
+
+<B><A HREF="mbsystem.html">mbsystem</A></B>(1), <B><A HREF="mbmosaic.html">mbmosaic</A></B>(1), <B><A HREF="mbbackangle.html">mbbackangle</A></B>(1), <B><A HREF="mbbackara.html">mbbackara</A></B>(1),
+<B><A HREF="mbm_grdplot.html">mbm_grdplot</A></B>(1), <B><A HREF="mbprocess.html">mbprocess</A></B>(1)
+<P>
+<A NAME="lbAJ">&nbsp;</A>
+<H2>BUGS</H2>
+
+The classes follow the mean level only; seafloor types with the same level
+but different angular responses are not separated. Samples taken years apart
+from the survey, or in patchy seafloor, may disagree with the backscatter
+without the map being wrong. Projected grids are not read.
+<P>
+
+<HR>
+<A NAME="index">&nbsp;</A><H2>Index</H2>
+<DL>
+<DT><A HREF="#lbAB">NAME</A><DD>
+<DT><A HREF="#lbAC">VERSION</A><DD>
+<DT><A HREF="#lbAD">SYNOPSIS</A><DD>
+<DT><A HREF="#lbAE">DESCRIPTION</A><DD>
+<DT><A HREF="#lbAF">OPTIONS</A><DD>
+<DT><A HREF="#lbAG">OUTPUT</A><DD>
+<DT><A HREF="#lbAH">EXAMPLES</A><DD>
+<DT><A HREF="#lbAI">SEE ALSO</A><DD>
+<DT><A HREF="#lbAJ">BUGS</A><DD>
+</DL>
+<HR>
+</PRE>
+
+<CENTER><P><BR>
+Last Updated: 13 December 2026</P></CENTER>
+
+<HR>
+<center>
+<p>
+<a href="https://www.mbari.org/products/research-software/mb-system/"><< MB-System website</a> | <a href="https://www.mbari.org/technology/mb-system/documentation/"> MB-System Documenation>></a> | <a href="mbsystem_man_list.html">MB-System Manual Page List</a></p>
+</center>
+</BODY>
+</HTML>

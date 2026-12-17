@@ -56,6 +56,14 @@ int mb_read_ping(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *e
 
 	int status = MB_SUCCESS;
 
+	/* report only reallocations made while reading this record: the callers
+	    update the array pointers passed into them when these flags are set,
+	    so a flag left over from an earlier mb_update_arrays() call by the
+	    application would remap pointers that are already current */
+	mb_io_ptr->bath_arrays_reallocated = false;
+	mb_io_ptr->amp_arrays_reallocated = false;
+	mb_io_ptr->ss_arrays_reallocated = false;
+
 	/* call the appropriate mbr_ read and translate routine */
 	if (mb_io_ptr->mb_io_read_ping != NULL) {
 		status = (*mb_io_ptr->mb_io_read_ping)(verbose, mbio_ptr, store_ptr, error);

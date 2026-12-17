@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>mbsegyinfo</H1>
-Section:  MB-System 5.0  (1)<BR>Updated:  3 June 2013 <BR><A HREF="#index">Index</A>
+Section:  MB-System 5.0  (1)<BR>Updated:  29 November 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -27,7 +27,22 @@ Version 5.0
 <A NAME="lbAD">&nbsp;</A>
 <H2>SYNOPSIS</H2>
 
-<B>mbsegyinfo</B> [<B>-I</B><I>filename</I> <B>-L</B><I>lonflip</I> <B>-O</B> <B>-H -V</B>]
+<B>mbsegyinfo</B>
+<BR>
+
+[--input=file {-Ifile}
+<BR>
+
+--longitude-domain=lonflip {-Llonflip}
+<BR>
+
+--output-file {-O}
+<BR>
+
+--help {-H}
+<BR>
+
+--verbose {-V}]
 <P>
 <A NAME="lbAE">&nbsp;</A>
 <H2>DESCRIPTION</H2>
@@ -37,6 +52,26 @@ or files and outputting some basic statistics.  The table generated
 shows the filename, data counts, navigation totals, time and navigation
 of the first and last data records, minimum and maximum
 data values, and the geographic bounding box of the data.
+<P>
+The file may be big-endian, as the SEG-Y standard requires, or
+little-endian; the byte order is taken from the SEG-Y rev 2 byte
+order constant, or else from the sample format code, and is
+reported with the SEG-Y revision of the file. All sample formats
+of SEG-Y rev 2 are read, among them IBM floating point (code 1);
+codes 6 and 11 have their rev 2 meanings (64 bit floating point,
+16 bit unsigned integer) only in files of revision 2 or later,
+and otherwise the meanings MB-System has always given them
+(32 bit floating point, little-endian 32 bit floating point); where a file of fixed
+length traces fits only one of the two sample sizes, that size decides. The number of
+samples of the file header is used for files of fixed length traces (SEG-Y rev 1) and
+for traces whose header gives none, and the additional trace headers of SEG-Y rev 2
+are skipped.
+Trace positions are taken in the coordinate units of the trace
+headers: seconds of arc (units 2, also assumed for 0), decimal
+degrees (3) or degrees, minutes and seconds (4). Projected
+coordinates (units 1, length) have no geographic position: for
+these the positions and limits are reported as X and Y in the
+units of the file.
 <P>
 An important function of <B>mbsegyinfo</B> is to generate segy
 information, or &quot;.sinf&quot;
@@ -77,24 +112,18 @@ Christian do Santos Ferreira
 <H2>OPTIONS</H2>
 
 <DL COMPACT>
-<DT><B>-H</B>
+<DT><B>--help -H</B>
 
 <DD>
 This &quot;help&quot; flag cause the program to print out a description
 of its operation and then exit immediately.
-<DT><B>-I</B>
+<DT><B>--input=file -Ifile</B>
 
 <DD>
-<I>filename</I>
-<BR>
-
 Sets the input segy seismic data filename. Default: <I>infile</I> = &quot;stdin&quot;.
-<DT><B>-L</B>
+<DT><B>--longitude-domain=lonflip -Llonflip</B>
 
 <DD>
-<I>lonflip</I>
-<BR>
-
 Sets the range of the longitude values returned.
 If <I>lonflip</I>=-1 then the longitude values will be in
 the range from -360 to 0 degrees. If <I>lonflip</I>=0
@@ -102,9 +131,8 @@ then the longitude values will be in
 the range from -180 to 180 degrees. If <I>lonflip</I>=1
 then the longitude values will be in
 the range from 0 to 360 degrees.
-Default: <B>mbsegyinfo selects the bext longitude range based
-on the first data.
-<DT>-O</B>
+Default: <I>lonflip</I> = 0 (as set by <B>mbdefaults</B>).
+<DT><B>--output-file -O</B>
 
 <DD>
 <BR>
@@ -112,7 +140,7 @@ on the first data.
 This option causes the program output to be directed to
 &quot;.sinf&quot; files rather than to stdout. Each &quot;.sinf&quot; file is named
 using the original data file path with an &quot;.sinf&quot; suffix appended.
-<DT><B>-V</B>
+<DT><B>--verbose -V</B>
 
 <DD>
 Normally, <B>mbsegyinfo</B> only prints out the statistics obtained
@@ -139,7 +167,9 @@ and returns the following output:
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;Sample&nbsp;Interval&nbsp;(usec):&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;64<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;Number&nbsp;of&nbsp;Samples&nbsp;in&nbsp;Trace:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;8330<BR>
 <BR>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Trace&nbsp;length&nbsp;(sec):&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0.533120
-<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;Data&nbsp;Format:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;IEEE&nbsp;32&nbsp;bit&nbsp;integer<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;Data&nbsp;Format:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;IEEE&nbsp;32&nbsp;bit&nbsp;floating&nbsp;point<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;Byte&nbsp;Order:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;big-endian<BR>
+<BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;SEG-Y&nbsp;Revision:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0<BR>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>&nbsp;&nbsp;CDP&nbsp;Fold:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0<BR>
 <P>
 <BR>&nbsp;<TT>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</TT>Data&nbsp;Totals:<BR>
@@ -200,7 +230,7 @@ Maybe. Depends on who's asking...
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 3 June 2013</P></CENTER>
+Last Updated: 29 November 2026</P></CENTER>
 
 <HR>
 <center>

@@ -11,7 +11,7 @@
 <CENTER><H3><U>MB-System Unix Manual Page</U></H3></CENTER>
 <PRE>
 <H1>MBGRD2GLTF</H1>
-Section:  MB-System User Commands  (1)<BR>Updated:  17 April, 2024 <BR><A HREF="#index">Index</A>
+Section:  MB-System User Commands  (1)<BR>Updated:  7 January, 2026 <BR><A HREF="#index">Index</A>
 <HR>
 
 <A NAME="lbAB">&nbsp;</A>
@@ -24,33 +24,43 @@ mbgrd2gltf - convert bathymetric grid data to GLTF format with optional settings
 
 <B>mbgrd2gltf</B>
 
-<I>&lt;filepath&gt;</I>
+<B>--input</B> <I>FILE</I>
+[<B>--no-binary</B>]
+[<B>--output</B> <I>ROOT</I>]
+[<B>--exaggeration</B> <I>NUM</I>]
+[<B>--geoorigin</B>[<B>=</B><I>LON,LAT,ELEV</I>]]
+[<B>--no-draco</B>]
+[<B>--draco-precision</B> <I>METERS</I>]
+[<B>--draco-normal-bits</B> <I>NUM</I>]
+[<B>--no-colors</B>]
+[<B>--html</B>]
+[<B>--cesium-html</B> [<B>--cesium-url</B> <I>URL</I>]]
+[<B>--geoviewpoint</B>=<I>VALUES</I>]
+[<B>--verbose</B>]
+[<B>--help</B>]
+<P>
 
-[<B>-b</B> | --binary]
-[<B>-o</B> | --output
-<I>&lt;output filepath&gt;]</I>
+<B>Legacy single-dash syntax:</B>
 
-[<B>-e</B> | --exaggeration
-<I>&lt;vertical exaggeration&gt;]</I>
+<BR>
 
-[<B>-m</B> | --max-size
-<I>&lt;max size&gt;]</I>
-
-[<B>-s</B> | --stride
-<I>&lt;stride ratio&gt;]</I>
-
-[<B>-d</B> | --draco]
-[<B>-qp</B> | <B>-qn</B> | <B>-qt</B> | <B>-qc</B>
-<I>&lt;quantization numbers&gt;]</I>
-
-[<B>-h</B> | --help]
+<B>mbgrd2gltf -I</B><I>FILE</I> [<B>-B</B>] [<B>-O</B><I>ROOT</I>] [<B>-E</B><I>NUM</I>] [<B>-G</B>[<I>LON,LAT,ELEV</I>]] [<B>-D</B>] [<B>-Qp</B><I>NUM</I>] [<B>-Qn</B><I>NUM</I>] [<B>-Qt</B><I>NUM</I>] [<B>-Qc</B><I>NUM</I>] [<B>-W</B>] [<B>-V</B>] [<B>-H</B>]
 <P>
 <A NAME="lbAD">&nbsp;</A>
 <H2>DESCRIPTION</H2>
 
 <B>mbgrd2gltf</B>
 
-is a tool designed to convert grid data files (GRD) to Graphics Library Transmission Format (GLTF) files. It can generate output in: a binary to create a more compact GLTF file, exaggerate vertex altitude to enhance topographic features, and cap the max-size of the GLTF so the output files don't exceed size constraints. Furthermore, optional Draco compression can reduce the outputed GLTF file size even more while maintaining good visual quality. With Draco, one can specify the quantization level, which affects the compression level of mesh vertices.
+is a tool designed to convert grid data files (GRD) to Graphics Library Transmission Format (GLTF) files. It writes binary GLTF (GLB) by default, which is more compact, and can write text-based GLTF with <B>--no-binary</B>; it can exaggerate vertex altitude to enhance topographic features. The grid is written as blocks of 256 by 256 cells, each its own glTF primitive, to handle large datasets efficiently. Draco compression, which is the default, reduces the output GLTF file size by about a factor of ten while keeping the positions to a stated precision (by default a millimeter).
+<P>
+
+The output mesh vertices are positioned in an Earth-Centered, Earth-Fixed (ECEF) Cartesian coordinate system with units in meters. ECEF is a 3D right-handed coordinate system with its origin at Earth's center of mass, the Z-axis pointing toward the North Pole, the X-axis intersecting the equator at the prime meridian, and the Y-axis completing the right-handed system at 90 degrees east longitude.
+<P>
+
+Grid node positions follow GMT conventions: for a gridline-registered grid the nodes lie on the edges of the region and are spaced (max - min) / (N - 1) apart, and for a pixel-registered grid (node_offset = 1) the nodes are at the cell centers. Both the old GMT netCDF layout and netCDF CF grids with x and y coordinate variables are read, with rows running either north to south or south to north.
+<P>
+
+For improved rendering precision in localized areas, the <B>--geoorigin</B> option allows vertices to be expressed as offsets from a local origin point rather than from Earth's center. ECEF coordinates typically have magnitudes on the order of millions of meters, which can cause precision loss when using GPU single-precision floating point arithmetic. By specifying a GeoOrigin near the area of interest, coordinate magnitudes are reduced to thousands of meters, significantly improving rendering quality. The GeoOrigin can be explicitly specified with longitude, latitude, and elevation values, or automatically computed from the grid's geographic center and mean altitude. When no GeoOrigin is specified, vertices use the full ECEF coordinates.
 <P>
 <A NAME="lbAE">&nbsp;</A>
 <H2>MB-SYSTEM AUTHORSHIP</H2>
@@ -64,89 +74,259 @@ Dale N. Chayes - Center for Coastal and Ocean Mapping, University of New Hampshi
 Christian dos Santos Ferreira - MARUM, University of Bremen
 <P>
 <A NAME="lbAF">&nbsp;</A>
+<H2>MBGRD2GLTF AUTHORSHIP</H2>
+
+The
+<B>mbgrd2gltf</B>
+
+program was contributed to MB-System by California State University Monterey Bay (CSUMB) Capstone teams. The original gltf-generator program was created for STOQS starting in Fall 2020:
+<P>
+
+Fall 2020 Team (STOQS gltf-generator):
+<BR>
+
+Edward Montoya, Sean Towne
+<P>
+
+Fall 2021 Team (STOQS gltf-generator):
+<BR>
+
+Isaac Hirzel, Oliver Stringer, Zachary Abbett
+<P>
+
+Spring 2023 Team (MB-System integration):
+<BR>
+
+Nicolas Porras Falconio, Kyle Dowling, Jesse Benavides, Julian Fortin
+<P>
+
+Spring 2024 Team (Draco compression):
+<BR>
+
+Ivan Martinez, Steven Patrick, Varad Poddar, Aret Tinoco
+<P>
+
+Fall 2025 Team (mbgrd2gltf C++ code refinements):
+<BR>
+
+Miguel Gonzales, Eric Rios, Jonathan Ramirez-Fausto, Tanmay Zende
+<P>
+
+Mentor: Mike McCann, Monterey Bay Aquarium Research Institute, who also leads <B>mbmesh</B> and <B>mbglb2tiles</B>, the other programs of this suite, within the MB-System architecture of David W. Caress and Dale N. Chayes.
+<P>
+
+Continued refinement (the GeoOrigin, the colors by height, the pages for X3DOM and CesiumJS; issue #1629): Mike McCann (supervising Claude, an AI coding agent from Anthropic), MBARI
+<P>
+<A NAME="lbAG">&nbsp;</A>
 <H2>OPTIONS</H2>
 
 <DL COMPACT>
-<DT><B>&lt;filepath&gt; :</B>
+<DT><B>--input, -I</B>
 
 <DD>
-Specify the path to the input GMT GRD file.
+<I>FILE</I>
+<BR>
+
+Input GMT GRD format bathymetry grid file. This option is required.
 <P>
-<DT><B>-b, --binary :</B>
+<DT><B>--no-binary</B>
 
 <DD>
-Generate the output in binary GLTF format. Binary GLTF is more compact and typically loads faster in applications.
+Write text-based GLTF (a <I>.gltf</I> file of JSON with the buffers embedded) in place of the binary GLTF (GLB, a <I>.glb</I> file) that is written by default. Binary GLTF is more compact and typically loads faster. <B>--binary</B>, <B>-B</B> are still accepted and do nothing, since binary is the default.
 <P>
-<DT><B>-o, --output :</B>
+<DT><B>--output, -O</B>
 
 <DD>
-Specify the path to the folder where the output GLTF file will be written.
+<I>ROOT</I>
+<BR>
+
+Specify the output file root. The appropriate file extension (.gltf or .glb) will be appended automatically. Default: input file basename in the same directory.
 <P>
-<DT><B>-e, --exaggeration :</B>
+<DT><B>--exaggeration, -E</B>
 
 <DD>
-Specify the vertical exaggeration factor as a decimal number, which multiplies the vertex altitudes. This can enhance the visibility of topographic features.
+<I>NUM</I>
+<BR>
+
+Specify the vertical exaggeration factor as a decimal number. The relief is scaled about the mean altitude of the grid, so the model stays in place and each altitude's distance from the mean is multiplied by the factor. This can enhance the visibility of topographic features. The result does not depend on the GeoOrigin. Default: 1.0 (no exaggeration).
 <P>
-<DT><B>-m, --max-size :</B>
+<DT><B>--geoorigin[=</B><I>LON,LAT,ELEV</I>], -G[<I>LON,LAT,ELEV</I>]
 
 <DD>
-Specify the maximum size of the output buffer data in megabytes. This is useful for ensuring that the output files do not exceed certain size constraints. Actual size may vary based on compression settings.
+<BR>
+
+Specify a GeoOrigin point for high-precision local coordinates. All vertex coordinates will be expressed as offsets from this origin point in the ECEF coordinate system. This improves rendering precision for localized areas by reducing the magnitude of coordinate values, which helps overcome GPU single-precision floating point limitations.
+<BR>
+
+With values (e.g., --geoorigin=-122.0,36.8,-1000): use specified GeoOrigin.
+<BR>
+
+Without values: automatically compute and use grid center and mean altitude.
+<BR>
+
+Not specified: vertices use original ECEF coordinates from Earth's center (default).
+<BR>
+
+The value must be attached to the option. For the long form write an equals sign and no spaces, as in --geoorigin=-122.0,36.8,-1000; for the short form put the value directly after -G, as in -G-122.0,36.8,-1000. A value given as a separate argument, such as --geoorigin -122.0,36.8,-1000, is not accepted, and neither is a value with spaces unless it is quoted so that the shell passes it as one argument.
+<BR>
+
+GLB positions are 32-bit floats, so absolute ECEF (magnitudes of about 6.4 million meters) resolves only about 0.5 m; use a GeoOrigin to preserve sub-meter detail.
 <P>
-<DT><B>-s, --stride :</B>
+<DT><B>--no-draco</B>
 
 <DD>
-Specify the decimal number representing the the amount of stride('Skip') to apply to the buffer data of the output as a ratio of normal to running. As you stride, you skip over portions of data.
-The bigger the stride, the more points are skipped.
+Write the mesh as arrays. By default the mesh is compressed with Draco (the glTF extension
+<B>KHR_draco_mesh_compression</B>), as <A HREF="mbmesh.html">mbmesh</A>(1) compresses its meshes, with the code that the two programs
+share (<B>src/mbdraco</B>). <B>--draco</B>, <B>-D</B> are still accepted and do nothing, since compression is the default.
 <P>
-<DT><B>-d, --draco :</B>
+<DT><B>--draco-precision </B><I>METERS</I>
 
 <DD>
-Enable Draco compression to reduce the file size by encoding meshes and point clouds.
+With Draco, keep the positions to this many meters (default 0.001). Each block of the model gets the number of bits
+(8 to 30) that makes the step of its quantization no more than this over its extent, so a small block gets few bits and a large one more.
+This replaces <B>--quantize-position</B> and its fixed 16 bits, which gave a step that depended on the size of the block. The options
+<B>--quantize-position</B>, <B>--quantize-normal</B>, <B>--quantize-texcoord</B>, <B>--quantize-color</B> and <B>-Q</B> are refused with a message that names the new options.
 <P>
-<DT><B>-qp | -qn | -qt | -qc :</B>
+<DT><B>--draco-normal-bits </B><I>NUM</I>
 
 <DD>
-Specify the quantization level for Draco compression. Positional quantization (-qp) value affects the compression level of mesh vertices. Lower values increase compression but reduce precision, potentially affecting the visual quality of the terrain. Other quantization values are available
-for experimentation. They include -qn: Normal, -qt: TexCoord, -qc: Color. The default quantization value is 16 for position, 7 for normal, 10 for texcoord, 8 for color.
+With Draco, the bits of each normal, 2 to 30 (default 10). The mesh has no normals today, so this changes nothing; it is the option that <A HREF="mbmesh.html">mbmesh</A>(1) takes.
 <P>
-<DT><B>-h, --help :</B>
+<DT><B>--no-colors</B>
 
 <DD>
-Display help message and exit. Provides more information on command usage and options.
+Do not color the vertices by height. By default every vertex has a color (COLOR_0) from the Haxby table that mbm_grdplot uses, over the range of the grid (the grid value, not the exaggerated height), written as part of the model (about 15 per cent more bytes), and the pages written by <B>--html</B> and <B>--cesium-html</B> have a &quot;color by height&quot; check box that turns the colors off, which shows the model in one gray, as the pages of mbmesh do. The same table colors the tiles of mbmesh and mbglb2tiles.
+<DT><B>--html, -W</B>
+
+<DD>
+Generate an HTML viewer page with inline 3D visualization using X3DOM. The HTML file includes the glTF/GLB model with interactive navigation controls, processing provenance metadata (command line, timestamps, grid parameters, GeoOrigin settings, compression options), and links to MB-System and X3DOM documentation. The viewer requires serving the files via HTTP to avoid browser CORS restrictions when loading local files. The program does not start a web server or a browser; it logs the command to run (python3 -m http.server 8000 --bind 127.0.0.1 --directory &lt;output directory&gt;) and the URL to open. The processing log is written to &lt;output_root&gt;.log, one message a line, and the page loads it when its Processing Log panel is first opened, so the page need not hold it. Output file: &lt;output_root&gt;.html
+<P>
+<DT><B>--cesium-html</B>
+
+<DD>
+Also write a viewer page for CesiumJS, &lt;output_root&gt;_cesium.html beside the model, which has a check box for the model, a link to the log, the Viewpoint menu (overview looking down, 45 and 15 degrees from the south, and the <B>--geoviewpoint</B> viewpoints), a Copy viewpoint button and the scale axes. The globe of Cesium would hide data below the ellipsoid, so the page starts with it hidden and has a check box that shows it, translucent. The mesh has no normals, so the page shades it from the relief of what it sees; with <B>--exaggeration</B> the scale axes say what the Up axis stands for. It must be served over HTTP, like the <B>--html</B> page.
+<DT><B>--cesium-url </B><I>URL</I>
+
+<DD>
+The directory of the CesiumJS build that the <B>--cesium-html</B> page loads, with Cesium.js and Widgets/widgets.css in it (default <A HREF="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium).">https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium).</A>
+<DT><B>--geoviewpoint=</B><I>VALUES</I>
+
+<DD>
+With <B>--html</B> or <B>--cesium-html</B>, add a GeoViewpoint to the page; the option can be repeated, and each
+adds a GeoViewpoint, written with its position as latitude, longitude and elevation and the GeoOrigin used again, named USER_GEOVIEW_1, USER_GEOVIEW_2 and so on, to the Viewpoint menu of the
+page, after the two overview viewpoints, where Page Down also steps through them. The
+values are geodetic, in the order of <B>--geoorigin</B>, longitude first, so they do not depend on the
+GeoOrigin or the data and can be used again in another run: <I>lon,lat,elev,clon,clat,celev</I>, the camera
+position and the point it looks at, or <I>lon,lat,elev,ax,ay,az,angle,clon,clat,celev</I>, with the
+orientation as an axis and an angle, as a GeoViewpoint takes it. Heights are above the
+ellipsoid. Without an orientation the top of the view is toward local up. The
+<B>Copy GeoViewpoint</B> button of the page gives the ten-number form for the view on the screen, on
+the clipboard and in the X3DOM log. The value must be attached to the option, with an
+equals sign and no spaces, for example <B>--geoviewpoint=-122.4,36.6,-900,-122.39,36.61,-950</B>.
+<P>
+<DT><B>--verbose, -V</B>
+
+<DD>
+Enable verbose output showing NetCDF reading details and memory allocation information.
+<P>
+<DT><B>--help, -H</B>
+
+<DD>
+Display help message and exit.
 <P>
 </DL>
-<A NAME="lbAG">&nbsp;</A>
+<A NAME="lbAH">&nbsp;</A>
+<H2>GEOREFERENCE AND PROVENANCE METADATA</H2>
+
+The glTF file records where the model is on the Earth and how it was made in its
+<B>asset.extras</B>, in three blocks. <B>georeference</B> gives the coordinate reference
+system (<B>EPSG:4978</B>), whether the vertices are <B>absolute</B> or <B>relativeToCenter</B>,
+the <B>center</B> (the GeoOrigin as ECEF meters, with absolute = vertex + center), the same
+point as <B>geodeticCenter</B> (longitude, latitude, height), the <B>heightReference</B> (the
+ellipsoid) and the <B>extent</B> of the grid. <B>provenance</B> gives the software and
+version, the time of execution (UTC), the command line, working directory, user and host,
+and the input grid file. <B>MB-System</B> gives the grid size, spacing and registration, the
+vertical exaggeration, the vertical reference, and <B>content.compression</B> (the Draco bits and step) when the mesh is compressed. The page written
+by <B>--html</B> holds the same in X3D <B>GeoMetadata</B> and <B>WorldInfo</B> nodes. The
+names are shared with <A HREF="mbmesh.html">mbmesh</A>(1) and are described in <B>src/mbmesh/GEOREFERENCE.md</B>.
+The grid value is used as a height above the WGS 84 ellipsoid, with no geoid correction.
+<P>
+<A NAME="lbAI">&nbsp;</A>
 <H2>EXAMPLES</H2>
 
 Convert a GMT GRD file to a GLTF file with default settings:
 <DL COMPACT><DT><DD>
 <PRE>
-<B>mbgrd2gltf input.grd</B>
+<B>mbgrd2gltf --input input.grd</B>
 </PRE>
 
 </DL>
 
 <P>
-Convert a GRD file to GLB(Binary GLTF) with specified output folder and Draco compression at a quantization level of 20:
+Convert a GRD file to GLB (Binary GLTF) with specified output folder, keeping the positions to a centimeter (Draco compression is the default):
 <DL COMPACT><DT><DD>
 <PRE>
-<B>mbgrd2gltf input.grd --binary --output /path/to/output --draco -qp 20</B>
+<B>mbgrd2gltf --input input.grd --binary --output /path/to/output/mymodel --draco-precision 0.01</B>
 </PRE>
 
 </DL>
 
 <P>
-Converting a large GRD file to GLB(Binary GLTF) with specified output folder and Draco compression at a quantization level of 20 with a vertical exaggeration of 20. [ All options in short-hand notiation. ]
+Convert with vertical exaggeration, without compression, and verbose output:
 <DL COMPACT><DT><DD>
 <PRE>
-<B>mbgrd2gltf input.grd -o /path/to/output -d -b -qp 20 -e 20</B>
+<B>mbgrd2gltf --input input.grd --output /path/to/output/mymodel --binary --no-draco --exaggeration 20 --verbose</B>
 </PRE>
 
-<PRE>
-Auto setting stride to 1. [ Program generated output. ]
 </DL>
 
-</PRE><A NAME="lbAH">&nbsp;</A>
+<P>
+Convert bathymetry with 10x vertical exaggeration:
+<DL COMPACT><DT><DD>
+<PRE>
+<B>mbgrd2gltf --input bathymetry.grd --exaggeration 10.0 --binary</B>
+</PRE>
+
+</DL>
+
+<P>
+Convert bathymetry with a GeoOrigin for improved precision:
+<DL COMPACT><DT><DD>
+<PRE>
+<B>mbgrd2gltf --input monterey.grd --geoorigin=-122.0,36.8,-1000 --binary</B>
+</PRE>
+
+</DL>
+
+<P>
+Convert using automatic GeoOrigin (grid center):
+<DL COMPACT><DT><DD>
+<PRE>
+<B>mbgrd2gltf --input monterey.grd --geoorigin --binary</B>
+</PRE>
+
+</DL>
+
+<P>
+Generate HTML viewer with 3D visualization:
+<DL COMPACT><DT><DD>
+<PRE>
+<B>mbgrd2gltf --input bathymetry.grd --exaggeration 10 --html --binary</B>
+</PRE>
+
+</DL>
+
+<P>
+Legacy syntax (still supported):
+<DL COMPACT><DT><DD>
+<PRE>
+<B>mbgrd2gltf -I input.grd -B -O /path/to/output/mymodel -D -Qp 20 -E 10 -V</B>
+</PRE>
+
+</DL>
+
+<P>
+<A NAME="lbAJ">&nbsp;</A>
 <H2>SEE ALSO</H2>
 
 <B><A HREF="mbinfo.html">mbinfo</A>(1),</B>
@@ -156,7 +336,7 @@ Auto setting stride to 1. [ Program generated output. ]
 <B><A HREF="mblist.html">mblist</A>(1)</B>
 
 <P>
-<A NAME="lbAI">&nbsp;</A>
+<A NAME="lbAK">&nbsp;</A>
 <H2>BUGS</H2>
 
 Please report any bugs on the MB-System GitHub Issue Tracker.
@@ -169,16 +349,18 @@ Please report any bugs on the MB-System GitHub Issue Tracker.
 <DT><A HREF="#lbAC">SYNOPSIS</A><DD>
 <DT><A HREF="#lbAD">DESCRIPTION</A><DD>
 <DT><A HREF="#lbAE">MB-SYSTEM AUTHORSHIP</A><DD>
-<DT><A HREF="#lbAF">OPTIONS</A><DD>
-<DT><A HREF="#lbAG">EXAMPLES</A><DD>
-<DT><A HREF="#lbAH">SEE ALSO</A><DD>
-<DT><A HREF="#lbAI">BUGS</A><DD>
+<DT><A HREF="#lbAF">MBGRD2GLTF AUTHORSHIP</A><DD>
+<DT><A HREF="#lbAG">OPTIONS</A><DD>
+<DT><A HREF="#lbAH">GEOREFERENCE AND PROVENANCE METADATA</A><DD>
+<DT><A HREF="#lbAI">EXAMPLES</A><DD>
+<DT><A HREF="#lbAJ">SEE ALSO</A><DD>
+<DT><A HREF="#lbAK">BUGS</A><DD>
 </DL>
 <HR>
 </PRE>
 
 <CENTER><P><BR>
-Last Updated: 17 April, 2024</P></CENTER>
+Last Updated: 7 January, 2026</P></CENTER>
 
 <HR>
 <center>

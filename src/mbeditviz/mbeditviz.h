@@ -57,7 +57,6 @@
 #endif
 
 #ifndef MB_INFO_DEF
-#include "mb_info.h"
 #endif
 
 #ifdef MBEDITVIZ_DECLARE_GLOBALS
@@ -73,6 +72,13 @@
 #define MBEV_GRID_ALGORITH_SIMPLE 0
 #define MBEV_GRID_ALGORITH_FOOTPRINT 1
 #define MBEV_GRID_WEIGHT_TINY 0.0000001
+
+/* sanity limit on the number of cells in a grid (four float arrays are
+   allocated at this size); guards against bogus navigation or bounds
+   producing a grid so large that the column*row cell count computation
+   overflows a 32-bit int, which previously caused undersized allocations
+   and out-of-bounds writes (crashes) rather than a clean allocation failure */
+#define MBEV_GRID_MAX_CELLS 100000000
 #define MBEV_ALLOC_NUM 24
 #define MBEV_ALLOCK_NUM 1024
 #define MBEV_NODATA -10000000.0
@@ -115,11 +121,9 @@ struct mbev_ping_struct {
 	double distance;
 	double altitude;
 	double sensordepth;
-	double draft;
 	double roll;
 	double pitch;
 	double heave;
-	double ssv;
 	int beams_bath;
 	char *beamflag;
 	char *beamflagorg;
@@ -133,12 +137,6 @@ struct mbev_ping_struct {
 	double *bathlat;
 	double *bathx;
 	double *bathy;
-	double *angles;
-	double *angles_forward;
-	double *angles_null;
-	double *ttimes;
-	double *bheave;
-	double *alongtrack_offset;
 };
 struct mbev_file_struct {
 	int load_status;
@@ -314,8 +312,20 @@ int do_mbeditviz_message_off(void);
 int do_error_dialog(char *s1, char *s2, char *s3);
 void set_label_string(Widget w, String str);
 void set_label_multiline_string(Widget w, String str);
-void get_text_string(Widget w, String str);
 int do_wait_until_viewed(void);
+/* View Selected without the list (mbeditviz_core.c) */
+void do_mbeditviz_viewselected_prepare(void);
+void do_mbeditviz_viewselected_files(Widget w, XtPointer client_data, XtPointer call_data, int position_count,
+                                     int *position_list);
+/* user interface function each program provides: signal a refused action */
+void mbeditviz_ui_bell(void);
+/* toolkit-free parts of the user interface (mbeditviz_core.c) */
+void mbeditviz_status_text(char *string, size_t size);
+bool mbeditviz_filelist_check(void);
+void mbeditviz_filelist_item(int i, char *string, size_t size);
+void mbeditviz_gridparameters_text(char *string, size_t size);
+void mbeditviz_gridparameters_implied(char *string, size_t size);
+void mbeditviz_set_grid_dimensions(void);
 int do_mbeditviz_settimer(void);
 int do_mbeditviz_workfunction(XtPointer client_data);
 
@@ -389,6 +399,8 @@ void mbeditviz_mb3dsoundings_getbiasvariance(double local_grid_xmin, double loca
                                              int *variance_total_num, double *variance_total);
 
 
+/* Builder Xcessory helpers of the Motif interface */
+#ifndef MBVIEW_NO_MOTIF
 void BxUnmanageCB(Widget w, XtPointer client, XtPointer call);
 void BxManageCB(Widget w, XtPointer client, XtPointer call);
 void BxPopupCB(Widget w, XtPointer client, XtPointer call);
@@ -401,6 +413,7 @@ XtPointer BX_SINGLE(float);
 void BX_MENU_POST(Widget, XtPointer, XEvent *, Boolean *);
 Pixmap XPM_PIXMAP(Widget, char **);
 void BX_SET_BACKGROUND_COLOR(Widget, ArgList, Cardinal *, Pixel);
+#endif
 
 /* end this include */
 #endif

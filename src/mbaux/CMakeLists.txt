@@ -39,7 +39,10 @@ endif (NOT GMT_FOUND)
 add_library(
   mbaux
   mb_cheb.c
+  mb_cube.c
+  mb_cube_options.c
   mb_delaun.c
+  mb_gisfile.c
   mb_intersectgrid.c
   mb_readwritegrd.c
   mb_surface.c
@@ -48,13 +51,15 @@ add_library(
   mb_zgrid.c)
 
 set(HEADERS 
-    mb_aux.h)
+    mb_aux.h
+    mb_cube.h)
 
 set_target_properties(mbaux PROPERTIES VERSION "0" SOVERSION "0")
 target_include_directories(mbaux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(mbaux GMT::GMT GDAL::GDAL mbio)
 
 install(TARGETS mbaux DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES ${HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 if(buildGUIs)
   find_package(X11 REQUIRED)
@@ -63,7 +68,31 @@ if(buildGUIs)
   target_link_libraries(mbxgr GMT::GMT GDAL::GDAL mbio ${X11_LIBRARIES})
 
   install(TARGETS mbxgr DESTINATION ${CMAKE_INSTALL_LIBDIR})
+
+  find_package(Motif REQUIRED)
+  add_library(mbxmutil mb_xmutil.c)
+  set_target_properties(mbxmutil PROPERTIES VERSION "0" SOVERSION "0")
+  target_include_directories(mbxmutil PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${MOTIF_INCLUDE_DIR})
+  target_link_libraries(mbxmutil ${MOTIF_LIBRARIES} ${X11_LIBRARIES} ${X11_Xt_LIB})
+
+  install(TARGETS mbxmutil DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(FILES mb_xmutil.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
 
-install(FILES ${HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+# Windows lacks SunRPC/XDR or TIRPC/XDR, so provide an alternative library to support data formats
+# built on XDR, such as Atlas SURF and HMRG BSIO
+if(WIN32)
+	add_library(
+		mb_xdr_win32
+		mb_xdr_win32.c)
+	set(HEADERS
+    mb_xdr_win32.h
+    mb_types_win32.h)
+
+	target_include_directories(mb_xdr_win32 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+	install(TARGETS mb_xdr_win32 DESTINATION ${CMAKE_INSTALL_LIBDIR})
+	install(FILES ${HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
+
 

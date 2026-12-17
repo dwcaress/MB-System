@@ -427,6 +427,45 @@
  * AMPLITUDE/SIDESCAN TOPOGRAPHY CORRECTION:
  *    AMPSSCORRTOPOFILE filename    # sets amplitude/sidescan correction topography grid file path
  *
+ * BACKSCATTER LEVEL REDUCTION (written only when BSLEVELMODE is 1):
+ *   BSLEVELMODE boolean            # sets reduction of the amplitude and sidescan to backscattering
+ *                                  # strength with the insonified area of the actual seafloor,
+ *                                  # before any amplitude and sidescan correction [0]
+ *                                  #   0: off
+ *                                  #   1: on (formats recording the sonar gain per beam,
+ *                                  #      see mb_extract_radiometry(); Kongsberg kmall)
+ *   BSLEVELSLOPE mode              # sets the seafloor used for incidence angles and area [0]
+ *                                  #   0: flat seafloor at the swath depth
+ *                                  #   1: across track slope from the swath
+ *                                  #   2: topography grid (AMPSSCORRTOPOFILE), slope ignored
+ *                                  #   3: slopes from the topography grid
+ *   BSLEVELBEAMWIDTH along/across  # sets the transmit (along track) and receive (across
+ *                                  # track) beamwidths in degrees; 0 takes them from the data
+ *                                  # [0.0/0.0]
+ *   BSLEVELLAMBERT boolean         # sets removal of the sonar's Lambert's law flattening from
+ *                                  # values carrying the sonar's angle model, by adding
+ *                                  # 20 log10(RI / R) (RI vertical range at nadir, R slant range) [0]
+ *                                  #   0: off (kmall pings with lambertsLawApplied hold it in
+ *                                  #      TVG_dB: it is put back after the gain is removed); for
+ *                                  #      imagery, where angle tables flatten what is left
+ *                                  #   1: on, for backscattering strength and the angular response
+ *   BSLEVELABSORPTION mode         # sets the absorption of the range loss [0]
+ *                                  #   0: the absorption the sonar logged
+ *                                  #   1: Francois and Garrison (1982) absorption from the CTD
+ *                                  #      cast in BSLEVELABSORPTIONFILE, averaged in depth from
+ *                                  #      the sonar to each beam's depth (formats logging their
+ *                                  #      absorption: Kongsberg kmall, all)
+ *   BSLEVELABSORPTIONFILE filename # sets the CTD cast file: lines of depth (m, positive down),
+ *                                  # temperature (deg C) and salinity (psu); '#' starts a comment
+ *
+ * BACKSCATTER BEAM PATTERN CALIBRATION:
+ *   BSPATTERNMODE boolean          # sets subtraction of the residual beam pattern per transmit
+ *                                  # sector and beam angle made by mbbackpattern, after the
+ *                                  # level reduction and before the angle tables [0]
+ *                                  #   0: off
+ *                                  #   1: on
+ *   BSPATTERNFILE filename         # sets the beam pattern table file (mbbackpattern output)
+ *
  * SIDESCAN RECALCULATION:
  *   SSRECALCMODE  boolean          # sets recalculation of sidescan for Simrad multibeam data
  *                                  #   0: sidescan recalculation off
@@ -670,6 +709,10 @@
 #define MBP_SSCORR_USESLOPE 1
 #define MBP_SSCORR_USETOPO 2
 #define MBP_SSCORR_USETOPOSLOPE 3
+#define MBP_BSPATTERN_OFF 0
+#define MBP_BSPATTERN_ON 1
+#define MBP_BSLEVEL_OFF 0
+#define MBP_BSLEVEL_ON 1
 #define MBP_SSRECALC_OFF 0
 #define MBP_SSRECALC_ON 1
 #define MBP_CORRECTION_UNKNOWN -1
@@ -722,6 +765,8 @@
 #define MB_PR_KLUGE_XDUCER_DEPTH_FROM_HEAVE 16
 #define MB_PR_KLUGE_XDUCER_DEPTH_FROM_SENSORDEPTH 17
 #define MB_PR_KLUGE_XDUCER_DEPTH_FROM_HEAVEANDSENSORDEPTH 18
+#define MB_PR_KLUGE_RANGESCALE 19
+#define MB_PR_KLUGE_FIXWISSL2RANGES 20
 
 #define MB_PR_NAV_FORMAT_TLLS		  1
 #define MB_PR_NAV_FORMAT_YMDHMSLL	2
@@ -734,6 +779,8 @@
 #define MB_PR_NAV_FORMAT_FNV	   	9
 #define MB_PR_NAV_FORMAT_R2NAV		10
 #define MB_PR_NAV_FORMAT_RVDAS		11
+#define MB_PR_NAV_FORMAT_NAVLAB		12  /* Kongsberg Navlab binary (navlab_smooth.bin) */
+#define MB_PR_NAV_FORMAT_KMALL		13  /* Kongsberg kmall #SKM navigation samples */
 
 #define MB_PR_SENSORDEPTH_FORMAT_TD			1
 #define MB_PR_SENSORDEPTH_FORMAT_YMDHMSD	2
@@ -741,6 +788,7 @@
 #define MB_PR_SENSORDEPTH_FORMAT_YJMSD		4
 #define MB_PR_SENSORDEPTH_FORMAT_FBT		9
 #define MB_PR_SENSORDEPTH_FORMAT_RVDAS		11
+#define MB_PR_SENSORDEPTH_FORMAT_NAVLAB		12  /* Kongsberg Navlab binary (navlab_smooth.bin) */
 
 #define MB_PR_ALTITUDE_FORMAT_TA			1
 #define MB_PR_ALTITUDE_FORMAT_YMDHMSA		2
@@ -753,6 +801,7 @@
 #define MB_PR_HEADING_FORMAT_YJMSH			4
 #define MB_PR_HEADING_FORMAT_FBT			9
 #define MB_PR_HEADING_FORMAT_RVDAS			11
+#define MB_PR_HEADING_FORMAT_NAVLAB			12  /* Kongsberg Navlab binary (navlab_smooth.bin) */
 
 #define MB_PR_ATTITUDE_FORMAT_TRPH			1
 #define MB_PR_ATTITUDE_FORMAT_YMDHMSRPH		2
@@ -760,6 +809,7 @@
 #define MB_PR_ATTITUDE_FORMAT_YJMSRPH		4
 #define MB_PR_ATTITUDE_FORMAT_FBT			9
 #define MB_PR_ATTITUDE_FORMAT_RVDAS			11
+#define MB_PR_ATTITUDE_FORMAT_NAVLAB		12  /* Kongsberg Navlab binary (navlab_smooth.bin) */
 
 #define MB_PR_SOUNDSPEED_FORMAT_TS			1
 #define MB_PR_SOUNDSPEED_FORMAT_YMDHMSS		2
@@ -950,6 +1000,9 @@ struct mb_process_struct {
   int mbp_ampcorr_symmetry;
   double mbp_ampcorr_angle;
   int mbp_ampcorr_slope;
+  double mbp_ampcorr_refmin;  /* reference interval (deg, both sides); used instead of */
+  double mbp_ampcorr_refmax;  /* mbp_ampcorr_angle when refmax > refmin (AMPCORRREFERENCE) */
+  char mbp_ampcorr_themefile[MBP_FILENAMESIZE]; /* theme correction file (AMPCORRTHEMEFILE, mbbackara) */
 
   /* sidescan correction */
   int mbp_sscorr_mode;
@@ -958,9 +1011,25 @@ struct mb_process_struct {
   int mbp_sscorr_symmetry;
   double mbp_sscorr_angle;
   int mbp_sscorr_slope;
+  double mbp_sscorr_refmin;   /* reference interval (deg, both sides); used instead of */
+  double mbp_sscorr_refmax;   /* mbp_sscorr_angle when refmax > refmin (SSCORRREFERENCE) */
+  char mbp_sscorr_themefile[MBP_FILENAMESIZE];  /* theme correction file (SSCORRTHEMEFILE, mbbackara) */
 
   /* amplitude and sidescan correction */
   char mbp_ampsscorr_topofile[MBP_FILENAMESIZE];
+
+  /* backscatter level reduction */
+  int mbp_bslevel_mode;
+  int mbp_bslevel_slope;
+  double mbp_bslevel_beamwidth_along;
+  double mbp_bslevel_beamwidth_across;
+  int mbp_bslevel_lambert;
+  int mbp_bslevel_absorption;
+  char mbp_bslevel_absorptionfile[MBP_FILENAMESIZE];  /* CTD cast (BSLEVELABSORPTIONFILE) */
+
+  /* backscatter beam pattern calibration */
+  int mbp_bspattern_mode;
+  char mbp_bspattern_file[MBP_FILENAMESIZE];
 
   /* sidescan recalculation */
   int mbp_ssrecalc_mode;
@@ -1030,6 +1099,31 @@ struct mb_esf_struct {
   int startnextsearch;
 };
 
+/* file history (snapshot) definitions - see mb_history.c
+ * Before a file is modified, a copy may be saved in a directory named
+ * MB_HISTORY_DIR next to the file as <file>.vNNNN_YYYYMMDDTHHMMSS (UTC),
+ * with one line per snapshot appended to <file>.manifest in that directory. */
+#define MB_HISTORY_DIR "mbhistory"
+#define MB_HISTORY_ENV "MB_HISTORY"
+#define MB_HISTORY_MANIFEST_SUFFIX ".manifest"
+#define MB_HISTORY_MODE_DEFAULT 0      /* skip if identical to newest snapshot (esf: same edits) */
+#define MB_HISTORY_MODE_ONCE 1         /* also at most once per file per process */
+#define MB_HISTORY_MODE_FORCE 2        /* always make a new snapshot */
+#define MB_HISTORY_NOTE_CREATED "created" /* note of the snapshot of a new esf file */
+#define MB_HISTORY_NAME_LENGTH 256
+struct mb_history_entry {
+  int version;
+  char utc[32];                        /* YYYY-MM-DDTHH:MM:SSZ */
+  double time_d;                       /* seconds since 1970-01-01 00:00:00 */
+  char program[MB_HISTORY_NAME_LENGTH];
+  char user[MB_HISTORY_NAME_LENGTH];
+  char host[MB_HISTORY_NAME_LENGTH];
+  long size;                           /* bytes */
+  unsigned int crc32;
+  char snapshot[MB_PATH_MAXLINE];      /* file name inside MB_HISTORY_DIR */
+  char note[MB_HISTORY_NAME_LENGTH];
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -1081,6 +1175,8 @@ int mb_pr_update_ampcorr(int verbose, char *file, int mbp_ampcorr_mode, char *mb
 int mb_pr_update_sscorr(int verbose, char *file, int mbp_sscorr_mode, char *mbp_sscorrfile, int mbp_sscorr_type,
                         int mbp_sscorr_symmetry, double mbp_sscorr_angle, int mbp_sscorr_slope, char *mbp_sscorr_topofile,
                         int *error);
+int mb_pr_update_corrreference(int verbose, char *file, bool amplitude, bool sidescan, double refmin, double refmax,
+                               int *error);
 int mb_pr_update_ssrecalc(int verbose, char *file, int mbp_ssrecalc_mode, double mbp_ssrecalc_pixelsize,
                           double mbp_ssrecalc_swathwidth, int mbp_ssrecalc_interpolate, int *error);
 int mb_pr_update_metadata(int verbose, char *file, char *mbp_meta_vessel, char *mbp_meta_institution, char *mbp_meta_platform,
@@ -1149,6 +1245,166 @@ int mb_pr_set_bathyslopenew(int verbose, int nsmooth, int nbath, char *beamflag,
                             double *slopeacrosstrack, double *depthsmooth, int *error);
 int mb_pr_get_bathyslope(int verbose, int ndepths, double *depths, double *depthacrosstrack, int nslopes, double *slopes,
                          double *slopeacrosstrack, double acrosstrack, double *depth, double *slope, int *error);
+int mb_pr_get_incidence_profile(int verbose, double acrosstrack, double alongtrack, double altitude, double slope,
+                                bool use_slope, double *incidence, double *incidence_along, double *slope_across,
+                                double *range, int *error);
+int mb_pr_get_incidence_grid(int verbose, double acrosstrack, double alongtrack, double sensordepth, double navlon,
+                             double navlat, double mtodeglon, double mtodeglat, double headingx, double headingy,
+                             int n_columns, int n_rows, double xmin, double ymin, double dx, double dy, float nodatavalue,
+                             const float *data, bool use_slope, double *incidence, double *incidence_across,
+                             double *incidence_along, double *depth, bool *depth_found, double *slope_across,
+                             double *slope_along, double *range, int *error);
+/* seafloor geometry of one ping for mb_pr_get_bs_levels() */
+struct mb_pr_bs_geometry_struct {
+  int slope_mode;               /* MBP_AMPCORR_IGNORESLOPE, _USESLOPE, _USETOPO or _USETOPOSLOPE */
+  double sensordepth;           /* sonar depth (m) */
+  double altitude;              /* sonar altitude (m), used where neither the swath nor the grid gives a depth */
+  int ndepths;                  /* swath profile from mb_pr_set_bathyslope() */
+  double *depths;
+  double *depthacrosstrack;
+  int nslopes;
+  double *slopes;
+  double *slopeacrosstrack;
+  double navlon;                /* sonar position and heading, for the topography grid */
+  double navlat;
+  double heading;
+  int grid_n_columns;           /* topography grid (positive up, degrees), NULL data if none */
+  int grid_n_rows;
+  double grid_xmin;
+  double grid_ymin;
+  double grid_dx;
+  double grid_dy;
+  float grid_nodatavalue;
+  const float *grid_data;
+};
+int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
+                        double beamwidth_across, double soundspeed, bool remove_lambert, double bs_normal, double bs_oblique,
+                        double crossover_angle, double range_normal, int amp_state, int ss_state, int nbeams,
+                        const char *beamflag, const double *bathacrosstrack, const double *bathalongtrack, double *amp,
+                        const double *tvg, const double *absorption, const double *absorption_use,
+                        const double *pulse_length, const double *rx_angle, const double *ss_mean, int npixels,
+                        double *ss, const double *ssacrosstrack, const double *ssalongtrack, int *amp_state_new,
+                        int *ss_state_new, int *namp_reduced, int *nss_reduced, int *error);
+
+/* Absorption from a CTD cast for the backscatter level reduction (BSLEVELABSORPTION 1):
+   the cast, and per frequency a table of the absorption integrated in depth from the
+   sea surface in steps of MB_PR_CTD_DZ m down to MB_PR_CTD_DEPTH_MAX m. One structure
+   per thread: the tables are made as frequencies are met. */
+#define MB_PR_CTD_NFREQ 16
+#define MB_PR_CTD_DZ 1.0
+#define MB_PR_CTD_DEPTH_MAX 12000.0
+struct mb_pr_ctd_struct {
+  int nsamples;
+  double *depth;          /* m, positive down, increasing */
+  double *temperature;    /* deg C */
+  double *salinity;       /* psu */
+  int ntables;
+  int next_table;         /* table to replace when all are in use */
+  double table_frequency[MB_PR_CTD_NFREQ];  /* Hz */
+  double *table[MB_PR_CTD_NFREQ];           /* (dB/km) m from the surface to k * MB_PR_CTD_DZ */
+};
+int mb_pr_ctd_read(int verbose, const char *file, struct mb_pr_ctd_struct *ctd, int *error);
+int mb_pr_ctd_free(int verbose, struct mb_pr_ctd_struct *ctd, int *error);
+int mb_pr_ctd_absorption(int verbose, struct mb_pr_ctd_struct *ctd, double frequency, double depth_top,
+                         double depth_bottom, double *absorption, int *error);
+int mb_pr_ctd_absorption_beams(int verbose, struct mb_pr_ctd_struct *ctd, double sensordepth, int nbeams,
+                               const double *bath, const double *frequency, const double *absorption,
+                               double *absorption_use, int *nreplaced, int *error);
+int mb_pr_get_bs_incidence(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double acrosstrack,
+                           double alongtrack, double *incidence_across, double *incidence_along, double *range,
+                           int *error);
+
+/* Generic Seafloor Acoustic Backscatter model (GSAB, Lamarche et al., 2011, eq. 3):
+   BS(theta) = 10 log10(A exp(-theta^2 / (2 B^2)) + C cos^D(theta) + E exp(-theta^2 / (2 F^2)))
+   with theta the incidence angle (degrees), A, C, E linear intensities (written in
+   dB in tables, as in the paper) and B, F in degrees; the fit returns B <= F */
+#define MB_PR_GSAB_NPAR 6
+#define MB_PR_GSAB_LEVEL_MIN 1.0e-10 /* lowest A, C, E of a fit (-100 dB) */
+double mb_pr_gsab(const double *gsab, double theta);
+int mb_pr_fit_gsab(int verbose, int n, const double *angle, const double *level, const double *weight, double *gsab,
+                   double *rms, int *error);
+
+/* beam pattern residual table (mbbackpattern, mbprocess BSPATTERNMODE) */
+#define MB_PR_BSPATTERN_KEYS_MAX 512
+#define MB_PR_BSPATTERN_FIT_MAX 180
+#define MB_PR_BSPATTERN_KEY_SECTOR 0  /* keyed on transmit sector, frequency and pulse length */
+#define MB_PR_BSPATTERN_KEY_ANGLE 1   /* one key: receive angle only */
+#define MB_PR_BSPATTERN_EDGE_FRACTION 0.1 /* incidence bins with less than this fraction of the median
+                                               count mark the swath edge (mbbackpattern) */
+#define MB_PR_BSPATTERN_OUTLIER_LIMIT 15.0 /* beams further than this (dB) from the fitted seafloor
+                                               response are not used in the table */
+#define MB_PR_BSPATTERN_CHANGE_LIMIT 1.0  /* warn when the half tables differ by more than this (dB rms)
+                                               beyond the sampling noise */
+#define MB_PR_BSPATTERN_LOCAL_SHARE 0.1   /* a key with less than this share of its beams in one half of
+                                               the reference pings is local: its table holds the seafloor
+                                               where it was logged (mbbackpattern) */
+#define MB_PR_BSPATTERN_SONARCAL_UNKNOWN -1 /* manufacturer calibration of the reference data not recorded */
+#define MB_PR_BSPATTERN_SONARCAL_NONE 0     /* reference data without manufacturer calibration */
+#define MB_PR_BSPATTERN_SONARCAL_APPLIED 1  /* reference data with manufacturer calibration (MB_RADIO_CALIBRATION) */
+struct mb_pr_bspattern_key_struct {
+  int sector;                   /* transmit sector, -1 for the angle-only key */
+  double frequency;             /* centre frequency (Hz), rounded to 100 Hz */
+  double pulse_length;          /* pulse length (s), rounded to 0.1 ms */
+  double *sum;                  /* per angle bin: sum of residuals while accumulating, then mean (dB) */
+  int *count;                   /* per angle bin: number of beams */
+};
+struct mb_pr_bspattern_struct {
+  int key_mode;                 /* MB_PR_BSPATTERN_KEY_* */
+  double dangle;                /* angle bin width (degrees, beam angle re receive array) */
+  int nbins;                    /* bins from -90 to +90 degrees */
+  int min_count;                /* bins with fewer beams are not used */
+  int bslevel_mode;             /* backscatter level reduction the table was made with */
+  int bslevel_slope;
+  int bslevel_lambert;
+  int sonar_calibration;        /* MB_PR_BSPATTERN_SONARCAL_*: manufacturer calibration of the reference data */
+  double incidence_min;         /* incidence angles (degrees) of the reference beams used: the well sampled */
+  double incidence_max;         /*   range, without the sparse swath edge */
+  double outlier_limit;         /* residuals (dB) further from the fitted curve are not added (0: no limit) */
+  long noutliers;               /* beams not added because of outlier_limit */
+  double half_rms;              /* rms difference (dB) of tables from the first and the second half of the
+                                   reference pings (-1: not computed) */
+  double parity_rms;            /* rms difference (dB) of tables from alternate blocks of pings: the sampling
+                                   noise of half_rms (-1: not computed) */
+  int nlocal;                   /* local keys left out of the table (MB_PR_BSPATTERN_LOCAL_SHARE) */
+  double gsab[MB_PR_GSAB_NPAR]; /* seafloor angular response removed before taking residuals
+                                   (A, C, E linear here, in dB in the table file) */
+  double gsab_rms;
+  double offset;                /* mean residual removed so that the table averages 0 dB */
+  int nfit;                     /* binned levels the GSAB fit was made to (written as comments) */
+  double fit_angle[MB_PR_BSPATTERN_FIT_MAX];
+  double fit_level[MB_PR_BSPATTERN_FIT_MAX];
+  int fit_count[MB_PR_BSPATTERN_FIT_MAX];
+  int nkeys;
+  struct mb_pr_bspattern_key_struct key[MB_PR_BSPATTERN_KEYS_MAX];
+};
+int mb_pr_bspattern_incidence_range(int verbose, int nbins, double dangle, const int *count, int min_count,
+                                    double fraction, double *angle_min, double *angle_max, int *error);
+int mb_pr_bspattern_compare(int verbose, const struct mb_pr_bspattern_struct *table_a,
+                            const struct mb_pr_bspattern_struct *table_b, int *nbins, double *rms, int *error);
+double mb_pr_bspattern_change(const struct mb_pr_bspattern_struct *pattern);
+long mb_pr_bspattern_key_beams(const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                               double pulse_length, double *mean);
+int mb_pr_bspattern_remove_key(int verbose, struct mb_pr_bspattern_struct *pattern, int k, int *error);
+int mb_pr_bspattern_init(int verbose, struct mb_pr_bspattern_struct *pattern, int key_mode, double dangle, int min_count,
+                         int *error);
+int mb_pr_bspattern_free(int verbose, struct mb_pr_bspattern_struct *pattern, int *error);
+int mb_pr_bspattern_add(int verbose, struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                        double pulse_length, double rx_angle, double residual, int *error);
+int mb_pr_bspattern_finish(int verbose, struct mb_pr_bspattern_struct *pattern, int *error);
+int mb_pr_bspattern_write(int verbose, const char *file, const char *program, struct mb_pr_bspattern_struct *pattern,
+                          int *error);
+int mb_pr_bspattern_read(int verbose, const char *file, struct mb_pr_bspattern_struct *pattern, int *error);
+int mb_pr_bspattern_get(int verbose, const struct mb_pr_bspattern_struct *pattern, int sector, double frequency,
+                        double pulse_length, double rx_angle, double *residual, int *error);
+int mb_pr_bspattern_state_ok(const struct mb_pr_bspattern_struct *pattern, int amp_state);
+int mb_pr_bspattern_apply(int verbose, const struct mb_pr_bspattern_struct *pattern, int nbeams, const char *beamflag,
+                          const double *bathacrosstrack, double *amp, const int *sector, const double *frequency,
+                          const double *pulse_length, const double *rx_angle, int npixels, double *ss,
+                          const double *ssacrosstrack, int *namp_corrected, int *nss_corrected, int *namp_fallback,
+                          int *error);
+int mb_pr_get_insonified_area(int verbose, double range, double incidence_across, double incidence_along,
+                              double beamwidth_along, double beamwidth_across, double pulse_length, double soundspeed,
+                              double *area, int *regime, int *error);
 int mb_pr_point_in_quad(int verbose, double px, double py, double *x, double *y, int *error);
 int mb_esf_check(int verbose, char *swathfile, char *esffile, int *found, int *error);
 int mb_esf_load(int verbose, const char *program_name, char *swathfile, bool load, int output, char *esffile, struct mb_esf_struct *esf,
@@ -1160,6 +1416,16 @@ int mb_esf_apply(int verbose, struct mb_esf_struct *esf, double time_d, int ping
 int mb_esf_save(int verbose, struct mb_esf_struct *esf, double time_d, int beam, int action, int *error);
 int mb_ess_save(int verbose, struct mb_esf_struct *esf, double time_d, int beam, int action, int *error);
 int mb_esf_close(int verbose, struct mb_esf_struct *esf, int *error);
+int mb_history_paths(int verbose, const char *file, char *dir, size_t dirsize, char *base, size_t basesize, int *error);
+int mb_history_crc32(int verbose, const char *file, unsigned int *crc32, long *size, int *error);
+int mb_history_copy(int verbose, const char *ifile, const char *ofile, int *error);
+int mb_history_read_manifest(int verbose, const char *file, int *nentry, struct mb_history_entry **entries, int *error);
+int mb_history_write_manifest(int verbose, const char *file, int nentry, struct mb_history_entry *entries, int *error);
+int mb_history_snapshot(int verbose, const char *file, const char *program_name, const char *note, int mode, int *version,
+                        int *error);
+int mb_mergesort(void *base, size_t nmemb, size_t size, int (*cmp)(const void *, const void *));
+void mb_mergesort_setup(mb_u_char *list1, mb_u_char *list2, size_t n, size_t size, int (*cmp)(const void *, const void *));
+void mb_mergesort_insertionsort(mb_u_char *a, size_t n, size_t size, int (*cmp)(const void *, const void *));
 
 int mb_pr_lockswathfile(int verbose, const char *file, int purpose, const char *program_name, int *error);
 int mb_pr_unlockswathfile(int verbose, const char *file, int purpose, const char *program_name, int *error);

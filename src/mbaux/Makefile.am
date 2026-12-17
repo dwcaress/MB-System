@@ -1,9 +1,11 @@
-lib_LTLIBRARIES = libmbaux.la ${XGRLIB}
-include_HEADERS = mb_aux.h ${XGRINC}
+lib_LTLIBRARIES = libmbaux.la ${XGRLIB} ${XMUTILLIB}
+include_HEADERS = mb_aux.h mb_cube.h ${XGRINC} ${XMUTILINC}
 
 if BUILD_MOTIF
   XGRLIB = libmbxgr.la
   XGRINC = mb_xgraphics.h
+  XMUTILLIB = libmbxmutil.la
+  XMUTILINC = mb_xmutil.h
 endif
 if BUILD_MBTRN
   MBTRNLIB = $(top_builddir)/src/mbtrn/libr7kr.la
@@ -25,7 +27,10 @@ libmbaux_la_LDFLAGS = -no-undefined -version-info 0:0:0
 
 libmbaux_la_SOURCES =
 libmbaux_la_SOURCES += mb_cheb.c
+libmbaux_la_SOURCES += mb_cube.c
+libmbaux_la_SOURCES += mb_cube_options.c
 libmbaux_la_SOURCES += mb_delaun.c
+libmbaux_la_SOURCES += mb_gisfile.c
 libmbaux_la_SOURCES += mb_intersectgrid.c
 libmbaux_la_SOURCES += mb_readwritegrd.c
 libmbaux_la_SOURCES += mb_surface.c
@@ -45,4 +50,9 @@ if BUILD_MOTIF
   libmbxgr_la_LDFLAGS = -no-undefined -version-info 0:0:0 ${libx11_LDFLAGS}
   libmbxgr_la_SOURCES = mb_xgraphics.c
   libmbxgr_la_LIBADD = ${libx11_LIBS}
+
+  libmbxmutil_la_CPPFLAGS = ${libx11_CPPFLAGS} ${libmotif_CPPFLAGS}
+  libmbxmutil_la_LDFLAGS = -no-undefined -version-info 0:0:0 ${libx11_LDFLAGS} ${libmotif_LDFLAGS}
+  libmbxmutil_la_SOURCES = mb_xmutil.c
+  libmbxmutil_la_LIBADD = ${libx11_LIBS} ${libmotif_LIBS}
 endif

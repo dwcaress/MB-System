@@ -34,6 +34,7 @@
  */
 
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -276,7 +277,15 @@ int mbsys_reson7k3_deall(int verbose, void *mbio_ptr, void **store_ptr, int *err
   PingMotion->nalloc = 0;
 
   /* Reson 7k Adaptive Gate (record 7014) */
-
+  s7k3_AdaptiveGate *AdaptiveGate = &store->AdaptiveGate;
+  if (AdaptiveGate->angle != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(AdaptiveGate->angle), error);
+  if (AdaptiveGate->min_limit != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(AdaptiveGate->min_limit), error);
+  if (AdaptiveGate->max_limit != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(AdaptiveGate->max_limit), error);
+  AdaptiveGate->n = 0;
+  AdaptiveGate->nalloc = 0;
 
   /* Reson 7k Beamformed magnitude and phase data (record 7018) */
   s7k3_Beamformed *Beamformed = &store->Beamformed;
@@ -291,7 +300,25 @@ int mbsys_reson7k3_deall(int verbose, void *mbio_ptr, void **store_ptr, int *err
   }
 
   /* Reson 7k Vernier Processing Data Raw (record 7019) */
-
+  s7k3_VernierProcessingDataRaw *VernierProcessingDataRaw = &store->VernierProcessingDataRaw;
+  for (int i = 0; i < MBSYS_RESON7K_MAX_BEAMS; i++) {
+    s7k3_anglemagnitude *anglemagnitude = &(VernierProcessingDataRaw->anglemagnitude[i]);
+    if (anglemagnitude->angle != NULL)
+      status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(anglemagnitude->angle), error);
+    if (anglemagnitude->magnitude != NULL)
+      status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(anglemagnitude->magnitude), error);
+    if (anglemagnitude->coherence != NULL)
+      status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(anglemagnitude->coherence), error);
+    if (anglemagnitude->cross_power != NULL)
+      status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(anglemagnitude->cross_power), error);
+    if (anglemagnitude->quality_factor != NULL)
+      status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(anglemagnitude->quality_factor), error);
+    if (anglemagnitude->reserved != NULL)
+      status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(anglemagnitude->reserved), error);
+  }
+  VernierProcessingDataRaw->beam_number = 0;
+  VernierProcessingDataRaw->decimated_samples = 0;
+  VernierProcessingDataRaw->nalloc = 0;
 
   /* Reson 7k BITE (record 7021) */
   s7k3_BITE *BITE = &store->BITE;
@@ -315,6 +342,11 @@ int mbsys_reson7k3_deall(int verbose, void *mbio_ptr, void **store_ptr, int *err
   }
 
   /* Reson 7k Compressed Beamformed Magnitude Data (Record 7041) */
+  s7k3_CompressedBeamformedMagnitude *CompressedBeamformedMagnitude = &store->CompressedBeamformedMagnitude;
+  if (CompressedBeamformedMagnitude->data != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(CompressedBeamformedMagnitude->data), error);
+  CompressedBeamformedMagnitude->data_size = 0;
+  CompressedBeamformedMagnitude->data_alloc = 0;
 
   /* Reson 7k Compressed Water Column Data (Record 7042) */
   s7k3_CompressedWaterColumn *CompressedWaterColumn = &(store->CompressedWaterColumn);
@@ -345,6 +377,26 @@ int mbsys_reson7k3_deall(int verbose, void *mbio_ptr, void **store_ptr, int *err
     status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(SystemEventMessage->message), error);
 
   /* Reson 7k RDR Recording Status (Record 7052) */
+  s7k3_rdrrecordingstatusdata *rdrrecordingstatusdata = &(store->RDRRecordingStatus.rdrrecordingstatusdata);
+  if (rdrrecordingstatusdata->threshold_value_array != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(rdrrecordingstatusdata->threshold_value_array), error);
+  if (rdrrecordingstatusdata->included_records_array != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(rdrrecordingstatusdata->included_records_array), error);
+  if (rdrrecordingstatusdata->excluded_records_array != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(rdrrecordingstatusdata->excluded_records_array), error);
+  if (rdrrecordingstatusdata->included_devices_array != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(rdrrecordingstatusdata->included_devices_array), error);
+  if (rdrrecordingstatusdata->excluded_devices_array != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(rdrrecordingstatusdata->excluded_devices_array), error);
+  memset(rdrrecordingstatusdata, 0, sizeof(s7k3_rdrrecordingstatusdata));
+
+  /* Reson 7k Subscriptions (Record 7053) */
+  s7k3_Subscriptions *Subscriptions = &store->Subscriptions;
+  if (Subscriptions->subscriptionsdata != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(Subscriptions->subscriptionsdata), error);
+  Subscriptions->n_subscriptions = 0;
+  Subscriptions->nalloc = 0;
+
   /* Reson 7k Calibrated SideScan Data (record 7057) */
   /* Reson 7k File Catalog (part of Record 7300) */
 
@@ -383,6 +435,13 @@ int mbsys_reson7k3_deall(int verbose, void *mbio_ptr, void **store_ptr, int *err
   }
 
   /* Reson 7k Time Message (Record 7400) */
+  /* Reson 7k Remote Control (Record 7500) */
+  s7k3_RemoteControl *RemoteControl = &store->RemoteControl;
+  if (RemoteControl->data != NULL)
+    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&(RemoteControl->data), error);
+  RemoteControl->data_size = 0;
+  RemoteControl->data_alloc = 0;
+
   /* Reson 7k Remote Control Acknowledge (Record 7501) */
   /* Reson 7k Remote Control Not Acknowledge (Record 7502) */
   /* Reson 7k Remote Control Sonar Settings (record 7503) */
@@ -2768,14 +2827,14 @@ int mbsys_reson7k3_print_Snippet(int verbose, s7k3_Snippet *Snippet, int *error)
             snippetdata->begin_sample, snippetdata->detect_sample, snippetdata->end_sample,
             snippetdata->nalloc);
     const int nsample = snippetdata->end_sample - snippetdata->begin_sample + 1;
-    // u16 *u16_ptr = (u16 *)snippetdata->amplitude;
+    u16 *u16_ptr = (u16 *)snippetdata->amplitude;
     u32 *u32_ptr = (u32 *)snippetdata->amplitude;
     fprintf(stderr, "%s     ", first);
     for (int j = 0; j < nsample; j++) {
       if ((Snippet->flags & 0x01) != 0) {
-        fprintf(stderr, "%9d ", u32_ptr[j]);
+        fprintf(stderr, "%9u ", u32_ptr[j]);
       } else {
-        fprintf(stderr, "%9d ", u32_ptr[j]);
+        fprintf(stderr, "%9u ", u16_ptr[j]);
       }
       if (j == nsample - 1)
         fprintf(stderr, "\n");
@@ -2978,14 +3037,46 @@ int mbsys_reson7k3_print_BITESummary(int verbose, s7k3_BITESummary *BITESummary,
 
 /*--------------------------------------------------------------------*/
 int mbsys_reson7k3_print_CompressedBeamformedMagnitude(int verbose, s7k3_CompressedBeamformedMagnitude *CompressedBeamformedMagnitude, int *error) {
-  (void) verbose;  // Unused arg
-  (void) CompressedBeamformedMagnitude;  // Unused arg
-  (void) error;  // Unused arg
-  // Notdone
-  // Not implemented because documentation is vague about the actual sample size
-  // and because this record is deprecated and unlikely to be part of a 7k3
-  // data stream
-  return (MB_SUCCESS);
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:           %d\n", verbose);
+    fprintf(stderr, "dbg2       CompressedBeamformedMagnitude:      %p\n", (void *)CompressedBeamformedMagnitude);
+  }
+
+  /* print Reson 7k data record header information */
+  mbsys_reson7k3_print_header(verbose, &CompressedBeamformedMagnitude->header, error);
+
+  /* print Reson 7k Compressed Beamformed Magnitude Data (Record 7041) */
+  const char *first;
+  if (verbose >= 2)
+    first = debug_str;
+  else {
+    first = nodebug_str;
+    fprintf(stderr, "\n%sMBIO function <%s> called\n", first, __func__);
+  }
+  fprintf(stderr, "%sStructure Contents:\n", first);
+  fprintf(stderr, "%s     serial_number:              %llu\n", first, (long long unsigned) CompressedBeamformedMagnitude->serial_number);
+  fprintf(stderr, "%s     ping_number:                %u\n", first, CompressedBeamformedMagnitude->ping_number);
+  fprintf(stderr, "%s     multi_ping:                 %u\n", first, CompressedBeamformedMagnitude->multi_ping);
+  fprintf(stderr, "%s     number_beams:               %u\n", first, CompressedBeamformedMagnitude->number_beams);
+  fprintf(stderr, "%s     flags:                      %u\n", first, CompressedBeamformedMagnitude->flags);
+  fprintf(stderr, "%s     sample_rate:                %f\n", first, CompressedBeamformedMagnitude->sample_rate);
+  for (int i = 0; i < 4; i++)
+    fprintf(stderr, "%s     reserved[%d]:                %u\n", first, i, CompressedBeamformedMagnitude->reserved[i]);
+  fprintf(stderr, "%s     data_size:                  %u (beam data kept as raw bytes)\n", first, CompressedBeamformedMagnitude->data_size);
+
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
 }
 
 /*--------------------------------------------------------------------*/
@@ -3349,20 +3440,121 @@ int mbsys_reson7k3_print_SystemEventMessage(int verbose, s7k3_SystemEventMessage
 
 /*--------------------------------------------------------------------*/
 int mbsys_reson7k3_print_RDRRecordingStatus(int verbose, s7k3_RDRRecordingStatus *RDRRecordingStatus, int *error) {
-  (void) verbose;  // Unused arg
-  (void) RDRRecordingStatus;  // Unused arg
-  (void) error;  // Unused arg
-  // Notdone
-  return (MB_SUCCESS);
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:           %d\n", verbose);
+    fprintf(stderr, "dbg2       RDRRecordingStatus:      %p\n", (void *)RDRRecordingStatus);
+  }
+
+  /* print Reson 7k data record header information */
+  mbsys_reson7k3_print_header(verbose, &RDRRecordingStatus->header, error);
+
+  /* print Reson 7k RDR Recording Status (Record 7052) */
+  const char *first;
+  if (verbose >= 2)
+    first = debug_str;
+  else {
+    first = nodebug_str;
+    fprintf(stderr, "\n%sMBIO function <%s> called\n", first, __func__);
+  }
+  fprintf(stderr, "%sStructure Contents:\n", first);
+  fprintf(stderr, "%s     position:                   %u\n", first, RDRRecordingStatus->position);
+  fprintf(stderr, "%s     disk_free:                  %u\n", first, RDRRecordingStatus->disk_free);
+  fprintf(stderr, "%s     mode:                       %u\n", first, RDRRecordingStatus->mode);
+  fprintf(stderr, "%s     filerecords:                %u\n", first, RDRRecordingStatus->filerecords);
+  fprintf(stderr, "%s     filesize:                   %llu\n", first, (long long unsigned) RDRRecordingStatus->filesize);
+  fprintf(stderr, "%s     first_time:                ", first);
+  for (int i = 0; i < 10; i++)
+    fprintf(stderr, " %2.2X", RDRRecordingStatus->first_time[i]);
+  fprintf(stderr, "\n");
+  fprintf(stderr, "%s     last_time:                 ", first);
+  for (int i = 0; i < 10; i++)
+    fprintf(stderr, " %2.2X", RDRRecordingStatus->last_time[i]);
+  fprintf(stderr, "\n");
+  fprintf(stderr, "%s     totaltime:                  %u\n", first, RDRRecordingStatus->totaltime);
+  fprintf(stderr, "%s     directory_name:             %s\n", first, RDRRecordingStatus->directory_name);
+  fprintf(stderr, "%s     filename:                   %s\n", first, RDRRecordingStatus->filename);
+  fprintf(stderr, "%s     error:                      %u\n", first, RDRRecordingStatus->error);
+  fprintf(stderr, "%s     flags:                      %u\n", first, RDRRecordingStatus->flags);
+  fprintf(stderr, "%s     logger_address:             %u\n", first, RDRRecordingStatus->logger_address);
+  fprintf(stderr, "%s     file_number:                %u\n", first, RDRRecordingStatus->file_number);
+  fprintf(stderr, "%s     ping_data:                  %u\n", first, RDRRecordingStatus->ping_data);
+  fprintf(stderr, "%s     reserved:                   %u\n", first, RDRRecordingStatus->reserved);
+  for (int i = 0; i < 4; i++)
+    fprintf(stderr, "%s     reserved2[%d]:               %u\n", first, i, RDRRecordingStatus->reserved2[i]);
+  s7k3_rdrrecordingstatusdata *rdrrecordingstatusdata = &(RDRRecordingStatus->rdrrecordingstatusdata);
+  fprintf(stderr, "%s     threshold_length:           %u\n", first, rdrrecordingstatusdata->threshold_length);
+  for (u32 i = 0; i < rdrrecordingstatusdata->threshold_length; i++)
+    fprintf(stderr, "%s     threshold_value_array[%u]:   %u\n", first, i, rdrrecordingstatusdata->threshold_value_array[i]);
+  fprintf(stderr, "%s     included_records:           %u\n", first, rdrrecordingstatusdata->included_records);
+  for (u32 i = 0; i < rdrrecordingstatusdata->included_records; i++)
+    fprintf(stderr, "%s     included_records_array[%u]:  %u\n", first, i, rdrrecordingstatusdata->included_records_array[i]);
+  fprintf(stderr, "%s     excluded_records:           %u\n", first, rdrrecordingstatusdata->excluded_records);
+  for (u32 i = 0; i < rdrrecordingstatusdata->excluded_records; i++)
+    fprintf(stderr, "%s     excluded_records_array[%u]:  %u\n", first, i, rdrrecordingstatusdata->excluded_records_array[i]);
+  fprintf(stderr, "%s     included_devices:           %u\n", first, rdrrecordingstatusdata->included_devices);
+  for (u32 i = 0; i < rdrrecordingstatusdata->included_devices; i++)
+    fprintf(stderr, "%s     included_devices_array[%u]:  %u\n", first, i, rdrrecordingstatusdata->included_devices_array[i]);
+  fprintf(stderr, "%s     excluded_devices:           %u\n", first, rdrrecordingstatusdata->excluded_devices);
+  for (u32 i = 0; i < rdrrecordingstatusdata->excluded_devices; i++)
+    fprintf(stderr, "%s     excluded_devices_array[%u]:  %u\n", first, i, rdrrecordingstatusdata->excluded_devices_array[i]);
+
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
 }
 
 /*--------------------------------------------------------------------*/
 int mbsys_reson7k3_print_Subscriptions(int verbose, s7k3_Subscriptions *Subscriptions, int *error) {
-  (void) verbose;  // Unused arg
-  (void) Subscriptions;  // Unused arg
-  (void) error;  // Unused arg
-  // Notdone
-  return (MB_SUCCESS);
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:           %d\n", verbose);
+    fprintf(stderr, "dbg2       Subscriptions:     %p\n", (void *)Subscriptions);
+  }
+
+  /* print Reson 7k data record header information */
+  mbsys_reson7k3_print_header(verbose, &Subscriptions->header, error);
+
+  /* print Reson 7k Subscriptions (Record 7053) */
+  const char *first;
+  if (verbose >= 2)
+    first = debug_str;
+  else {
+    first = nodebug_str;
+    fprintf(stderr, "\n%sMBIO function <%s> called\n", first, __func__);
+  }
+  fprintf(stderr, "%sStructure Contents:\n", first);
+  fprintf(stderr, "%s     n_subscriptions:            %d\n", first, Subscriptions->n_subscriptions);
+  fprintf(stderr, "%s     nalloc:                     %u\n", first, Subscriptions->nalloc);
+  for (int j = 0; j < Subscriptions->n_subscriptions; j++) {
+    s7k3_subscriptionsdata *subscriptionsdata = &(Subscriptions->subscriptionsdata[j]);
+    fprintf(stderr, "%s     subscription %d: address:%u port:%u type:%u records_number:%u\n", first, j,
+            subscriptionsdata->address, subscriptionsdata->port, subscriptionsdata->type, subscriptionsdata->records_number);
+    for (u32 i = 0; i < subscriptionsdata->records_number && i < 64; i++)
+      fprintf(stderr, "%s         record_list[%u]:         %u\n", first, i, subscriptionsdata->record_list[i]);
+  }
+
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
 }
 
 /*--------------------------------------------------------------------*/
@@ -3377,7 +3569,7 @@ int mbsys_reson7k3_print_RDRStorageRecording(int verbose, s7k3_RDRStorageRecordi
   /* print Reson 7k data record header information */
   mbsys_reson7k3_print_header(verbose, &RDRStorageRecording->header, error);
 
-  /* print Reson 7k Snippet Backscattering Strength (Record 7058) */
+  /* print Reson 7k RDR Storage Recording (Record 7054) */
   const char *first;
   if (verbose >= 2)
     first = debug_str;
@@ -4222,29 +4414,123 @@ int mbsys_reson7k3_print_TimeMessage(int verbose, s7k3_TimeMessage *TimeMessage,
 
 /*--------------------------------------------------------------------*/
 int mbsys_reson7k3_print_RemoteControl(int verbose, s7k3_RemoteControl *RemoteControl, int *error) {
-  // Notdone
-  (void) verbose;  // Unused arg
-  (void) RemoteControl;  // Unused arg
-  (void) error;  // Unused arg
-  return (MB_SUCCESS);
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:           %d\n", verbose);
+    fprintf(stderr, "dbg2       RemoteControl:      %p\n", (void *)RemoteControl);
+  }
+
+  /* print Reson 7k data record header information */
+  mbsys_reson7k3_print_header(verbose, &RemoteControl->header, error);
+
+  /* print Reson 7k RemoteControl (Record 7500) */
+  const char *first;
+  if (verbose >= 2)
+    first = debug_str;
+  else {
+    first = nodebug_str;
+    fprintf(stderr, "\n%sMBIO function <%s> called\n", first, __func__);
+  }
+  fprintf(stderr, "%sStructure Contents:\n", first);
+  fprintf(stderr, "%s     remote_id:                  %u\n", first, RemoteControl->remote_id);
+  fprintf(stderr, "%s     ticket:                     %u\n", first, RemoteControl->ticket);
+  for (int i = 0; i < 2; i++)
+    fprintf(stderr, "%s     tracking_n[%d]:              %llu\n", first, i, (long long unsigned) RemoteControl->tracking_n[i]);
+  fprintf(stderr, "%s     data_size:                  %u\n", first, RemoteControl->data_size);
+  fprintf(stderr, "%s     data:                      ", first);
+  for (u32 i = 0; i < RemoteControl->data_size; i++)
+    fprintf(stderr, " %2.2X", RemoteControl->data[i]);
+  fprintf(stderr, "\n");
+
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
 }
 
 /*--------------------------------------------------------------------*/
 int mbsys_reson7k3_print_RemoteControlAcknowledge(int verbose, s7k3_RemoteControlAcknowledge *RemoteControlAcknowledge, int *error) {
-  (void) verbose;  // Unused arg
-  (void) RemoteControlAcknowledge;  // Unused arg
-  (void) error;  // Unused arg
-  // Notdone
-  return (MB_SUCCESS);
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:           %d\n", verbose);
+    fprintf(stderr, "dbg2       RemoteControlAcknowledge:      %p\n", (void *)RemoteControlAcknowledge);
+  }
+
+  /* print Reson 7k data record header information */
+  mbsys_reson7k3_print_header(verbose, &RemoteControlAcknowledge->header, error);
+
+  /* print Reson 7k RemoteControlAcknowledge (Record 7501) */
+  const char *first;
+  if (verbose >= 2)
+    first = debug_str;
+  else {
+    first = nodebug_str;
+    fprintf(stderr, "\n%sMBIO function <%s> called\n", first, __func__);
+  }
+  fprintf(stderr, "%sStructure Contents:\n", first);
+  fprintf(stderr, "%s     ticket:                     %u\n", first, RemoteControlAcknowledge->ticket);
+  for (int i = 0; i < 2; i++)
+    fprintf(stderr, "%s     tracking_n[%d]:              %llu\n", first, i, (long long unsigned) RemoteControlAcknowledge->tracking_n[i]);
+
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
 }
 
 /*--------------------------------------------------------------------*/
 int mbsys_reson7k3_print_RemoteControlNotAcknowledge(int verbose, s7k3_RemoteControlNotAcknowledge *RemoteControlNotAcknowledge, int *error) {
-  (void) verbose;  // Unused arg
-  (void) RemoteControlNotAcknowledge;  // Unused arg
-  (void) error;  // Unused arg
-  // Notdone
-  return (MB_SUCCESS);
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:           %d\n", verbose);
+    fprintf(stderr, "dbg2       RemoteControlNotAcknowledge:      %p\n", (void *)RemoteControlNotAcknowledge);
+  }
+
+  /* print Reson 7k data record header information */
+  mbsys_reson7k3_print_header(verbose, &RemoteControlNotAcknowledge->header, error);
+
+  /* print Reson 7k RemoteControlNotAcknowledge (Record 7502) */
+  const char *first;
+  if (verbose >= 2)
+    first = debug_str;
+  else {
+    first = nodebug_str;
+    fprintf(stderr, "\n%sMBIO function <%s> called\n", first, __func__);
+  }
+  fprintf(stderr, "%sStructure Contents:\n", first);
+  fprintf(stderr, "%s     ticket:                     %u\n", first, RemoteControlNotAcknowledge->ticket);
+  for (int i = 0; i < 2; i++)
+    fprintf(stderr, "%s     tracking_n[%d]:              %llu\n", first, i, (long long unsigned) RemoteControlNotAcknowledge->tracking_n[i]);
+  fprintf(stderr, "%s     error_code:                 %u\n", first, RemoteControlNotAcknowledge->error_code);
+
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
 }
 
 /*--------------------------------------------------------------------*/
@@ -4419,7 +4705,9 @@ int mbsys_reson7k3_print_CommonSystemSettings(int verbose, s7k3_CommonSystemSett
   fprintf(stderr, "%s     restore_power:              %u\n", first, CommonSystemSettings->restore_power);
   fprintf(stderr, "%s     sv_interlock:               %u\n", first, CommonSystemSettings->sv_interlock);
   fprintf(stderr, "%s     ignorepps_errors:           %u\n", first, CommonSystemSettings->ignorepps_errors);
-  for (int i = 0;i<15;i++){
+  fprintf(stderr, "%s     restore_recording:          %u\n", first, CommonSystemSettings->restore_recording);
+  fprintf(stderr, "%s     restore_tracker:            %u\n", first, CommonSystemSettings->restore_tracker);
+  for (int i = 0;i<13;i++){
     fprintf(stderr, "%s     reserved1[%d]:              %u\n", first, i, CommonSystemSettings->reserved1[i]);
   }
   fprintf(stderr, "%s     compressed_wcflags:         %u\n", first, CommonSystemSettings->compressed_wcflags);
@@ -4558,6 +4846,9 @@ int mbsys_reson7k3_print_SoundVelocity(int verbose, s7k3_SoundVelocity *SoundVel
   }
   fprintf(stderr, "%sStructure Contents:\n", first);
   fprintf(stderr, "%s     SoundVelocity:              %f\n", first, SoundVelocity->soundvelocity);
+  fprintf(stderr, "%s     optionaldata:               %d\n", first, SoundVelocity->optionaldata);
+  fprintf(stderr, "%s     temperature:                %f\n", first, SoundVelocity->temperature);
+  fprintf(stderr, "%s     pressure:                   %f\n", first, SoundVelocity->pressure);
 
   /* Optional data */
 
@@ -4853,8 +5144,17 @@ int mbsys_reson7k3_sidescantype(int verbose, void *mbio_ptr, void *store_ptr, in
     fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
   }
 
-  /* get SideScan type */
+  /* get data structure pointer */
+  struct mbsys_reson7k3_struct *store = (struct mbsys_reson7k3_struct *)store_ptr;
+
+  /* get SideScan type: sidescan made from Snippet Backscattering Strength
+     (7058) records is backscattering strength in dB; files processed
+     before ss_type was set for it are recognised by their ss_source */
   *ss_type = MB_SIDESCAN_LINEAR;
+  if (store != NULL && store->read_ProcessedSideScan
+      && (store->ProcessedSideScan.ss_type == MB_SIDESCAN_LOGARITHMIC
+          || store->ProcessedSideScan.ss_source == R7KRECID_SnippetBackscatteringStrength))
+    *ss_type = MB_SIDESCAN_LOGARITHMIC;
 
   const int status = MB_SUCCESS;
 
@@ -4887,6 +5187,8 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
   }
 
   *error = MB_ERROR_NO_ERROR;
+  int status = MB_SUCCESS;
+  bool missing_navattitude = false;
 
   /* check for non-null data */
   assert(mbio_ptr != NULL);
@@ -4950,7 +5252,12 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
     }
   }
 
+  if (verbose >= 2 && platform_ptr != NULL) {
+		status = mb_platform_print(verbose, platform_ptr, error);
+	}
+
   if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  Preprocess parameters:\n");
     fprintf(stderr, "dbg2       target_sensor:                 %d\n", pars->target_sensor);
     fprintf(stderr, "dbg2       timestamp_changed:             %d\n", pars->timestamp_changed);
     fprintf(stderr, "dbg2       time_d:                        %f\n", pars->time_d);
@@ -5009,8 +5316,6 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
       }
     }
   }
-
-  int status = MB_SUCCESS;
 
   /* variables for beam angle calculation */
   mb_3D_orientation tx_align;
@@ -5463,6 +5768,8 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
         store->Image.header.s7kTime = s7kTime;
       if (store->read_PingMotion)
         store->PingMotion.header.s7kTime = s7kTime;
+      if (store->read_AdaptiveGate)
+        store->AdaptiveGate.header.s7kTime = s7kTime;
       if (store->read_Beamformed)
         store->Beamformed.header.s7kTime = s7kTime;
       if (store->read_VernierProcessingDataRaw)
@@ -5528,13 +5835,29 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
     interp_status &= mb_linear_interp(verbose, pars->attitude_time_d - 1, pars->attitude_heave - 1, pars->n_attitude,
                                      time_d, &heave, &jAttitude, &interp_error);
 
+    /* If a real sensordepth source (e.g. a pressure sensor) is available, the vehicle's
+       instantaneous vertical position is already fully captured by the interpolated
+       sensordepth value above, so applying the attitude system's heave on top of that
+       would double-count the vertical motion. This matches the convention already used
+       in mbsys_reson7k3_extract_nav(), which zeroes heave whenever draft/sensordepth is
+       available from mb_io_ptr->nsensordepth. */
+    if (pars->n_sensordepth > 0) {
+      heave = 0.0;
+    }
+
     /* interpolate soundspeed */
     if (pars->modify_soundspeed || kluge_soundspeedsnell) {
       interp_status &= mb_linear_interp(verbose, pars->soundspeed_time_d - 1, pars->soundspeed_soundspeed - 1, pars->n_soundspeed,
                                      time_d, &soundspeednew, &jsoundspeed, &interp_error);
     }
 
-    /* do lever arm correction */
+    /* do lever arm correction - the sonar attitude (headingc, rollc, pitchc)
+       is stored in the bathymetry record, while the beam angle calculation
+       below uses the platform attitude (heading, roll, pitch) together with
+       the array mount angles, so the mount angles are applied only once */
+    double headingc = heading;
+    double rollc = roll;
+    double pitchc = pitch;
     if (platform != NULL) {
       /* calculate sonar Position */
       status = mb_platform_position(verbose, (void *)platform, pars->target_sensor, 0, navlon, navlat, sensordepth,
@@ -5542,7 +5865,7 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
 
       /* calculate sonar Attitude */
       status = mb_platform_orientation_target(verbose, (void *)platform, pars->target_sensor, 0, heading, roll, pitch,
-                                              &heading, &roll, &pitch, error);
+                                              &headingc, &rollc, &pitchc, error);
     }
 
     /* get local translation between lon lat degrees and meters */
@@ -5577,6 +5900,8 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
     if (interp_status == MB_FAILURE) {
       status = MB_FAILURE;
       *error = MB_ERROR_MISSING_NAVATTITUDE;
+      if (pars->n_nav < 1 || pars->n_heading < 1 || pars->n_attitude < 1)
+        missing_navattitude = true;
     }
 
     /*--------------------------------------------------------------*/
@@ -5676,13 +6001,13 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
         RawDetection->frequency = SonarSettings->frequency;
         RawDetection->longitude = DTR * navlon;
         RawDetection->latitude = DTR * navlat;
-        RawDetection->heading = DTR * heading;
+        RawDetection->heading = DTR * headingc;
         RawDetection->height_source = 1;
         RawDetection->tide = 0.0;
-        RawDetection->roll = DTR * roll;
-        RawDetection->pitch = DTR * pitch;
+        RawDetection->roll = DTR * rollc;
+        RawDetection->pitch = DTR * pitchc;
         RawDetection->heave = heave;
-        if ((SonarSettings->rx_flags & 0x2) != 0) {
+        if ((SonarSettings->rx_flags & 0x4) != 0) {  /* bit 2: heave compensation */
           RawDetection->vehicle_depth = sensordepth + heave;
         }
         else {
@@ -5692,13 +6017,13 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
         SegmentedRawDetection->frequency = SonarSettings->frequency;
         SegmentedRawDetection->longitude = DTR * navlon;
         SegmentedRawDetection->latitude = DTR * navlat;
-        SegmentedRawDetection->heading = DTR * heading;
+        SegmentedRawDetection->heading = DTR * headingc;
         SegmentedRawDetection->height_source = 1;
         SegmentedRawDetection->tide = 0.0;
-        SegmentedRawDetection->roll = DTR * roll;
-        SegmentedRawDetection->pitch = DTR * pitch;
+        SegmentedRawDetection->roll = DTR * rollc;
+        SegmentedRawDetection->pitch = DTR * pitchc;
         SegmentedRawDetection->heave = heave;
-        if ((SonarSettings->rx_flags & 0x2) != 0) {
+        if ((SonarSettings->rx_flags & 0x4) != 0) {  /* bit 2: heave compensation */
           SegmentedRawDetection->vehicle_depth = sensordepth + heave;
         }
         else {
@@ -5806,6 +6131,13 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
         status = mb_platform_orientation_offset(verbose, (void *)platform, pars->target_sensor, 0,
                                                 &(tx_align.heading), &(tx_align.roll), &(tx_align.pitch), error);
 
+        // map mount headings to [-180, 180] so that a forward mount such as
+        // 359.83 degrees is not mistaken for a reverse mount */
+        if (tx_align.heading > 180.0)
+          tx_align.heading -= 360.0;
+        else if (tx_align.heading < -180.0)
+          tx_align.heading += 360.0;
+
         // handle reverse mounting of transmit array */
         if (tx_align.heading > 100.0 || tx_align.heading < -100.0) {
           tx_align.heading -= 180.0;
@@ -5819,6 +6151,10 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
 
         status = mb_platform_orientation_offset(verbose, (void *)platform, pars->target_sensor, 1,
                                                 &(rx_align.heading), &(rx_align.roll), &(rx_align.pitch), error);
+        if (rx_align.heading > 180.0)
+          rx_align.heading -= 360.0;
+        else if (rx_align.heading < -180.0)
+          rx_align.heading += 360.0;
         if (rx_align.heading > 100.0 || rx_align.heading < -100.0) {
           rx_align.heading -= 180.0;
           if (rx_align.heading < 0.0)
@@ -5898,7 +6234,7 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
           rx_orientation.roll = beamroll;
           rx_orientation.pitch = beampitch;
           rx_orientation.heading = beamheading;
-          reference_heading = heading;
+          reference_heading = headingc; /* the stored sonar heading */
 
           status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                reference_heading, &beamAzimuth, &beamDepression, error);
@@ -5984,7 +6320,7 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
           rx_orientation.roll = beamroll;
           rx_orientation.pitch = beampitch;
           rx_orientation.heading = beamheading;
-          reference_heading = heading;
+          reference_heading = headingc; /* the stored sonar heading */
 
           status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
                                reference_heading, &beamAzimuth, &beamDepression, error);
@@ -6040,6 +6376,15 @@ int mbsys_reson7k3_preprocess(int verbose,     /* in: verbosity level set on com
   //mbsys_reson7k3_print_ProcessedSideScan(verbose, &store->ProcessedSideScan, error);
 
     /*--------------------------------------------------------------*/
+  }
+
+  /* the calls made when recalculating the bathymetry reset *error, so set the
+      error again if there is no navigation, heading or attitude at all: the
+      ping is not to be used (a missing sensordepth alone leaves it at zero, as
+      before) */
+  if (missing_navattitude) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_MISSING_NAVATTITUDE;
   }
 
   if (verbose >= 2) {
@@ -6106,16 +6451,16 @@ int mbsys_reson7k3_extract_platform(int verbose, void *mbio_ptr, void *store_ptr
       }
       if (status == MB_SUCCESS)
         status = mb_platform_set_sensor_offset(
-            verbose, (void *)platform, 0, 0, MB_SENSOR_POSITION_OFFSET_STATIC, (double)InstallationParameters->transmit_x,
-            (double)InstallationParameters->transmit_y, (double)InstallationParameters->transmit_z, MB_SENSOR_ATTITUDE_OFFSET_STATIC,
-            (double)InstallationParameters->transmit_heading, (double)InstallationParameters->transmit_roll,
-            (double)InstallationParameters->transmit_pitch, error);
+            verbose, (void *)platform, sensor_multibeam, 0, (double)InstallationParameters->transmit_x,
+            (double)InstallationParameters->transmit_y, (double)InstallationParameters->transmit_z,
+            RTD * InstallationParameters->transmit_heading, RTD * InstallationParameters->transmit_roll,
+            RTD * InstallationParameters->transmit_pitch, error);
       if (status == MB_SUCCESS)
-        status = mb_platform_set_sensor_offset(verbose, (void *)platform, 0, 1, MB_SENSOR_POSITION_OFFSET_STATIC,
+        status = mb_platform_set_sensor_offset(verbose, (void *)platform, sensor_multibeam, 1,
                                                (double)InstallationParameters->receive_x, (double)InstallationParameters->receive_y,
-                                               (double)InstallationParameters->receive_z, MB_SENSOR_ATTITUDE_OFFSET_STATIC,
-                                               (double)InstallationParameters->receive_heading, (double)InstallationParameters->receive_roll,
-                                               (double)InstallationParameters->receive_pitch, error);
+                                               (double)InstallationParameters->receive_z,
+                                               RTD * InstallationParameters->receive_heading, RTD * InstallationParameters->receive_roll,
+                                               RTD * InstallationParameters->receive_pitch, error);
     }
 
     /* look for position sensor, add it if necessary */
@@ -6144,13 +6489,13 @@ int mbsys_reson7k3_extract_platform(int verbose, void *mbio_ptr, void *store_ptr
       }
 
       if (status == MB_SUCCESS)
-        status = mb_platform_set_sensor_offset(verbose, (void *)platform, 1, 0, MB_SENSOR_POSITION_OFFSET_STATIC,
+        status = mb_platform_set_sensor_offset(verbose, (void *)platform, sensor_position, 0,
                                                (double)InstallationParameters->position_x, (double)InstallationParameters->position_y,
-                                               (double)InstallationParameters->position_z, MB_SENSOR_ATTITUDE_OFFSET_NONE,
+                                               (double)InstallationParameters->position_z,
                                                (double)0.0, (double)0.0, (double)0.0, error);
       if (status == MB_SUCCESS && InstallationParameters->position_time_delay != 0) {
         status =
-            mb_platform_set_sensor_timelatency(verbose, (void *)platform, 1, MB_SENSOR_TIME_LATENCY_STATIC,
+            mb_platform_set_sensor_timelatency(verbose, (void *)platform, sensor_position, MB_SENSOR_TIME_LATENCY_STATIC,
                                                (double)(0.001 * InstallationParameters->position_time_delay), 0, NULL, NULL, error);
       }
     }
@@ -6183,14 +6528,14 @@ int mbsys_reson7k3_extract_platform(int verbose, void *mbio_ptr, void *store_ptr
       }
 
       if (status == MB_SUCCESS)
-        status = mb_platform_set_sensor_offset(verbose, (void *)platform, 2, 0, MB_SENSOR_POSITION_OFFSET_STATIC,
+        status = mb_platform_set_sensor_offset(verbose, (void *)platform, sensor_Attitude, 0,
                                                (double)InstallationParameters->motion_x, (double)InstallationParameters->motion_y,
-                                               (double)InstallationParameters->motion_z, MB_SENSOR_ATTITUDE_OFFSET_STATIC,
-                                               (double)InstallationParameters->motion_heading, (double)InstallationParameters->motion_roll,
-                                               (double)InstallationParameters->motion_pitch, error);
+                                               (double)InstallationParameters->motion_z,
+                                               RTD * InstallationParameters->motion_heading, RTD * InstallationParameters->motion_roll,
+                                               RTD * InstallationParameters->motion_pitch, error);
       if (status == MB_SUCCESS && InstallationParameters->motion_time_delay != 0) {
         status =
-            mb_platform_set_sensor_timelatency(verbose, (void *)platform, 1, MB_SENSOR_TIME_LATENCY_STATIC,
+            mb_platform_set_sensor_timelatency(verbose, (void *)platform, sensor_Attitude, MB_SENSOR_TIME_LATENCY_STATIC,
                                                (double)(0.001 * InstallationParameters->motion_time_delay), 0, NULL, NULL, error);
       }
     }
@@ -7157,7 +7502,6 @@ int mbsys_reson7k3_detects(int verbose, void *mbio_ptr, void *store_ptr, int *ki
 
   struct mbsys_reson7k3_struct *store = (struct mbsys_reson7k3_struct *)store_ptr;
   s7k3_RawDetection *RawDetection = (s7k3_RawDetection *)&store->RawDetection;
-  s7k3_BeamGeometry *BeamGeometry = (s7k3_BeamGeometry *)&store->BeamGeometry;
   s7k3_SegmentedRawDetection *SegmentedRawDetection = (s7k3_SegmentedRawDetection *)&store->SegmentedRawDetection;
 
   /* get data kind */
@@ -7169,8 +7513,9 @@ int mbsys_reson7k3_detects(int verbose, void *mbio_ptr, void *store_ptr, int *ki
   if (*kind == MB_DATA_DATA) {
     if (store->read_BeamGeometry
         && store->read_RawDetection) {
-      /* read beam detects into storage arrays */
-      *nbeams = BeamGeometry->number_beams;
+      /* read beam detects into storage arrays - one value per 7027 detection,
+          as mbsys_reson7k3_extract() returns one sounding per detection */
+      *nbeams = RawDetection->number_beams;
       for (unsigned int i = 0; i < RawDetection->number_beams; i++) {
         rawdetectiondata = &(RawDetection->rawdetectiondata[i]);
 
@@ -7211,10 +7556,16 @@ int mbsys_reson7k3_detects(int verbose, void *mbio_ptr, void *store_ptr, int *ki
         else
           detects[i] = MB_DETECT_UNKNOWN;
 
-        // multidetect priority (0=highest) is in flags bits 9-12, shift to 8-11 in detects value
-        if (RawDetection->flags & 0x10) {
-          // TODO(schwehr): Bug?  rawdetectiondata->flags is Uninitialized according to cppcheck
-          detects[i] = detects[i] | (int)((rawdetectiondata->flags & 0x1E00) >> 1);
+        // multidetect priority (0=highest) is in flags2 bits 9-12 when multi-detection is
+        // enabled for the segment used (bit 4 of its flags), shift to 8-11 in detects value
+        for (unsigned int j = 0; j < SegmentedRawDetection->n_segments && j < MBSYS_RESON7K_MAX_SEGMENTS; j++) {
+          const s7k3_segmentedrawdetectiontxdata *segmentedrawdetectiontxdata =
+              &(SegmentedRawDetection->segmentedrawdetectiontxdata[j]);
+          if (segmentedrawdetectiontxdata->segment_number == segmentedrawdetectionrxdata->used_segment) {
+            if (segmentedrawdetectiontxdata->flags & 0x10)
+              detects[i] = detects[i] | (int)((segmentedrawdetectionrxdata->flags2 & 0x1E00) >> 1);
+            break;
+          }
         }
       }
 
@@ -7337,6 +7688,86 @@ int mbsys_reson7k3_gains(int verbose, void *mbio_ptr, void *store_ptr, int *kind
     fprintf(stderr, "dbg2       error:      %d\n", *error);
     fprintf(stderr, "dbg2  Return status:\n");
     fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+int mbsys_reson7k3_sonarsettings(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *frequency,
+                        double *sample_rate, double *tx_pulse_width, double *power_selection, double *gain_selection,
+                        double *absorption, double *spreading, double *sound_velocity, double *beamwidth_tx,
+                        double *beamwidth_rx, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+  }
+
+  struct mbsys_reson7k3_struct *store = (struct mbsys_reson7k3_struct *)store_ptr;
+  s7k3_SonarSettings *SonarSettings = (s7k3_SonarSettings *)&store->SonarSettings;
+
+  /* get data kind */
+  *kind = store->kind;
+
+  int status = MB_SUCCESS;
+
+  /* extract the recorded Reson 7k Sonar Settings (record 7000) values - these are
+     values written into the file by the sonar; no proprietary gain model is applied */
+  if (*kind == MB_DATA_DATA) {
+    if (store->read_SonarSettings) {
+      *frequency = (double)SonarSettings->frequency;             /* Hz */
+      *sample_rate = (double)SonarSettings->sample_rate;         /* Hz */
+      *tx_pulse_width = (double)SonarSettings->tx_pulse_width;   /* seconds */
+      *power_selection = (double)SonarSettings->power_selection; /* dB re 1 uPa */
+      *gain_selection = (double)SonarSettings->gain_selection;   /* dB */
+      *absorption = (double)SonarSettings->absorption;           /* dB/km */
+      *spreading = (double)SonarSettings->spreading;             /* dB */
+      *sound_velocity = (double)SonarSettings->sound_velocity;   /* m/s */
+      *beamwidth_tx = (double)SonarSettings->beamwidth_vertical; /* radians (projector) */
+      *beamwidth_rx = (double)SonarSettings->rx_width;           /* radians (receiver) */
+
+      *error = MB_ERROR_NO_ERROR;
+      status = MB_SUCCESS;
+    }
+    else {
+      *error = MB_ERROR_UNINTELLIGIBLE;
+      status = MB_FAILURE;
+    }
+  }
+
+  /* deal with comment */
+  else if (*kind == MB_DATA_COMMENT) {
+    *error = MB_ERROR_COMMENT;
+    status = MB_FAILURE;
+  }
+
+  /* deal with other record type */
+  else {
+    *error = MB_ERROR_OTHER;
+    status = MB_FAILURE;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:           %d\n", *kind);
+    if (*error == MB_ERROR_NO_ERROR) {
+      fprintf(stderr, "dbg2       frequency:       %f\n", *frequency);
+      fprintf(stderr, "dbg2       sample_rate:     %f\n", *sample_rate);
+      fprintf(stderr, "dbg2       tx_pulse_width:  %f\n", *tx_pulse_width);
+      fprintf(stderr, "dbg2       power_selection: %f\n", *power_selection);
+      fprintf(stderr, "dbg2       gain_selection:  %f\n", *gain_selection);
+      fprintf(stderr, "dbg2       absorption:      %f\n", *absorption);
+      fprintf(stderr, "dbg2       spreading:       %f\n", *spreading);
+      fprintf(stderr, "dbg2       sound_velocity:  %f\n", *sound_velocity);
+      fprintf(stderr, "dbg2       beamwidth_tx:    %f\n", *beamwidth_tx);
+      fprintf(stderr, "dbg2       beamwidth_rx:    %f\n", *beamwidth_rx);
+    }
+    fprintf(stderr, "dbg2       error:          %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:         %d\n", status);
   }
 
   return (status);
@@ -7627,7 +8058,7 @@ int mbsys_reson7k3_extract_nav(int verbose, void *mbio_ptr, void *store_ptr, int
     *heading = RTD * Navigation->heading;
 
     /* get speed */
-    *heading = 3.6 * Navigation->speed;
+    *speed = 3.6 * Navigation->speed;
 
     /* get roll pitch and heave */
     if (mb_io_ptr->nattitude > 0) {
@@ -8425,6 +8856,316 @@ int mbsys_reson7k3_ancilliarysensor(int verbose, void *mbio_ptr, void *store_ptr
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Check the Compressed Water Column record (7042) of the current ping and get its number
+    of beams, the largest number of samples of a beam and the sample rate of the record.
+    Returns false if the ping has no usable water column: no 7042 record, a 7042 record of
+    another ping (copies of the store do not copy it), no sample rate, a beam without a
+    beam geometry (7004) angle, or a beam with more samples than its buffer holds. */
+static bool mbsys_reson7k3_wc_size(const struct mbsys_reson7k3_struct *store, int *nbeams, int *nsamples_max,
+                                   double *sample_rate) {
+  *nbeams = 0;
+  *nsamples_max = 0;
+  *sample_rate = 0.0;
+  if (store->kind != MB_DATA_DATA || !store->read_CompressedWaterColumn || !store->read_BeamGeometry)
+    return false;
+  const s7k3_CompressedWaterColumn *CompressedWaterColumn = &(store->CompressedWaterColumn);
+  const s7k3_BeamGeometry *BeamGeometry = &(store->BeamGeometry);
+
+  /* the ping number is that of the detections, as in mbsys_reson7k3_pingnumber() */
+  unsigned int ping_number;
+  if (store->read_RawDetection)
+    ping_number = store->RawDetection.ping_number;
+  else if (store->read_SegmentedRawDetection)
+    ping_number = store->SegmentedRawDetection.ping_number;
+  else
+    return false;
+  if (CompressedWaterColumn->ping_number != ping_number || CompressedWaterColumn->number_beams == 0
+      || CompressedWaterColumn->number_beams > MBSYS_RESON7K_MAX_BEAMS
+      || CompressedWaterColumn->first_sample > (unsigned int)INT_MAX)
+    return false;
+
+  /* the sample rate of the record is the rate after downsampling; without it use the
+      sonar's sample rate of this ping, from its sonar settings (7000) or else its
+      detections (7027, or the first segment of 7047), divided by the downsampling divisor
+      (flags bits 4-7), which applies only with a downsampling type (flags bits 8-11) */
+  *sample_rate = CompressedWaterColumn->sample_rate;
+  if (!(*sample_rate > 0.0)) {
+    double sonar_rate = 0.0;
+    if (store->read_SonarSettings && store->SonarSettings.ping_number == ping_number)
+      sonar_rate = store->SonarSettings.sample_rate;
+    if (!(sonar_rate > 0.0) && store->read_RawDetection)
+      sonar_rate = store->RawDetection.sampling_rate;
+    const s7k3_SegmentedRawDetection *SegmentedRawDetection = &(store->SegmentedRawDetection);
+    if (!(sonar_rate > 0.0) && store->read_SegmentedRawDetection && SegmentedRawDetection->ping_number == ping_number
+        && SegmentedRawDetection->n_segments > 0)
+      sonar_rate = SegmentedRawDetection->segmentedrawdetectiontxdata[0].sampling_rate;
+    const unsigned int divisor = (CompressedWaterColumn->flags & 0x00F0) >> 4;
+    const unsigned int type = (CompressedWaterColumn->flags & 0x0F00) >> 8;
+    *sample_rate = sonar_rate / ((type != 0 && divisor > 1) ? divisor : 1);
+  }
+  if (!(*sample_rate > 0.0) || !isfinite(*sample_rate))
+    return false;
+
+  /* every beam's samples must lie in its buffer */
+  const size_t samplesize = CompressedWaterColumn->magsamplesize + CompressedWaterColumn->phasesamplesize;
+  if (samplesize == 0)
+    return false;
+  for (unsigned int i = 0; i < CompressedWaterColumn->number_beams; i++) {
+    const s7k3_compressedwatercolumndata *compressedwatercolumndata =
+        &(CompressedWaterColumn->compressedwatercolumndata[i]);
+    if (compressedwatercolumndata->beam_number >= BeamGeometry->number_beams
+        || compressedwatercolumndata->beam_number >= MBSYS_RESON7K_MAX_BEAMS
+        || compressedwatercolumndata->samples > (unsigned int)INT_MAX
+        || (compressedwatercolumndata->samples > 0 && compressedwatercolumndata->data == NULL)
+        || compressedwatercolumndata->samples > compressedwatercolumndata->nalloc / samplesize)
+      return false;
+    *nsamples_max = MAX(*nsamples_max, (int)compressedwatercolumndata->samples);
+  }
+  *nbeams = (int)CompressedWaterColumn->number_beams;
+  return true;
+}
+/*--------------------------------------------------------------------*/
+int mbsys_reson7k3_extract_wcdimensions(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams,
+                                        int *nsamples_max, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+  }
+
+  /* get data structure pointer */
+  struct mbsys_reson7k3_struct *store = (struct mbsys_reson7k3_struct *)store_ptr;
+
+  /* get data kind */
+  *kind = store->kind;
+
+  int status = MB_SUCCESS;
+
+  /* get the dimensions of the water column data (record 7042) of the current ping */
+  double sample_rate;
+  if (mbsys_reson7k3_wc_size(store, nbeams, nsamples_max, &sample_rate)) {
+    *error = MB_ERROR_NO_ERROR;
+  }
+  else if (*kind == MB_DATA_COMMENT) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_COMMENT;
+  }
+  else {
+    status = MB_FAILURE;
+    *error = MB_ERROR_OTHER;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:         %d\n", *kind);
+    fprintf(stderr, "dbg2       nbeams:       %d\n", *nbeams);
+    fprintf(stderr, "dbg2       nsamples_max: %d\n", *nsamples_max);
+    fprintf(stderr, "dbg2       error:        %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:       %d\n", status);
+  }
+
+  /* return status */
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+int mbsys_reson7k3_extract_wc(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int nsamples_alloc,
+                              int *kind, int time_i[7], double *time_d, int *nbeams, int *nsamples_max,
+                              int *swath, double *angle_across, double *angle_along, double *sample_interval,
+                              double *soundspeed, int *start_sample, int *nsamples, double *detect_sample,
+                              float *amplitude, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+    fprintf(stderr, "dbg2       nbeams_alloc:   %d\n", nbeams_alloc);
+    fprintf(stderr, "dbg2       nsamples_alloc: %d\n", nsamples_alloc);
+  }
+
+  /* get data structure pointer */
+  struct mbsys_reson7k3_struct *store = (struct mbsys_reson7k3_struct *)store_ptr;
+
+  /* get data kind */
+  *kind = store->kind;
+
+  int status = MB_SUCCESS;
+
+  /* extract the water column data (record 7042) of the current ping */
+  double sample_rate;
+  if (mbsys_reson7k3_wc_size(store, nbeams, nsamples_max, &sample_rate)) {
+    /* get time from the detection record as mbsys_reson7k3_extract() does */
+    const s7k3_header *header = store->read_RawDetection ? &(store->RawDetection.header)
+                                                         : &(store->SegmentedRawDetection.header);
+    int time_j[5];
+    time_j[0] = header->s7kTime.Year;
+    time_j[1] = header->s7kTime.Day;
+    time_j[2] = 60 * header->s7kTime.Hours + header->s7kTime.Minutes;
+    time_j[3] = (int)header->s7kTime.Seconds;
+    time_j[4] = (int)(1000000 * (header->s7kTime.Seconds - time_j[3]));
+    mb_get_itime(verbose, time_j, time_i);
+    mb_get_time(verbose, time_i, time_d);
+
+    /* the caller's arrays must be large enough */
+    if (*nbeams > nbeams_alloc || *nsamples_max > nsamples_alloc) {
+      status = MB_FAILURE;
+      *error = MB_ERROR_BAD_PARAMETER;
+    }
+    else {
+      s7k3_CompressedWaterColumn *CompressedWaterColumn = &(store->CompressedWaterColumn);
+      s7k3_BeamGeometry *BeamGeometry = &(store->BeamGeometry);
+      s7k3_RawDetection *RawDetection = &(store->RawDetection);
+      s7k3_SonarSettings *SonarSettings = &(store->SonarSettings);
+
+      /* sound speed at the transducer as for the bathymetry (mbsys_reson7k3_preprocess):
+          the last sonar settings (7000) read, else 1500 m/s */
+      double sv = 1500.0;
+      if (SonarSettings->sound_velocity > 0.0)
+        sv = SonarSettings->sound_velocity;
+
+      /* the beam angles (7004, radians, positive to starboard) are taken relative to the
+          sonar, as the bathymetry takes them, whatever the roll compensation flag (7000
+          receive flags bit 0) says (the angles of a T50 line with the flag set were
+          relative to the sonar): subtract the roll at the ping that the bathymetry
+          calculation stored with the detections (radians, the transmitter's roll).
+          The roll at each echo's arrival and the pitch, which the bathymetry applies to
+          each detection, mount angles that differ between the arrays, sound speed
+          corrections and the geometry of soundings logged by PDS are not applied (see
+          mbio.3) */
+      double roll = 0.0;
+      if (store->read_RawDetection && RawDetection->optionaldata)
+        roll = RawDetection->roll;
+      else if (store->read_SegmentedRawDetection && store->SegmentedRawDetection.optionaldata)
+        roll = store->SegmentedRawDetection.roll;
+
+      /* the transmit steering along track (pitch stabilisation, radians, positive
+          forward) is in 7027 and in 7000 (for 7047 detections see below) */
+      const double tx_steer = store->read_RawDetection ? RawDetection->tx_angle : SonarSettings->steering_vertical;
+
+      /* detections (7027) are in samples at the sonar's sample rate */
+      double detect_scale = 0.0;
+      if (store->read_RawDetection && RawDetection->sampling_rate > 0.0)
+        detect_scale = sample_rate / RawDetection->sampling_rate;
+
+      /* 8 bit samples (flags bit 2) are factor * log10(magnitude), rounded, with the factor
+          of the record (flags bit 13) or 40; 16 and 32 bit samples (flags bit 12) are
+          magnitudes; phase values follow the magnitude of each sample and are skipped */
+      double factor = 40.0;
+      if ((CompressedWaterColumn->flags & 0x2000) && CompressedWaterColumn->compression_factor > 0.0)
+        factor = CompressedWaterColumn->compression_factor;
+      const double db_per_step = 20.0 / factor;
+      const size_t magsamplesize = CompressedWaterColumn->magsamplesize;
+      const size_t samplesize = CompressedWaterColumn->magsamplesize + CompressedWaterColumn->phasesamplesize;
+
+      for (int i = 0; i < *nbeams; i++) {
+        s7k3_compressedwatercolumndata *compressedwatercolumndata = &(CompressedWaterColumn->compressedwatercolumndata[i]);
+        const unsigned int beam_number = compressedwatercolumndata->beam_number;
+        swath[i] = 0;
+        angle_across[i] = RTD * (BeamGeometry->angle_acrosstrack[beam_number] - roll);
+        angle_along[i] = RTD * tx_steer;
+        sample_interval[i] = 1.0 / sample_rate;
+        soundspeed[i] = sv;
+        start_sample[i] = (int)CompressedWaterColumn->first_sample;
+        nsamples[i] = (int)compressedwatercolumndata->samples;
+
+        /* the two-way range of the beam's detection with the highest priority (bits 9-12
+            of the detection flags zero), 0 if there is none */
+        detect_sample[i] = 0.0;
+        for (unsigned int j = 0;
+             detect_scale > 0.0 && j < RawDetection->number_beams && j < MBSYS_RESON7K_MAX_SOUNDINGS; j++) {
+          const s7k3_rawdetectiondata *rawdetectiondata = &(RawDetection->rawdetectiondata[j]);
+          if (rawdetectiondata->beam_descriptor == beam_number && ((rawdetectiondata->flags >> 9) & 0x0F) == 0) {
+            detect_sample[i] = detect_scale * rawdetectiondata->detection_point;
+            break;
+          }
+        }
+
+        /* pings whose detections are a 7047 record: the beam's primary detection, in
+            samples at the sample rate of the segment it was made in, and the along track
+            transmit steering of that segment (that of the 7000 record for beams without
+            a detection) */
+        if (!store->read_RawDetection && store->read_SegmentedRawDetection) {
+          const s7k3_SegmentedRawDetection *SegmentedRawDetection = &(store->SegmentedRawDetection);
+          for (unsigned int j = 0; j < SegmentedRawDetection->n_rx && j < MBSYS_RESON7K_MAX_SOUNDINGS; j++) {
+            const s7k3_segmentedrawdetectionrxdata *segmentedrawdetectionrxdata =
+                &(SegmentedRawDetection->segmentedrawdetectionrxdata[j]);
+            if (segmentedrawdetectionrxdata->beam_number == beam_number
+                && ((segmentedrawdetectionrxdata->flags2 >> 9) & 0x0F) == 0) {
+              const unsigned int used_segment = segmentedrawdetectionrxdata->used_segment;
+              if (used_segment >= 1 && used_segment <= SegmentedRawDetection->n_segments
+                  && used_segment <= MBSYS_RESON7K_MAX_SEGMENTS) {
+                const s7k3_segmentedrawdetectiontxdata *segmentedrawdetectiontxdata =
+                    &(SegmentedRawDetection->segmentedrawdetectiontxdata[used_segment - 1]);
+                if (segmentedrawdetectiontxdata->sampling_rate > 0.0)
+                  detect_sample[i] = sample_rate / segmentedrawdetectiontxdata->sampling_rate
+                                     * segmentedrawdetectionrxdata->detection_point;
+                angle_along[i] = RTD * segmentedrawdetectiontxdata->tx_angle_along;
+              }
+              break;
+            }
+          }
+        }
+
+        /* amplitudes in dB */
+        float *beam_amplitude = &amplitude[(size_t)i * (size_t)nsamples_alloc];
+        u8 *data = compressedwatercolumndata->data;
+        for (int k = 0; k < nsamples[i]; k++) {
+          u8 *sample = &data[(size_t)k * samplesize];
+          if (magsamplesize == 1) {
+            beam_amplitude[k] = (float)(db_per_step * sample[0]);
+          }
+          else if (magsamplesize == 2) {
+            unsigned short magnitude;
+            mb_get_binary_short(true, sample, &magnitude);
+            beam_amplitude[k] = (float)(20.0 * log10(MAX(magnitude, 1)));
+          }
+          else {
+            unsigned int magnitude;
+            mb_get_binary_int(true, sample, &magnitude);
+            beam_amplitude[k] = (float)(20.0 * log10(MAX(magnitude, 1)));
+          }
+        }
+      }
+      *error = MB_ERROR_NO_ERROR;
+    }
+  }
+  else if (*kind == MB_DATA_COMMENT) {
+    status = MB_FAILURE;
+    *error = MB_ERROR_COMMENT;
+  }
+  else {
+    status = MB_FAILURE;
+    *error = MB_ERROR_OTHER;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       kind:         %d\n", *kind);
+    fprintf(stderr, "dbg2       nbeams:       %d\n", *nbeams);
+    fprintf(stderr, "dbg2       nsamples_max: %d\n", *nsamples_max);
+  }
+  if (verbose >= 2 && status == MB_SUCCESS) {
+    fprintf(stderr, "dbg2       time_d:       %f\n", *time_d);
+    for (int i = 0; i < *nbeams; i++)
+      fprintf(stderr, "dbg2       beam:%d swath:%d angle_across:%f angle_along:%f sample_interval:%g soundspeed:%f "
+              "start_sample:%d nsamples:%d detect_sample:%f\n", i, swath[i], angle_across[i], angle_along[i],
+              sample_interval[i], soundspeed[i], start_sample[i], nsamples[i], detect_sample[i]);
+  }
+  if (verbose >= 2) {
+    fprintf(stderr, "dbg2       error:        %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:       %d\n", status);
+  }
+
+  /* return status */
+  return (status);
+}
+/*--------------------------------------------------------------------*/
 int mbsys_reson7k3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error) {
 
   if (verbose >= 2) {
@@ -8450,24 +9191,27 @@ int mbsys_reson7k3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
   copy->read_MatchFilter = store->read_MatchFilter;
   copy->read_BeamGeometry = store->read_BeamGeometry;
   copy->read_Bathymetry = store->read_Bathymetry;
-  copy->read_SideScan = store->read_SideScan;
-  copy->read_WaterColumn = store->read_WaterColumn;
+  /* records that own allocated memory and are not copied below are marked as
+      not read in the copy, so that the copy never claims data it does not hold */
+  copy->read_SideScan = false;
+  copy->read_WaterColumn = false;
   copy->read_VerticalDepth = store->read_VerticalDepth;
-  copy->read_TVG = store->read_TVG;
+  copy->read_TVG = false;
   copy->read_Image = store->read_Image;
   copy->read_PingMotion = store->read_PingMotion;
+  copy->read_AdaptiveGate = false;
   copy->read_DetectionDataSetup = store->read_DetectionDataSetup;
-  copy->read_Beamformed = store->read_Beamformed;
-  copy->read_VernierProcessingDataRaw = store->read_VernierProcessingDataRaw;
+  copy->read_Beamformed = false;
+  copy->read_VernierProcessingDataRaw = false;
   copy->read_RawDetection = store->read_RawDetection;
-  copy->read_Snippet = store->read_Snippet;
+  copy->read_Snippet = false;
   copy->read_VernierProcessingDataFiltered = store->read_VernierProcessingDataFiltered;
-  copy->read_CompressedBeamformedMagnitude = store->read_CompressedBeamformedMagnitude;
+  copy->read_CompressedBeamformedMagnitude = false;
   copy->read_CompressedWaterColumn = store->read_CompressedWaterColumn;
   copy->read_SegmentedRawDetection = store->read_SegmentedRawDetection;
-  copy->read_CalibratedBeam = store->read_CalibratedBeam;
-  copy->read_CalibratedSideScan = store->read_CalibratedSideScan;
-  copy->read_SnippetBackscatteringStrength = store->read_SnippetBackscatteringStrength;
+  copy->read_CalibratedBeam = false;
+  copy->read_CalibratedSideScan = false;
+  copy->read_SnippetBackscatteringStrength = false;
   copy->read_RemoteControlSonarSettings = store->read_RemoteControlSonarSettings;
 
   /* MB-System time stamp */
@@ -8818,7 +9562,7 @@ int mbsys_reson7k3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
   //copy->WaterColumn = store->WaterColumn;
 
   /* Reson 7k Vertical Depth data (record 7009) */
-  //copy->VerticalDepth = store->VerticalDepth;
+  copy->VerticalDepth = store->VerticalDepth;
 
   /* Reson 7k TVG data (record 7010) */
   //copy->TVG = store->TVG;
@@ -8851,7 +9595,36 @@ int mbsys_reson7k3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
   }
 
   /* Ping motion (record 7012) */
-  //copy->PingMotion = store->PingMotion;
+  copy->PingMotion.header = store->PingMotion.header;
+  copy->PingMotion.serial_number = store->PingMotion.serial_number;
+  copy->PingMotion.ping_number = store->PingMotion.ping_number;
+  copy->PingMotion.multi_ping = store->PingMotion.multi_ping;
+  copy->PingMotion.n = store->PingMotion.n;
+  copy->PingMotion.flags = store->PingMotion.flags;
+  copy->PingMotion.error_flags = store->PingMotion.error_flags;
+  copy->PingMotion.frequency = store->PingMotion.frequency;
+  copy->PingMotion.pitch = store->PingMotion.pitch;
+  if (status == MB_SUCCESS && copy->PingMotion.nalloc < copy->PingMotion.n) {
+    const size_t size = sizeof(f32) * copy->PingMotion.n;
+    status = mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&(copy->PingMotion.roll), error);
+    if (status == MB_SUCCESS)
+      status = mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&(copy->PingMotion.heading), error);
+    if (status == MB_SUCCESS)
+      status = mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&(copy->PingMotion.heave), error);
+    if (status == MB_SUCCESS)
+      copy->PingMotion.nalloc = copy->PingMotion.n;
+    else
+      copy->PingMotion.nalloc = 0;
+  }
+  if (status == MB_SUCCESS && copy->PingMotion.n > 0 && store->PingMotion.nalloc >= copy->PingMotion.n) {
+    memcpy(copy->PingMotion.roll, store->PingMotion.roll, sizeof(f32) * copy->PingMotion.n);
+    memcpy(copy->PingMotion.heading, store->PingMotion.heading, sizeof(f32) * copy->PingMotion.n);
+    memcpy(copy->PingMotion.heave, store->PingMotion.heave, sizeof(f32) * copy->PingMotion.n);
+  }
+  else {
+    copy->PingMotion.n = 0;
+    copy->read_PingMotion = false;
+  }
 
   /* Reson 7k Adaptive Gate (record 7014) */
   //copy->AdaptiveGate = store->AdaptiveGate;
@@ -8893,10 +9666,48 @@ int mbsys_reson7k3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
   //copy->CompressedBeamformedMagnitude = store->CompressedBeamformedMagnitude;
 
   /* Reson 7k Compressed Water Column Data (Record 7042) */
-  //copy->CompressedWaterColumn = store->CompressedWaterColumn;
+  {
+    s7k3_CompressedWaterColumn *cwc_store = &(store->CompressedWaterColumn);
+    s7k3_CompressedWaterColumn *cwc_copy = &(copy->CompressedWaterColumn);
+    cwc_copy->header = cwc_store->header;
+    cwc_copy->serial_number = cwc_store->serial_number;
+    cwc_copy->ping_number = cwc_store->ping_number;
+    cwc_copy->multi_ping = cwc_store->multi_ping;
+    cwc_copy->number_beams = cwc_store->number_beams;
+    cwc_copy->samples = cwc_store->samples;
+    cwc_copy->compressed_samples = cwc_store->compressed_samples;
+    cwc_copy->flags = cwc_store->flags;
+    cwc_copy->first_sample = cwc_store->first_sample;
+    cwc_copy->sample_rate = cwc_store->sample_rate;
+    cwc_copy->compression_factor = cwc_store->compression_factor;
+    cwc_copy->reserved = cwc_store->reserved;
+    cwc_copy->magsamplesize = cwc_store->magsamplesize;
+    cwc_copy->phasesamplesize = cwc_store->phasesamplesize;
+    const size_t samplesize = cwc_store->magsamplesize + cwc_store->phasesamplesize;
+    for (int i = 0; i < cwc_store->number_beams && i < MBSYS_RESON7K_MAX_BEAMS; i++) {
+      s7k3_compressedwatercolumndata *beam_store = &(cwc_store->compressedwatercolumndata[i]);
+      s7k3_compressedwatercolumndata *beam_copy = &(cwc_copy->compressedwatercolumndata[i]);
+      beam_copy->beam_number = beam_store->beam_number;
+      beam_copy->segment_number = beam_store->segment_number;
+      beam_copy->samples = beam_store->samples;
+      const size_t nbytes = (size_t)beam_store->samples * samplesize;
+      if (status == MB_SUCCESS && nbytes > beam_copy->nalloc) {
+        status = mb_reallocd(verbose, __FILE__, __LINE__, nbytes, (void **)&(beam_copy->data), error);
+        beam_copy->nalloc = status == MB_SUCCESS ? nbytes : 0;
+      }
+      if (status == MB_SUCCESS && nbytes > 0 && nbytes <= beam_store->nalloc && beam_store->data != NULL)
+        memcpy(beam_copy->data, beam_store->data, nbytes);
+      else
+        beam_copy->samples = 0;
+    }
+    if (status != MB_SUCCESS) {
+      cwc_copy->number_beams = 0;
+      copy->read_CompressedWaterColumn = false;
+    }
+  }
 
   /* Reson 7k Segmented Raw Detection Data (Record 7047) */
-  //copy->SegmentedRawDetection = store->SegmentedRawDetection;
+  copy->SegmentedRawDetection = store->SegmentedRawDetection;
 
   /* Reson 7k Calibrated Beam Data (Record 7048) */
   //copy->CalibratedBeam = store->CalibratedBeam;
@@ -8938,7 +9749,7 @@ int mbsys_reson7k3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy
   copy->TimeMessage = store->TimeMessage;
 
   /* Reson 7k Remote Control (Record 7500) */
-  copy->RemoteControl = store->RemoteControl;
+  //copy->RemoteControl = store->RemoteControl;
 
   /* Reson 7k Remote Control Acknowledge (Record 7501) */
   copy->RemoteControlAcknowledge = store->RemoteControlAcknowledge;
@@ -9422,9 +10233,14 @@ int mbsys_reson7k3_makess_source(
               xtrackss = xtrack + ss_spacing_use * (k - (int)snippetbackscatteringstrengthdata->bottom_sample);
             int kk = nss / 2 + (int)(xtrackss / (*pixel_size));
             kk = MIN(MAX(0, kk), nss - 1);
-            ss[kk] += (double)snippetbackscatteringstrengthdata->bs[k - (int)snippetbackscatteringstrengthdata->begin_sample];
-            ssalongtrack[kk] += bathydata->alongtrack;
-            ss_cnt[kk]++;
+            /* 7058 values are in dB: average them as power, skipping
+               samples without a value (-inf) */
+            const double bs = snippetbackscatteringstrengthdata->bs[k - (int)snippetbackscatteringstrengthdata->begin_sample];
+            if (isfinite(bs)) {
+              ss[kk] += pow(10.0, 0.1 * bs);
+              ssalongtrack[kk] += bathydata->alongtrack;
+              ss_cnt[kk]++;
+            }
           }
         }
       }
@@ -9751,6 +10567,8 @@ int mbsys_reson7k3_makess_source(
     for (int k = 0; k < nss; k++) {
       if (ss_cnt[k] > 0) {
         ss[k] /= ss_cnt[k];
+        if (source == R7KRECID_SnippetBackscatteringStrength)
+          ss[k] = 10.0 * log10(ss[k]);
         ssalongtrack[k] /= ss_cnt[k];
         first = MIN(first, k);
         last = k;
@@ -9813,7 +10631,8 @@ int mbsys_reson7k3_makess_source(
     ProcessedSideScan->recordversion = 1;
     ProcessedSideScan->ss_source = source;
     ProcessedSideScan->number_pixels = nss;
-    ProcessedSideScan->ss_type = MB_SIDESCAN_LINEAR;
+    ProcessedSideScan->ss_type = (source == R7KRECID_SnippetBackscatteringStrength)
+                                      ? MB_SIDESCAN_LOGARITHMIC : MB_SIDESCAN_LINEAR;
     ProcessedSideScan->pixelwidth = *pixel_size;
     for (int i = 0; i < MBSYS_RESON7K_MAX_PIXELS; i++) {
       ProcessedSideScan->sidescan[i] = ss[i];

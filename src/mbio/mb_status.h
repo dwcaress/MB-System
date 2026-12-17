@@ -64,7 +64,7 @@
 #define MB_IMAGERY_TYPE_POINT 8
 
 /* MBIO data type ("kind") convention */
-#define MB_DATA_KINDS 74
+#define MB_DATA_KINDS 75
 #define MB_DATA_NONE 0
 #define MB_DATA_DATA 1                   /* general survey data */
 #define MB_DATA_COMMENT 2                /* general comment */
@@ -213,13 +213,20 @@
 #define MB_ALTNAV_NONE 0
 #define MB_ALTNAV_USE 1
 
-/* image status values returned by mb_imagelist_read() */
+/* image status values returned by mb_imagelist_read().
+   MB_IMAGESTATUS_LEFT and MB_IMAGESTATUS_RIGHT are single bits that combine
+   (bitwise OR) to form MB_IMAGESTATUS_STEREO when both sides of a pair are
+   present. MB_IMAGESTATUS_SINGLE is a distinct, non-stereo category (a
+   mono-camera image with no paired side); it keeps the LEFT bit set because
+   a single image is carried in the same path0/left-side fields as a LEFT
+   entry, but its value must not equal MB_IMAGESTATUS_LEFT or callers cannot
+   tell a genuine single-camera image apart from the left half of a pair. */
 #define MB_IMAGESTATUS_NONE             0x00
-#define MB_IMAGESTATUS_SINGLE           0x01
 #define MB_IMAGESTATUS_LEFT             0x01
 #define MB_IMAGESTATUS_RIGHT            0x02
 #define MB_IMAGESTATUS_STEREO           0x03
 #define MB_IMAGESTATUS_IMAGELIST        0x04
+#define MB_IMAGESTATUS_SINGLE           0x05
 #define MB_IMAGESTATUS_PARAMETER        0x09
 #define mb_image_check_none(S) ((int)(S == MB_IMAGESTATUS_NONE))
 #define mb_image_check_single(S) ((int)(S == MB_IMAGESTATUS_SINGLE))
@@ -331,6 +338,7 @@ const char *notice_msg[] = {
     "MB_DATA_PIPE (72): Teledyne s7k pipe tracking",
     "MB_DATA_CONTACT (73): Teledyne s7k sonar contact",
     "MB_DATA_GATES (74): Teledyne s7k bathymetry picking gates",
+    "MB_DATA_DATUM (75): Kongsberg sensor position datum",
 
     /* notices for nonfatal error messages */
     "MB_ERROR_TIME_GAP (ID=-1): Time gap in data",
@@ -375,6 +383,38 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
 /* MBIO null sidescan:
     - value used to flag sidescan values as undefined */
 #define MB_SIDESCAN_NULL -1000000000.0
+
+/* MBIO backscatter level state (mb_extract_radiometry()):
+    - bits flag the corrections already applied to the stored beam
+      amplitude or sidescan values; no bit set means a raw level
+    - SOURCE_LEVEL: source level (and the transmit beam pattern where the
+      manufacturer includes it in the source level)
+    - RX_SENSITIVITY: receiver sensitivity and receive beam pattern
+    - RANGE_LOSS: spreading and absorption (a time varying gain range law)
+    - AREA_FLAT: insonified area computed for a flat seafloor
+    - ANGLE_MODEL: the manufacturer's model of the angular response removed
+      (e.g. Kongsberg Lambert's law and normal incidence suppression)
+    - CALIBRATION: a manufacturer calibration offset or table
+    - AREA_TRUE: insonified area computed for the actual seafloor (incidence
+      angles from the swath slope or a topography grid, mbprocess BSLEVELMODE)
+    - UNKNOWN: the format does not record what was applied
+    - BEAM_PATTERN: the residual beam pattern of a reference-area table
+      subtracted (mbprocess BSPATTERNMODE, table made by mbbackpattern);
+      the first bit above 8 bits
+    - GAIN_MODEL: not a correction of the values: the gain the format records
+      (tvg) holds the manufacturer's ANGLE_MODEL, although the beam amplitudes
+      have lost it in processing; tells mb_pr_get_bs_levels() how to reduce
+      sidescan that was made anew after that processing */
+#define MB_RADIO_SOURCE_LEVEL 0x01
+#define MB_RADIO_RX_SENSITIVITY 0x02
+#define MB_RADIO_RANGE_LOSS 0x04
+#define MB_RADIO_AREA_FLAT 0x08
+#define MB_RADIO_ANGLE_MODEL 0x10
+#define MB_RADIO_CALIBRATION 0x20
+#define MB_RADIO_AREA_TRUE 0x40
+#define MB_RADIO_UNKNOWN 0x80
+#define MB_RADIO_BEAM_PATTERN 0x100
+#define MB_RADIO_GAIN_MODEL 0x200
 
 /* MBIO unknown time flag:
     - time_d value used to flag unknown time tag

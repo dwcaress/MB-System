@@ -59,6 +59,12 @@ extern "C"
 
 /* OpenCV include files */
 #include "opencv2/opencv.hpp"
+/* opencv2/opencv.hpp does not pull in the camera calibration API on all
+ * OpenCV versions (e.g. OpenCV 5's aggregator header omits the "geometry"
+ * module); calib3d.hpp is the header guaranteed to provide it on both
+ * OpenCV 4.x (as the real module header) and 5.x (as a compatibility
+ * header forwarding to geometry.hpp/calib.hpp/stereo.hpp). */
+#include "opencv2/calib3d.hpp"
 
 using namespace std;
 using namespace cv;
@@ -116,8 +122,7 @@ char usage_message[] = "mbphotogrammetry \n"
                         "\t--algorithm-speckle-window-size=value\n"
                         "\t--algorithm-speckle-range=value\n"
                         "\t--algorithm-disp-12-max-diff=value\n"
-                        "\t--algorithm-texture-threshold=value\n"
-                        "\t--good-fraction-threshold=value\n";
+                        "\t--algorithm-texture-threshold=value\n";
 
 /*--------------------------------------------------------------------*/
 
@@ -661,13 +666,17 @@ void process_stereopair(int verbose, struct mbpg_process_struct *process,
         double mtodeglon;
         double mtodeglat;
         mb_coor_scale(verbose, camera_navlat, &mtodeglon, &mtodeglat);
-        double pg_xtrack_offset = headingx * (process->image_left_navlon - camera_navlon) / mtodeglon
-                                    + headingx * (process->image_left_navlon - camera_navlon) / mtodeglon;
-        double pg_ltrack_offset = (process->image_left_navlat - camera_navlat) / mtodeglat;
+        double pg_east_offset = (process->image_left_navlon - camera_navlon) / mtodeglon;
+        double pg_north_offset = (process->image_left_navlat - camera_navlat) / mtodeglat;
+        double pg_xtrack_offset = headingy * pg_east_offset - headingx * pg_north_offset;
+        double pg_ltrack_offset = headingx * pg_east_offset + headingy * pg_north_offset;
         double pg_z_offset = process->image_left_sensordepth - camera_sensordepth;
-        pg_z_offset = process->image_left_sensordepth - camera_sensordepth;
+        // Camera 0 is at +0.5 * T from the rig center in the camera 0 frame
+        // (x right, y down, z forward along the optical axis). The soundings use
+        // x right as acrosstrack, y up (image rows reversed) as alongtrack, and
+        // z as depth, so the y component changes sign.
         pg_xtrack_offset += 0.5 * (control->T.at<double>(0));
-        pg_ltrack_offset += 0.5 * (control->T.at<double>(1));
+        pg_ltrack_offset -= 0.5 * (control->T.at<double>(1));
         pg_z_offset += 0.5 * (control->T.at<double>(2));
 
         Scalar avgPixelIntensityLeft = mean(img1);
@@ -1001,8 +1010,8 @@ void process_stereopair(int verbose, struct mbpg_process_struct *process,
 
                     /* calculate bathymetry */
                     sounding->depth = range * cos(alphar) * sin(betar) + pg_z_offset;
-                    sounding->alongtrack = range * sin(alphar) + pg_xtrack_offset;
-                    sounding->acrosstrack = range * cos(alphar) * cos(betar) + pg_ltrack_offset;
+                    sounding->alongtrack = range * sin(alphar) + pg_ltrack_offset;
+                    sounding->acrosstrack = range * cos(alphar) * cos(betar) + pg_xtrack_offset;
                     sounding->beamflag = MB_FLAG_NONE;
                     sounding->red = 0;
                     sounding->green = 0;
@@ -1205,7 +1214,6 @@ int main(int argc, char** argv)
      *         --algorithm-speckle-range=value
      *         --algorithm-disp-12-max-diff=value
      *         --algorithm-texture-threshold=value
-     *         --good-fraction-threshold=value
      */
     static struct option options[] =
         {
@@ -1250,7 +1258,6 @@ int main(int argc, char** argv)
         {"algorithm-speckle-range",         required_argument,    NULL, 0},
         {"algorithm-disp-12-max-diff",      required_argument,    NULL, 0},
         {"algorithm-texture-threshold",     required_argument,    NULL, 0},
-        {"good-fraction-threshold",         required_argument,    NULL, 0},
         { NULL,                             0,                    NULL, 0}
         };
 
@@ -1301,10 +1308,12 @@ int main(int argc, char** argv)
             /* threads */
             else if (strcmp("threads", options[option_index].name) == 0)
                 {
-                sscanf (optarg,"%d", &numThreads);
+                int nthreads = 1;
+                sscanf (optarg,"%d", &nthreads);
+                numThreads = (nthreads > 1) ? (unsigned int)nthreads : 1;
+                numThreads = MIN(numThreads, MIN(numConcurrency, MB_THREAD_MAX));
                 if (numThreads < 1)
                     numThreads = 1;
-                numThreads = MIN(numThreads, MIN(numConcurrency, MB_THREAD_MAX));
                 }
 
             /*-------------------------------------------------------

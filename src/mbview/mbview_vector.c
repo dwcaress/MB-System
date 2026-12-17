@@ -45,6 +45,7 @@
 #include <windows.h>
 #endif
 
+#ifndef MBVIEW_NO_MOTIF
 #include <X11/StringDefs.h>
 #include <X11/cursorfont.h>
 #include <Xm/Xm.h>
@@ -58,20 +59,23 @@
 #include <Xm/PushB.h>
 #include <Xm/Separator.h>
 #include <Xm/List.h>
+#else
+#include "mbv_xtypes.h"
+#endif
 #include "MB3DView.h"
 #include "MB3DSiteList.h"
 #include "MB3DRouteList.h"
 #include "MB3DNavList.h"
 
-#include <GL/gl.h>
-#include <GL/glu.h>
-#ifndef WIN32
-#include <GL/glx.h>
-#endif
+#include "mbv_gl.h"
+#ifndef MBVIEW_NO_MOTIF
 #include "mb_glwdrawa.h"
+#endif
 
 #include "mbview.h"
 #include "mbviewprivate.h"
+#include "mbv_draw.h"
+#include "mbv_ui.h"
 
 /*------------------------------------------------------------------------------*/
 int mbview_getvectorcount(int verbose, size_t instance, int *nvector, int *error) {
@@ -219,7 +223,7 @@ int mbview_freevectorarrays(int verbose, double **veclon, double **veclat, doubl
 /*------------------------------------------------------------------------------*/
 int mbview_addvector(int verbose, size_t instance, int npoint, double *veclon, double *veclat, double *vecz, double *vecdata,
                      int veccolor, int vecsize, mb_path vecname, double vecdatamin, double vecdatamax, int *error) {
-	if (verbose >= 0) {
+	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
 		fprintf(stderr, "dbg2  Input arguments:\n");
@@ -256,6 +260,7 @@ int mbview_addvector(int verbose, size_t instance, int npoint, double *veclon, d
 		                (void **)&(shared.shareddata.vectors), error);
 		if (status == MB_FAILURE) {
 			shared.shareddata.nvector_alloc = 0;
+			shared.shareddata.nvector = 0;
 		} else {
 			for (int i = shared.shareddata.nvector; i < shared.shareddata.nvector_alloc; i++) {
 				shared.shareddata.vectors[i].active = false;
@@ -272,20 +277,29 @@ int mbview_addvector(int verbose, size_t instance, int npoint, double *veclon, d
 	}
 
 	/* allocate memory to for vec arrays */
-	if (shared.shareddata.vectors[ivec].npoints_alloc < npoint) {
+	if (status == MB_SUCCESS && shared.shareddata.vectors[ivec].npoints_alloc < npoint) {
 		shared.shareddata.vectors[ivec].npoints_alloc = npoint;
 		status = mb_reallocd(mbv_verbose, __FILE__, __LINE__,
 		                     shared.shareddata.vectors[ivec].npoints_alloc * sizeof(struct mbview_vectorpointw_struct),
 		                     (void **)&(shared.shareddata.vectors[ivec].vectorpts), error);
-		status = mb_reallocd(mbv_verbose, __FILE__, __LINE__,
-		                     shared.shareddata.vectors[ivec].npoints_alloc * sizeof(struct mbview_linesegmentw_struct),
-		                     (void **)&(shared.shareddata.vectors[ivec].segments), error);
-		for (int j = 0; j < shared.shareddata.vectors[ivec].npoints_alloc - 1; j++) {
-			shared.shareddata.vectors[ivec].segments[j].nls = 0;
-			shared.shareddata.vectors[ivec].segments[j].nls_alloc = 0;
-			shared.shareddata.vectors[ivec].segments[j].lspoints = NULL;
-			shared.shareddata.vectors[ivec].segments[j].endpoints[0] = shared.shareddata.vectors[ivec].vectorpts[j].point;
-			shared.shareddata.vectors[ivec].segments[j].endpoints[1] = shared.shareddata.vectors[ivec].vectorpts[j + 1].point;
+		if (status == MB_SUCCESS)
+			status = mb_reallocd(mbv_verbose, __FILE__, __LINE__,
+			                     shared.shareddata.vectors[ivec].npoints_alloc * sizeof(struct mbview_linesegmentw_struct),
+			                     (void **)&(shared.shareddata.vectors[ivec].segments), error);
+		if (status == MB_SUCCESS) {
+			for (int j = 0; j < shared.shareddata.vectors[ivec].npoints_alloc; j++) {
+				shared.shareddata.vectors[ivec].segments[j].nls = 0;
+				shared.shareddata.vectors[ivec].segments[j].nls_alloc = 0;
+				shared.shareddata.vectors[ivec].segments[j].lspoints = NULL;
+			}
+		}
+		else {
+			int error2 = MB_ERROR_NO_ERROR;
+			if (shared.shareddata.vectors[ivec].vectorpts != NULL)
+				mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(shared.shareddata.vectors[ivec].vectorpts), &error2);
+			if (shared.shareddata.vectors[ivec].segments != NULL)
+				mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(shared.shareddata.vectors[ivec].segments), &error2);
+			shared.shareddata.vectors[ivec].npoints_alloc = 0;
 		}
 	}
 
@@ -350,6 +364,12 @@ int mbview_addvector(int verbose, size_t instance, int npoint, double *veclon, d
 			shared.shareddata.vectors[ivec].vectorpts[i].point.zdisplay[instance]);*/
 
 			/* ************************************************* */
+		}
+
+		/* set segment endpoints now that all vector points are populated */
+		for (int j = 0; j < shared.shareddata.vectors[ivec].npoints - 1; j++) {
+			shared.shareddata.vectors[ivec].segments[j].endpoints[0] = shared.shareddata.vectors[ivec].vectorpts[j].point;
+			shared.shareddata.vectors[ivec].segments[j].endpoints[1] = shared.shareddata.vectors[ivec].vectorpts[j + 1].point;
 		}
 
 		/* make vecs viewable */
@@ -517,7 +537,7 @@ int mbview_pick_vector_select(size_t instance, int select, int which, int xpixel
 			data->pickinfo_mode = data->pick_type;
 			shared.shareddata.vector_selected = MBV_SELECT_NONE;
 			shared.shareddata.vector_point_selected = MBV_SELECT_NONE;
-			XBell(view->dpy, 100);
+			mbv_ui_bell(instance);
 		}
 	}
 
@@ -525,7 +545,7 @@ int mbview_pick_vector_select(size_t instance, int select, int which, int xpixel
 	else {
 		shared.shareddata.vector_selected = MBV_SELECT_NONE;
 		shared.shareddata.vector_point_selected = MBV_SELECT_NONE;
-		XBell(view->dpy, 100);
+		mbv_ui_bell(instance);
 		for (int i = 0; i < shared.shareddata.nvector; i++) {
 			for (int j = 0; j < shared.shareddata.vectors[i].npoints; j++) {
 				shared.shareddata.vectors[i].vectorpts[j].selected = false;
@@ -628,8 +648,19 @@ int mbview_vector_delete(size_t instance, int ivec) {
 
 	/* delete vec if its the same as previously selected */
 	if (ivec >= 0 && ivec < shared.shareddata.nvector) {
-		/* free memory for deleted vec */
+		/* free memory for deleted vec, including each segment's own drape
+		    buffer - not currently populated for vectors, but freed here
+		    defensively to match mbview_nav_delete()/mbview_deleteallroutes()
+		    in case vector draping is ever wired up */
 		int error = MB_ERROR_NO_ERROR;
+		for (int j = 0; j < shared.shareddata.vectors[ivec].npoints_alloc; j++) {
+			struct mbview_linesegmentw_struct *segment = &shared.shareddata.vectors[ivec].segments[j];
+			if (segment->nls_alloc > 0 && segment->lspoints != NULL) {
+				mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(segment->lspoints), &error);
+				segment->nls = 0;
+				segment->nls_alloc = 0;
+			}
+		}
 		mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(shared.shareddata.vectors[ivec].vectorpts), &error);
 		mb_freed(mbv_verbose, __FILE__, __LINE__, (void **)&(shared.shareddata.vectors[ivec].segments), &error);
 
@@ -643,8 +674,12 @@ int mbview_vector_delete(size_t instance, int ivec) {
 		shared.shareddata.vectors[shared.shareddata.nvector - 1].color = MBV_COLOR_RED;
 		shared.shareddata.vectors[shared.shareddata.nvector - 1].size = 4;
 		shared.shareddata.vectors[shared.shareddata.nvector - 1].name[0] = '\0';
+		shared.shareddata.vectors[shared.shareddata.nvector - 1].format = 0;
 		shared.shareddata.vectors[shared.shareddata.nvector - 1].npoints = 0;
 		shared.shareddata.vectors[shared.shareddata.nvector - 1].npoints_alloc = 0;
+		shared.shareddata.vectors[shared.shareddata.nvector - 1].nselected = 0;
+		shared.shareddata.vectors[shared.shareddata.nvector - 1].datamin = 0.0;
+		shared.shareddata.vectors[shared.shareddata.nvector - 1].datamax = 0.0;
 		shared.shareddata.vectors[shared.shareddata.nvector - 1].vectorpts = NULL;
 		shared.shareddata.vectors[shared.shareddata.nvector - 1].segments = NULL;
 
@@ -699,11 +734,7 @@ int mbview_drawvector(size_t instance, int rez) {
 		const double ballsize = 0.001 * sqrt(xx * xx + yy * yy);
 
 		/* make list for ball */
-		glNewList((GLuint)MBV_GLLIST_VECTORBALL, GL_COMPILE);
-		GLUquadricObj *globj = gluNewQuadric();
-		gluSphere(globj, ballsize, 10, 10);
-		gluDeleteQuadric(globj);
-		glEndList();
+		mbv_draw_marker_sphere(MBV_GLLIST_VECTORBALL, ballsize, 10, 10);
 
 		/* loop over the vecs plotting xyz vectors */
 		for (int ivec = 0; ivec < shared.shareddata.nvector; ivec++) {
@@ -727,11 +758,11 @@ int mbview_drawvector(size_t instance, int rez) {
   				if (shared.shareddata.vectors[ivec].vectorpts[jpoint].selected ||
   				    (jpoint < shared.shareddata.vectors[ivec].npoints - 1 &&
   				     shared.shareddata.vectors[ivec].vectorpts[jpoint + 1].selected)) {
-  					glColor3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
+  					mbv_draw_color3f(colortable_object_red[MBV_COLOR_RED], colortable_object_green[MBV_COLOR_RED],
   					          colortable_object_blue[MBV_COLOR_RED]);
   				}
   				else {
-  					glColor3f(red, green, blue);
+  					mbv_draw_color3f(red, green, blue);
   				}
 
   				/* draw points in line */
@@ -740,13 +771,10 @@ int mbview_drawvector(size_t instance, int rez) {
   				        (float)(shared.shareddata.vectors[ivec].vectorpts[jpoint].point.zdisplay[instance])); */
 
   				/* draw points as balls */
-  				glTranslatef((float)(shared.shareddata.vectors[ivec].vectorpts[jpoint].point.xdisplay[instance]),
-  				             (float)(shared.shareddata.vectors[ivec].vectorpts[jpoint].point.ydisplay[instance]),
-  				             (float)(shared.shareddata.vectors[ivec].vectorpts[jpoint].point.zdisplay[instance]));
-  				glCallList((GLuint)MBV_GLLIST_VECTORBALL);
-  				glTranslatef((float)(-shared.shareddata.vectors[ivec].vectorpts[jpoint].point.xdisplay[instance]),
-  				             (float)(-shared.shareddata.vectors[ivec].vectorpts[jpoint].point.ydisplay[instance]),
-  				             (float)(-shared.shareddata.vectors[ivec].vectorpts[jpoint].point.zdisplay[instance]));
+  				mbv_draw_marker(MBV_GLLIST_VECTORBALL,
+  				                (float)(shared.shareddata.vectors[ivec].vectorpts[jpoint].point.xdisplay[instance]),
+  				                (float)(shared.shareddata.vectors[ivec].vectorpts[jpoint].point.ydisplay[instance]),
+  				                (float)(shared.shareddata.vectors[ivec].vectorpts[jpoint].point.zdisplay[instance]));
   			}
   			/* glEnd();*/
   		}

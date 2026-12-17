@@ -29,6 +29,9 @@
 #ifndef MBVIEW_MBVIEWPRIVATE_H_
 #define MBVIEW_MBVIEWPRIVATE_H_
 
+#include "MB3DGisList.h"
+#include "mbv_marks.h"
+
 /* OpenGL Error checking */
 /* #define MBV_GET_GLX_ERRORS	1 */
 /* #define MBV_DEBUG_GLX		1 */
@@ -46,12 +49,15 @@
 #define MBV_OPENGL_ZPROFILE1 -100.0
 #define MBV_OPENGL_ZPROFILE2 -200.0
 
-/* OpenGL list IDs */
-#define MBV_GLLIST_SITESMALL (3 * MBV_MAX_WINDOWS + 0)
-#define MBV_GLLIST_SITELARGE (3 * MBV_MAX_WINDOWS + 1)
-#define MBV_GLLIST_ROUTESMALL (3 * MBV_MAX_WINDOWS + 2)
-#define MBV_GLLIST_ROUTELARGE (3 * MBV_MAX_WINDOWS + 3)
-#define MBV_GLLIST_VECTORBALL (3 * MBV_MAX_WINDOWS + 4)
+/* OpenGL list IDs - the grid lists of each instance use 3 * instance + 1
+    to 3 * instance + 3, i.e. up to 3 * MBV_MAX_WINDOWS, so these start above */
+#define MBV_GLLIST_SITESMALL (3 * MBV_MAX_WINDOWS + 1)
+#define MBV_GLLIST_SITELARGE (3 * MBV_MAX_WINDOWS + 2)
+#define MBV_GLLIST_ROUTESMALL (3 * MBV_MAX_WINDOWS + 3)
+#define MBV_GLLIST_ROUTELARGE (3 * MBV_MAX_WINDOWS + 4)
+#define MBV_GLLIST_VECTORBALL (3 * MBV_MAX_WINDOWS + 5)
+#define MBV_GLLIST_GISPOINTSMALL (3 * MBV_MAX_WINDOWS + 6)
+#define MBV_GLLIST_GISPOINTLARGE (3 * MBV_MAX_WINDOWS + 7)
 
 #define MBV_REZ_NONE 0
 #define MBV_REZ_LOW 1
@@ -65,6 +71,76 @@
 #define MBV_BACKGROUND_ZSCALE 1
 #define MBV_BACKGROUND_COLOR 2
 #define MBV_BACKGROUND_FULLPLOT 3
+
+/* values of the colour bounds and contour interval dialog (mbview_colorboundsapply) */
+struct mbview_colorbounds_values {
+	mb_path datamin;
+	mb_path datamax;
+	mb_path contours;
+	int data_htoc;
+	mb_path slopemin;
+	mb_path slopemax;
+	int slope_htoc;
+	mb_path overlaymin;
+	mb_path overlaymax;
+	int overlay_htoc;
+};
+
+/* values of the shading parameters dialog (mbview_shadeparmsapply) */
+struct mbview_shadeparms_values {
+	mb_path illum_amp;
+	mb_path illum_azi;
+	mb_path illum_elev;
+	mb_path slope_amp;
+	mb_path overlay_amp;
+	mb_path overlay_center;
+	int overlay_shade_htoc;
+};
+
+/* values of the 3D view parameters dialog (mbview_3dparmsapply) */
+struct mbview_3dparms_values {
+	mb_path model_azimuth;
+	mb_path model_elevation;
+	mb_path view_azimuth;
+	mb_path view_elevation;
+	mb_path exaggeration;
+	mb_path view_3doffsetx;
+	mb_path view_3doffsety;
+	mb_path model_3dzoom;
+	mb_path view_3dzoom;
+};
+
+/* values of the 2D view parameters dialog (mbview_2dparmsapply) */
+struct mbview_2dparms_values {
+	mb_path view_2doffsetx;
+	mb_path view_2doffsety;
+	mb_path view_2dzoom;
+};
+
+/* the rows of a list window: the text of each row and the row to select */
+struct mbview_listrows {
+	int nrows;    /* number of rows */
+	int nalloc;   /* rows allocated */
+	char **row;   /* the text of each row */
+	int selected; /* list position (1 for the first row) to select and show, 0 for none */
+};
+
+/* profile controls (mbview_setprofilecontrol) */
+#define MBV_PROFILE_CONTROL_WIDTH 0        /* width multiple, 1 to 5 */
+#define MBV_PROFILE_CONTROL_SLOPE 1        /* slope threshold in hundredths */
+#define MBV_PROFILE_CONTROL_EXAGGERATION 2 /* vertical exaggeration in tenths */
+
+/* view toggles of the View menu (mbview_setviewtoggle) */
+#define MBV_VIEWTOGGLE_CONTOUR 0
+#define MBV_VIEWTOGGLE_SITE 1
+#define MBV_VIEWTOGGLE_ROUTE 2
+#define MBV_VIEWTOGGLE_NAV 3
+#define MBV_VIEWTOGGLE_NAVSWATHBOUNDS 4
+#define MBV_VIEWTOGGLE_NAVDRAPE 5
+#define MBV_VIEWTOGGLE_VECTOR 6
+#define MBV_VIEWTOGGLE_POLYLINE 7
+#define MBV_VIEWTOGGLE_POLYGON 8
+#define MBV_VIEWTOGGLE_GISPOINT 9
 
 #define MBV_PICK_IDIVISION 15
 #define MBV_PICK_DIVISION ((double)MBV_PICK_IDIVISION)
@@ -101,6 +177,7 @@ struct mbview_shared_struct {
 	int init_sitelist;
 	int init_routelist;
 	int init_navlist;
+	int init_gislist[MBV_GISLAYER_GISPOINT + 1]; /* indexed by MBV_GISLAYER_* */
 
 	/* global lon lat print style */
 	int lonlatstyle;
@@ -118,6 +195,9 @@ struct mbview_shared_struct {
 	Widget topLevelShell_navlist;
 	Widget mainWindow_navlist;
 	MB3DNavListData mb3d_navlist;
+	Widget topLevelShell_gislist[MBV_GISLAYER_GISPOINT + 1];
+	Widget mainWindow_gislist[MBV_GISLAYER_GISPOINT + 1];
+	MB3DGisListData mb3d_gislist[MBV_GISLAYER_GISPOINT + 1];
 };
 
 /* structure to hold instances of mbview windows */
@@ -283,6 +363,22 @@ struct mbview_world_struct {
 	int button_move_y;
 	int button_up_x;
 	int button_up_y;
+
+	/* what changed for users outside the drawing code (mbv_marks.h): a renderer
+	   that keeps its own copy of the node arrays, and the terrain pick on the
+	   CPU. The drawing code does not read them. Kept last so that no field the
+	   drawing uses moves: the hot loops are sensitive to the layout. */
+	struct mbv_marks marks;
+
+	/* the contour segments of each resolution (low, high, full), kept only
+	   where a renderer fills batches (mbv_draw.h) instead of drawing with
+	   OpenGL, which compiles them into display lists: x, y and z of each
+	   vertex, two vertices per segment, and the generation they were made in
+	   (mbview_contour_segments). Kept last, as the marks. */
+	float *contour_segments[3];
+	size_t contour_nvertex[3];
+	uint64_t contour_generation[3];
+	uint64_t contour_generations;
 };
 
 /* library variables */
@@ -422,7 +518,48 @@ int mbview_action_sensitivity(size_t instance);
 int mbview_set_widgets(int verbose, size_t instance, int *error);
 int mbview_addaction(int verbose, size_t instance, void(mbview_action_notify)(Widget, XtPointer, XtPointer), char *label,
                      int sensitive, int *error);
+int mbview_addactionseparator(int verbose, size_t instance, int *error);
 int mbview_setstate(int verbose, size_t instance, int mask, int value, int *error);
+int mbview_setmousemode(size_t instance, int mode);
+int mbview_setdisplaymode(size_t instance, int mode);
+int mbview_setgridmode(size_t instance, int grid_mode);
+int mbview_sethistogram(size_t instance, bool value);
+int mbview_setshademode(size_t instance, int shade_mode);
+int mbview_setcolortable(size_t instance, int colortable);
+int mbview_setviewtoggle(size_t instance, int toggle, bool value);
+int mbview_resetview(size_t instance);
+int mbview_fullrender(size_t instance);
+bool mbview_actionsensitive(size_t instance, int iaction);
+int mbview_colorboundsapply(size_t instance, const struct mbview_colorbounds_values *values);
+int mbview_shadeparmsapply(size_t instance, const struct mbview_shadeparms_values *values);
+int mbview_3dparmsapply(size_t instance, const struct mbview_3dparms_values *values);
+int mbview_2dparmsapply(size_t instance, const struct mbview_2dparms_values *values);
+int mbview_setresolution(size_t instance, int lorez_dimension, int hirez_dimension, int lorez_navdecimate, int hirez_navdecimate);
+int mbview_setdisplayprojection(size_t instance, int projection);
+int mbview_setlonlatstyle(size_t instance, int style);
+int mbview_setprofilecontrol(size_t instance, int control, int value);
+int mbview_listrows_add(struct mbview_listrows *rows, const char *text);
+void mbview_listrows_free(struct mbview_listrows *rows);
+int mbview_sitelist_rows(struct mbview_listrows *rows);
+int mbview_routelist_rows(struct mbview_listrows *rows);
+int mbview_navlist_rows(struct mbview_listrows *rows);
+int mbview_sitelist_select(int position_count, int *position_list);
+int mbview_sitelist_delete(int position_count, int *position_list);
+int mbview_routelist_select(int position_count, int *position_list);
+int mbview_routelist_delete(int position_count, int *position_list);
+int mbview_navlist_select(int position_count, int *position_list);
+int mbview_navlist_delete(int position_count, int *position_list);
+const char *mbview_gislist_title(int type);
+const char *mbview_gislist_header(int type);
+void mbview_gislist_redraw(void);
+int mbview_gislist_rows(int type, struct mbview_listrows *rows);
+int mbview_gislist_select(int type, int position_count, const int *position_list);
+int mbview_gislist_showhide(int type, int position_count, const int *position_list);
+int mbview_gislist_delete(int type, int position_count, const int *position_list);
+int mbview_gislist_toroutes(int type, int position_count, const int *position_list);
+int mbview_routelist_topolylines(int position_count, const int *position_list);
+/* Motif only (mbv_ui_motif.c) */
+void mbv_ui_motif_fill_list(Widget list, const struct mbview_listrows *rows);
 int mbview_addpicknotify(int verbose, size_t instance, int picktype, void(mbview_pick_notify)(size_t), int *error);
 int mbview_setsensitivitynotify(int verbose, size_t instance, void(mbview_sensitivity_notify)(), int *error);
 void mbview_resize(Widget w, XtPointer client_data, XEvent *event, Boolean *unused);
@@ -457,6 +594,9 @@ void do_mbview_route(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_nav(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_navdrape(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_vector(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_polyline(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_polygon(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_gispoint(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_colortable_haxby(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_colortable_bright(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_colortable_muted(Widget w, XtPointer client_data, XtPointer call_data);
@@ -477,6 +617,9 @@ void set_mbview_nav_view_mode(size_t instance, int mode);
 void set_mbview_navswathbounds_view_mode(size_t instance, int mode);
 void set_mbview_navdrape_view_mode(size_t instance, int mode);
 void set_mbview_vector_view_mode(size_t instance, int mode);
+void set_mbview_polyline_view_mode(size_t instance, int mode);
+void set_mbview_polygon_view_mode(size_t instance, int mode);
+void set_mbview_gispoint_view_mode(size_t instance, int mode);
 void set_mbview_display_mode(size_t instance, int mode);
 void set_mbview_colortable(size_t instance, int mode);
 void set_mbview_colortable_mode(size_t instance, int mode);
@@ -511,6 +654,20 @@ void do_mbview_navlist_delete(Widget w, XtPointer client_data, XtPointer call_da
 void do_mbview_sitelist_popdown(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_routelist_popdown(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_navlist_popdown(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_routelist_topolylines(Widget w, XtPointer client_data, XtPointer call_data);
+
+/* mbview_gislist.c function prototypes */
+int mbview_gislist_create(void);
+void mbview_gislist_reset(bool mode);
+void mbview_gislist_popdownall(void);
+void mbview_gis_routelistbutton(void);
+void mbview_gis_setviewmode(int type, int mode);
+void do_mbview_gislistpopup(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_gislistselect(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_gislist_showhide(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_gislist_delete(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_gislist_toroutes(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbview_gislist_popdown(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_full_render(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_reset_view(Widget w, XtPointer client_data, XtPointer call_data);
 void do_mbview_clearpicks(Widget w, XtPointer client_data, XtPointer call_data);
@@ -608,11 +765,16 @@ int mbview_getcolor_histogram(double value, double min, double max, int colortab
 int mbview_applyshade(double intensity, float *r, float *g, float *b);
 int mbview_getsecondaryvalue(struct mbview_world_struct *view, struct mbview_struct *data, int i, int j, double *secondary_value);
 int mbview_contour(size_t instance, int rez);
+int mbview_contour_segments(int verbose, size_t instance, int rez, const float **xyz, size_t *nvertex,
+                            uint64_t *generation, int *error);
+void mbview_contour_free_segments(size_t instance);
 int mbview_getzdata(size_t instance, double xgrid, double ygrid, bool *found, double *zdata);
 
 /* mbview_plot.c function prototypes */
 int mbview_reset_glx(size_t instance);
+void mbview_debug_glgeometry(size_t instance, const char *tag);
 int mbview_drawdata(size_t instance, int rez);
+int mbview_prepare_nodes(int verbose, size_t instance, int i0, int i1, int j0, int j1, int stride, int *error);
 int mbview_plotlowall(size_t instance);
 int mbview_plotlowhighall(size_t instance);
 int mbview_plothighall(size_t instance);
@@ -620,6 +782,8 @@ int mbview_plotlow(size_t instance);
 int mbview_plotlowhigh(size_t instance);
 int mbview_plothigh(size_t instance);
 int mbview_plotfull(size_t instance);
+int mbview_camera(size_t instance, double projection[16], double modelview[16]);
+int mbview_profile_camera(size_t instance, double projection[16], double modelview[16]);
 int mbview_plot(size_t instance, int rez);
 int mbview_findpoint(size_t instance, int xpixel, int ypixel, bool *found, double *xgrid, double *ygrid, double *xlon,
                      double *ylat, double *zdata, double *xdisplay, double *ydisplay, double *zdisplay);
@@ -700,6 +864,19 @@ int mbview_route_setdistance(size_t instance, int working_route);
 int mbview_drawroute(size_t instance, int rez);
 int mbview_updateroutelist(void);
 
+/* mbview_polyline.c, mbview_polygon.c, and mbview_gispoint.c function prototypes */
+int mbview_gis_checkparts(int npart, const int *partstart, int npoint, int minpartpoints);
+void mbview_gis_setpointw(size_t instance, double lon, double lat, struct mbview_pointw_struct *pointw);
+int mbview_gis_drapesegments(size_t instance, int npart, const int *partstart, int npoints, struct mbview_pointw_struct *points,
+                             struct mbview_linesegmentw_struct *segments);
+void mbview_gis_freesegments(int nsegments, struct mbview_linesegmentw_struct *segments);
+void mbview_gis_drawlines(size_t instance, int npart, const int *partstart, int npoints,
+                          struct mbview_pointw_struct *points, struct mbview_linesegmentw_struct *segments, int icolor,
+                          int size);
+int mbview_drawpolyline(size_t instance, int rez);
+int mbview_drawpolygon(size_t instance, int rez);
+int mbview_drawgispoint(size_t instance, int rez);
+
 /* mbview_site.c function prototypes */
 int mbview_getsitecount(int verbose, size_t instance, int *nsite, int *error);
 int mbview_allocsitearrays(int verbose, int nsite, double **sitelon, double **sitelat, double **sitetopo, int **sitecolor,
@@ -734,6 +911,7 @@ int mbview_reset_prglx(size_t instance);
 int mbview_destroy_prglx(size_t instance);
 int mbview_plotprofile(size_t instance);
 int mbview_profile_text(size_t instance);
+int mbview_profile_markgaps(size_t instance);
 
 XtPointer BX_CONVERT(Widget w, char *from_string, char *to_type, int to_size, Boolean *success);
 

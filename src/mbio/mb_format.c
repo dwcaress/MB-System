@@ -64,7 +64,7 @@ const int format_alias_table[] = {
 
 /* local prototypes not found in mb_define.h */
 #ifdef WIN32
-void cvt_to_nix_path(char *path);
+void mb_cvt_to_nix_path(char *path);
 #endif  /* WIN32 */
 
 /*--------------------------------------------------------------------*/
@@ -348,6 +348,12 @@ int mb_format_register(int verbose, int *format, void *mbio_ptr, int *error) {
   else if (*format == MBF_XTFB1624) {
     status = mbr_register_xtfb1624(verbose, mbio_ptr, error);
   }
+  else if (*format == MBF_HISASALL) {
+    status = mbr_register_hisasall(verbose, mbio_ptr, error);
+  }
+  else if (*format == MBF_SIMEKRAW) {
+    status = mbr_register_simekraw(verbose, mbio_ptr, error);
+  }
   else if (*format == MBF_SWPLSSXI) {
     status = mbr_register_swplssxi(verbose, mbio_ptr, error);
   }
@@ -380,6 +386,12 @@ int mb_format_register(int verbose, int *format, void *mbio_ptr, int *error) {
   }
   else if (*format == MBF_KEMKMALL) {
     status = mbr_register_kemkmall(verbose, mbio_ptr, error);
+  }
+  else if (*format == MBF_R2SONICR) {
+    status = mbr_register_r2sonicr(verbose, mbio_ptr, error);
+  }
+  else if (*format == MBF_R2SONICP) {
+    status = mbr_register_r2sonicp(verbose, mbio_ptr, error);
   }
   else {
     status = MB_FAILURE;
@@ -938,6 +950,18 @@ int mb_format_info(int verbose, int *format, int *system, int *beams_bath_max, i
                                platform_source, nav_source, sensordepth_source, heading_source, attitude_source, svp_source,
                                beamwidth_xtrack, beamwidth_ltrack, error);
   }
+  else if (*format == MBF_HISASALL) {
+    status = mbr_info_hisasall(verbose, system, beams_bath_max, beams_amp_max, pixels_ss_max, format_name, system_name,
+                               format_description, numfile, filetype, variable_beams, traveltime, beam_flagging,
+                               platform_source, nav_source, sensordepth_source, heading_source, attitude_source, svp_source,
+                               beamwidth_xtrack, beamwidth_ltrack, error);
+  }
+  else if (*format == MBF_SIMEKRAW) {
+    status = mbr_info_simekraw(verbose, system, beams_bath_max, beams_amp_max, pixels_ss_max, format_name, system_name,
+                               format_description, numfile, filetype, variable_beams, traveltime, beam_flagging,
+                               platform_source, nav_source, sensordepth_source, heading_source, attitude_source, svp_source,
+                               beamwidth_xtrack, beamwidth_ltrack, error);
+  }
   else if (*format == MBF_SWPLSSXI) {
     status = mbr_info_swplssxi(verbose, system, beams_bath_max, beams_amp_max, pixels_ss_max, format_name, system_name,
                                format_description, numfile, filetype, variable_beams, traveltime, beam_flagging,
@@ -1000,6 +1024,18 @@ int mb_format_info(int verbose, int *format, int *system, int *beams_bath_max, i
   }
   else if (*format == MBF_KEMKMALL) {
     status = mbr_info_kemkmall(verbose, system, beams_bath_max, beams_amp_max, pixels_ss_max, format_name, system_name,
+                  format_description, numfile, filetype, variable_beams, traveltime, beam_flagging,
+                  platform_source, nav_source, sensordepth_source, heading_source, attitude_source, svp_source,
+                  beamwidth_xtrack, beamwidth_ltrack, error);
+  }
+  else if (*format == MBF_R2SONICR) {
+    status = mbr_info_r2sonicr(verbose, system, beams_bath_max, beams_amp_max, pixels_ss_max, format_name, system_name,
+                  format_description, numfile, filetype, variable_beams, traveltime, beam_flagging,
+                  platform_source, nav_source, sensordepth_source, heading_source, attitude_source, svp_source,
+                  beamwidth_xtrack, beamwidth_ltrack, error);
+  }
+  else if (*format == MBF_R2SONICP) {
+    status = mbr_info_r2sonicp(verbose, system, beams_bath_max, beams_amp_max, pixels_ss_max, format_name, system_name,
                   format_description, numfile, filetype, variable_beams, traveltime, beam_flagging,
                   platform_source, nav_source, sensordepth_source, heading_source, attitude_source, svp_source,
                   beamwidth_xtrack, beamwidth_ltrack, error);
@@ -1744,7 +1780,7 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
   }
 
   FILE *checkfp;
-  mb_path parfile;
+  mb_pathplus parfile;
   mb_path dummy;
   int pformat;
   struct stat statbuf;
@@ -1794,6 +1830,13 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
                 sonar2swap == MBSYS_SIMRAD3_EM2040 || sonar2 == MBSYS_SIMRAD3_EM2045 ||
                 sonar2swap == MBSYS_SIMRAD3_EM2045)
               *format = MBF_EM710RAW;
+            /* Kongsberg HISAS: 1032 files carry bathymetry (format 58), 2040 files
+               carry sidescan and navigation without bathymetry (format 212) */
+            else if (sonar2 == MBSYS_SIMRAD3_HISAS1032 || sonar2swap == MBSYS_SIMRAD3_HISAS1032
+                || sonar2 == MBSYS_SIMRAD3_HISAS1034 || sonar2swap == MBSYS_SIMRAD3_HISAS1034)
+              *format = MBF_EM710RAW;
+            else if (sonar2 == MBSYS_SIMRAD3_HISAS2040 || sonar2swap == MBSYS_SIMRAD3_HISAS2040)
+              *format = MBF_HISASALL;
             else if (type2 == EM_START || type2 == EM_STOP || type2 == EM_PARAMETER)
               *format = MBF_EMOLDRAW;
             else if (type2 == EM2_START || type2 == EM2_STOP || type2 == EM2_STOP2 || type2 == EM2_STATUS ||
@@ -1868,6 +1911,13 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
                 || sonar2 == MBSYS_SIMRAD3_EM2040 || sonar2swap == MBSYS_SIMRAD3_EM2040
                 || sonar2 == MBSYS_SIMRAD3_EM2045 || sonar2swap == MBSYS_SIMRAD3_EM2045)
               *format = MBF_EM710RAW;
+            /* Kongsberg HISAS: 1032 files carry bathymetry (format 58), 2040 files
+               carry sidescan and navigation without bathymetry (format 212) */
+            else if (sonar2 == MBSYS_SIMRAD3_HISAS1032 || sonar2swap == MBSYS_SIMRAD3_HISAS1032
+                || sonar2 == MBSYS_SIMRAD3_HISAS1034 || sonar2swap == MBSYS_SIMRAD3_HISAS1034)
+              *format = MBF_EM710RAW;
+            else if (sonar2 == MBSYS_SIMRAD3_HISAS2040 || sonar2swap == MBSYS_SIMRAD3_HISAS2040)
+              *format = MBF_HISASALL;
             else if (type2 == EM_START || type2 == EM_STOP || type2 == EM_PARAMETER)
               *format = MBF_EMOLDRAW;
             else if (type2 == EM2_START || type2 == EM2_STOP || type2 == EM2_STOP2 || type2 == EM2_STATUS ||
@@ -2728,6 +2778,59 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
     }
   }
 
+  /* look for a Simrad or Kongsberg single beam echosounder *.raw file: the
+     first datagram is a CON0 (EK60 family) or XML0 (EK80 family) datagram */
+  if (!found) {
+    int i;
+    if (strlen(filename) >= 5)
+      i = strlen(filename) - 4;
+    else
+      i = 0;
+    if ((suffix = strstr(&filename[i], ".raw")) != NULL || (suffix = strstr(&filename[i], ".RAW")) != NULL) {
+      suffix_len = strlen(suffix);
+      if (suffix_len == 4) {
+        if ((checkfp = fopen(filename, "rb")) != NULL) {
+          if (fread(buffer, 1, 8, checkfp) == 8 &&
+              (strncmp(&buffer[4], "CON0", 4) == 0 || strncmp(&buffer[4], "XML0", 4) == 0)) {
+            if (fileroot != NULL) {
+              strncpy(fileroot, filename, strlen(filename) - suffix_len);
+              fileroot[strlen(filename) - suffix_len] = '\0';
+            }
+            *format = MBF_SIMEKRAW;
+            found = true;
+          }
+          fclose(checkfp);
+        }
+      }
+    }
+  }
+
+  /* look for an R2Sonic *.bath or *.r2sc file: the first packet is a BTH0 packet */
+  if (!found) {
+    int i;
+    if (strlen(filename) >= 6)
+      i = strlen(filename) - 5;
+    else
+      i = 0;
+    if ((suffix = strstr(&filename[i], ".bath")) != NULL || (suffix = strstr(&filename[i], ".r2sc")) != NULL ||
+        (suffix = strstr(&filename[i], ".BATH")) != NULL || (suffix = strstr(&filename[i], ".R2SC")) != NULL) {
+      suffix_len = strlen(suffix);
+      if (suffix_len == 5) {
+        if ((checkfp = fopen(filename, "rb")) != NULL) {
+          if (fread(buffer, 1, 4, checkfp) == 4 && strncmp(buffer, "BTH0", 4) == 0) {
+            if (fileroot != NULL) {
+              strncpy(fileroot, filename, strlen(filename) - suffix_len);
+              fileroot[strlen(filename) - suffix_len] = '\0';
+            }
+            *format = MBF_R2SONICR;
+            found = true;
+          }
+          fclose(checkfp);
+        }
+      }
+    }
+  }
+
   /* look for a Imagex multibeam .83p format convention */
   if (!found) {
     int i;
@@ -2974,7 +3077,7 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
   }
 
   /* finally check for parameter file */
-  sprintf(parfile, "%s.par", filename);
+  snprintf(parfile, sizeof(parfile), "%s.par", filename);
   if (stat(parfile, &statbuf) == 0) {
     if ((checkfp = fopen(parfile, "r")) != NULL) {
       while ((result = fgets(buffer, MBP_FILENAMESIZE, checkfp)) == buffer) {
@@ -3086,12 +3189,32 @@ int mb_datalist_open(int verbose, void **datalist_ptr, char *path, int look_proc
 
     if ((datalist->fp = fopen(path, "r")) == NULL) {
       mb_freed(verbose, __FILE__, __LINE__, (void **)datalist_ptr, error);
+      datalist = NULL;
       status = MB_FAILURE;
       *error = MB_ERROR_OPEN_FAIL;
     }
     else {
-      strcpy(datalist->path, path);
-      datalist->open = true;
+      /* a datalist is text: refuse a binary file, usually a swath file given in
+          place of a datalist (regular files only, a pipe cannot be rewound) */
+      struct stat file_status;
+      if (stat(path, &file_status) == 0 && (file_status.st_mode & S_IFMT) == S_IFREG) {
+        char start[MB_PATH_MAXLINE];
+        const size_t nstart = fread(start, 1, sizeof(start), datalist->fp);
+        rewind(datalist->fp);
+        if (memchr(start, '\0', nstart) != NULL) {
+          fprintf(stderr, "\nMBIO Error: %s is not a datalist but a binary file.\n", path);
+          fprintf(stderr, "To use a single swath file, put its name into a datalist.\n");
+          fclose(datalist->fp);
+          mb_freed(verbose, __FILE__, __LINE__, (void **)datalist_ptr, error);
+          datalist = NULL;
+          status = MB_FAILURE;
+          *error = MB_ERROR_OPEN_FAIL;
+        }
+      }
+      if (status == MB_SUCCESS) {
+        snprintf(datalist->path, sizeof(mb_path), "%s", path);
+        datalist->open = true;
+      }
     }
   }
 
@@ -3299,7 +3422,7 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
   int pformat;
   struct stat file_status;
   int fstat;
-  int file_ok;
+  bool file_ok;
   bool rawspecified = false;
   bool processedspecified = false;
   int istart;
@@ -3374,12 +3497,19 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
             nscan = sscanf(&(buffer[istart]), "%s %d %lf", path, format, weight);
 
             /* get path */
+            file_ok = false;
             if (nscan >= 1 && path[0] != '/' && strrchr(datalist->path, '/') != NULL &&
                 (len = strrchr(datalist->path, '/') - datalist->path + 1) > 1) {
-              strcpy(tmpstr, path);
-              strncpy(path, datalist->path, len);
-              path[len] = '\0';
-              strcat(path, tmpstr);
+              /* skip an entry whose full path does not fit */
+              if (len + strlen(path) >= MB_PATH_MAXLINE) {
+                nscan = 0;
+              }
+              else {
+                strcpy(tmpstr, path);
+                strncpy(path, datalist->path, len);
+                path[len] = '\0';
+                strcat(path, tmpstr);
+              }
             }
 
             /* guess format if no format specified */
@@ -3416,7 +3546,7 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
             if (file_ok) {
               mb_pr_get_ofile(verbose, path, &pfile_specified, pfile, error);
               if (strlen(pfile) > 0 && pfile[0] != '/' && strrchr(path, '/') != NULL &&
-                  (len = strrchr(path, '/') - path + 1) > 1) {
+                  (len = strrchr(path, '/') - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
                 strcpy(tmpstr, pfile);
                 strncpy(pfile, path, len);
                 pfile[len] = '\0';
@@ -3575,7 +3705,7 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
   int pformat;
   struct stat file_status;
   int fstat;
-  int file_ok;
+  bool file_ok;
   bool rawspecified = false;
   bool processedspecified = false;
   bool altnavspecified = false;
@@ -3668,12 +3798,19 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
             }
 
             /* get path */
+            file_ok = false;
             if (nscan >= 1 && path[0] != '/' && strrchr(datalist->path, '/') != NULL &&
                 (len = strrchr(datalist->path, '/') - datalist->path + 1) > 1) {
-              strcpy(tmpstr, path);
-              strncpy(path, datalist->path, len);
-              path[len] = '\0';
-              strcat(path, tmpstr);
+              /* skip an entry whose full path does not fit */
+              if (len + strlen(path) >= MB_PATH_MAXLINE) {
+                nscan = 0;
+              }
+              else {
+                strcpy(tmpstr, path);
+                strncpy(path, datalist->path, len);
+                path[len] = '\0';
+                strcat(path, tmpstr);
+              }
             }
 
             /* guess format if no format specified */
@@ -3710,7 +3847,7 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
             if (file_ok) {
               mb_pr_get_ofile(verbose, path, &pfile_specified, pfile, error);
               if (strlen(pfile) > 0 && pfile[0] != '/' && strrchr(path, '/') != NULL &&
-                  (len = strrchr(path, '/') - path + 1) > 1) {
+                  (len = strrchr(path, '/') - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
                 strcpy(tmpstr, pfile);
                 strncpy(pfile, path, len);
                 pfile[len] = '\0';
@@ -3718,7 +3855,7 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
               }
 
               if (!pfile_specified && *format > 0) {
-                sprintf(pfile, "%sp.mb%d", path, *format);
+                snprintf(pfile, sizeof(pfile), "%sp.mb%d", path, *format);
                 pfile_specified = MB_YES;
               }
 
@@ -4051,7 +4188,7 @@ int mb_imagelist_read(int verbose, void *imagelist_ptr,
                   all work as well. */
               if (strncmp(buffer, "$SINGLE", 7) == 0
                   || strncmp(buffer, "#SINGLE", 7) == 0) {
-                  imagelist->leftrightstereo = MB_IMAGESTATUS_LEFT;
+                  imagelist->leftrightstereo = MB_IMAGESTATUS_SINGLE;
               }
               else if (strncmp(buffer, "$LEFT", 5) == 0
                   || strncmp(buffer, "#LEFT", 5) == 0) {
@@ -4154,7 +4291,7 @@ int mb_imagelist_read(int verbose, void *imagelist_ptr,
                           strcat(path1, tmpstr);
                       }
 
-                      /* check if path0 exists and can be opened */
+                      /* check if path1 exists and can be opened */
                       const int fstat = stat(path1, &file_status);
                       if (fstat == 0 && (file_status.st_mode & S_IFMT) != S_IFDIR && file_status.st_size > 0) {
                           *imagestatus = *imagestatus | MB_IMAGESTATUS_RIGHT;
@@ -4412,7 +4549,7 @@ int mb_imagelist_close(int verbose, void **imagelist_ptr, int *error) {
 
 /*--------------------------------------------------------------------*/
 #ifdef WIN32
-void cvt_to_nix_path(char *path) {
+void mb_cvt_to_nix_path(char *path) {
   /* Replace back slashes by slashes and trim first two chars in paths like "C:/path" */
   const size_t len = strlen(path);
 
@@ -4452,8 +4589,8 @@ int mb_get_relative_path(int verbose, char *path, char *ipwd, int *error) {
      because we trim the first 2 chars in strings like C:\blabla and don't put it back. But
      test have shown that it was maybe not necessary.
   */
-  cvt_to_nix_path(path);
-  cvt_to_nix_path(ipwd);
+  mb_cvt_to_nix_path(path);
+  mb_cvt_to_nix_path(ipwd);
 #endif
 
   int status = MB_SUCCESS;
@@ -4466,8 +4603,8 @@ int mb_get_relative_path(int verbose, char *path, char *ipwd, int *error) {
     bufptr = getcwd(path, MB_PATH_MAXLINE);
     assert(strlen(path) > 0);
 #ifdef WIN32
-    cvt_to_nix_path(path);
-    cvt_to_nix_path(bufptr);
+    mb_cvt_to_nix_path(path);
+    mb_cvt_to_nix_path(bufptr);
 #endif
     if (bufptr == NULL || strlen(path) + pathlen + 1 >= MB_PATH_MAXLINE) {
       strcpy(path, relativepath);
@@ -4491,8 +4628,8 @@ int mb_get_relative_path(int verbose, char *path, char *ipwd, int *error) {
     bufptr = getcwd(pwd, MB_PATH_MAXLINE);
     assert(strlen(pwd) > 0);
 #ifdef WIN32
-    cvt_to_nix_path(pwd);
-    cvt_to_nix_path(bufptr);
+    mb_cvt_to_nix_path(pwd);
+    mb_cvt_to_nix_path(bufptr);
 #endif
     if (bufptr == NULL || strlen(pwd) + pwdlen + 1 >= MB_PATH_MAXLINE) {
       strncpy(pwd, ipwd, MB_PATH_MAXLINE);
@@ -4598,8 +4735,8 @@ int mb_get_absolute_path(int verbose, char *path, char *ipwd, int *error) {
      because we trim the first 2 chars in strings like C:\blabla and don't put it back. But
      test have shown that it was maybe not necessary.
   */
-  cvt_to_nix_path(path);
-  cvt_to_nix_path(ipwd);
+  mb_cvt_to_nix_path(path);
+  mb_cvt_to_nix_path(ipwd);
 #endif
 
   int status = MB_SUCCESS;

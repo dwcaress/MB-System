@@ -29,12 +29,20 @@
 #ifndef MBVIEW_MBVIEW_H_
 #define MBVIEW_MBVIEW_H_
 
+/* the change marks of a view are counters wide enough never to wrap */
+#include <stdint.h>
+
 #ifndef MB_STATUS_DEF
 #include "mb_status.h"
 #endif
 
 #ifndef MB_DEFINE_DEF
 #include "mb_define.h"
+#endif
+
+/* stand-in X11/Motif types when built without Motif (Qt6 programs) */
+#ifdef MBVIEW_NO_MOTIF
+#include "mbv_xtypes.h"
 #endif
 
 /* maximum number of mbview windows */
@@ -186,6 +194,24 @@
 #define MBV_VECTOR_OFF 0
 #define MBV_VECTOR_VIEW 1
 
+/* GIS polyline, polygon, and point defines - the layer types and part
+    types have the same values as MB_GIS_POLYLINE etc. and MB_GIS_PART_LINE
+    etc. in mb_aux.h */
+#define MBV_POLYLINE_OFF 0
+#define MBV_POLYLINE_VIEW 1
+#define MBV_POLYGON_OFF 0
+#define MBV_POLYGON_VIEW 1
+#define MBV_GISPOINT_OFF 0
+#define MBV_GISPOINT_VIEW 1
+#define MBV_GISLAYER_POLYLINE 1
+#define MBV_GISLAYER_POLYGON 2
+#define MBV_GISLAYER_GISPOINT 3
+#define MBV_GISPART_LINE 0
+#define MBV_GISPART_OUTER 1
+#define MBV_GISPART_HOLE 2
+#define MBV_GISCOLOR_NONE -1
+#define MBV_GISLAYER_FROMROUTES "Converted from routes"
+
 /* stat masks */
 #define MBV_STATMASK0 0x01
 #define MBV_STATMASK1 0x02
@@ -211,9 +237,9 @@
 #define MBV_EXISTMASK_SITE 0x400
 #define MBV_EXISTMASK_ROUTE 0x800
 #define MBV_EXISTMASK_NAV 0x1000
-#define MBV_STATEMASK_13 0x2000
-#define MBV_STATEMASK_14 0x4000
-#define MBV_STATEMASK_15 0x8000
+#define MBV_EXISTMASK_POLYLINE 0x2000
+#define MBV_EXISTMASK_POLYGON 0x4000
+#define MBV_EXISTMASK_GISPOINT 0x8000
 #define MBV_STATEMASK_16 0x10000
 #define MBV_STATEMASK_17 0x20000
 #define MBV_STATEMASK_18 0x40000
@@ -330,6 +356,8 @@ struct mbview_vectorpointw_struct {
 
 struct mbview_profilepoint_struct {
 	int boundary;
+	/* the primary grid has no data between this point and the next one */
+	int gap;
 	double xgrid;
 	double ygrid;
 	double xlon;
@@ -380,6 +408,7 @@ struct mbview_region_struct {
 	double height;
 	struct mbview_point_struct cornerpoints[4];
 	struct mbview_linesegment_struct segments[4];
+	struct mbview_point_struct centerpoint;
 };
 
 struct mbview_area_struct {
@@ -390,6 +419,7 @@ struct mbview_area_struct {
 	struct mbview_linesegment_struct segment;
 	struct mbview_point_struct cornerpoints[4];
 	struct mbview_linesegment_struct segments[4];
+	struct mbview_point_struct centerpoint;
 };
 
 struct mbview_site_struct {
@@ -454,6 +484,59 @@ struct mbview_vector_struct {
 	struct mbview_linesegmentw_struct *segments;
 };
 
+/* one layer per polyline, polygon, or point file loaded or imported */
+struct mbview_gislayer_struct {
+	bool active;
+	int type;
+	bool hasz;
+	mb_path name;
+};
+
+/* polylines may have several parts; segment j joins points j and j+1 and
+    is not drawn where point j+1 starts a new part */
+struct mbview_polyline_struct {
+	bool active;
+	int color;
+	int size;
+	int layer;
+	mb_path name;
+	int npart;
+	int *partstart;
+	int npoints;
+	int npoints_alloc;
+	double *zsource;
+	struct mbview_pointw_struct *points;
+	struct mbview_linesegmentw_struct *segments;
+};
+
+/* polygons have closed rings, each an outer boundary or a hole */
+struct mbview_polygon_struct {
+	bool active;
+	int color;
+	int size;
+	int fillcolor;
+	int layer;
+	mb_path name;
+	int npart;
+	int *partstart;
+	int *parttype;
+	int npoints;
+	int npoints_alloc;
+	double *zsource;
+	struct mbview_pointw_struct *points;
+	struct mbview_linesegmentw_struct *segments;
+};
+
+struct mbview_gispoint_struct {
+	bool active;
+	struct mbview_pointw_struct point;
+	double zsource;
+	int color;
+	int size;
+	int layer;
+	mb_path name;
+};
+
 struct mbview_profile_struct {
 	int source;
 	mb_path source_name;
@@ -501,6 +584,32 @@ struct mbview_shareddata_struct {
 	int vector_selected;
 	int vector_point_selected;
 	struct mbview_vector_struct *vectors;
+
+	/* GIS layer data */
+	int ngislayer;
+	int ngislayer_alloc;
+	struct mbview_gislayer_struct *gislayers;
+
+	/* GIS polyline data */
+	int polyline_mode;
+	int npolyline;
+	int npolyline_alloc;
+	int polyline_selected;
+	struct mbview_polyline_struct *polylines;
+
+	/* GIS polygon data */
+	int polygon_mode;
+	int npolygon;
+	int npolygon_alloc;
+	int polygon_selected;
+	struct mbview_polygon_struct *polygons;
+
+	/* GIS point data */
+	int gispoint_mode;
+	int ngispoint;
+	int ngispoint_alloc;
+	int gispoint_selected;
+	struct mbview_gispoint_struct *gispoints;
 };
 
 struct mbview_struct {
@@ -665,12 +774,12 @@ struct mbview_struct {
 	int navswathbounds_view_mode;
 	int navdrape_view_mode;
 	int vector_view_mode;
+	int polyline_view_mode;
+	int polygon_view_mode;
+	int gispoint_view_mode;
 	int profile_view_mode;
 
   /* general use state variables to turn action button sensitivity on and off */
-  int state13;
-  int state14;
-  int state15;
   int state16;
   int state17;
   int state18;
@@ -750,6 +859,35 @@ int mbview_init(int verbose, size_t *instance, int *error);
 int mbview_quit(int verbose, int *error);
 int mbview_getdataptr(int verbose, size_t instance, struct mbview_struct **datahandle, int *error);
 int mbview_getsharedptr(int verbose, struct mbview_shareddata_struct **sharedhandle, int *error);
+/* what changed in a view's terrain, for a user that keeps its own copy of the
+   node arrays or caches picks: four counters that only rise. Keep the values
+   last seen and compare; reading changes nothing. A raised counter means the
+   values must be prepared again (mbview_prepare_nodes) and read again, never
+   that they are ready. Written in src/mbview/mbv_marks.h. */
+int mbview_getmarks(int verbose, size_t instance, uint64_t *position, uint64_t *color, uint64_t *mask, uint64_t *drawn,
+                    int *error);
+/* the version of a range of nodes, ends included: it rises when single cells
+   of that range changed, as while editing */
+int mbview_getnodeversion(int verbose, size_t instance, int i0, int i1, int j0, int j1, uint64_t *version, int *error);
+/* the block grid the node versions are kept in, for a user sizing its cache */
+int mbview_getmarkblocks(int verbose, size_t instance, int *block_nodes, int *nblock_i, int *nblock_j, int *error);
+/* scale the z and compute the colours of a range of nodes, as the drawing does
+   for what it draws, without any OpenGL call */
+int mbview_prepare_nodes(int verbose, size_t instance, int i0, int i1, int j0, int j1, int stride, int *error);
+/* the contour segments a renderer draws where a batch (mbv_draw.h) has the
+   contour slot of a resolution: rez MBV_REZ_LOW, MBV_REZ_HIGH or MBV_REZ_FULL
+   (1, 2, 3 in mbviewprivate.h) for MBV_DRAW_SLOT_CONTOURS_LOW, _HIGH or _FULL
+   (mbv_draw_batch.h). x, y and z of each vertex in the terrain's display
+   coordinates, two vertices per segment (lines, black, one pixel wide), and
+   their generation, which changes whenever they are made again or freed. Only
+   filling a batch keeps them, and *xyz is NULL where none were kept (with
+   OpenGL the drawing compiles them into display lists instead). Each time the
+   contours of a resolution are made, they are made for one way of drawing
+   only, and the view does not record which: a process draws a view one way.
+   The array is the view's, valid until the next drawing, mbview_reset or
+   mbview_destroy. */
+int mbview_contour_segments(int verbose, size_t instance, int rez, const float **xyz, size_t *nvertex,
+                            uint64_t *generation, int *error);
 int mbview_setwindowparms(int verbose, size_t instance, int (*mbview_dismiss_notify)(size_t), char *title, int xo, int yo,
                           int width, int height, int lorez_dimension, int hirez_dimension, int lorez_navdecimate,
                           int hirez_navdecimate, int *error);
@@ -767,6 +905,7 @@ int mbview_update(int verbose, size_t instance, int *error);
 int mbview_set_widgets(int verbose, size_t instance, int *error);
 int mbview_addaction(int verbose, size_t instance, void(mbview_action_notify)(Widget, XtPointer, XtPointer), char *label,
                      int sensitive, int *error);
+int mbview_addactionseparator(int verbose, size_t instance, int *error);
 int mbview_setstate(int verbose, size_t instance, int mask, int value, int *error);
 int mbview_addpicknotify(int verbose, size_t instance, int picktype, void(mbview_pick_notify)(size_t), int *error);
 int mbview_setsensitivitynotify(int verbose, size_t instance, void(mbview_sensitivity_notify)(), int *error);
@@ -874,6 +1013,59 @@ int mbview_vector_delete(size_t instance, int ivec);
 int mbview_drawvectorpick(size_t instance);
 int mbview_drawvector(size_t instance, int rez);
 
+/* mbview_polyline.c function prototypes (GIS layers and polylines) */
+int mbview_addgislayer(int verbose, size_t instance, int type, bool hasz, const char *name, int *ilayer, int *error);
+int mbview_getgislayercount(int verbose, size_t instance, int *nlayer, int *error);
+int mbview_getgislayer(int verbose, size_t instance, int ilayer, int *type, bool *hasz, bool *active, mb_path name, int *error);
+int mbview_setgislayeractive(int verbose, size_t instance, int ilayer, bool active, int *error);
+int mbview_getpolylinecount(int verbose, size_t instance, int *npolyline, int *error);
+int mbview_getpolylinepointcount(int verbose, size_t instance, int ipolyline, int *npart, int *npoint, int *error);
+int mbview_allocpolylinearrays(int verbose, int npart, int npoint, int **partstart, double **lon, double **lat, double **z,
+                               int *error);
+int mbview_freepolylinearrays(int verbose, int **partstart, double **lon, double **lat, double **z, int *error);
+int mbview_addpolyline(int verbose, size_t instance, int npart, int *partstart, int npoint, double *lon, double *lat, double *z,
+                       int color, int size, const char *name, int layer, int *ipolyline, int *error);
+int mbview_getpolyline(int verbose, size_t instance, int ipolyline, int *npart, int *partstart, int *npoint, double *lon,
+                       double *lat, double *z, int *color, int *size, mb_path name, int *layer, int *error);
+int mbview_deletepolyline(int verbose, size_t instance, int ipolyline, int *error);
+int mbview_deleteallpolylines(int verbose, size_t instance, int *error);
+int mbview_enableviewpolylines(int verbose, size_t instance, int *error);
+int mbview_polylinetoroutes(int verbose, size_t instance, int ipolyline, int *nroute, int *ndropped, int *error);
+int mbview_routetopolyline(int verbose, size_t instance, int iroute, int layer, int *ipolyline, int *error);
+
+/* mbview_gislist.c function prototypes */
+int mbview_updategislist(int type);
+
+/* mbview_polygon.c function prototypes */
+int mbview_getpolygoncount(int verbose, size_t instance, int *npolygon, int *error);
+int mbview_getpolygonpointcount(int verbose, size_t instance, int ipolygon, int *npart, int *npoint, int *error);
+int mbview_allocpolygonarrays(int verbose, int npart, int npoint, int **partstart, int **parttype, double **lon, double **lat,
+                              double **z, int *error);
+int mbview_freepolygonarrays(int verbose, int **partstart, int **parttype, double **lon, double **lat, double **z, int *error);
+int mbview_addpolygon(int verbose, size_t instance, int npart, int *partstart, int *parttype, int npoint, double *lon,
+                      double *lat, double *z, int color, int size, int fillcolor, const char *name, int layer, int *ipolygon,
+                      int *error);
+int mbview_getpolygon(int verbose, size_t instance, int ipolygon, int *npart, int *partstart, int *parttype, int *npoint,
+                      double *lon, double *lat, double *z, int *color, int *size, int *fillcolor, mb_path name, int *layer,
+                      int *error);
+int mbview_deletepolygon(int verbose, size_t instance, int ipolygon, int *error);
+int mbview_deleteallpolygons(int verbose, size_t instance, int *error);
+int mbview_enableviewpolygons(int verbose, size_t instance, int *error);
+
+/* mbview_gispoint.c function prototypes */
+int mbview_getgispointcount(int verbose, size_t instance, int *ngispoint, int *error);
+int mbview_allocgispointarrays(int verbose, int npoint, double **lon, double **lat, double **z, int **color, int **size,
+                               int **layer, mb_path **name, int *error);
+int mbview_freegispointarrays(int verbose, double **lon, double **lat, double **z, int **color, int **size, int **layer,
+                              mb_path **name, int *error);
+int mbview_addgispoints(int verbose, size_t instance, int npoint, double *lon, double *lat, double *z, int *color, int *size,
+                        int *layer, mb_path *name, int *error);
+int mbview_getgispoints(int verbose, size_t instance, int *npoint, double *lon, double *lat, double *z, int *color, int *size,
+                        int *layer, mb_path *name, int *error);
+int mbview_deletegispoint(int verbose, size_t instance, int igispoint, int *error);
+int mbview_deleteallgispoints(int verbose, size_t instance, int *error);
+int mbview_enableviewgispoints(int verbose, size_t instance, int *error);
+
 /* mbview_route.c function prototypes */
 int mbview_getroutecount(int verbose, size_t instance, int *nroute, int *error);
 int mbview_getroutepointcount(int verbose, size_t instance, int route, int *npoint, int *nintpoint, int *error);
@@ -944,6 +1136,20 @@ int mb3dsoundings_set_optimizebiasvalues_notify(int verbose,
                                                 void(optimizebiasvalues_notify)(int, double *, double *, double *, double *, double *),
                                                 int *error);
 int mb3dsoundings_plot(int verbose, int *error);
+/* the soundings as data, for a renderer without OpenGL (src/mbview/
+   mbv_soundings_core.c): what changed since it last looked (counters that only
+   rise: positions, colours, the array itself), how many soundings there are,
+   their colours (RGBA bytes, alpha 0 where none is drawn) and display
+   positions (x, y, z floats) in caller buffers, and their screen positions
+   filled for the current camera before a pick */
+int mb3dsoundings_getmarks(int verbose, uint64_t *position, uint64_t *color, uint64_t *mask, int *error);
+int mb3dsoundings_getcount(int verbose, int *num_soundings, int *error);
+int mb3dsoundings_colors(int verbose, int nalloc, unsigned char *rgba, int *num_soundings, int *error);
+int mb3dsoundings_positions(int verbose, int nalloc, float *xyz, int *num_soundings, int *error);
+int mb3dsoundings_screen_positions(int verbose, int *error);
+/* for the calling program, after it changed the colours (r/g/b) of the
+   soundings it handed over */
+int mb3dsoundings_colors_changed(int verbose, int *error);
 int mb3dsoundings_get_bias_values(int verbose, double *rollbias, double *pitchbias, double *headingbias, double *timelag,
                                   double *snell, int *error);
 

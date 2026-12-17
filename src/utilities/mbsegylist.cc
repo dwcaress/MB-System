@@ -60,7 +60,17 @@ constexpr char program_name[] = "MBsegylist";
 constexpr char help_message[] =
     "MBsegylist lists table data from a segy data file.";
 constexpr char usage_message[] =
-    "MBsegylist -Ifile [-A -Ddecimate -Gdelimiter -Llonflip -Olist -H -V]";
+    "MBsegylist -Ifile\n"
+    "\t--binary-output {-A}\n"
+    "\t--decimate=value {-Dvalue}\n"
+    "\t--delimiter=character {-Gcharacter}\n"
+    "\t--help {-H}\n"
+    "\t--input=file {-Ifile}\n"
+    "\t--longitude-domain=lonflip {-Llonflip}\n"
+    "\t--output-format=list {-Olist}\n"
+    "\t--segment-tag=tag {-Ztag}\n"
+    "\t--use-feet {-W}\n"
+    "\t--verbose {-V}\n\n";
 
 /*--------------------------------------------------------------------*/
 int printsimplevalue(int verbose, double value, int width, int precision, bool ascii, bool *invert, bool *flipsign, int *error) {
@@ -179,6 +189,7 @@ int main(int argc, char **argv) {
 	char delimiter[MB_PATH_MAXLINE] = "\t";
 	bool segment = false;
 	char segment_tag[MB_PATH_MAXLINE] = "";
+	bool bathy_in_feet = false;
 
 	char file[MB_PATH_MAXLINE] = "";
 
@@ -214,11 +225,62 @@ int main(int argc, char **argv) {
 
 	/* process argument list */
 	{
+		static struct option options[] = {{"verbose", no_argument, nullptr, 0},
+		                                   {"help", no_argument, nullptr, 0},
+		                                   {"binary-output", no_argument, nullptr, 0},
+		                                   {"decimate", required_argument, nullptr, 0},
+		                                   {"delimiter", required_argument, nullptr, 0},
+		                                   {"input", required_argument, nullptr, 0},
+		                                   {"longitude-domain", required_argument, nullptr, 0},
+		                                   {"output-format", required_argument, nullptr, 0},
+		                                   {"segment-tag", required_argument, nullptr, 0},
+		                                   {"use-feet", no_argument, nullptr, 0},
+		                                   {nullptr, 0, nullptr, 0}};
+
 		bool errflg = false;
 		int c;
+		int option_index;
 		bool help = false;
-		while ((c = getopt(argc, argv, "AaD:d:G:g:I:i:L:l:O:o:VvWwZ:z:Hh")) != -1)
+		while ((c = getopt_long(argc, argv, "AaD:d:G:g:I:i:L:l:O:o:VvWwZ:z:Hh", options, &option_index)) != -1)
 			switch (c) {
+			/* long options all return c=0 */
+			case 0:
+				if (strcmp("verbose", options[option_index].name) == 0) {
+					verbose++;
+				}
+				else if (strcmp("help", options[option_index].name) == 0) {
+					help = true;
+				}
+				else if (strcmp("binary-output", options[option_index].name) == 0) {
+					ascii = false;
+				}
+				else if (strcmp("decimate", options[option_index].name) == 0) {
+					sscanf(optarg, "%d", &decimate);
+				}
+				else if (strcmp("delimiter", options[option_index].name) == 0) {
+					sscanf(optarg, "%1023s", delimiter);
+				}
+				else if (strcmp("input", options[option_index].name) == 0) {
+					sscanf(optarg, "%1023s", file);
+				}
+				else if (strcmp("longitude-domain", options[option_index].name) == 0) {
+					sscanf(optarg, "%d", &lonflip);
+				}
+				else if (strcmp("output-format", options[option_index].name) == 0) {
+					n_list = 0;
+					for (int j = 0; j < (int)strlen(optarg) && n_list < MAX_OPTIONS; j++) {
+						list[n_list] = optarg[j];
+						n_list++;
+					}
+				}
+				else if (strcmp("segment-tag", options[option_index].name) == 0) {
+					segment = true;
+					sscanf(optarg, "%1023s", segment_tag);
+				}
+				else if (strcmp("use-feet", options[option_index].name) == 0) {
+					bathy_in_feet = true;
+				}
+				break;
 			case 'H':
 			case 'h':
 				help = true;
@@ -226,6 +288,10 @@ int main(int argc, char **argv) {
 			case 'V':
 			case 'v':
 				verbose++;
+				break;
+			case 'W':
+			case 'w':
+				bathy_in_feet = true;
 				break;
 			case 'A':
 			case 'a':
@@ -250,9 +316,8 @@ int main(int argc, char **argv) {
 			case 'O':
 			case 'o':
         n_list = 0;
-				for (int j = 0; j < (int)strlen(optarg); j++) {
-					if (n_list < MAX_OPTIONS)
-						list[n_list] = optarg[j];
+				for (int j = 0; j < (int)strlen(optarg) && n_list < MAX_OPTIONS; j++) {
+					list[n_list] = optarg[j];
           n_list++;
         }
 				break;
@@ -321,6 +386,9 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* set depth scaling */
+	const double bathy_scale = bathy_in_feet ? 1.0 / 0.3048 : 1.0;
+
 	void *mbsegyioptr;
 	struct mb_segyasciiheader_struct asciiheader;
 	struct mb_segyfileheader_struct fileheader;
@@ -361,6 +429,7 @@ int main(int argc, char **argv) {
 	double time_d, time_d_old;
 	double navlon, navlat;
 	double factor, sensordepth, waterdepth;
+	bool projected_warned = false;
 	double delay, interval;
 	double seconds;
 
@@ -391,7 +460,7 @@ int main(int argc, char **argv) {
 			if (traceheader.elev_scalar < 0)
 				factor = 1.0 / ((float)(-traceheader.elev_scalar));
 			else
-				factor = (float)traceheader.elev_scalar;
+				factor = traceheader.elev_scalar > 0 ? (double)traceheader.elev_scalar : 1.0;
 			if (traceheader.grp_elev != 0)
 				sensordepth = -factor * traceheader.grp_elev;
 			else if (traceheader.src_elev != 0)
@@ -406,18 +475,17 @@ int main(int argc, char **argv) {
 				waterdepth = -traceheader.src_elev;
 			else
 				waterdepth = 0;
-			if (traceheader.coord_scalar < 0)
-				factor = 1.0 / ((float)(-traceheader.coord_scalar)) / 3600.0;
-			else
-				factor = (float)traceheader.coord_scalar / 3600.0;
-			if (traceheader.src_long != 0)
-				navlon = factor * ((float)traceheader.src_long);
-			else
-				navlon = factor * ((float)traceheader.grp_long);
-			if (traceheader.src_lat != 0)
-				navlat = factor * ((float)traceheader.src_lat);
-			else
-				navlat = factor * ((float)traceheader.grp_lat);
+			int coordinate_type;
+			mb_segy_get_position(verbose, &traceheader, &coordinate_type, &navlon, &navlat, &error);
+			if (coordinate_type == MB_SEGY_COORDINATES_PROJECTED) {
+				/* projected coordinates: no geographic position */
+				navlon = 0.0;
+				navlat = 0.0;
+				if (!projected_warned) {
+					fprintf(stderr, "\nWarning: segy file %s has projected coordinates; positions are not available\n", file);
+					projected_warned = true;
+				}
+			}
 			if (lonflip < 0) {
 				if (navlon > 0.)
 					navlon = navlon - 360.;
@@ -707,7 +775,7 @@ int main(int argc, char **argv) {
 					if (traceheader.elev_scalar < 0)
 						factor = 1.0 / ((float)(-traceheader.elev_scalar));
 					else
-						factor = (float)traceheader.elev_scalar;
+						factor = traceheader.elev_scalar > 0 ? (double)traceheader.elev_scalar : 1.0;
 					if (traceheader.grp_elev != 0)
 						sensordepth = -factor * traceheader.grp_elev;
 					else if (traceheader.src_elev != 0)
@@ -716,19 +784,21 @@ int main(int argc, char **argv) {
 						sensordepth = factor * traceheader.src_depth;
 					else
 						sensordepth = 0.0;
+					sensordepth *= bathy_scale;
 					printsimplevalue(verbose, sensordepth, 11, 6, ascii, &invert_next_value, &signflip_next_value, &error);
 					break;
 				case 'z': /* water depth (m) */
 					if (traceheader.elev_scalar < 0)
 						factor = 1.0 / ((float)(-traceheader.elev_scalar));
 					else
-						factor = (float)traceheader.elev_scalar;
+						factor = traceheader.elev_scalar > 0 ? (double)traceheader.elev_scalar : 1.0;
 					if (traceheader.src_wbd != 0)
 						waterdepth = -factor * traceheader.src_wbd;
 					else if (traceheader.grp_wbd != 0)
 						waterdepth = -factor * traceheader.grp_wbd;
 					else
 						waterdepth = 0.0;
+					waterdepth *= bathy_scale;
 					printsimplevalue(verbose, waterdepth, 11, 6, ascii, &invert_next_value, &signflip_next_value, &error);
 					break;
 				default:

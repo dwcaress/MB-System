@@ -1,4 +1,4 @@
-.TH mbnavlist 1 "8 April 2017" "MB-System 5.0" "MB-System 5.0"
+.TH mbnavlist 1 "16 October 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbnavlist\fP \- List navigation data in swath sonar data files.
 
@@ -6,13 +6,43 @@
 Version 5.0
 
 .SH SYNOPSIS
-\fBmbnavlist\fP [\fB\-B\fP\fIyr/mo/da/hr/mn/sc\fP \fB\-D\fP\fIdecimate\fP
-\fB\-E\fP\fIyr/mo/da/hr/mn/sc\fP \fB\-F\fP\fIformat\fP
-\fB\-G\fP\fIdelimeter\fP \fB\-H\fP \fB\-I\fP\fIfile\fP
-\fB\-J\fP\fIprojection\fP \fB\-K\fP\fIkind\fP
-\fB\-L\fP\fIlonflip\fP \fB\-N\fP\fInavchannel\fP
-\fB\-O\fP\fIoutput_format\fP \fB\-R\fP\fIwest/east/south/north\fP
-\fB\-S\fP\fIspeed\fP \fB\-T\fP\fItimegap\fP \fB\-V\fP \fB\-Z\fP\fIsegment\fP]
+\fBmbnavlist\fP
+.br
+[--binary {-A}
+.br
+--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}
+.br
+--decimate=decimate {-Ddecimate}
+.br
+--end-time=yr/mo/da/hr/mn/sc {-Eyr/mo/da/hr/mn/sc}
+.br
+--format=format {-Fformat}
+.br
+--delimiter=delimiter {-Gdelimiter}
+.br
+--help {-H}
+.br
+--input=file {-Ifile}
+.br
+--projection=projection {-Jprojection}
+.br
+--data-kind=kind {-Kkind}
+.br
+--longitude-domain=lonflip {-Llonflip}
+.br
+--nav-channel=navchannel {-Nnavchannel}
+.br
+--output-format=output_format {-Ooutput_format}
+.br
+--bounds=west/east/south/north {-Rwest/east/south/north}
+.br
+--speed-minimum=speed {-Sspeed}
+.br
+--time-gap=timegap {-Ttimegap}
+.br
+--verbose {-V}
+.br
+--segment=segment {-Zsegment}]
 
 .SH DESCRIPTION
 \fBmbnavlist\fP prints the specified contents of navigation records
@@ -93,7 +123,7 @@ Christian do Santos Ferreira
 
 .SH OPTIONS
 .TP
-.B \-A
+.B \-\-binary \-A
 .br
 Causes the output to be binary (native double precision floating
 point) rather than ASCII. Some
@@ -103,9 +133,7 @@ and minutes. These values are output as multiple fields as
 appropriate.
 Default: ASCII output with fields separated by tabs.
 .TP
-.B \-B
-\fIyr/mo/da/hr/mn/sc\fP
-.br
+.B \-\-begin\-time=yr/mo/da/hr/mn/sc \-Byr/mo/da/hr/mn/sc
 This option sets the starting time for data allowed in the input data.
 The \fB\-E\fP option sets the ending time for data. If the
 starting time is before the ending time, then any data
@@ -116,16 +144,12 @@ and starting time will be ignored. This scheme allows time
 windowing both inside and outside a specified interval.
 Default: \fIyr/mo/da/hr/mn/sc\fP = 1962/2/21/10/30/0.
 .TP
-.B \-D
-\fIdecimate\fP
-.br
+.B \-\-decimate=decimate \-Ddecimate
 Sets the decimation of the output data. By default (i.e. \fIdecimate\fP=1),
 every available data record is output. If \fIdecimate\fP>1, then only
 every "\fIdecimate\fP"th record will be output. Default: \fIdecimate\fP=1.
 .TP
-.B \-E
-\fIyr/mo/da/hr/mn/sc\fP
-.br
+.B \-\-end\-time=yr/mo/da/hr/mn/sc \-Eyr/mo/da/hr/mn/sc
 This option sets the ending time for data allowed in the input data.
 The \fB\-B\fP option sets the starting time for data. If the
 starting time is before the ending time, then any data
@@ -136,9 +160,7 @@ and starting time will be ignored. This scheme allows time
 windowing both inside and outside a specified interval.
 Default: \fIyr/mo/da/hr/mn/sc\fP = 2062/2/21/10/30/0.
 .TP
-.B \-F
-\fIformat\fP
-.br
+.B \-\-format=format \-Fformat
 Sets the format for the input swath sonar data using
 \fBMBIO\fP integer format identifiers.
 This program uses the \fBMBIO\fP library and will read any swath sonar
@@ -146,19 +168,15 @@ format supported by \fBMBIO\fP. A list of the swath sonar data formats
 currently supported by \fBMBIO\fP and their identifier values
 is given in the \fBMBIO\fP manual page. Default: \fIformat\fP = 11.
 .TP
-.B \-G
-\fIdelimiter\fP
-.br
+.B \-\-delimiter=delimiter \-Gdelimiter
 Sets the character(s) used to separate output fields when ascii
 columns are output. Default: tabs are used as delimiters.
 .TP
-.B \-H
+.B \-\-help \-H
 This "help" flag cause the program to print out a description
 of its operation and then exit immediately.
 .TP
-.B \-I
-\fIfile\fP
-.br
+.B \-\-input=file \-Ifile
 Sets the input filename. If \fIformat\fP > 0 (set with the
 \fB\-F\fP option) then the swath sonar data contained in \fIfile\fP
 is read and processed. If \fIformat\fP < 0, then \fIfile\fP
@@ -176,9 +194,7 @@ currently supported by \fBMBIO\fP and their identifier values
 is given in the \fBMBIO\fP manual page.
 Default: \fIfile\fP = "datalist.mb-1".
 .TP
-.B \-J
-\fIprojection\fP
-.br
+.B \-\-projection=projection \-Jprojection
 Including the 'X' and 'Y' characters in the \fB-O\fP\fIoutput_format\fP string
 causes longitude and latitude position values, respectively, to be output.
 These longitude and latitude values represent position in geographic coordinates,
@@ -225,9 +241,7 @@ the \fIoutput_format\fP string without specifying a particular PCS using the
 will use a UTM projection with the zone specified according to the position
 of the first data point.
 .TP
-.B \-K
-\fIkind\fP
-.br
+.B \-\-data\-kind=kind \-Kkind
 This option sets the type of data record used as the trigger for
 output. By default, data are output when the record type listed as
 the "navigation source" for a particular data format is encountered.
@@ -241,23 +255,23 @@ type \fIkind\fP, where \fIkind\fP may be integer values such as:
      MB_DATA_HEADING			17	/* Simrad, Hypack */
      MB_DATA_ATTITUDE		18	/* Simrad, Hypack, Reson 7k */
      MB_DATA_SSV			19	/* Simrad */
-     MB_DATA_NAV1			28	/* ancillary nav system 1 */
-     MB_DATA_NAV2			29	/* ancillary nav system 2 */
-     MB_DATA_NAV3			30	/* ancillary nav system 3 */
-     MB_DATA_MOTION			32	/* Reson 7k */
-     MB_DATA_SIDESCAN2		37	/* Reson 7k, XTF */
-     MB_DATA_SIDESCAN3		38	/* Reson 7k, XTF */
-     MB_DATA_ROLL			40	/* Reson 7k */
-     MB_DATA_PITCH			41	/* Reson 7k */
-     MB_DATA_NMEA_RMC		48	/* NMEA */
-     MB_DATA_NMEA_DBT		49	/* NMEA */
-     MB_DATA_NMEA_DPT		50	/* NMEA */
-     MB_DATA_NMEA_ZDA		51	/* NMEA */
-     MB_DATA_NMEA_GLL		52	/* NMEA */
-     MB_DATA_NMEA_GGA		53	/* NMEA */
-     MB_DATA_ATTITUDE1		55	/* ancillary attitude system 1 */
-     MB_DATA_ATTITUDE2		56      /* ancillary attitude system 2 */
-     MB_DATA_ATTITUDE3		57	/* ancillary attitude system 3 */
+     MB_DATA_NAV1			29	/* ancillary nav system 1 */
+     MB_DATA_NAV2			30	/* ancillary nav system 2 */
+     MB_DATA_NAV3			31	/* ancillary nav system 3 */
+     MB_DATA_MOTION			33	/* Reson 7k */
+     MB_DATA_SIDESCAN2		38	/* Reson 7k, XTF */
+     MB_DATA_SIDESCAN3		39	/* Reson 7k, XTF */
+     MB_DATA_ROLL			41	/* Reson 7k */
+     MB_DATA_PITCH			42	/* Reson 7k */
+     MB_DATA_NMEA_RMC		49	/* NMEA */
+     MB_DATA_NMEA_DBT		50	/* NMEA */
+     MB_DATA_NMEA_DPT		51	/* NMEA */
+     MB_DATA_NMEA_ZDA		52	/* NMEA */
+     MB_DATA_NMEA_GLL		53	/* NMEA */
+     MB_DATA_NMEA_GGA		54	/* NMEA */
+     MB_DATA_ATTITUDE1		56	/* ancillary attitude system 1 */
+     MB_DATA_ATTITUDE2		57	/* ancillary attitude system 2 */
+     MB_DATA_ATTITUDE3		58	/* ancillary attitude system 3 */
 .br
 For example, using \fB\-K\fP\fI18\fP will cause \fBmbnavlist\fP to output
 at the times of attitude data records. One consequence will be that
@@ -266,9 +280,7 @@ be output without modification, whereas other values (e.g. position) will
 be interpolated onto the time of the attitude record.
 This option supercedes the \fB\-N\fP option.
 .TP
-.B \-L
-\fIlonflip\fP
-.br
+.B \-\-longitude\-domain=lonflip \-Llonflip
 Sets the range of the longitude values returned.
 If \fIlonflip\fP=\-1 then the longitude values will be in
 the range from \-360 to 0 degrees. If \fIlonflip\fP=0
@@ -278,9 +290,7 @@ then the longitude values will be in
 the range from 0 to 360 degrees.
 Default: \fIlonflip\fP = 0.
 .TP
-.B \-N
-\fInavchannel\fP
-.br
+.B \-\-nav\-channel=navchannel \-Nnavchannel
 Sets \fBmbnavlist\fP to look for navigation in navigation records rather
 than the record type listed as the "navigation source" for a particular
 data format. Swath data formats may contain synchronous navigation
@@ -304,9 +314,7 @@ navigation, run \fBmbinfo\fP using its \fB\-N\fP option to get counts
 of all data record types in the file. This option is superceded by the
 \fB\-K\fP option.
 .TP
-.B \-O
-\fIoutput_format\fP
-.br
+.B \-\-output\-format=output_format \-Ooutput_format
 Determines the form of the output. \fIOutput_format\fP is a string composed
 of one or more of the following characters:
 .IP
@@ -369,9 +377,6 @@ for unix (epoch) time in decimal seconds since 1/1/70 00:00:00
 \fBm\fP
 for time in decimal seconds since first record
 .IP
-\fBN\fP
-for ping count
-.IP
 \fBP\fP  for pitch in degrees
 .IP
 \fBp\fP  for draft in meters
@@ -409,36 +414,28 @@ for ping count
 Default \fIoutput_format\fP = \fBtMXYHs\fP (time, unix time, latitude,
 longitude, heading, speed).
 .TP
-.B \-R
-\fIwest/east/south/north\fP
-.br
+.B \-\-bounds=west/east/south/north \-Rwest/east/south/north
 Sets the longitude and latitude bounds within which swath sonar
 data will be read. Only the data which lies within these bounds will
 be read.
 Default: \fIwest\fP=\-360, east\fI=360\fP, \fIsouth\fP=\-90, \fInorth\fP=90.
 .TP
-.B \-S
-\fIspeed\fP
-.br
+.B \-\-speed\-minimum=speed \-Sspeed
 Sets the minimum speed in km/hr (5.5 kts ~ 10 km/hr) allowed in
 the input data; pings associated with a smaller ship speed will not be
 copied. Default: \fIspeed\fP = 0.
 .TP
-.B \-T
-\fItimegap\fP
-.br
+.B \-\-time\-gap=timegap \-Ttimegap
 Sets the maximum time gap in minutes between adjacent pings allowed before
 the data is considered to have a gap. Default: \fItimegap\fP = 1.
 .TP
-.B \-V
+.B \-\-verbose \-V
 Normally, \fBmbnavlist\fP works "silently" without outputting
 anything to the stderr stream.  If the
 \fB\-V\fP flag is given, then \fBmbnavlist\fP works in a "verbose" mode and
 outputs the program version being used and all error status messages.
 .TP
-.B \-Z
-\fIsegment\fP
-.br
+.B \-\-segment=segment \-Zsegment
 Causes the ascii output of different input swath files
 (e.g. when a datalist is specified with the \fB\-I\fP option)
 to be separated by lines with \fIsegment\fP. If \fIsegment\fP
@@ -477,7 +474,7 @@ output be keyed to the time stamps of particular record types by
 using the \fB\-K\fP\fIkind\fP option where \fIkind\fP corresponds
 to the desired record type identifier from this table.
 
-     MB_DATA_KINDS			54
+     MB_DATA_KINDS			75
      MB_DATA_NONE			0
      MB_DATA_DATA			1	general survey data
      MB_DATA_COMMENT			2	general comment
@@ -505,37 +502,55 @@ to the desired record type identifier from this table.
      MB_DATA_PROCESSING_PARAMETERS	24	GSF
      MB_DATA_SENSOR_PARAMETERS	25	GSF
      MB_DATA_NAVIGATION_ERROR	26	GSF
-     MB_DATA_RAW_LINE		27	uninterpretable line for ascii formats
-     MB_DATA_NAV1			28	ancillary nav system 1
-     MB_DATA_NAV2			29	ancillary nav system 2
-     MB_DATA_NAV3			30	ancillary nav system 3
-     MB_DATA_TILT			31	Simrad
-     MB_DATA_MOTION			32	Reson 7k
-     MB_DATA_CTD			33	Reson 7k
-     MB_DATA_SUBBOTTOM_MCS		34	Reson 7k
-     MB_DATA_SUBBOTTOM_CNTRBEAM	35	Simrad
-     MB_DATA_SUBBOTTOM_SUBBOTTOM	36	Reson 7k, XTF
-     MB_DATA_SIDESCAN2		37	Reson 7k, XTF
-     MB_DATA_SIDESCAN3		38	Reson 7k, XTF
-     MB_DATA_IMAGE			39	Reson 7k
-     MB_DATA_ROLL			40	Reson 7k
-     MB_DATA_PITCH			41	Reson 7k
-     MB_DATA_ABSORPTIONLOSS		42	Reson 7k
-     MB_DATA_SPREADINGLOSS		43	Reson 7k
-     MB_DATA_INSTALLATION		44	Reson 7k
-     MB_DATA_WATER_COLUMN		45	Simrad
-     MB_DATA_STATUS			46	Simrad, XTF
-     MB_DATA_DVL			47	JSTAR
-     MB_DATA_NMEA_RMC		48	NMEA
-     MB_DATA_NMEA_DBT		49	NMEA
-     MB_DATA_NMEA_DPT		50	NMEA
-     MB_DATA_NMEA_ZDA		51	NMEA
-     MB_DATA_NMEA_GLL		52	NMEA
-     MB_DATA_NMEA_GGA		53	NMEA
-     MB_DATA_SURVEY_LINE		54	Reson 7k
-     MB_DATA_ATTITUDE1		55	ancillary attitude system 1
-     MB_DATA_ATTITUDE2		56      ancillary attitude system 2
-     MB_DATA_ATTITUDE3		57	ancillary attitude system 3
+     MB_DATA_SINGLE_BEAM_PING	27	GSF
+     MB_DATA_RAW_LINE		28	uninterpretable line for ascii formats
+     MB_DATA_NAV1			29	ancillary nav system 1
+     MB_DATA_NAV2			30	ancillary nav system 2
+     MB_DATA_NAV3			31	ancillary nav system 3
+     MB_DATA_TILT			32	Simrad
+     MB_DATA_MOTION			33	Reson 7k
+     MB_DATA_CTD			34	Reson 7k
+     MB_DATA_SUBBOTTOM_MCS		35	Reson 7k
+     MB_DATA_SUBBOTTOM_CNTRBEAM	36	Simrad
+     MB_DATA_SUBBOTTOM_SUBBOTTOM	37	Reson 7k, XTF
+     MB_DATA_SIDESCAN2		38	Reson 7k, XTF
+     MB_DATA_SIDESCAN3		39	Reson 7k, XTF
+     MB_DATA_IMAGE			40	Reson 7k
+     MB_DATA_ROLL			41	Reson 7k
+     MB_DATA_PITCH			42	Reson 7k
+     MB_DATA_ABSORPTIONLOSS		43	Reson 7k
+     MB_DATA_SPREADINGLOSS		44	Reson 7k
+     MB_DATA_INSTALLATION		45	Reson 7k
+     MB_DATA_WATER_COLUMN		46	Simrad
+     MB_DATA_STATUS			47	Simrad, XTF
+     MB_DATA_DVL			48	JSTAR
+     MB_DATA_NMEA_RMC		49	NMEA
+     MB_DATA_NMEA_DBT		50	NMEA
+     MB_DATA_NMEA_DPT		51	NMEA
+     MB_DATA_NMEA_ZDA		52	NMEA
+     MB_DATA_NMEA_GLL		53	NMEA
+     MB_DATA_NMEA_GGA		54	NMEA
+     MB_DATA_SURVEY_LINE		55	Reson 7k
+     MB_DATA_ATTITUDE1		56	ancillary attitude system 1
+     MB_DATA_ATTITUDE2		57	ancillary attitude system 2
+     MB_DATA_ATTITUDE3		58	ancillary attitude system 3
+     MB_DATA_SENSORDEPTH		59	HYSWEEP dynamic draft
+     MB_DATA_ALTITUDE		60	HYSWEEP single beam echosounder
+     MB_DATA_GEN_SENS		61	WASSP generic sensor data
+     MB_DATA_WC_PICKS		62	WASSP water column picks
+     MB_DATA_TIMESTAMP		63	JSTAR file timestamp
+     MB_DATA_HEAVE			64	Kongsberg kmall
+     MB_DATA_BIST			65	Kongsberg BIST report
+     MB_DATA_BIST1			66	Kongsberg BIST reply
+     MB_DATA_BIST2			67	Kongsberg BIST short reply
+     MB_DATA_MBSYSTEM		68	Written by MB-System - extension to Kongsberg kmall
+     MB_DATA_BSCALIBRATIONFILE	69	Kongsberg backscatter calibration file
+     MB_DATA_SALINITY		70	Reson 7k
+     MB_DATA_TEMPERATURE		71	Reson 7k
+     MB_DATA_PIPE			72	Reson 7k
+     MB_DATA_CONTACT			73	Reson 7k
+     MB_DATA_GATES			74	Reson 7k
+     MB_DATA_DATUM			75	Kongsberg SPD Sensor Position Datum
 
 .SH SEE ALSO
 \fBmbsystem\fP(1), \fBmbinfo\fP(1)

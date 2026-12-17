@@ -18,6 +18,9 @@ dist_mbsystemhtml_DATA = \
     mbauvloglist.html \
     mbauvnavusbl.html \
     mbbackangle.html \
+    mbbackara.html \
+    mbbackclass.html \
+    mbbackpattern.html \
     mbclean.html \
     mbconfig.html \
     mbcontour.html \
@@ -30,16 +33,24 @@ dist_mbsystemhtml_DATA = \
     mbeditviz.html \
     mbextractsegy.html \
     mbfilter.html \
+    mbfnv2navlab.html \
     mbformat.html \
     mbgetesf.html \
+    mbgetphotocorrection.html \
+    mbglb2tiles.html \
     mbgpstide.html \
+    mbgrd2gltf.html \
     mbgrd2obj.html \
+    mbgrd2octree.html \
     mbgrdtiff.html \
+    mbgrdtilemaker.html \
     mbgrdviz.html \
     mbgrid.html \
     mbhistogram.html \
+    mbhistory.html \
     mbhsdump.html \
     mbhysweeppreprocess.html \
+    mbimagecorrect.html \
     mbinfo.html \
     mbkongsbergpreprocess.html \
     mblevitus.html \
@@ -58,27 +69,42 @@ dist_mbsystemhtml_DATA = \
     mbm_grid.html \
     mbm_histplot.html \
     mbm_makedatalist.html \
+    mbm_makeimagelist.html \
+    mbm_tmap.html \
+    mbmakedatalist.html \
     mbmakeplatform.html \
     mbm_makesvp.html \
     mbm_multicopy.html \
     mbm_multidatalist.html \
     mbm_multiprocess.html \
+    mbm_phins2fnv.html \
     mbm_plot.html \
+    mbm_rollerror.html \
     mbm_route2mission.html \
     mbm_stat.html \
+    mbm_trnplot.html \
     mbm_utm.html \
     mbm_xbt.html \
     mbm_xyplot.html \
+    mbmapscale.html \
+    mbmesh.html \
+    mbminirovnav.html \
     mbmosaic.html \
     mbnavadjust.html \
     mbnavadjustmerge.html \
     mbnavedit.html \
+    mbnavlab2fnv.html \
     mbnavlist.html \
     mbneptune2esf.html \
     mbotps.html \
+    mbotpsold.html \
+    mbphins2fnv.html \
+    mbphoto2tiles.html \
+    mbphotogrammetry.html \
+    mbphotomosaic.html \
     mbpreprocess.html \
     mbprocess.html \
-    mbps.html \
+    mbpy_wcdview.html \
     mbrollbias.html \
     mbrolltimelag.html \
     mbroutetime.html \
@@ -89,11 +115,17 @@ dist_mbsystemhtml_DATA = \
     mbset.html \
     mbsslayout.html \
     mbstripnan.html \
+    mbsvpbest.html \
+    mbsvpextract.html \
     mbsvplist.html \
     mbsvpselect.html \
     mbswath.html \
+    mbswath2las.html \
     mbswplspreprocess.html \
+    mbtiff2png.html \
     mbtime.html \
+    mbtrnpp.html \
+    mbusbl2fnv.html \
     mbvelocitytool.html \
     mbvoxelclean.html \
     ChangeLog.pdf \
@@ -109,6 +141,9 @@ dist_mbsystemhtml_DATA = \
     mbauvloglist.pdf \
     mbauvnavusbl.pdf \
     mbbackangle.pdf \
+    mbbackara.pdf \
+    mbbackclass.pdf \
+    mbbackpattern.pdf \
     mbclean.pdf \
     mbconfig.pdf \
     mbcontour.pdf \
@@ -121,20 +156,30 @@ dist_mbsystemhtml_DATA = \
     mbeditviz.pdf \
     mbextractsegy.pdf \
     mbfilter.pdf \
+    mbfnv2navlab.pdf \
     mbformat.pdf \
     mbgetesf.pdf \
+    mbgetphotocorrection.pdf \
+    mbglb2tiles.pdf \
     mbgpstide.pdf \
+    mbgrd2gltf.pdf \
     mbgrd2obj.pdf \
+    mbgrd2octree.pdf \
     mbgrdtiff.pdf \
+    mbgrdtilemaker.pdf \
     mbgrdviz.pdf \
     mbgrid.pdf \
     mbhistogram.pdf \
+    mbhistory.pdf \
     mbhsdump.pdf \
     mbhysweeppreprocess.pdf \
+    mbimagecorrect.pdf \
     mbinfo.pdf \
     mbkongsbergpreprocess.pdf \
     mblevitus.pdf \
     mblist.pdf \
+    mbm_tmap.pdf \
+    mbmakedatalist.pdf \
     mbmakeplatform.pdf \
     mbm_arc2grd.pdf \
     mbm_bpr.pdf \
@@ -150,26 +195,39 @@ dist_mbsystemhtml_DATA = \
     mbm_grid.pdf \
     mbm_histplot.pdf \
     mbm_makedatalist.pdf \
+    mbm_makeimagelist.pdf \
     mbm_makesvp.pdf \
     mbm_multicopy.pdf \
     mbm_multidatalist.pdf \
     mbm_multiprocess.pdf \
+    mbm_phins2fnv.pdf \
     mbm_plot.pdf \
+    mbm_rollerror.pdf \
     mbm_route2mission.pdf \
     mbm_stat.pdf \
+    mbm_trnplot.pdf \
     mbm_utm.pdf \
     mbm_xbt.pdf \
     mbm_xyplot.pdf \
+    mbmapscale.pdf \
+    mbmesh.pdf \
+    mbminirovnav.pdf \
     mbmosaic.pdf \
     mbnavadjust.pdf \
     mbnavadjustmerge.pdf \
     mbnavedit.pdf \
+    mbnavlab2fnv.pdf \
     mbnavlist.pdf \
     mbneptune2esf.pdf \
     mbotps.pdf \
+    mbotpsold.pdf \
+    mbphins2fnv.pdf \
+    mbphoto2tiles.pdf \
+    mbphotogrammetry.pdf \
+    mbphotomosaic.pdf \
     mbpreprocess.pdf \
     mbprocess.pdf \
-    mbps.pdf \
+    mbpy_wcdview.pdf \
     mbrollbias.pdf \
     mbrolltimelag.pdf \
     mbroutetime.pdf \
@@ -180,11 +238,17 @@ dist_mbsystemhtml_DATA = \
     mbset.pdf \
     mbsslayout.pdf \
     mbstripnan.pdf \
+    mbsvpbest.pdf \
+    mbsvpextract.pdf \
     mbsvplist.pdf \
     mbsvpselect.pdf \
     mbswath.pdf \
+    mbswath2las.pdf \
     mbswplspreprocess.pdf \
+    mbtiff2png.pdf \
     mbtime.pdf \
+    mbtrnpp.pdf \
+    mbusbl2fnv.pdf \
     mbvelocitytool.pdf \
     mbvoxelclean.pdf
 

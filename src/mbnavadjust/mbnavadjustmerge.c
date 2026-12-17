@@ -45,6 +45,7 @@
 #include "mb_process.h"
 #include "mb_status.h"
 #include "mbnavadjust_io.h"
+#include "mbnavadjust_core.h"
 
 #define MBNAVADJUSTMERGE_MODE_NONE 0
 #define MBNAVADJUSTMERGE_MODE_ADD 1
@@ -52,6 +53,7 @@
 #define MBNAVADJUSTMERGE_MODE_COPY 3
 #define MBNAVADJUSTMERGE_MODE_MODIFY 4
 #define MBNAVADJUSTMERGE_MODE_TRIANGULATE 5
+#define MBNAVADJUSTMERGE_MODE_CREATE 6
 #define NUMBER_MODS_MAX 1000
 #define MOD_MODE_NONE 0
 #define MOD_MODE_SET_GLOBAL_TIE 1
@@ -103,9 +105,9 @@
 #define MOD_MODE_INSERT_DISCONTINUITY 47
 #define MOD_MODE_REMOVE_DISCONTINUITY 48
 #define MOD_MODE_MERGE_SURVEYS 49
-#define MOD_MODE_REIMPORT_FILE 50
-#define MOD_MODE_REIMPORT_SURVEY 51
-#define MOD_MODE_REIMPORT_ALL_FILES 52
+#define MOD_MODE_UPDATE_FILE 50
+#define MOD_MODE_UPDATE_SURVEY 51
+#define MOD_MODE_UPDATE_ALL_FILES 52
 #define MOD_MODE_TRIANGULATE 53
 #define MOD_MODE_TRIANGULATE_SECTION 54
 #define MOD_MODE_UNSET_SHORT_SECTION_TIES 55
@@ -114,6 +116,13 @@
 #define MOD_MODE_REMOVE_FILE 58
 #define MOD_MODE_REMAKE_MB166_FILES 59
 #define MOD_MODE_FIX_SENSORDEPTH 60
+#define MOD_MODE_IMPORT_DATA 61
+#define MOD_MODE_FIND_CROSSINGS 62
+#define MOD_MODE_AUTOPICK 64
+#define MOD_MODE_INVERT_NAVIGATION 65
+#define MOD_MODE_UPDATE_GRIDS 66
+#define MOD_MODE_APPLY_NAVIGATION 67
+#define MOD_MODE_REMOVE_SURVEY 68
 #define IMPORT_NONE 0
 #define IMPORT_TIE 1
 #define IMPORT_GLOBALTIE 2
@@ -138,6 +147,9 @@ struct mbnavadjust_mod {
   double ysigma;
   double zsigma;
   double dt;
+  mb_path path1;    /* MOD_MODE_IMPORT_DATA: path to swath file or datalist */
+  int format1;      /* MOD_MODE_IMPORT_DATA: mbio format, -1 = datalist */
+  bool flag1;       /* MOD_MODE_IMPORT_DATA: import all files as a single new survey */
 };
 
 static char program_name[] = "mbnavadjustmerge";
@@ -146,6 +158,31 @@ static char usage_message[] =
     "mbnavadjustmerge --input=project_path \n"
     "\t[--input=project_path\n"
     "\t--output=project_path\n"
+    "\t--create-project=project_path\n"
+    "\t--section-length=km\n"
+    "\t--section-soundings=count\n"
+    "\t--contour-interval=meters\n"
+    "\t--color-interval=meters\n"
+    "\t--tick-interval=meters\n"
+    "\t--label-interval=meters\n"
+    "\t--decimation=value\n"
+    "\t--smoothing=value\n"
+    "\t--zoffsetwidth=meters\n"
+    "\t--import=path[:format]\n"
+    "\t--import-as-survey=path[:format]\n"
+    "\t--find-crossings\n"
+    "\t--autopick\n"
+    "\t--autopick-horizontal\n"
+    "\t--autopick-crossing-type=all|mediocre|good|better|true\n"
+    "\t--autopick-scope=all|survey|withsurvey|block|file|withfile|withsection\n"
+    "\t--autopick-survey=survey\n"
+    "\t--autopick-survey2=survey\n"
+    "\t--autopick-file=file\n"
+    "\t--autopick-section=section\n"
+    "\t--autopick-overlap-threshold=percent\n"
+    "\t--invert-navigation\n"
+    "\t--update-grids\n"
+    "\t--apply-navigation\n"
     "\t--set-global-tie=file:section[:snav]/xoffset/yoffset/zoffset[/xsigma/ysigma/zsigma]\n"
     "\t--set-global-tie-relative=file:section[:snav]/xoffset/yoffset/zoffset[/xsigma/ysigma/zsigma]\n"
     "\t--set-global-tie-xyz=file:section[:snav]\n"
@@ -195,9 +232,9 @@ static char usage_message[] =
     "\t--insert-discontinuity=file:section\n"
     "\t--remove-discontinuity=file:section\n"
     "\t--merge-surveys=survey1:survey2\n"
-    "\t--reimport-file=file\n"
-    "\t--reimport-survey=survey\n"
-    "\t--reimport-all-files\n"
+    "\t--update-file=file\n"
+    "\t--update-survey=survey\n"
+    "\t--update-all-files\n"
     "\t--import-tie-list=file\n"
     "\t--export-tie-list=file\n"
     "\t--triangulate\n"
@@ -208,10 +245,89 @@ static char usage_message[] =
     "\t--skip-short-section-crossings=min_length\n"
     "\t--remove-short-sections=min_length\n"
     "\t--remove-file=file\n"
+    "\t--remove-survey=survey\n"
     "\t--remake-mb166-files\n"
     "\t--fix-sensordepth\n"
     "\t--shift-global-ties=shiftx/shifty\n"
     "\t--verbose --help]\n";
+
+/*--------------------------------------------------------------------*/
+/* Floor the uncertainty magnitudes of an active global tie in the same
+   way mbnavadjust does when it reads a project or picks a global tie, so
+   that a zero sigma cannot produce an infinite inversion weight. */
+static void mbnavadjustmerge_floor_globaltie_sigmas(struct mbna_globaltie *globaltie) {
+  if (globaltie->status == MBNA_TIE_NONE)
+    return;
+  if (globaltie->sigmar1 < MBNA_SMALL) {
+    globaltie->sigmar1 = MBNA_SMALL;
+    globaltie->sigmax1[0] = 1.0;
+    globaltie->sigmax1[1] = 0.0;
+    globaltie->sigmax1[2] = 0.0;
+  }
+  if (globaltie->sigmar2 < MBNA_SMALL) {
+    globaltie->sigmar2 = MBNA_SMALL;
+    globaltie->sigmax2[0] = 0.0;
+    globaltie->sigmax2[1] = 1.0;
+    globaltie->sigmax2[2] = 0.0;
+  }
+  if (globaltie->sigmar3 < MBNA_ZSMALL) {
+    globaltie->sigmar3 = MBNA_ZSMALL;
+    globaltie->sigmax3[0] = 0.0;
+    globaltie->sigmax3[1] = 0.0;
+    globaltie->sigmax3[2] = 1.0;
+  }
+}
+
+/*--------------------------------------------------------------------*/
+/* Give a global tie whose mode is set without offsets or uncertainties
+   (--set-global-tie-xyz/-xyonly/-zonly on a section with no previous
+   global tie) the same default uncertainties as --set-global-tie. */
+static void mbnavadjustmerge_default_globaltie_sigmas(struct mbna_globaltie *globaltie) {
+  if (globaltie->sigmar1 <= 0.0) {
+    globaltie->sigmar1 = 10.0;
+    globaltie->sigmax1[0] = 1.0;
+    globaltie->sigmax1[1] = 0.0;
+    globaltie->sigmax1[2] = 0.0;
+  }
+  if (globaltie->sigmar2 <= 0.0) {
+    globaltie->sigmar2 = 10.0;
+    globaltie->sigmax2[0] = 0.0;
+    globaltie->sigmax2[1] = 1.0;
+    globaltie->sigmax2[2] = 0.0;
+  }
+  if (globaltie->sigmar3 <= 0.0) {
+    globaltie->sigmar3 = 0.5;
+    globaltie->sigmax3[0] = 0.0;
+    globaltie->sigmax3[1] = 0.0;
+    globaltie->sigmax3[2] = 1.0;
+  }
+}
+
+/*--------------------------------------------------------------------*/
+/* Unset all ties of a crossing, keeping the project tie and analyzed
+   crossing counters and the per-snav tie counts consistent. */
+static void mbnavadjustmerge_unset_crossing_ties(struct mbna_project *project, struct mbna_crossing *crossing) {
+  if (crossing->num_ties > 0) {
+    struct mbna_section *section1 = &project->files[crossing->file_id_1].sections[crossing->section_1];
+    struct mbna_section *section2 = &project->files[crossing->file_id_2].sections[crossing->section_2];
+    for (int itie = 0; itie < crossing->num_ties; itie++) {
+      struct mbna_tie *tie = &crossing->ties[itie];
+      if (tie->snav_1 >= 0 && tie->snav_1 < section1->num_snav && section1->snav_num_ties[tie->snav_1] > 0)
+        section1->snav_num_ties[tie->snav_1]--;
+      if (tie->snav_2 >= 0 && tie->snav_2 < section2->num_snav && section2->snav_num_ties[tie->snav_2] > 0)
+        section2->snav_num_ties[tie->snav_2]--;
+    }
+    project->num_ties = MAX(project->num_ties - crossing->num_ties, 0);
+  }
+  if (crossing->status != MBNA_CROSSING_STATUS_NONE) {
+    if (project->num_crossings_analyzed > 0)
+      project->num_crossings_analyzed--;
+    if (crossing->truecrossing && project->num_truecrossings_analyzed > 0)
+      project->num_truecrossings_analyzed--;
+  }
+  crossing->status = MBNA_CROSSING_STATUS_NONE;
+  crossing->num_ties = 0;
+}
 
 /*--------------------------------------------------------------------*/
 
@@ -225,6 +341,8 @@ int main(int argc, char **argv) {
   mb_path project_inputadd_path = "";
   bool project_output_set = false;
   mb_path project_output_path = "";
+  bool project_create_set = false;
+  mb_path project_create_path = "";
 
   int num_mods = 0;
   struct mbnavadjust_mod mods[NUMBER_MODS_MAX];
@@ -235,17 +353,64 @@ int main(int argc, char **argv) {
   int export_tie_list_set = false;
   mb_path export_tie_list_path;
 
+  /* project settings changes - applied via MOD_MODE_APPLY_SETTINGS */
+  unsigned int settings_mask = 0;
+  double set_section_length = 0.20;
+  int set_section_soundings = 400000;
+  double set_cont_int = 1.0;
+  double set_col_int = 5.0;
+  double set_tick_int = 5.0;
+  double set_label_int = 100000.0;
+  int set_decimation = 1;
+  double set_smoothing = MBNA_SMOOTHING_DEFAULT;
+  double set_zoffsetwidth = 1.0;
+
+  /* autopick parameters - applied via MOD_MODE_AUTOPICK */
+  bool do_vertical = false;
+  int autopick_crossing_type = MBNA_VIEW_LIST_CROSSINGS;
+  int autopick_scope_mode = MBNA_VIEW_MODE_ALL;
+  int autopick_survey_select = 0;
+  int autopick_survey_select1 = 0;
+  int autopick_survey_select2 = 0;
+  int autopick_file_select = 0;
+  int autopick_section_select = 0;
+  double autopick_overlap_threshold = MBNA_MEDIOCREOVERLAP_THRESHOLD;
+
   int triangulate = TRIANGULATE_NONE;
   double triangle_scale = 0.0;
   double minimum_section_length = 0.0;
   int minimum_section_soundings = 0;
-  int ifile_remove = 0;
 
   {
   static struct option options[] = {{"verbose", no_argument, NULL, 0},
                                     {"help", no_argument, NULL, 0},
                                     {"input", required_argument, NULL, 0},
                                     {"output", required_argument, NULL, 0},
+                                    {"create-project", required_argument, NULL, 0},
+                                    {"section-length", required_argument, NULL, 0},
+                                    {"section-soundings", required_argument, NULL, 0},
+                                    {"contour-interval", required_argument, NULL, 0},
+                                    {"color-interval", required_argument, NULL, 0},
+                                    {"tick-interval", required_argument, NULL, 0},
+                                    {"label-interval", required_argument, NULL, 0},
+                                    {"decimation", required_argument, NULL, 0},
+                                    {"smoothing", required_argument, NULL, 0},
+                                    {"zoffsetwidth", required_argument, NULL, 0},
+                                    {"import", required_argument, NULL, 0},
+                                    {"import-as-survey", required_argument, NULL, 0},
+                                    {"find-crossings", no_argument, NULL, 0},
+                                    {"autopick", no_argument, NULL, 0},
+                                    {"autopick-horizontal", no_argument, NULL, 0},
+                                    {"autopick-crossing-type", required_argument, NULL, 0},
+                                    {"autopick-scope", required_argument, NULL, 0},
+                                    {"autopick-survey", required_argument, NULL, 0},
+                                    {"autopick-survey2", required_argument, NULL, 0},
+                                    {"autopick-file", required_argument, NULL, 0},
+                                    {"autopick-section", required_argument, NULL, 0},
+                                    {"autopick-overlap-threshold", required_argument, NULL, 0},
+                                    {"invert-navigation", no_argument, NULL, 0},
+                                    {"update-grids", no_argument, NULL, 0},
+                                    {"apply-navigation", no_argument, NULL, 0},
                                     {"set-global-tie", required_argument, NULL, 0},
                                     {"set-global-tie-relative", required_argument, NULL, 0},
                                     {"set-global-tie-xyz", required_argument, NULL, 0},
@@ -294,9 +459,9 @@ int main(int argc, char **argv) {
                                     {"insert-discontinuity", required_argument, NULL, 0},
                                     {"remove-discontinuity", required_argument, NULL, 0},
                                     {"merge-surveys", required_argument, NULL, 0},
-                                    {"reimport-file", required_argument, NULL, 0},
-                                    {"reimport-survey", required_argument, NULL, 0},
-                                    {"reimport-all-files", no_argument, NULL, 0},
+                                    {"update-file", required_argument, NULL, 0},
+                                    {"update-survey", required_argument, NULL, 0},
+                                    {"update-all-files", no_argument, NULL, 0},
                                     {"import-tie-list", required_argument, NULL, 0},
                                     {"export-tie-list", required_argument, NULL, 0},
                                     {"triangulate", no_argument, NULL, 0},
@@ -307,6 +472,7 @@ int main(int argc, char **argv) {
                                     {"skip-short-section-crossings", required_argument, NULL, 0},
                                     {"remove-short-sections", required_argument, NULL, 0},
                                     {"remove-file", required_argument, NULL, 0},
+                                    {"remove-survey", required_argument, NULL, 0},
                                     {"remake-mb166-files", no_argument, NULL, 0},
                                     {"fix-sensordepth", no_argument, NULL, 0},
                                     {NULL, 0, NULL, 0}};
@@ -337,11 +503,11 @@ int main(int argc, char **argv) {
       /* input */
       else if (strcmp("input", options[option_index].name) == 0) {
         if (!project_inputbase_set) {
-          strcpy(project_inputbase_path, optarg);
+          snprintf(project_inputbase_path, sizeof(mb_path), "%s", optarg);
           project_inputbase_set = true;
         }
         else if (!project_inputadd_set) {
-          strcpy(project_inputadd_path, optarg);
+          snprintf(project_inputadd_path, sizeof(mb_path), "%s", optarg);
           project_inputadd_set = true;
          }
         else {
@@ -353,11 +519,239 @@ int main(int argc, char **argv) {
       /* output */
       else if (strcmp("output", options[option_index].name) == 0) {
         if (!project_output_set) {
-          strcpy(project_output_path, optarg);
+          snprintf(project_output_path, sizeof(mb_path), "%s", optarg);
           project_output_set = true;
         }
         else {
           fprintf(stderr, "Output project already set:\n\t%s\nProject %s ignored\n\n", project_output_path, optarg);
+        }
+      }
+
+      /* create-project */
+      else if (strcmp("create-project", options[option_index].name) == 0) {
+        if (!project_create_set) {
+          snprintf(project_create_path, sizeof(mb_path), "%s", optarg);
+          project_create_set = true;
+        }
+        else {
+          fprintf(stderr, "Project to create already set:\n\t%s\nProject %s ignored\n\n", project_create_path, optarg);
+        }
+      }
+
+      /*-------------------------------------------------------
+       * project settings - applied to the output project once loaded/created */
+      else if (strcmp("section-length", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &set_section_length) == 1)
+          settings_mask |= MBNA_SETTINGS_SECTION_LENGTH;
+        else
+          fprintf(stderr, "Failure to parse --section-length=%s\n\n", optarg);
+      }
+      else if (strcmp("section-soundings", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%d", &set_section_soundings) == 1)
+          settings_mask |= MBNA_SETTINGS_SECTION_SOUNDINGS;
+        else
+          fprintf(stderr, "Failure to parse --section-soundings=%s\n\n", optarg);
+      }
+      else if (strcmp("contour-interval", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &set_cont_int) == 1)
+          settings_mask |= MBNA_SETTINGS_CONT_INT;
+        else
+          fprintf(stderr, "Failure to parse --contour-interval=%s\n\n", optarg);
+      }
+      else if (strcmp("color-interval", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &set_col_int) == 1)
+          settings_mask |= MBNA_SETTINGS_COL_INT;
+        else
+          fprintf(stderr, "Failure to parse --color-interval=%s\n\n", optarg);
+      }
+      else if (strcmp("tick-interval", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &set_tick_int) == 1)
+          settings_mask |= MBNA_SETTINGS_TICK_INT;
+        else
+          fprintf(stderr, "Failure to parse --tick-interval=%s\n\n", optarg);
+      }
+      else if (strcmp("label-interval", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &set_label_int) == 1)
+          settings_mask |= MBNA_SETTINGS_LABEL_INT;
+        else
+          fprintf(stderr, "Failure to parse --label-interval=%s\n\n", optarg);
+      }
+      else if (strcmp("decimation", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%d", &set_decimation) == 1)
+          settings_mask |= MBNA_SETTINGS_DECIMATION;
+        else
+          fprintf(stderr, "Failure to parse --decimation=%s\n\n", optarg);
+      }
+      else if (strcmp("smoothing", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &set_smoothing) == 1)
+          settings_mask |= MBNA_SETTINGS_SMOOTHING;
+        else
+          fprintf(stderr, "Failure to parse --smoothing=%s\n\n", optarg);
+      }
+      else if (strcmp("zoffsetwidth", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &set_zoffsetwidth) == 1) {
+          /* zoffsetwidth is later used as a divisor (zoff_dz = zoffsetwidth /
+              (nzmisfitcalc - 1)) when calculating misfit - a zero or negative
+              value would cause a divide-by-zero or nonsensical z search range,
+              so reject it here rather than downstream */
+          if (set_zoffsetwidth > 0.0) {
+            settings_mask |= MBNA_SETTINGS_ZOFFSETWIDTH;
+          }
+          else {
+            fprintf(stderr, "Invalid --zoffsetwidth=%s : value must be > 0 - option ignored\n\n", optarg);
+            set_zoffsetwidth = 1.0;
+          }
+        }
+        else
+          fprintf(stderr, "Failure to parse --zoffsetwidth=%s\n\n", optarg);
+      }
+
+      /*-------------------------------------------------------
+       * import swath data (single file or datalist) into the project
+          --import=path              (path treated as a datalist)
+          --import=path:format       (path treated as a single file of the given mbio format)
+          --import-as-survey=...     (same, but forces all imported files into one new survey) */
+      else if (strcmp("import", options[option_index].name) == 0
+                || strcmp("import-as-survey", options[option_index].name) == 0) {
+        if (num_mods < NUMBER_MODS_MAX) {
+          mods[num_mods].mode = MOD_MODE_IMPORT_DATA;
+          mods[num_mods].flag1 = (strcmp("import-as-survey", options[option_index].name) == 0);
+          char *colon = strrchr(optarg, ':');
+          if (colon != NULL && sscanf(colon + 1, "%d", &mods[num_mods].format1) == 1) {
+            snprintf(mods[num_mods].path1, sizeof(mb_path), "%.*s", (int)(colon - optarg), optarg);
+          }
+          else {
+            snprintf(mods[num_mods].path1, sizeof(mb_path), "%s", optarg);
+            mods[num_mods].format1 = -1;
+          }
+          num_mods++;
+        }
+        else {
+          fprintf(stderr, "Maximum number of mod commands reached:\n\t--import=%s command ignored\n\n", optarg);
+        }
+      }
+
+      /*-------------------------------------------------------
+       * detect new crossings between previously loaded/imported files */
+      else if (strcmp("find-crossings", options[option_index].name) == 0) {
+        if (num_mods < NUMBER_MODS_MAX) {
+          mods[num_mods].mode = MOD_MODE_FIND_CROSSINGS;
+          num_mods++;
+        }
+        else {
+          fprintf(stderr, "Maximum number of mod commands reached:\n\t--find-crossings command ignored\n\n");
+        }
+      }
+
+      /*-------------------------------------------------------
+       * autopick ties at unanalyzed crossings
+          --autopick / --autopick-horizontal run the pick; the
+          --autopick-crossing-type/--autopick-scope/--autopick-survey[2]/
+          --autopick-file/--autopick-section/--autopick-overlap-threshold
+          flags narrow which crossings are considered and may appear in
+          any order relative to --autopick[-horizontal] */
+      else if (strcmp("autopick", options[option_index].name) == 0
+                || strcmp("autopick-horizontal", options[option_index].name) == 0) {
+        if (num_mods < NUMBER_MODS_MAX) {
+          mods[num_mods].mode = MOD_MODE_AUTOPICK;
+          mods[num_mods].flag1 = (strcmp("autopick", options[option_index].name) == 0);
+          num_mods++;
+        }
+        else {
+          fprintf(stderr, "Maximum number of mod commands reached:\n\t--%s command ignored\n\n",
+                  options[option_index].name);
+        }
+      }
+      else if (strcmp("autopick-crossing-type", options[option_index].name) == 0) {
+        if (strcmp(optarg, "all") == 0)
+          autopick_crossing_type = MBNA_VIEW_LIST_CROSSINGS;
+        else if (strcmp(optarg, "mediocre") == 0)
+          autopick_crossing_type = MBNA_VIEW_LIST_MEDIOCRECROSSINGS;
+        else if (strcmp(optarg, "good") == 0)
+          autopick_crossing_type = MBNA_VIEW_LIST_GOODCROSSINGS;
+        else if (strcmp(optarg, "better") == 0)
+          autopick_crossing_type = MBNA_VIEW_LIST_BETTERCROSSINGS;
+        else if (strcmp(optarg, "true") == 0)
+          autopick_crossing_type = MBNA_VIEW_LIST_TRUECROSSINGS;
+        else
+          fprintf(stderr, "Unrecognized --autopick-crossing-type=%s (expect all|mediocre|good|better|true)\n\n", optarg);
+      }
+      else if (strcmp("autopick-scope", options[option_index].name) == 0) {
+        if (strcmp(optarg, "all") == 0)
+          autopick_scope_mode = MBNA_VIEW_MODE_ALL;
+        else if (strcmp(optarg, "survey") == 0)
+          autopick_scope_mode = MBNA_VIEW_MODE_SURVEY;
+        else if (strcmp(optarg, "withsurvey") == 0)
+          autopick_scope_mode = MBNA_VIEW_MODE_WITHSURVEY;
+        else if (strcmp(optarg, "block") == 0)
+          autopick_scope_mode = MBNA_VIEW_MODE_BLOCK;
+        else if (strcmp(optarg, "file") == 0)
+          autopick_scope_mode = MBNA_VIEW_MODE_FILE;
+        else if (strcmp(optarg, "withfile") == 0)
+          autopick_scope_mode = MBNA_VIEW_MODE_WITHFILE;
+        else if (strcmp(optarg, "withsection") == 0)
+          autopick_scope_mode = MBNA_VIEW_MODE_WITHSECTION;
+        else
+          fprintf(stderr,
+                  "Unrecognized --autopick-scope=%s (expect all|survey|withsurvey|block|file|withfile|withsection)\n\n",
+                  optarg);
+      }
+      else if (strcmp("autopick-survey", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%d", &autopick_survey_select) == 1)
+          autopick_survey_select1 = autopick_survey_select;
+        else
+          fprintf(stderr, "Failure to parse --autopick-survey=%s\n\n", optarg);
+      }
+      else if (strcmp("autopick-survey2", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%d", &autopick_survey_select2) != 1)
+          fprintf(stderr, "Failure to parse --autopick-survey2=%s\n\n", optarg);
+      }
+      else if (strcmp("autopick-file", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%d", &autopick_file_select) != 1)
+          fprintf(stderr, "Failure to parse --autopick-file=%s\n\n", optarg);
+      }
+      else if (strcmp("autopick-section", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%d", &autopick_section_select) != 1)
+          fprintf(stderr, "Failure to parse --autopick-section=%s\n\n", optarg);
+      }
+      else if (strcmp("autopick-overlap-threshold", options[option_index].name) == 0) {
+        if (sscanf(optarg, "%lf", &autopick_overlap_threshold) != 1)
+          fprintf(stderr, "Failure to parse --autopick-overlap-threshold=%s\n\n", optarg);
+      }
+
+      /*-------------------------------------------------------
+       * invert the tie/crossing network for a corrected navigation model */
+      else if (strcmp("invert-navigation", options[option_index].name) == 0) {
+        if (num_mods < NUMBER_MODS_MAX) {
+          mods[num_mods].mode = MOD_MODE_INVERT_NAVIGATION;
+          num_mods++;
+        }
+        else {
+          fprintf(stderr, "Maximum number of mod commands reached:\n\t--invert-navigation command ignored\n\n");
+        }
+      }
+
+      /*-------------------------------------------------------
+       * regenerate the project's reference bathymetry grids */
+      else if (strcmp("update-grids", options[option_index].name) == 0) {
+        if (num_mods < NUMBER_MODS_MAX) {
+          mods[num_mods].mode = MOD_MODE_UPDATE_GRIDS;
+          num_mods++;
+        }
+        else {
+          fprintf(stderr, "Maximum number of mod commands reached:\n\t--update-grids command ignored\n\n");
+        }
+      }
+
+      /*-------------------------------------------------------
+       * apply the current navigation solution to the swath data files */
+      else if (strcmp("apply-navigation", options[option_index].name) == 0) {
+        if (num_mods < NUMBER_MODS_MAX) {
+          mods[num_mods].mode = MOD_MODE_APPLY_NAVIGATION;
+          num_mods++;
+        }
+        else {
+          fprintf(stderr, "Maximum number of mod commands reached:\n\t--apply-navigation command ignored\n\n");
         }
       }
 
@@ -1326,41 +1720,42 @@ int main(int argc, char **argv) {
       }
 
       /*-------------------------------------------------------
-       * Reimport file (or survey or all files)
-          --reimport-file=file
-          --reimport-survey=survey
-          --reimport-all-files */
-      else if (strcmp("reimport-file", options[option_index].name) == 0) {
+       * Update beam flags for a file (or survey or all files) to match
+          the current processed version of the swath data
+          --update-file=file
+          --update-survey=survey
+          --update-all-files */
+      else if (strcmp("update-file", options[option_index].name) == 0) {
         if (num_mods < NUMBER_MODS_MAX) {
           int nscan;
           if ((nscan = sscanf(optarg, "%d", &mods[num_mods].file1)) == 1) {
-            mods[num_mods].mode = MOD_MODE_REIMPORT_FILE;
+            mods[num_mods].mode = MOD_MODE_UPDATE_FILE;
             num_mods++;
           }
         }
         else {
-          fprintf(stderr, "Maximum number of mod commands reached:\n\tskip-unset-crossings command ignored\n\n");
+          fprintf(stderr, "Maximum number of mod commands reached:\n\tupdate-file command ignored\n\n");
         }
       }
-      else if (strcmp("reimport-survey", options[option_index].name) == 0) {
+      else if (strcmp("update-survey", options[option_index].name) == 0) {
         if (num_mods < NUMBER_MODS_MAX) {
           int nscan;
           if ((nscan = sscanf(optarg, "%d", &mods[num_mods].file1)) == 1) {
-            mods[num_mods].mode = MOD_MODE_REIMPORT_SURVEY;
+            mods[num_mods].mode = MOD_MODE_UPDATE_SURVEY;
             num_mods++;
           }
         }
         else {
-          fprintf(stderr, "Maximum number of mod commands reached:\n\tskip-unset-crossings command ignored\n\n");
+          fprintf(stderr, "Maximum number of mod commands reached:\n\tupdate-survey command ignored\n\n");
         }
       }
-      else if (strcmp("reimport-all-files", options[option_index].name) == 0) {
+      else if (strcmp("update-all-files", options[option_index].name) == 0) {
         if (num_mods < NUMBER_MODS_MAX) {
-          mods[num_mods].mode = MOD_MODE_REIMPORT_ALL_FILES;
+          mods[num_mods].mode = MOD_MODE_UPDATE_ALL_FILES;
           num_mods++;
         }
         else {
-          fprintf(stderr, "Maximum number of mod commands reached:\n\tskip-unset-crossings command ignored\n\n");
+          fprintf(stderr, "Maximum number of mod commands reached:\n\tupdate-all-files command ignored\n\n");
         }
       }
 
@@ -1369,11 +1764,11 @@ int main(int argc, char **argv) {
           --import-tie-list=file
           --export-tie-list=file */
       else if (strcmp("import-tie-list", options[option_index].name) == 0) {
-        strcpy(import_tie_list_path, optarg);
+        snprintf(import_tie_list_path, sizeof(mb_path), "%s", optarg);
         import_tie_list_set = true;
       }
       else if (strcmp("export-tie-list", options[option_index].name) == 0) {
-        strcpy(export_tie_list_path, optarg);
+        snprintf(export_tie_list_path, sizeof(mb_path), "%s", optarg);
         export_tie_list_set = true;
       }
 
@@ -1494,7 +1889,7 @@ int main(int argc, char **argv) {
         if (num_mods < NUMBER_MODS_MAX) {
           mods[num_mods].mode = MOD_MODE_REMOVE_FILE;
           int nscan;
-          if ((nscan = sscanf(optarg, "%d", &ifile_remove)) == 1) {
+          if ((nscan = sscanf(optarg, "%d", &mods[num_mods].file1)) == 1) {
             num_mods++;
           }
           else {
@@ -1504,6 +1899,25 @@ int main(int argc, char **argv) {
         else {
           fprintf(stderr,
                   "Maximum number of mod commands reached:\n\tremove-file command ignored\n\n");
+        }
+      }
+
+      /*-------------------------------------------------------*/
+      // remove all files of the specified survey (file->survey, not block)
+      else if (strcmp("remove-survey", options[option_index].name) == 0) {
+        if (num_mods < NUMBER_MODS_MAX) {
+          mods[num_mods].mode = MOD_MODE_REMOVE_SURVEY;
+          int nscan;
+          if ((nscan = sscanf(optarg, "%d", &mods[num_mods].survey1)) == 1) {
+            num_mods++;
+          }
+          else {
+            fprintf(stderr, "Remove survey not parsed:\n\tremove-survey command ignored\n\n");
+          }
+        }
+        else {
+          fprintf(stderr,
+                  "Maximum number of mod commands reached:\n\tremove-survey command ignored\n\n");
         }
       }
 
@@ -1594,7 +2008,12 @@ int main(int argc, char **argv) {
   }
 
   /* figure out mbnavadjust project merge mode */
-  if (!project_inputbase_set) {
+  if (project_create_set && (project_inputbase_set || project_inputadd_set)) {
+    fprintf(stderr, "--create-project cannot be combined with --input.\n");
+    fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_USAGE);
+  }
+  if (!project_create_set && !project_inputbase_set) {
     fprintf(stderr, "No input base project has been set.\n");
     fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
     exit(MB_ERROR_BAD_USAGE);
@@ -1603,7 +2022,12 @@ int main(int argc, char **argv) {
   int mbnavadjustmerge_mode = MBNAVADJUSTMERGE_MODE_NONE;
   bool update_datalist = false;
 
-  if (project_inputbase_set && !project_inputadd_set && !project_output_set) {
+  if (project_create_set) {
+    strcpy(project_output_path, project_create_path);
+    project_output_set = true;
+    mbnavadjustmerge_mode = MBNAVADJUSTMERGE_MODE_CREATE;
+  }
+  else if (project_inputbase_set && !project_inputadd_set && !project_output_set) {
     strcpy(project_output_path, project_inputbase_path);
     bool triangulate_only = false;
     if (triangulate != TRIANGULATE_NONE && !import_tie_list_set) {
@@ -1704,6 +2128,7 @@ int main(int argc, char **argv) {
     project_output.num_files_alloc = 0;
     project_output.files = NULL;
     project_output.num_surveys = project_inputbase.num_surveys;
+    project_output.num_blocks = project_inputbase.num_blocks;
     project_output.num_snavs = project_inputbase.num_snavs;
     project_output.num_pings = project_inputbase.num_pings;
     project_output.num_beams = project_inputbase.num_beams;
@@ -1914,6 +2339,31 @@ int main(int argc, char **argv) {
     }
   }
 
+  /* else creating a brand new project from scratch */
+  else if (mbnavadjustmerge_mode == MBNAVADJUSTMERGE_MODE_CREATE) {
+    status = mbnavadjust_new_project(verbose, project_output_path, set_section_length, set_section_soundings,
+                                     set_cont_int, set_col_int, set_tick_int, set_label_int, set_decimation,
+                                     set_smoothing, set_zoffsetwidth, &project_output, &error);
+    if (status == MB_SUCCESS) {
+      fprintf(stderr, "\nCreated new project:\n\t%s\n", project_output_path);
+    }
+    else {
+      fprintf(stderr, "Creation failure for new project:\n\t%s\n", project_output_path);
+      fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+      error = MB_ERROR_BAD_USAGE;
+      exit(error);
+    }
+  }
+
+  /* apply any project settings changes before importing data or checking for
+      crossings, since section splitting during import depends on section_length
+      and section_soundings */
+  if (settings_mask != 0) {
+    mbnavadjust_apply_settings(verbose, &project_output, settings_mask, set_section_length, set_section_soundings,
+                               set_cont_int, set_col_int, set_tick_int, set_label_int, set_decimation, set_smoothing,
+                               set_zoffsetwidth, &error);
+  }
+
   /* if adding or merging projects read the input add project
       then add the input add project to the output project */
   if (mbnavadjustmerge_mode == MBNAVADJUSTMERGE_MODE_ADD || mbnavadjustmerge_mode == MBNAVADJUSTMERGE_MODE_MERGE) {
@@ -1949,11 +2399,42 @@ int main(int argc, char **argv) {
     int num_tri_copied = 0;
     int num_sections_copied = 0;
 
+    /* map the reference grids of the input add project onto those of the
+        output project, reusing a grid of the same name and never exceeding
+        the fixed MBNA_REFGRID_NUM_MAX reference grid arrays */
+    int refgrid_add_map[MBNA_REFGRID_NUM_MAX];
+    const int num_refgrids_base = project_output.num_refgrids;
+    int num_refgrids_output = project_output.num_refgrids;
+    const int num_refgrids_add = MIN(project_inputadd.num_refgrids, MBNA_REFGRID_NUM_MAX);
+    for (int irefgrid = 0; irefgrid < num_refgrids_add; irefgrid++) {
+      refgrid_add_map[irefgrid] = -1;
+      for (int jrefgrid = 0; jrefgrid < num_refgrids_output && refgrid_add_map[irefgrid] < 0; jrefgrid++) {
+        if (strncmp(project_output.refgrid_names[jrefgrid], project_inputadd.refgrid_names[irefgrid], sizeof(mb_path)) == 0)
+          refgrid_add_map[irefgrid] = jrefgrid;
+      }
+      if (refgrid_add_map[irefgrid] < 0) {
+        if (num_refgrids_output < MBNA_REFGRID_NUM_MAX) {
+          refgrid_add_map[irefgrid] = num_refgrids_output;
+          strncpy(project_output.refgrid_names[num_refgrids_output], project_inputadd.refgrid_names[irefgrid], sizeof(mb_path));
+          project_output.refgrid_bounds[0][num_refgrids_output] = project_inputadd.refgrid_bounds[0][irefgrid];
+          project_output.refgrid_bounds[1][num_refgrids_output] = project_inputadd.refgrid_bounds[1][irefgrid];
+          project_output.refgrid_bounds[2][num_refgrids_output] = project_inputadd.refgrid_bounds[2][irefgrid];
+          project_output.refgrid_bounds[3][num_refgrids_output] = project_inputadd.refgrid_bounds[3][irefgrid];
+          num_refgrids_output++;
+        }
+        else {
+          fprintf(stderr, "Warning: maximum number of reference grids (%d) exceeded - reference grid %s not added\n",
+                  MBNA_REFGRID_NUM_MAX, project_inputadd.refgrid_names[irefgrid]);
+        }
+      }
+    }
+
     /* copy the sections in the files */
     for (int i = 0; i < project_inputadd.num_files && status == MB_SUCCESS; i++) {
       const int j = project_output.num_files + i;
       project_output.files[j].id += project_output.num_files;
-      project_output.files[j].block += project_output.num_surveys;
+      project_output.files[j].block += project_output.num_blocks;
+      project_output.files[j].survey += project_output.num_surveys;
 
       /* allocate and then copy the sections in this file */
       project_output.files[j].sections = NULL;
@@ -1972,9 +2453,19 @@ int main(int argc, char **argv) {
         }
       }
       for (int k = 0; k < project_output.files[j].num_sections; k++) {
+        /* section->file_id was copied verbatim from project_inputadd, where it
+            held that file's index within project_inputadd (i) - it must be
+            remapped to this file's new index (j) within project_output, per
+            the same file_id = <file index> convention used elsewhere (see e.g.
+            mbnavadjust_io.c's file/section renumbering) */
+        project_output.files[j].sections[k].file_id = j;
         project_output.files[j].sections[k].global_start_ping += project_output.num_pings;
         project_output.files[j].sections[k].global_start_snav += project_output.num_snavs;
-        project_output.files[j].sections[k].globaltie.refgrid_id += project_output.num_refgrids;
+        if (project_output.files[j].sections[k].globaltie.refgrid_id >= 0) {
+          const int refgrid_id = project_output.files[j].sections[k].globaltie.refgrid_id;
+          project_output.files[j].sections[k].globaltie.refgrid_id =
+              (refgrid_id < num_refgrids_add) ? refgrid_add_map[refgrid_id] : -1;
+        }
       }
     }
 
@@ -2002,8 +2493,8 @@ int main(int argc, char **argv) {
         project_output.crossings[j].file_id_1 = project_inputadd.crossings[i].file_id_1 + project_output.num_files;
         project_output.crossings[j].file_id_2 = project_inputadd.crossings[i].file_id_2 + project_output.num_files;
         for (int k = 0; k < project_output.crossings[j].num_ties; k++) {
-          project_output.crossings[j].ties[k].block_1 += project_output.num_surveys;
-          project_output.crossings[j].ties[k].block_2 += project_output.num_surveys;
+          project_output.crossings[j].ties[k].block_1 += project_output.num_blocks;
+          project_output.crossings[j].ties[k].block_2 += project_output.num_blocks;
         }
       }
     }
@@ -2066,25 +2557,21 @@ int main(int argc, char **argv) {
         sprintf(dstfile, "%s/nvs_%4.4d_%4.4d.mb71.tri", project_output.datadir, k, j);
         copy_status = mb_copyfile(verbose, srcfile, dstfile, &copy_error);
         if (copy_status == MB_SUCCESS) {
-		  num_tri_copied++;
+		  		num_tri_copied++;
         }
       }
     }
 
     /* copy the actual reference grid files from the input project to the new output project */
-    for (int irefgrid = 0; irefgrid < project_inputadd.num_refgrids; irefgrid++) {
-      /* copy the ref_grid file */
+    for (int irefgrid = 0; irefgrid < num_refgrids_add; irefgrid++) {
+      /* copy the ref_grid file only if it was added to the output project above */
+      if (refgrid_add_map[irefgrid] < num_refgrids_base)
+        continue;
       mb_command srcfile = "";
       mb_command dstfile = "";
       sprintf(srcfile, "%s/%s", project_inputadd.datadir, project_inputadd.refgrid_names[irefgrid]);
       sprintf(dstfile, "%s/%s", project_output.datadir, project_inputadd.refgrid_names[irefgrid]);
       mb_copyfile(verbose, srcfile, dstfile, &error);
-      strncpy(project_output.refgrid_names[project_output.num_refgrids + irefgrid], 
-              project_inputadd.refgrid_names[irefgrid], sizeof(mb_path));
-      project_output.refgrid_bounds[0][project_output.num_refgrids + irefgrid] = project_inputadd.refgrid_bounds[0][irefgrid];
-      project_output.refgrid_bounds[1][project_output.num_refgrids + irefgrid] = project_inputadd.refgrid_bounds[1][irefgrid];
-      project_output.refgrid_bounds[2][project_output.num_refgrids + irefgrid] = project_inputadd.refgrid_bounds[2][irefgrid];
-      project_output.refgrid_bounds[3][project_output.num_refgrids + irefgrid] = project_inputadd.refgrid_bounds[3][irefgrid];
     }
 
     fprintf(stderr, "\nCopied input add project to output project:\n\t%s\n", project_output_path);
@@ -2095,6 +2582,7 @@ int main(int argc, char **argv) {
     /* update all of the global counters */
     project_output.num_files += project_inputadd.num_files;
     project_output.num_surveys += project_inputadd.num_surveys;
+    project_output.num_blocks += project_inputadd.num_blocks;
     project_output.num_snavs += project_inputadd.num_snavs;
     project_output.num_pings += project_inputadd.num_pings;
     project_output.num_beams += project_inputadd.num_beams;
@@ -2106,7 +2594,7 @@ int main(int argc, char **argv) {
     project_output.num_ties += project_inputadd.num_ties;
     project_output.num_globalties += project_inputadd.num_globalties;
     project_output.num_globalties_analyzed += project_inputadd.num_globalties_analyzed;
-    project_output.num_refgrids += project_inputadd.num_refgrids;
+    project_output.num_refgrids = num_refgrids_output;
 
     /* finally, check for any redundant reference grids, removing extras from the project */
     if (project_output.num_refgrids > 1) {
@@ -2151,6 +2639,46 @@ int main(int argc, char **argv) {
         }
       }
     }
+  }
+
+  /* (re)compute the output project's lon/lat bounds and the meters-per-degree scale
+     factors derived from them. The COPY/MERGE/ADD setup above assembles project_output's
+     files and sections field-by-field rather than through mbnavadjust_read_project(), so
+     project_output.lon_min/lon_max/lat_min/lat_max/mtodeglon/mtodeglat are still whatever
+     mbnavadjust_new_project() initialized them to (0.0) - they are never carried over from
+     project_inputbase or recomputed from the copied section data. Left at 0.0, any global
+     tie or crossing tie offset that happens to be recorded in meters gets divided by a
+     mtodeglon/mtodeglat of 0.0 downstream (e.g. mbnavadjust_invertnav.c), producing Inf or,
+     for an exactly-zero offset, NaN that then poisons the whole navigation inversion. */
+  if (mbnavadjustmerge_mode == MBNAVADJUSTMERGE_MODE_COPY || mbnavadjustmerge_mode == MBNAVADJUSTMERGE_MODE_MERGE
+      || mbnavadjustmerge_mode == MBNAVADJUSTMERGE_MODE_ADD) {
+    bool first_bounds = true;
+    for (int ifile = 0; ifile < project_output.num_files; ifile++) {
+      struct mbna_file *file0 = &project_output.files[ifile];
+      if (file0->status != MBNA_FILE_FIXEDNAV) {
+        for (int isection = 0; isection < file0->num_sections; isection++) {
+          struct mbna_section *section0 = &file0->sections[isection];
+          if (!(isnan(section0->lonmin) || isnan(section0->lonmax) || isnan(section0->latmin) ||
+                isnan(section0->latmax))) {
+            if (first_bounds) {
+              project_output.lon_min = section0->lonmin;
+              project_output.lon_max = section0->lonmax;
+              project_output.lat_min = section0->latmin;
+              project_output.lat_max = section0->latmax;
+              first_bounds = false;
+            }
+            else {
+              project_output.lon_min = MIN(project_output.lon_min, section0->lonmin);
+              project_output.lon_max = MAX(project_output.lon_max, section0->lonmax);
+              project_output.lat_min = MIN(project_output.lat_min, section0->latmin);
+              project_output.lat_max = MAX(project_output.lat_max, section0->latmax);
+            }
+          }
+        }
+      }
+    }
+    mb_coor_scale(verbose, 0.5 * (project_output.lat_min + project_output.lat_max),
+                  &project_output.mtodeglon, &project_output.mtodeglat);
   }
 
   struct mbna_file *file1;
@@ -2206,6 +2734,7 @@ int main(int argc, char **argv) {
             section1->globaltie.sigmax3[0] = 0.0;
             section1->globaltie.sigmax3[1] = 0.0;
             section1->globaltie.sigmax3[2] = 1.0;
+            mbnavadjustmerge_floor_globaltie_sigmas(&section1->globaltie);
           }
           else {
             section1->globaltie.status = MBNA_TIE_NONE;
@@ -2281,6 +2810,7 @@ int main(int argc, char **argv) {
             section1->globaltie.sigmax3[0] = 0.0;
             section1->globaltie.sigmax3[1] = 0.0;
             section1->globaltie.sigmax3[2] = 1.0;
+            mbnavadjustmerge_floor_globaltie_sigmas(&section1->globaltie);
           }
           else {
             section1->globaltie.status = MBNA_TIE_NONE;
@@ -2335,6 +2865,7 @@ int main(int argc, char **argv) {
           if (mods[imod].snav1 >= 0 && mods[imod].snav1 < section1->num_snav) {
             section1->globaltie.status = MBNA_TIE_XYZ;
             section1->globaltie.snav = mods[imod].snav1;
+            mbnavadjustmerge_default_globaltie_sigmas(&section1->globaltie);
           }
           else {
             section1->globaltie.status = MBNA_TIE_NONE;
@@ -2358,6 +2889,7 @@ int main(int argc, char **argv) {
           if (mods[imod].snav1 >= 0 && mods[imod].snav1 < section1->num_snav) {
             section1->globaltie.status = MBNA_TIE_XY;
             section1->globaltie.snav = mods[imod].snav1;
+            mbnavadjustmerge_default_globaltie_sigmas(&section1->globaltie);
           }
           else {
             section1->globaltie.status = MBNA_TIE_NONE;
@@ -2381,6 +2913,7 @@ int main(int argc, char **argv) {
           if (mods[imod].snav1 >= 0 && mods[imod].snav1 < section1->num_snav) {
             section1->globaltie.status = MBNA_TIE_Z;
             section1->globaltie.snav = mods[imod].snav1;
+            mbnavadjustmerge_default_globaltie_sigmas(&section1->globaltie);
           }
           else {
             section1->globaltie.status = MBNA_TIE_NONE;
@@ -2590,39 +3123,109 @@ int main(int argc, char **argv) {
         }
       }
 
-      /* if the crossing does not exist, create it */
+      /* if the crossing does not exist, create it - but only if the
+          file/section references are actually valid */
       if (!found_crossing) {
-        /* allocate mbna_crossing array if needed */
-        if (project_output.num_crossings_alloc <= project_output.num_crossings) {
-          project_output.crossings = (struct mbna_crossing *)realloc(
-              project_output.crossings,
-              sizeof(struct mbna_crossing) * (project_output.num_crossings_alloc + ALLOC_NUM));
-          if (project_output.crossings != NULL)
-            project_output.num_crossings_alloc += ALLOC_NUM;
-          else {
-            status = MB_FAILURE;
-            error = MB_ERROR_MEMORY_FAIL;
+        if (mods[imod].file1 >= 0 && mods[imod].file1 < project_output.num_files &&
+            mods[imod].file2 >= 0 && mods[imod].file2 < project_output.num_files &&
+            mods[imod].section1 >= 0 && mods[imod].section1 < project_output.files[mods[imod].file1].num_sections &&
+            mods[imod].section2 >= 0 && mods[imod].section2 < project_output.files[mods[imod].file2].num_sections) {
+          /* allocate mbna_crossing array if needed */
+          bool alloc_ok = true;
+          if (project_output.num_crossings_alloc <= project_output.num_crossings) {
+            struct mbna_crossing *crossings_tmp = (struct mbna_crossing *)realloc(
+                project_output.crossings,
+                sizeof(struct mbna_crossing) * (project_output.num_crossings_alloc + ALLOC_NUM));
+            if (crossings_tmp != NULL) {
+              project_output.crossings = crossings_tmp;
+              project_output.num_crossings_alloc += ALLOC_NUM;
+            }
+            else {
+              alloc_ok = false;
+              status = MB_FAILURE;
+              error = MB_ERROR_MEMORY_FAIL;
+            }
+          }
+
+          if (alloc_ok) {
+            /* add crossing to list */
+            crossing = (struct mbna_crossing *)&project_output.crossings[project_output.num_crossings];
+            crossing->status = MBNA_CROSSING_STATUS_NONE;
+            crossing->truecrossing = false;
+            crossing->overlap = 0;
+            crossing->file_id_1 = mods[imod].file1;
+            crossing->section_1 = mods[imod].section1;
+            crossing->file_id_2 = mods[imod].file2;
+            crossing->section_2 = mods[imod].section2;
+            crossing->num_ties = 0;
+            current_crossing = project_output.num_crossings;
+            project_output.num_crossings++;
+
+            /* only look up file1/file2 (for the block numbers in the message
+                below) after crossing->file_id_1/2 have actually been assigned */
+            file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
+            file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
+            fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
+                    crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
           }
         }
-
-        /* add crossing to list */
-        crossing = (struct mbna_crossing *)&project_output.crossings[project_output.num_crossings];
-        file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
-        file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
-        crossing->status = MBNA_CROSSING_STATUS_NONE;
-        crossing->truecrossing = false;
-        crossing->overlap = 0;
-        crossing->file_id_1 = mods[imod].file1;
-        crossing->section_1 = mods[imod].section1;
-        crossing->file_id_2 = mods[imod].file2;
-        crossing->section_2 = mods[imod].section2;
-        crossing->num_ties = 0;
-        current_crossing = project_output.num_crossings;
-        project_output.num_crossings++;
-
-        fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
-                crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
+        else {
+          fprintf(stderr, "Invalid add-crossing=%4.4d:%4.4d/%4.4d:%4.4d - file/section out of range, crossing not added\n",
+                  mods[imod].file1, mods[imod].section1, mods[imod].file2, mods[imod].section2);
+        }
       }
+      break;
+
+    case MOD_MODE_IMPORT_DATA:
+      fprintf(stderr, "\nCommand import%s=%s%s%d\n", mods[imod].flag1 ? "-as-survey" : "", mods[imod].path1,
+              mods[imod].format1 >= 0 ? ":" : " (format:", mods[imod].format1);
+      status = mbnavadjust_import_data(verbose, &project_output, mods[imod].path1, mods[imod].format1,
+                                       mods[imod].flag1, &error);
+      if (status == MB_SUCCESS) {
+        fprintf(stderr, "Import succeeded:\n\t%s\n\t%d files total\n", mods[imod].path1, project_output.num_files);
+      }
+      else {
+        fprintf(stderr, "Import failed:\n\t%s\n", mods[imod].path1);
+      }
+      break;
+
+    case MOD_MODE_FIND_CROSSINGS:
+      fprintf(stderr, "\nCommand find-crossings\n");
+      status = mbnavadjust_findcrossings(verbose, &project_output, &error);
+      fprintf(stderr, "Found crossings:\n\t%d crossings\n\t%d true crossings\n", project_output.num_crossings,
+              project_output.num_truecrossings);
+      break;
+
+    case MOD_MODE_AUTOPICK:
+      fprintf(stderr, "\nCommand autopick%s crossing-type:%d scope:%d survey:%d survey2:%d file:%d section:%d "
+              "overlap-threshold:%.1f\n",
+              mods[imod].flag1 ? "" : "-horizontal", autopick_crossing_type, autopick_scope_mode,
+              autopick_survey_select, autopick_survey_select2, autopick_file_select, autopick_section_select,
+              autopick_overlap_threshold);
+      status = mbnavadjust_autopick(verbose, &project_output, autopick_crossing_type, autopick_scope_mode,
+                                    autopick_survey_select, autopick_survey_select1, autopick_survey_select2,
+                                    autopick_file_select, autopick_section_select, autopick_overlap_threshold,
+                                    mods[imod].flag1, NULL, &error);
+      fprintf(stderr, "Autopick complete:\n\t%d crossings\n\t%d ties\n", project_output.num_crossings,
+              project_output.num_ties);
+      break;
+
+    case MOD_MODE_INVERT_NAVIGATION:
+      fprintf(stderr, "\nCommand invert-navigation\n");
+      status = mbnavadjust_invertnav(verbose, &project_output);
+      fprintf(stderr, "Inversion complete:\n\tinversion status:%d\n", project_output.inversion_status);
+      break;
+
+    case MOD_MODE_UPDATE_GRIDS:
+      fprintf(stderr, "\nCommand update-grids\n");
+      status = mbnavadjust_updategrid(verbose, &project_output);
+      fprintf(stderr, "Grid update complete:\n\tgrid status:%d\n", project_output.grid_status);
+      break;
+
+    case MOD_MODE_APPLY_NAVIGATION:
+      fprintf(stderr, "\nCommand apply-navigation\n");
+      status = mbnavadjust_applynav(verbose, &project_output);
+      fprintf(stderr, "Navigation applied.\n");
       break;
 
     case MOD_MODE_SET_TIE_VALUES_ALL:
@@ -2639,6 +3242,18 @@ int main(int argc, char **argv) {
       else if (mods[imod].mode == MOD_MODE_SET_TIE_VALUES_Z)
         fprintf(stderr, "\nCommand set-tie=%4.4d:%4.4d/%4.4d:%4.4d///%.3f\n", mods[imod].file1,
               mods[imod].section1, mods[imod].file2, mods[imod].section2, mods[imod].zoffset);
+
+      /* validate file/section indices before using them to index
+          project_output.files[]/sections[] below - mirrors the guard
+          used for --add-crossing above */
+      if (mods[imod].file1 < 0 || mods[imod].file1 >= project_output.num_files ||
+          mods[imod].file2 < 0 || mods[imod].file2 >= project_output.num_files ||
+          mods[imod].section1 < 0 || mods[imod].section1 >= project_output.files[mods[imod].file1].num_sections ||
+          mods[imod].section2 < 0 || mods[imod].section2 >= project_output.files[mods[imod].file2].num_sections) {
+        fprintf(stderr, "Invalid set-tie=%4.4d:%4.4d/%4.4d:%4.4d - file/section out of range, tie not set\n",
+                mods[imod].file1, mods[imod].section1, mods[imod].file2, mods[imod].section2);
+        break;
+      }
 
       /* check to see if this crossing already exists */
       found_crossing = false;
@@ -2659,43 +3274,55 @@ int main(int argc, char **argv) {
       }
 
       /* if the crossing does not exist, create it */
+      bool crossing_ok = found_crossing;
       if (!found_crossing) {
         /* allocate mbna_crossing array if needed */
+        bool alloc_ok = true;
         if (project_output.num_crossings_alloc <= project_output.num_crossings) {
-          project_output.crossings = (struct mbna_crossing *)realloc(
+          struct mbna_crossing *crossings_tmp = (struct mbna_crossing *)realloc(
               project_output.crossings,
               sizeof(struct mbna_crossing) * (project_output.num_crossings_alloc + ALLOC_NUM));
-          if (project_output.crossings != NULL)
+          if (crossings_tmp != NULL) {
+            project_output.crossings = crossings_tmp;
             project_output.num_crossings_alloc += ALLOC_NUM;
+          }
           else {
+            alloc_ok = false;
             status = MB_FAILURE;
             error = MB_ERROR_MEMORY_FAIL;
           }
         }
 
-        /* add crossing to list */
-        current_crossing = project_output.num_crossings;
-        crossing = (struct mbna_crossing *)&project_output.crossings[current_crossing];
-        file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
-        file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
-        crossing->status = MBNA_CROSSING_STATUS_NONE;
-        crossing->truecrossing = false;
-        crossing->overlap = 0;
-        crossing->file_id_1 = mods[imod].file1;
-        crossing->section_1 = mods[imod].section1;
-        crossing->file_id_2 = mods[imod].file2;
-        crossing->section_2 = mods[imod].section2;
-        crossing->num_ties = 0;
-        current_crossing = project_output.num_crossings;
-        project_output.num_crossings++;
+        /* add crossing to list - but only if the array growth above (if
+            any was needed) actually succeeded */
+        if (alloc_ok) {
+          current_crossing = project_output.num_crossings;
+          crossing = (struct mbna_crossing *)&project_output.crossings[current_crossing];
+          crossing->status = MBNA_CROSSING_STATUS_NONE;
+          crossing->truecrossing = false;
+          crossing->overlap = 0;
+          crossing->file_id_1 = mods[imod].file1;
+          crossing->section_1 = mods[imod].section1;
+          crossing->file_id_2 = mods[imod].file2;
+          crossing->section_2 = mods[imod].section2;
+          crossing->num_ties = 0;
+          current_crossing = project_output.num_crossings;
+          project_output.num_crossings++;
+          crossing_ok = true;
 
-        fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
-                crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
+          /* only look up file1/file2 (for the block numbers in the message
+              below) after crossing->file_id_1/2 have actually been assigned */
+          file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
+          file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
+          fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
+                  crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
+        }
       }
 
-      /* if the tie does not exist, create it */
+      /* if the tie does not exist, create it - guard against a prior
+          allocation failure above having left crossing unset/stale */
       bool existing_tie = true;
-      if (crossing->num_ties == 0) {
+      if (crossing_ok && crossing->num_ties == 0) {
 
         existing_tie = false;
 
@@ -2725,7 +3352,7 @@ int main(int argc, char **argv) {
       }
 
       /* set the tie parameters */
-      for (int itie = 0; itie < crossing->num_ties; itie++) {
+      for (int itie = 0; crossing_ok && itie < crossing->num_ties; itie++) {
         file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
         file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
         section1 = (struct mbna_section *)&file1->sections[crossing->section_1];
@@ -2768,9 +3395,11 @@ int main(int argc, char **argv) {
           project_output.inversion_status = MBNA_INVERSION_OLD;
         project_output.grid_status = MBNA_GRID_OLD;
 
-        /* reset tie counts for snavs */
-        section1->snav_num_ties[tie->snav_1]++;
-        section2->snav_num_ties[tie->snav_2]++;
+        /* augment tie counts for snavs only for a newly added tie */
+        if (!existing_tie) {
+          section1->snav_num_ties[tie->snav_1]++;
+          section2->snav_num_ties[tie->snav_2]++;
+        }
 
         fprintf(stderr,
                 "Set tie offsets:       %d:%d  %2.2d:%4.4d:%4.4d:%2.2d   %2.2d:%4.4d:%4.4d:%2.2d  %.3f %.3f %.3f\n",
@@ -3352,8 +3981,7 @@ int main(int argc, char **argv) {
 
       /* unset the ties associated with this crossing */
       if (found_crossing && crossing->num_ties > 0) {
-        crossing->status = MBNA_CROSSING_STATUS_NONE;
-        crossing->num_ties = 0;
+        mbnavadjustmerge_unset_crossing_ties(&project_output, crossing);
 
         fprintf(stderr, "Unset tie:   %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
                 crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
@@ -3372,8 +4000,7 @@ int main(int argc, char **argv) {
           file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
           fprintf(stderr, "Unset tie(s) of crossing:   %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
                   crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
-          crossing->status = MBNA_CROSSING_STATUS_NONE;
-          crossing->num_ties = 0;
+          mbnavadjustmerge_unset_crossing_ties(&project_output, crossing);
         }
       }
       break;
@@ -3390,8 +4017,7 @@ int main(int argc, char **argv) {
           file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
           fprintf(stderr, "Unset tie(s) of crossing:   %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
                   crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
-          crossing->status = MBNA_CROSSING_STATUS_NONE;
-          crossing->num_ties = 0;
+          mbnavadjustmerge_unset_crossing_ties(&project_output, crossing);
         }
       }
       break;
@@ -3408,8 +4034,7 @@ int main(int argc, char **argv) {
           file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
           fprintf(stderr, "Unset tie(s) of crossing:   %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
                   crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
-          crossing->status = MBNA_CROSSING_STATUS_NONE;
-          crossing->num_ties = 0;
+          mbnavadjustmerge_unset_crossing_ties(&project_output, crossing);
         }
       }
       break;
@@ -3428,8 +4053,7 @@ int main(int argc, char **argv) {
           file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
           fprintf(stderr, "Unset tie(s) of crossing:   %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing, file1->block,
                   crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
-          crossing->status = MBNA_CROSSING_STATUS_NONE;
-          crossing->num_ties = 0;
+          mbnavadjustmerge_unset_crossing_ties(&project_output, crossing);
         }
       }
       break;
@@ -3448,8 +4072,7 @@ int main(int argc, char **argv) {
                   crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2, crossing->section_2);
 	  	  	num_crossings_unset ++;
 	  	  	num_ties_unset += crossing->num_ties;
-          crossing->status = MBNA_CROSSING_STATUS_NONE;
-        	crossing->num_ties = 0;
+          mbnavadjustmerge_unset_crossing_ties(&project_output, crossing);
         }
       }
       fprintf(stderr, "  %d crossings unset\n", num_crossings_unset);
@@ -3580,10 +4203,15 @@ int main(int argc, char **argv) {
     case MOD_MODE_MERGE_SURVEYS:
       fprintf(stderr, "\nCommand merge-surveys=%2.2d/%2.2d\n", mods[imod].survey1, mods[imod].survey2);
 
-      if (mods[imod].survey1 >= 0 && mods[imod].survey1 < project_output.num_surveys
-          && mods[imod].survey2 >= 0 && mods[imod].survey2 < project_output.num_surveys
+      /* this command actually merges two adjacent BLOCKS (file1->block),
+          not surveys - a single survey can span multiple blocks when it
+          contains internal navigation discontinuities, so num_blocks can
+          exceed num_surveys and is the counter that must be validated
+          against and decremented here, not num_surveys */
+      if (mods[imod].survey1 >= 0 && mods[imod].survey1 < project_output.num_blocks
+          && mods[imod].survey2 >= 0 && mods[imod].survey2 < project_output.num_blocks
           && mods[imod].survey2 == mods[imod].survey1 + 1) {
-        // loop over files,resetting block id for all files with blocks (surveys) >= survey2 to be one less
+        // loop over files, resetting block id for all files with blocks >= survey2 to be one less
         for (int ifile=0; ifile < project_output.num_files; ifile++) {
           file1 = &(project_output.files[ifile]);
           if (file1->block > mods[imod].survey1) {
@@ -3591,46 +4219,46 @@ int main(int argc, char **argv) {
               file1->sections[0].continuity = true;
             }
             file1->block--;
-            fprintf(stderr, "Reset file %d to be in survey %d instead of %d\n", ifile, file1->block, file1->block +1);
+            fprintf(stderr, "Reset file %d to be in block %d instead of %d\n", ifile, file1->block, file1->block +1);
           }
         }
-        project_output.num_surveys--;
+        project_output.num_blocks--;
       }
       break;
 
-    case MOD_MODE_REIMPORT_FILE:
-      fprintf(stderr, "\nCommand reimport-file=%2.2d\n", mods[imod].file1);
-      status = mbnavadjust_reimport_file(verbose, &project_output, mods[imod].file1, &error);
+    case MOD_MODE_UPDATE_FILE:
+      fprintf(stderr, "\nCommand update-file=%2.2d\n", mods[imod].file1);
+      status = mbnavadjust_update_file(verbose, &project_output, mods[imod].file1, &error);
       break;
-    
-    case MOD_MODE_REIMPORT_SURVEY:
-      fprintf(stderr, "\nCommand reimport-survey=%2.2d\n", mods[imod].file1);
+
+    case MOD_MODE_UPDATE_SURVEY:
+      fprintf(stderr, "\nCommand update-survey=%2.2d\n", mods[imod].file1);
       for (int ifile = 0; ifile < project_output.num_files; ifile++) {
         struct mbna_file *file = &project_output.files[ifile];
         if (file->block == mods[imod].file1) {
-		  status = mbnavadjust_reimport_file(verbose, &project_output, ifile, &error);
+		  status = mbnavadjust_update_file(verbose, &project_output, ifile, &error);
 		  if (status == MB_SUCCESS) {
-			fprintf(stderr, "Reimported file %d of %d: %s\n", 
+			fprintf(stderr, "Updated beam flags for file %d of %d: %s\n",
 					  ifile, project_output.num_files, project_output.files[ifile].file);
 		  }
 		  else {
-			fprintf(stderr, "**FAILED to reimport file %d of %d: %s\n", 
+			fprintf(stderr, "**FAILED to update beam flags for file %d of %d: %s\n",
 					  ifile, project_output.num_files, project_output.files[ifile].file);
 		  }
 	    }
       }
       break;
-    
-    case MOD_MODE_REIMPORT_ALL_FILES:
-      fprintf(stderr, "\nCommand reimport-all-files\n");
+
+    case MOD_MODE_UPDATE_ALL_FILES:
+      fprintf(stderr, "\nCommand update-all-files\n");
       for (int ifile = 0; ifile < project_output.num_files; ifile++) {
-        status = mbnavadjust_reimport_file(verbose, &project_output, ifile, &error);
+        status = mbnavadjust_update_file(verbose, &project_output, ifile, &error);
         if (status == MB_SUCCESS) {
-          fprintf(stderr, "Reimported file %d of %d: %s\n", 
+          fprintf(stderr, "Updated beam flags for file %d of %d: %s\n",
           			ifile, project_output.num_files, project_output.files[ifile].file);
         }
         else {
-          fprintf(stderr, "**FAILED to reimport file %d of %d: %s\n", 
+          fprintf(stderr, "**FAILED to update beam flags for file %d of %d: %s\n",
           			ifile, project_output.num_files, project_output.files[ifile].file);
         }
       }
@@ -3672,6 +4300,16 @@ int main(int argc, char **argv) {
       break;
 
     case MOD_MODE_TRIANGULATE_SECTION:
+
+      // validate file/section indices before using them to index
+      // project_output.files[]/sections[] below - mirrors the guard
+      // used for --add-crossing
+      if (mods[imod].file1 < 0 || mods[imod].file1 >= project_output.num_files ||
+          mods[imod].section1 < 0 || mods[imod].section1 >= project_output.files[mods[imod].file1].num_sections) {
+        fprintf(stderr, "Invalid triangulate-section=%4.4d:%4.4d - file/section out of range, section not triangulated\n",
+                mods[imod].file1, mods[imod].section1);
+        break;
+      }
 
       // load the section - triangles will be created if they don't already exist
       project_output.triangle_scale = triangle_scale;
@@ -3741,10 +4379,36 @@ int main(int argc, char **argv) {
       break;
 
     case MOD_MODE_REMOVE_FILE:
+      fprintf(stderr, "\nCommand remove-file=%2.2d\n", mods[imod].file1);
 
-      // remove specified file
-      status = mbnavadjust_remove_file_by_id(verbose, &project_output, 
-                    ifile_remove, &error);
+      // validate the file index before removing the file
+      if (mods[imod].file1 < 0 || mods[imod].file1 >= project_output.num_files) {
+        fprintf(stderr, "Invalid remove-file=%d - file index out of range, file not removed\n", mods[imod].file1);
+        break;
+      }
+
+      // remove specified file - later file ids shift down by one
+      fprintf(stderr, "Removing file %d: %s\n", mods[imod].file1, project_output.files[mods[imod].file1].path);
+      status = mbnavadjust_remove_file_by_id(verbose, &project_output,
+                    mods[imod].file1, &error);
+      break;
+
+    case MOD_MODE_REMOVE_SURVEY:
+      fprintf(stderr, "\nCommand remove-survey=%2.2d\n", mods[imod].survey1);
+
+      // validate the survey index before removing the survey
+      if (mods[imod].survey1 < 0 || mods[imod].survey1 >= project_output.num_surveys) {
+        fprintf(stderr, "Invalid remove-survey=%d - survey index out of range, survey not removed\n", mods[imod].survey1);
+        break;
+      }
+
+      // remove all files of the specified survey - later survey and file ids shift down
+      for (int ifile = 0; ifile < project_output.num_files; ifile++) {
+        if (project_output.files[ifile].survey == mods[imod].survey1)
+          fprintf(stderr, "Removing file %d: %s\n", ifile, project_output.files[ifile].path);
+      }
+      status = mbnavadjust_remove_survey(verbose, &project_output,
+                    mods[imod].survey1, &error);
       break;
 
     case MOD_MODE_REMAKE_MB166_FILES:
@@ -3926,7 +4590,7 @@ int main(int argc, char **argv) {
       else if (strncmp(buffer, "TIE", 3) == 0) {
         /* read the first line of the next tie */
         int nscan;
-        if ((nscan = sscanf(buffer, "TIE %s %s %d %lf %lf %lf %lf %lf", import_tie_file_1_path, import_tie_file_2_path,
+        if ((nscan = sscanf(buffer, "TIE %1023s %1023s %d %lf %lf %lf %lf %lf", import_tie_file_1_path, import_tie_file_2_path,
                             &import_tie_status, &import_tie_snav_1_time_d, &import_tie_snav_2_time_d,
                             &import_tie_offset_x_m, &import_tie_offset_y_m, &import_tie_offset_z_m)) == 8) {
           /* read the second line of the next tie */
@@ -3944,7 +4608,7 @@ int main(int argc, char **argv) {
       }
       else if (strncmp(buffer, "GLOBALTIE", 9) == 0) {
         int nscan;
-        if ((nscan = sscanf(buffer, "GLOBALTIE %s %d %lf %lf %lf %lf %lf %lf %lf", import_globaltie_file_path,
+        if ((nscan = sscanf(buffer, "GLOBALTIE %1023s %d %lf %lf %lf %lf %lf %lf %lf", import_globaltie_file_path,
                             &import_globaltie_status, &import_globaltie_snav_time_d, &import_globaltie_offset_x_m,
                             &import_globaltie_offset_y_m, &import_globaltie_offset_z_m, &import_globaltie_offset_xsigma,
                             &import_globaltie_offset_ysigma, &import_globaltie_offset_zsigma)) == 9) {
@@ -3960,11 +4624,17 @@ int main(int argc, char **argv) {
 
         /* figure out the file and section */
         found = false;
-        strcpy(import_globaltie_file_name, (strrchr(import_globaltie_file_path, '/') + 1));
+        {
+          char *slash = strrchr(import_globaltie_file_path, '/');
+          strcpy(import_globaltie_file_name, slash ? slash + 1 : import_globaltie_file_path);
+        }
         for (int ifile = 0; ifile < project_output.num_files && !found; ifile++) {
           /* compare the file name rather than the path */
           file = &(project_output.files[ifile]);
-          strcpy(filename, (strrchr(file->path, '/') + 1));
+          {
+            char *slash = strrchr(file->path, '/');
+            strcpy(filename, slash ? slash + 1 : file->path);
+          }
           if (strcmp(import_globaltie_file_name, filename) == 0) {
             import_globaltie_file = ifile;
 
@@ -4012,6 +4682,7 @@ int main(int argc, char **argv) {
           section->globaltie.sigmar1 = import_globaltie_offset_xsigma;
           section->globaltie.sigmar2 = import_globaltie_offset_ysigma;
           section->globaltie.sigmar3 = import_globaltie_offset_zsigma;
+          mbnavadjustmerge_floor_globaltie_sigmas(&section->globaltie);
           mb_coor_scale(verbose, 0.5 * (section->latmin + section->latmax), &mtodeglon, &mtodeglat);
           section->globaltie.offset_x = section->globaltie.offset_x_m * mtodeglon;
           section->globaltie.offset_y = section->globaltie.offset_y_m * mtodeglat;
@@ -4042,11 +4713,17 @@ int main(int argc, char **argv) {
 
         /* figure out the file and block ids for the first file */
         found = false;
-        strcpy(import_tie_file_1_name, (strrchr(import_tie_file_1_path, '/') + 1));
+        {
+          char *slash = strrchr(import_tie_file_1_path, '/');
+          strcpy(import_tie_file_1_name, slash ? slash + 1 : import_tie_file_1_path);
+        }
         for (int ifile = 0; ifile < project_output.num_files; ifile++) {
           /* compare the file name rather than the path */
           file1 = &(project_output.files[ifile]);
-          strcpy(filename, (strrchr(file1->path, '/') + 1));
+          {
+            char *slash = strrchr(file1->path, '/');
+            strcpy(filename, slash ? slash + 1 : file1->path);
+          }
           if (strcmp(import_tie_file_1_name, filename) == 0) {
             import_tie_file_1 = ifile;
 
@@ -4074,11 +4751,17 @@ int main(int argc, char **argv) {
         /* figure out the file and block ids for the second file */
         if (found) {
           found = false;
-          strcpy(import_tie_file_2_name, (strrchr(import_tie_file_2_path, '/') + 1));
+          {
+            char *slash = strrchr(import_tie_file_2_path, '/');
+            strcpy(import_tie_file_2_name, slash ? slash + 1 : import_tie_file_2_path);
+          }
           for (int ifile = 0; ifile < project_output.num_files; ifile++) {
             /* compare the file name rather than the path */
             file2 = &(project_output.files[ifile]);
-            strcpy(filename, (strrchr(file2->path, '/') + 1));
+            {
+              char *slash = strrchr(file2->path, '/');
+              strcpy(filename, slash ? slash + 1 : file2->path);
+            }
             if (strcmp(import_tie_file_2_name, filename) == 0) {
               import_tie_file_2 = ifile;
 
@@ -4171,50 +4854,64 @@ int main(int argc, char **argv) {
           }
 
           /* if the crossing does not exist, create it */
+          bool crossing_ok = found;
           if (found) {
+            file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
+            file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
             fprintf(stderr, "Found existing crossing: %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing,
                     file1->block, crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2,
                     crossing->section_2);
           }
           else if (!found) {
             /* allocate mbna_crossing array if needed */
+            bool alloc_ok = true;
             if (project_output.num_crossings_alloc <= project_output.num_crossings) {
-              project_output.crossings = (struct mbna_crossing *)realloc(
+              struct mbna_crossing *crossings_tmp = (struct mbna_crossing *)realloc(
                   project_output.crossings,
                   sizeof(struct mbna_crossing) * (project_output.num_crossings_alloc + ALLOC_NUM));
-              if (project_output.crossings != NULL)
+              if (crossings_tmp != NULL) {
+                project_output.crossings = crossings_tmp;
                 project_output.num_crossings_alloc += ALLOC_NUM;
+              }
               else {
+                alloc_ok = false;
                 status = MB_FAILURE;
                 error = MB_ERROR_MEMORY_FAIL;
               }
             }
 
-            /* add crossing to list */
-            current_crossing = project_output.num_crossings;
-            crossing = (struct mbna_crossing *)&project_output.crossings[current_crossing];
-            file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
-            file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
-            crossing->status = MBNA_CROSSING_STATUS_NONE;
-            crossing->truecrossing = false;
-            crossing->overlap = 0;
-            crossing->file_id_1 = import_tie_file_1;
-            crossing->section_1 = import_tie_section_1_id;
-            crossing->file_id_2 = import_tie_file_2;
-            crossing->section_2 = import_tie_section_2_id;
-            crossing->num_ties = 0;
-            current_crossing = project_output.num_crossings;
-            project_output.num_crossings++;
+            /* add crossing to list - but only if the array growth above
+                (if any was needed) actually succeeded */
+            if (alloc_ok) {
+              current_crossing = project_output.num_crossings;
+              crossing = (struct mbna_crossing *)&project_output.crossings[current_crossing];
+              crossing->status = MBNA_CROSSING_STATUS_NONE;
+              crossing->truecrossing = false;
+              crossing->overlap = 0;
+              crossing->file_id_1 = import_tie_file_1;
+              crossing->section_1 = import_tie_section_1_id;
+              crossing->file_id_2 = import_tie_file_2;
+              crossing->section_2 = import_tie_section_2_id;
+              crossing->num_ties = 0;
+              current_crossing = project_output.num_crossings;
+              project_output.num_crossings++;
+              crossing_ok = true;
 
-            fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing,
-                    file1->block, crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2,
-                    crossing->section_2);
+              /* only look up file1/file2 (for the block numbers in the
+                  message below) after crossing->file_id_1/2 have actually
+                  been assigned */
+              file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
+              file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
+              fprintf(stderr, "Added crossing: %d  %2.2d:%4.4d:%4.4d   %2.2d:%4.4d:%4.4d\n", current_crossing,
+                      file1->block, crossing->file_id_1, crossing->section_1, file2->block, crossing->file_id_2,
+                      crossing->section_2);
+            }
           }
 
           /* check if this tie already exists */
           found = false;
           int itie = 0; // Used after for
-          if (crossing->num_ties > 0) {
+          if (crossing_ok && crossing->num_ties > 0) {
             for (; itie < crossing->num_ties; itie++) {
               tie = &crossing->ties[itie];
               if (tie->snav_1 == import_tie_snav_1 && tie->snav_2 == import_tie_snav_2) {
@@ -4224,8 +4921,21 @@ int main(int argc, char **argv) {
             }
           }
 
+          /* get the files and sections of this crossing */
+          if (crossing_ok) {
+            file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
+            file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
+            section1 = (struct mbna_section *)&file1->sections[crossing->section_1];
+            section2 = (struct mbna_section *)&file2->sections[crossing->section_2];
+          }
+
+          /* skip this tie if the crossing could not be found or created */
+          if (!crossing_ok) {
+            fprintf(stderr, "Unable to add crossing for imported tie - tie ignored\n");
+          }
+
           /* if the tie exists change it */
-          if (found) {
+          else if (found) {
             /* set nav points */
             tie = &crossing->ties[itie_set];
             tie->snav_1 = import_tie_snav_1;
@@ -4235,13 +4945,16 @@ int main(int argc, char **argv) {
                     file2->block, crossing->file_id_2, crossing->section_2, tie->snav_2);
           }
 
+          /* do not exceed the maximum number of ties per crossing */
+          else if (crossing->num_ties >= MBNA_SNAV_NUM) {
+            fprintf(stderr, "Crossing %d already has the maximum %d ties - imported tie ignored\n",
+                    current_crossing, MBNA_SNAV_NUM);
+            crossing_ok = false;
+          }
+
           /* if the tie does not exist, create it */
           else {
             /* add tie and set number */
-            file1 = (struct mbna_file *)&project_output.files[crossing->file_id_1];
-            file2 = (struct mbna_file *)&project_output.files[crossing->file_id_2];
-            section1 = (struct mbna_section *)&file1->sections[crossing->section_1];
-            section2 = (struct mbna_section *)&file2->sections[crossing->section_2];
             itie_set = crossing->num_ties;
             crossing->num_ties++;
             project_output.num_ties++;
@@ -4268,45 +4981,47 @@ int main(int argc, char **argv) {
           }
 
           /* set the tie parameters */
-          tie = &crossing->ties[itie_set];
+          if (crossing_ok) {
+            tie = &crossing->ties[itie_set];
 
-          tie->status = -import_tie_status;
-          tie->snav_1_time_d = section1->snav_time_d[tie->snav_1];
-          tie->snav_2_time_d = section2->snav_time_d[tie->snav_2];
-          mb_coor_scale(verbose, 0.25 * (section1->latmin + section1->latmax + section2->latmin + section2->latmax),
-                        &mtodeglon, &mtodeglat);
-          tie->offset_x = import_tie_offset_x_m * mtodeglon;
-          tie->offset_y = import_tie_offset_y_m * mtodeglat;
-          tie->offset_x_m = import_tie_offset_x_m;
-          tie->offset_y_m = import_tie_offset_y_m;
-          tie->offset_z_m = import_tie_offset_z_m;
-          tie->sigmar1 = import_tie_sigmar1;
-          tie->sigmax1[0] = import_tie_sigmax1[0];
-          tie->sigmax1[1] = import_tie_sigmax1[1];
-          tie->sigmax1[2] = import_tie_sigmax1[2];
-          tie->sigmar2 = import_tie_sigmar2;
-          tie->sigmax2[0] = import_tie_sigmax2[0];
-          tie->sigmax2[1] = import_tie_sigmax2[1];
-          tie->sigmax2[2] = import_tie_sigmax2[2];
-          tie->sigmar3 = import_tie_sigmar3;
-          tie->sigmax3[0] = import_tie_sigmax3[0];
-          tie->sigmax3[1] = import_tie_sigmax3[1];
-          tie->sigmax3[2] = import_tie_sigmax3[2];
-          tie->inversion_offset_x = section2->snav_lon_offset[tie->snav_2] - section1->snav_lon_offset[tie->snav_1];
-          tie->inversion_offset_y = section2->snav_lat_offset[tie->snav_2] - section1->snav_lat_offset[tie->snav_1];
-          tie->inversion_offset_x_m = tie->inversion_offset_x / mtodeglon;
-          tie->inversion_offset_y_m = tie->inversion_offset_y / mtodeglat;
-          tie->inversion_offset_z_m = section2->snav_z_offset[tie->snav_2] - section1->snav_z_offset[tie->snav_1];
-          tie->inversion_status = MBNA_INVERSION_NONE;
-          if (project_output.inversion_status == MBNA_INVERSION_CURRENT)
-            project_output.inversion_status = MBNA_INVERSION_OLD;
-          project_output.grid_status = MBNA_GRID_OLD;
+            tie->status = -import_tie_status;
+            tie->snav_1_time_d = section1->snav_time_d[tie->snav_1];
+            tie->snav_2_time_d = section2->snav_time_d[tie->snav_2];
+            mb_coor_scale(verbose, 0.25 * (section1->latmin + section1->latmax + section2->latmin + section2->latmax),
+                          &mtodeglon, &mtodeglat);
+            tie->offset_x = import_tie_offset_x_m * mtodeglon;
+            tie->offset_y = import_tie_offset_y_m * mtodeglat;
+            tie->offset_x_m = import_tie_offset_x_m;
+            tie->offset_y_m = import_tie_offset_y_m;
+            tie->offset_z_m = import_tie_offset_z_m;
+            tie->sigmar1 = import_tie_sigmar1;
+            tie->sigmax1[0] = import_tie_sigmax1[0];
+            tie->sigmax1[1] = import_tie_sigmax1[1];
+            tie->sigmax1[2] = import_tie_sigmax1[2];
+            tie->sigmar2 = import_tie_sigmar2;
+            tie->sigmax2[0] = import_tie_sigmax2[0];
+            tie->sigmax2[1] = import_tie_sigmax2[1];
+            tie->sigmax2[2] = import_tie_sigmax2[2];
+            tie->sigmar3 = import_tie_sigmar3;
+            tie->sigmax3[0] = import_tie_sigmax3[0];
+            tie->sigmax3[1] = import_tie_sigmax3[1];
+            tie->sigmax3[2] = import_tie_sigmax3[2];
+            tie->inversion_offset_x = section2->snav_lon_offset[tie->snav_2] - section1->snav_lon_offset[tie->snav_1];
+            tie->inversion_offset_y = section2->snav_lat_offset[tie->snav_2] - section1->snav_lat_offset[tie->snav_1];
+            tie->inversion_offset_x_m = tie->inversion_offset_x / mtodeglon;
+            tie->inversion_offset_y_m = tie->inversion_offset_y / mtodeglat;
+            tie->inversion_offset_z_m = section2->snav_z_offset[tie->snav_2] - section1->snav_z_offset[tie->snav_1];
+            tie->inversion_status = MBNA_INVERSION_NONE;
+            if (project_output.inversion_status == MBNA_INVERSION_CURRENT)
+              project_output.inversion_status = MBNA_INVERSION_OLD;
+            project_output.grid_status = MBNA_GRID_OLD;
 
-          fprintf(stderr,
-                  "Set tie offsets:       %d:%d  %2.2d:%4.4d:%4.4d:%2.2d   %2.2d:%4.4d:%4.4d:%2.2d  %.3f %.3f %.3f\n",
-                  current_crossing, itie, file1->block, crossing->file_id_1, crossing->section_1, tie->snav_1,
-                  file2->block, crossing->file_id_2, crossing->section_2, tie->snav_2, tie->offset_x_m, tie->offset_y_m,
-                  tie->offset_z_m);
+            fprintf(stderr,
+                    "Set tie offsets:       %d:%d  %2.2d:%4.4d:%4.4d:%2.2d   %2.2d:%4.4d:%4.4d:%2.2d  %.3f %.3f %.3f\n",
+                    current_crossing, itie, file1->block, crossing->file_id_1, crossing->section_1, tie->snav_1,
+                    file2->block, crossing->file_id_2, crossing->section_2, tie->snav_2, tie->offset_x_m, tie->offset_y_m,
+                    tie->offset_z_m);
+          }
         }
       }
     }
@@ -4347,18 +5062,12 @@ int main(int argc, char **argv) {
               section2 = &file2->sections[crossing->section_2];
               section2->snav_num_ties[tie->snav_2]--;
 
-              /* delete tie and set number */
+              /* delete tie and set number - copy the entire struct mbna_tie
+                  (not just a subset of fields) so sigmar, sigmax, inversion_*,
+                  dx_m, dy_m, dz_m, sigma_m, dr*_m, rsigma_m, block_*, isurveyplotindex
+                  etc. are not left stale/duplicated after the shift */
               for (int i = itie; i < crossing->num_ties - 1; i++) {
-                crossing->ties[i].status = crossing->ties[i + 1].status;
-                crossing->ties[i].snav_1 = crossing->ties[i + 1].snav_1;
-                crossing->ties[i].snav_1_time_d = crossing->ties[i + 1].snav_1_time_d;
-                crossing->ties[i].snav_2 = crossing->ties[i + 1].snav_2;
-                crossing->ties[i].snav_2_time_d = crossing->ties[i + 1].snav_2_time_d;
-                crossing->ties[i].offset_x = crossing->ties[i + 1].offset_x;
-                crossing->ties[i].offset_y = crossing->ties[i + 1].offset_y;
-                crossing->ties[i].offset_x_m = crossing->ties[i + 1].offset_x_m;
-                crossing->ties[i].offset_y_m = crossing->ties[i + 1].offset_y_m;
-                crossing->ties[i].offset_z_m = crossing->ties[i + 1].offset_z_m;
+                crossing->ties[i] = crossing->ties[i + 1];
               }
               crossing->num_ties--;
               project_output.num_ties--;

@@ -16,8 +16,25 @@ and applying bathymetry edits from edit save files.
 Version 5.0
 
 .SH SYNOPSIS
-\fBmbprocess\fP \fB\-I\fP\fIinfile\fP [\fB\-C\fP\fIthreads\fP \fB\-F\fP\fIformat\fP
-\fB\-N\fP \fB\-O\fP\fIoutfile\fP \fB\-P \-S \-T \-V \-H\fP]
+\fBmbprocess\fP --input=infile {-Iinfile}
+.br
+[--threads=value {-Cvalue}
+.br
+--format=value {-Fvalue}
+.br
+--strip-comments {-N}
+.br
+--output=file {-Ofile}
+.br
+--force {-P}
+.br
+--print-status {-S}
+.br
+--test {-T}
+.br
+--verbose {-V}
+.br
+--help {-H}]
 
 .SH DESCRIPTION
 The program \fBmbprocess\fP is a tool for
@@ -40,6 +57,19 @@ including:
        grazing angle tables obtained with \fBmbbackangle\fP.
      \- Apply tides to bathymetry.
      \- Insert metadata.
+
+For Kongsberg kmall data (format 261), bathymetry is recalculated from the travel
+times and beam angles stored in the #XMT datagrams that \fBmbpreprocess\fP
+constructs for each ping, so the data must have been preprocessed. The recalculated
+acrosstrack and alongtrack distances are relative to the sonar, as is the navigation
+\fBMB-System\fP reports for kmall data (the position of the sonar reference point, derived
+from the vessel reference point position logged in the MRZ datagrams using the lever arm
+that \fBmbpreprocess\fP calculates from the platform model and stores in the #XMT datagrams),
+so no lever arm handling is needed in \fBmbprocess\fP. The platform model is extracted by
+\fBmbpreprocess\fP from the file's installation datagram if no platform file is specified.
+Files containing version 0 #XMT datagrams, written by earlier versions of \fBMB-System\fP,
+are still processed but contain no lever arm, so their reported navigation is that of the
+vessel reference point; preprocess the original data again with \fBmbpreprocess\fP to include it.
 
 The actions of \fBmbprocess\fP are controlled by text
 parameter files. Each \fBmbprocess\fP parameter file
@@ -117,8 +147,12 @@ The \fBmbprocess\fP commands found in parameter files are:
         sets navigation file path [no default]
    NAVFORMAT constant
         sets navigation file format [9]
- 	see below for documentation of the
- 	supported navigation formats
+ 	see below (NAVIGATION FORMATS section) for
+ 	documentation of the supported navigation formats;
+ 	formats 1-10 are ASCII text, format 11 is RVDAS
+ 	binary-like text, format 12 is Kongsberg
+ 	Navlab binary, and format 13 is Kongsberg
+ 	kmall navigation (#SKM records)
    NAVHEADING boolean
         sets heading to be merged from navigation file
         \- note: heading merged from navigation before
@@ -229,12 +263,18 @@ The \fBmbprocess\fP commands found in parameter files are:
         sets attitude file path
     ATTITUDEFORMAT constant
         sets attitude file format [1]
-        \- attitude files can be in one of four ASCII
-          table formats
+        \- attitude files can be in one of several formats:
           1: format is <time_d roll pitch heave>
           2: format is <yr mon day hour min sec roll pitch heave>
           3: format is <yr jday hour min sec roll pitch heave>
           4: format is <yr jday daymin sec roll pitch heave>
+          9: format is full MBPRONAV (*.nve) format with
+             roll, pitch, and heave fields
+          11: RVDAS $SPRINT format; roll and pitch extracted;
+              heave set to zero
+          12: Kongsberg Navlab binary (navlab_smooth.bin);
+              roll from field 4, pitch from field 5;
+              heave set to zero (not available)
         \- time_d = decimal seconds since 1/1/1970
         \- daymin = decimal minutes start of day
         \- roll = positive starboard up, degrees
@@ -254,12 +294,17 @@ The \fBmbprocess\fP commands found in parameter files are:
         sets sonardepth file path
     SONARDEPTHFORMAT constant
         sets sonardepth file format [1]
-        \- sonardepth files can be in one of four ASCII
-          table formats
+        \- sonardepth files can be in one of several formats:
           1: format is <time_d sonardepth>
           2: format is <yr mon day hour min sec sonardepth>
           3: format is <yr jday hour min sec sonardepth>
           4: format is <yr jday daymin sec sonardepth>
+          9: format is full MBPRONAV (*.nve) format;
+             sonardepth from the sensordepth field
+          11: RVDAS $SPRINT format; depth extracted from
+              the depth field of the $SPRINT sentence
+          12: Kongsberg Navlab binary (navlab_smooth.bin);
+              sensordepth from field 3 (meters, positive down)
         \- time_d = decimal seconds since 1/1/1970
         \- daymin = decimal minutes start of day
         \- sonardepth = sonar depth positive down, meters
@@ -544,6 +589,23 @@ The \fBmbprocess\fP commands found in parameter files are:
    AMPCORRANGLE constant
         sets amplitude correction reference angle
         (deg) [30.0]
+   AMPCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
+   AMPCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the amplitude
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the AMPCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the AMPCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    AMPCORRSLOPE mode
         sets amplitude correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -571,6 +633,23 @@ The \fBmbprocess\fP commands found in parameter files are:
    SSCORRANGLE constant
         sets sidescan correction reference angle
         (deg) [30.0]
+   SSCORRREFERENCE min/max
+        sets a reference interval (deg): the reference
+        level is then the mean of the correction table
+        from min to max on both sides instead of its
+        value at the reference angle; written only when
+        set [not set]
+   SSCORRTHEMEFILE filename
+        sets a theme correction file written by
+        mbbackara --correction: where the sidescan
+        lies in a cell of its theme grid, the
+        correction blends the table of the cell's
+        acoustic theme with the SSCORRFILE table by
+        the cell's confidence w (0 to 1); elsewhere,
+        and where w is 0, the correction is that of
+        the SSCORRFILE table alone; grids that do
+        not match the file's grid check are refused;
+        written only when set [not set]
    SSCORRSLOPE mode
         sets sidescan correction slope mode [0]
           0: local slope ignored in calculating correction
@@ -582,6 +661,88 @@ The \fBmbprocess\fP commands found in parameter files are:
    AMPSSCORRTOPOFILE
         Sets topography grid used for correcting amplitude
         and sidescan
+
+ BACKSCATTER LEVEL REDUCTION (written to the parameter file only when on):
+   BSLEVELMODE boolean
+        reduces the amplitude and sidescan to backscattering
+        strength with the insonified area of the actual
+        seafloor, before any amplitude or sidescan correction,
+        for formats recording the sonar gain per beam
+        (Kongsberg kmall) or using the sonar's flat
+        seafloor gain with the range to normal incidence
+        (Kongsberg .all, formats 58 and 59, and EM3002
+        data of formats 56 and 57) [0]. Copy EM3002 data
+        of format 56 to format 57 first (mbcopy -F56/57):
+        format 56 files keep neither the reduced sidescan
+        nor the record of what was applied
+          0: off
+          1: on
+   BSLEVELSLOPE mode
+        sets the seafloor used for incidence angles and
+        insonified area [0]
+          0: flat seafloor at the swath depth
+          1: across track slope from the swath
+          2: topography grid (AMPSSCORRTOPOFILE),
+             slope ignored
+          3: slopes from the topography grid
+        With BSLEVELMODE 1, mbprocess warns when the grazing
+        angle corrections (AMPCORRSLOPE, SSCORRSLOPE) use
+        another mode.
+   BSLEVELBEAMWIDTH along/across
+        sets the transmit (along track) and receive (across
+        track) beamwidths (deg); 0 takes them from the
+        data [0.0/0.0]
+   BSLEVELLAMBERT boolean
+        removes the sonar's Lambert's law flattening from
+        values carrying its angle model [0]; with the
+        sonar's BSN, BSO and crossover angle (Kongsberg)
+        its normal incidence correction is removed too.
+        Kongsberg kmall pings with lambertsLawApplied
+        record the model in their gain (TVG_dB), whose
+        removal takes it out; with 0 it is put back, so
+        both kinds of ping keep the flattening
+          0: off, for imagery: angle tables then flatten
+             what is left, while restoring the specular
+             peak would leave part of it at nadir
+          1: on, for backscattering strength and the
+             angular response (mbbackangle --response)
+   BSLEVELABSORPTION mode
+        sets the absorption of the range loss [0]
+          0: as logged by the sonar
+          1: from the CTD cast of BSLEVELABSORPTIONFILE
+             (Francois and Garrison, pH 8), averaged
+             from the sonar down to each beam's depth;
+             for formats that log their absorption
+             (Kongsberg kmall and .all: 261, 58, 59, and
+             EM3002 data of 56 and 57);
+             the logged absorption still rebuilds a
+             gain the data do not record
+   BSLEVELABSORPTIONFILE filename
+        sets the CTD cast: a text file of lines
+        "depth temperature salinity" (m, deg C, psu),
+        '#' comment lines; the shallowest and deepest
+        samples are held above and below the cast;
+        also turns BSLEVELABSORPTION on
+
+ BACKSCATTER BEAM PATTERN CALIBRATION:
+   BSPATTERNMODE boolean
+        subtracts the residual beam pattern per transmit
+        sector and beam angle, made by mbbackpattern,
+        after the level reduction and before the
+        grazing angle tables; pings whose sonar
+        calibration differs from that of the table's
+        reference data, or that were already
+        corrected, are left unchanged; a beam whose
+        key (transmit sector, frequency, pulse
+        length) is not in the table uses the key of
+        the same sector with the nearest pulse
+        length and frequency, and beams of a sector
+        without keys are left unchanged [0]
+          0: off
+          1: on
+   BSPATTERNFILE filename
+        sets the beam pattern table file written by
+        mbbackpattern; also turns BSPATTERNMODE on
 
  SIDESCAN RECALCULATION:
    SSRECALCMODE  boolean
@@ -818,16 +979,12 @@ Christian do Santos Ferreira
 
 .SH OPTIONS
 .TP
-.B \-C
-\fIthreads\fP
-.br
+.B \-\-threads=value \-Cvalue
 Sets the number of separate threads launched to process swath files in parallel.
 The default is 1; the maximum is system dependent as it is set to the number
 of CPU cores available on the relevant computer.
 .TP
-.B \-F
-\fIformat\fP
-.br
+.B \-\-format=value \-Fvalue
 Sets the \fBMBIO\fP integer format identifier
 for the input file specified with the
 \fB\-I\fP option. By default, \fBmbprocess\fP
@@ -836,13 +993,11 @@ associated with the input file (\fB\-I\fP option) or, if necessary,
 infers the format from the "*.mbXX" \fBMB\-System\fP suffix
 convention.
 .TP
-.B \-H
+.B \-\-help \-H
 This "help" flag causes the program to print out a description
 of its operation and then exit immediately.
 .TP
-.B \-I
-\fIinfile\fP
-.br
+.B \-\-input=file \-Ifile
 Swath data file from which the input data will be read, or
 a datalist file containing a list of input swath data files
 and/or other datalist files. If \fIinfile\fP is a
@@ -850,7 +1005,7 @@ datalist file, then \fBmbprocess\fP will attempt to
 process all data files identified by recursively reading
 \fIinfile\fP.
 .TP
-.B \-N
+.B \-\-strip\-comments \-N
 .br
 By default, \fBmbprocess\fP passes any comment records
 it encounters in the input data to the output data file
@@ -859,9 +1014,7 @@ processing parameters used by \fBmbprocess\fP.
 This option causes \fBmbprocess\fP to not pass new or old
 comment records to the output data file.
 .TP
-.B \-O
-\fIoutfile\fP
-.br
+.B \-\-output=file \-Ofile
 Data file to which the output data will be written. If
 no output file is specified, the output filename is
 set automatically. If an input swath data file
@@ -873,7 +1026,7 @@ If the input file does not follow the *.mbXX naming convention,
 then the output filename will just consist of the input name
 with "p.mbXX" added as a suffix.
 .TP
-.B \-P
+.B \-\-force \-P
 .br
 By default, \fBmbprocess\fP will only process a swath data
 file if the processed output file is either missing or out
@@ -883,21 +1036,21 @@ the parameter file (e.g. navigation files, edit save files,
 svp files). If the \fB\-P\fP option is specified, \fBmbprocess\fP
 will process every file, whether it needs it or not.
 .TP
-.B \-T
+.B \-\-test \-T
 .br
 This option puts \fBmbprocess\fP into a test mode. The program
 will report whether or not it would process a file, but it
 will not actually process the data or produce an output
 processed file.
 .TP
-.B \-S
+.B \-\-print\-status \-S
 .br
 This option causes \fBmbprocess\fP to print out the status of
 each file (e.g. up to date, out of date, locked, unlocked) along
 with the file modification times used to determine if the output
 file is out of date.
 .TP
-.B \-V
+.B \-\-verbose \-V
 Normally, \fBmbprocess\fP works "silently" without outputting
 anything to the stderr stream.  If the
 \fB\-V\fP flag is given, then \fBmbprocess\fP works in a "verbose" mode and
@@ -919,6 +1072,9 @@ include the following:
  	         8              Simrad 90 Nav
  	         9              MBPRONAV (*.nve Files)
  	         10             R2RNAV (*_hires.r2rnav Files)
+ 	         11             RVDAS ($SPRINT sentences)
+ 	         12             Kongsberg Navlab Binary (navlab_smooth.bin)
+ 	         13             Kongsberg kmall navigation (#SKM records)
 
 Format 1 (Simple Decimal Time):
  	\- text
@@ -1073,6 +1229,76 @@ Format 10 (R2RNAV (*_hires.r2rnav Files)):
   	\- n: number of GPS satellites
   	\- d: GPS dilution
  	\- h: GPS antenna height (m)
+
+Format 11 (RVDAS ($SPRINT sentences)):
+ 	\- text
+ 	\- fields separated by commas, one record per line
+ 	\- each line contains the following fields:
+ 		yyyy\-mm\-ddThh:mm:ss.sssZ,$SPRINT,roll,pitch,heading,
+ 		attitude_status,lat,lon,position_status,vel_fwd,vel_stbd,
+ 		vel_down,altitude,altitude_status,depth,depth_status
+ 	\- yyyy\-mm\-ddThh:mm:ss.sssZ: ISO 8601 UTC timestamp
+ 	\- roll: decimal roll (deg, positive starboard up)
+ 	\- pitch: decimal pitch (deg, positive bow up)
+ 	\- heading: decimal heading (deg, 0\-360 clockwise from north)
+ 	\- attitude_status: integer quality flag
+ 	\- lat: decimal latitude (deg, positive north)
+ 	\- lon: decimal longitude (deg, positive east)
+ 	\- position_status: integer quality flag
+ 	\- vel_fwd: forward velocity (m/s)
+ 	\- vel_stbd: starboard velocity (m/s)
+ 	\- vel_down: downward velocity (m/s)
+ 	\- altitude: altitude above seafloor (m)
+ 	\- altitude_status: integer quality flag
+ 	\- depth: sensor depth (m, positive down)
+ 	\- depth_status: integer quality flag
+
+Format 12 (Kongsberg Navlab Binary (navlab_smooth.bin)):
+ 	\- binary
+ 	\- no file header
+ 	\- each record consists of exactly 21 IEEE 754 double\-precision
+ 	  (64\-bit) floating\-point values in little\-endian byte order
+ 	\- record size: 168 bytes (21 x 8 bytes)
+ 	\- typically sampled at 100 Hz (10 ms time steps)
+ 	\- output of the Kongsberg Navlab post\-processing software,
+ 	  which computes a smoothed navigation and attitude solution
+ 	  for Kongsberg Hugin AUVs
+ 	\- fields used by mbprocess:
+ 		field  0: time_d (decimal seconds since 1970 Jan 1 00:00:00.00)
+ 		field  1: latitude (decimal degrees, positive north)
+ 		field  2: longitude (decimal degrees, positive east)
+ 		field  3: depth (m, positive down); used as sensor depth
+ 		field  4: roll (deg; same values and sign as the roll of
+ 		  the Kongsberg kmall attitude written with the same data)
+ 		field  5: pitch (deg, positive bow up)
+ 		field  6: heading (deg, 0\-360, clockwise from north)
+ 		field  7: velocity north (m/s)
+ 		field  8: velocity east (m/s)
+ 	\- speed (km/hr) is computed from fields 7 and 8 when the
+ 	  file is used as nav source
+ 	\- heave is not stored; set to zero when used as attitude source
+ 	\- NAVHEADING, NAVATTITUDE flags are supported with this format
+ 	\- the same file can be specified for NAVFILE, ATTITUDEFILE,
+ 	  and SONARDEPTHFILE simultaneously
+
+Format 13 (Kongsberg kmall navigation (#SKM records)):
+ 	\- binary Kongsberg kmall file; only the #SKM (sensor KM binary)
+ 	  records are used, other records are skipped
+ 	\- for example the NavLab and real\-time navigation files
+ 	  written with Kongsberg AUV data (decimated\-navlab.kmall,
+ 	  decimated\-navp.kmall); records that end with a length of 0
+ 	  instead of the repeated datagram length are accepted
+ 	\- fields used by mbprocess from each KMbinary sample:
+ 		time (seconds and nanoseconds since 1970 Jan 1 00:00:00.00)
+ 		latitude and longitude (decimal degrees)
+ 		heading, roll and pitch (degrees)
+ 		heave (m, passed on unchanged as for format 261)
+ 		speed from the north and east velocities
+ 	\- samples with the position flagged invalid in the status
+ 	  word (bit 0) are skipped
+ 	\- draft is not available (the ellipsoid height is not used);
+ 	  NAVDRAFT is disabled with this format
+ 	\- NAVHEADING, NAVSPEED and NAVATTITUDE are supported
 
 .SH EXAMPLES
 Suppose the user has a Simrad EM120 data file called

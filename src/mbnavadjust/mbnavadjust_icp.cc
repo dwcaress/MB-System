@@ -153,7 +153,9 @@ int mbsystem::get_section_Central_nav(const int verbose, struct swath *swathIn, 
                 }
             }
         }
-        draft = (sum / count) - 3;
+        /* count stays 0 if every beam in every ping is flagged - guard
+            against dividing by zero and producing a NaN draft */
+        draft = (count > 0) ? (sum / count) - 3 : 0.0;
     }
 
     return status;
@@ -179,7 +181,8 @@ void mbsystem::haxby_colormap(const double value, const double min, const double
     }
 
     // calculate the color based on the factor, taking into account out of range values
-    if (factor <= 0.0) {
+    // (written as !(factor > 0.0) so a NaN factor from max == min is also treated as low)
+    if (!(factor > 0.0)) {
         // out of range low
         red   = haxby_red[0];
         green = haxby_green[0];
@@ -269,43 +272,90 @@ std::ostream& mbsystem::operator<< (std::ostream &out, const mbsystem::icp_resul
     return out;
 }
 
+// free a raw swath structure loaded by mbnavadjust_section_load(), including its per-ping arrays
+static void free_swathraw(const int verbose, struct mbna_swathraw* &swathraw)
+{
+    int error = MB_ERROR_NO_ERROR;
+    if (swathraw != nullptr && swathraw->pingraws != nullptr) {
+        for (int i = 0; i < swathraw->npings_max; i++) {
+            struct mbna_pingraw* pingraw = &swathraw->pingraws[i];
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&pingraw->beamflag, &error);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&pingraw->bath, &error);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&pingraw->bathacrosstrack, &error);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&pingraw->bathalongtrack, &error);
+        }
+        mb_freed(verbose, __FILE__, __LINE__, (void **)&swathraw->pingraws, &error);
+    }
+    if (swathraw != nullptr)
+        mb_freed(verbose, __FILE__, __LINE__, (void **)&swathraw, &error);
+    swathraw = nullptr;
+}
+
 int mbsystem::load_crossing(const int verbose, mbna_project &project, mbna_crossing* crossing,
                             mbna_section* &tgtSection, mbna_section* &srcSection,
                             swath* &tgtSwath, swath* &srcSwath)
 {
-    int               error     = MB_SUCCESS;
-    int               status    = MB_FAILURE;
-    struct swathraw*  swathraw1 = nullptr;
-    struct swathraw*  swathraw2 = nullptr;
-    struct mbna_file* file1     = static_cast<struct mbna_file*>(&project.files[crossing->file_id_1]);
-    struct mbna_file* file2     = static_cast<struct mbna_file*>(&project.files[crossing->file_id_2]);
+    int                   error     = MB_ERROR_NO_ERROR;
+    int                   status    = MB_FAILURE;
+    struct mbna_swathraw* swathraw1 = nullptr;
+    struct mbna_swathraw* swathraw2 = nullptr;
+    struct mbna_file*     file1     = static_cast<struct mbna_file*>(&project.files[crossing->file_id_1]);
+    struct mbna_file*     file2     = static_cast<struct mbna_file*>(&project.files[crossing->file_id_2]);
 
     // load the section pointers
     // TODO: keep these local?
     tgtSection = static_cast<struct mbna_section*>(&file1->sections[crossing->section_1]);
     srcSection = static_cast<struct mbna_section*>(&file2->sections[crossing->section_2]);
+    tgtSwath = nullptr;
+    srcSwath = nullptr;
 
-    /* load sections */
+    /* load sections - a nonfatal problem such as failing to cache the
+       triangle file can return MB_FAILURE with a usable swath, so success
+       is judged by whether both sections were actually loaded */
     if(verbose) { fprintf(stderr, "Loading section 1 of crossing %d:%d/%d:%d...\n", crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2); }
-    status = mbnavadjust_section_load(verbose, &project, crossing->file_id_1, crossing->section_1,
-                                      (void **)&swathraw1, (void **)&tgtSwath, tgtSection->num_pings, &error);
+    mbnavadjust_section_load(verbose, &project, crossing->file_id_1, crossing->section_1,
+                             (void **)&swathraw1, (void **)&tgtSwath, &error);
 
     if(verbose) { fprintf(stderr, "Loading section 2 of crossing %d:%d/%d:%d...\n", crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2); }
-    status = mbnavadjust_section_load(verbose, &project, crossing->file_id_2, crossing->section_2,
-                                      (void **)&swathraw2, (void **)&srcSwath, srcSection->num_pings, &error);
+    mbnavadjust_section_load(verbose, &project, crossing->file_id_2, crossing->section_2,
+                             (void **)&swathraw2, (void **)&srcSwath, &error);
+
+    if (swathraw1 != nullptr && swathraw2 != nullptr && tgtSwath != nullptr && srcSwath != nullptr)
+        status = MB_SUCCESS;
+    else
+        status = MB_FAILURE;
 
     /* get lon lat positions for soundings */
-    if(verbose) { fprintf(stderr, "Transforming section 1 of crossing %d:%d/%d:%d...\n", crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2); }
-    status = mbnavadjust_section_translate(verbose, &project, crossing->file_id_1, swathraw1, tgtSwath, 0.0, &error);
+    if (status == MB_SUCCESS) {
+        if(verbose) { fprintf(stderr, "Transforming section 1 of crossing %d:%d/%d:%d...\n", crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2); }
+        status = mbnavadjust_section_translate(verbose, &project, crossing->file_id_1, swathraw1, tgtSwath, 0.0, &error);
+    }
 
-    if(verbose) { fprintf(stderr, "Transforming section 2 of crossing %d:%d/%d:%d...\n", crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2); }
-    status = mbnavadjust_section_translate(verbose, &project, crossing->file_id_2, swathraw2, srcSwath, 0.0, &error);
+    if (status == MB_SUCCESS) {
+        if(verbose) { fprintf(stderr, "Transforming section 2 of crossing %d:%d/%d:%d...\n", crossing->file_id_1, crossing->section_1, crossing->file_id_2, crossing->section_2); }
+        status = mbnavadjust_section_translate(verbose, &project, crossing->file_id_2, swathraw2, srcSwath, 0.0, &error);
+    }
 
-    // TODO: memory leak?
-    // int mb_freed(int verbose, const char *sourcefile, int sourceline, void **ptr, int *error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&swathraw1, &error);
-    status = mb_freed(verbose, __FILE__, __LINE__, (void **)&swathraw2, &error);
+    // the raw swath data are only needed to translate the soundings
+    free_swathraw(verbose, swathraw1);
+    free_swathraw(verbose, swathraw2);
 
+    // on failure release any swath that was loaded, so callers never see a
+    // partially set up swath (callers do not free the swaths after a failure)
+    if (status != MB_SUCCESS) {
+        int error2 = MB_ERROR_NO_ERROR;
+        if (tgtSwath != nullptr) {
+            mb_contour_deall(verbose, tgtSwath, &error2);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&tgtSwath, &error2);
+        }
+        if (srcSwath != nullptr) {
+            mb_contour_deall(verbose, srcSwath, &error2);
+            mb_freed(verbose, __FILE__, __LINE__, (void **)&srcSwath, &error2);
+        }
+        tgtSwath = nullptr;
+        srcSwath = nullptr;
+        status = MB_FAILURE;
+    }
 
     return status;
 }
@@ -452,6 +502,17 @@ int mbsystem::perform_icp(const int verbose, struct mbna_section* targetSection,
         status = MB_FAILURE;
     }
 
+    // a fatal NaN detection above, or an empty cloud (e.g. every sounding
+    // in a section flagged), must not be allowed to reach icp.align() below -
+    // report the failure now instead of computing/logging a meaningless result
+    if(status == MB_FAILURE || source->empty() || target->empty()) {
+        if (source->empty() || target->empty()) {
+            dbgLog << "FATAL ERROR: Empty point cloud for crossing " << results.tgtFile << ":" << results.tgtSection
+                   << "/" << results.srcFile << ":" << results.srcSection << endl;
+        }
+        return MB_FAILURE;
+    }
+
     if(verbose) {
         Eigen::Affine3f roughT(transform);
         float tx, ty, tz, rx, ry, rz;
@@ -517,8 +578,27 @@ int mbsystem::perform_icp(const int verbose, struct mbna_section* targetSection,
             }
 
             for(auto c : *cList) {
-                uint8_t pos = static_cast<uint8_t>(map(c.distance, 0, maxDist, 0, 255));
-                uint8_t inv = static_cast<uint8_t>(map(c.distance, 0, maxDist, 255, 0));
+                // index_match/index_query are -1 when PCL found no correspondence for
+                // that point - the header's getFitnessScore_transform_correspondence()
+                // guards the same data the same way, so mirror that guard here rather
+                // than calling PointCloud::at() (which throws) with a -1 index
+                if (c.index_match < 0 || c.index_query < 0) {
+                    continue;
+                }
+
+                // when every correspondence distance is equal (including the common
+                // case of all distances being 0), maxDist - 0 == 0 and map()'s
+                // division would be a divide-by-zero - fall back to a fixed neutral
+                // color (best-fit green) instead of calling map() in that case
+                uint8_t pos, inv;
+                if (maxDist > 0.0f) {
+                    pos = static_cast<uint8_t>(map(c.distance, 0, maxDist, 0, 255));
+                    inv = static_cast<uint8_t>(map(c.distance, 0, maxDist, 255, 0));
+                }
+                else {
+                    pos = 0;
+                    inv = 255;
+                }
 
                 target->at(static_cast<size_t>(c.index_match)).r = inv;
                 target->at(static_cast<size_t>(c.index_match)).g = pos;

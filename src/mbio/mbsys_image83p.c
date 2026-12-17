@@ -455,7 +455,13 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
                                        time_d, &heave, &jattitude, &interp_error);
     }
 
-    /* do lever arm correction */
+    /* do lever arm correction - the sonar attitude (headingc, rollc, pitchc)
+       is stored in the data record, while the beam angle calculation
+       below uses the platform attitude (heading, roll, pitch) together with
+       the array mount angles, so the mount angles are applied only once */
+    double headingc = heading;
+    double rollc = roll;
+    double pitchc = pitch;
     if (platform != NULL) {
       /* calculate sonar Position */
       status = mb_platform_position(verbose, (void *)platform, pars->target_sensor, 0, navlon, navlat, sensordepth,
@@ -463,7 +469,7 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
 
       /* calculate sonar Attitude */
       status = mb_platform_orientation_target(verbose, (void *)platform, pars->target_sensor, 0, heading, roll, pitch,
-                                              &heading, &roll, &pitch, error);
+                                              &headingc, &rollc, &pitchc, error);
     }
 
     store->nav_long = navlon;
@@ -474,9 +480,9 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
       sensordepth_change = true;
     if (heave != heave_org)
       heave_change = true;
-    store->heading_external = (float) heading;
-    store->roll_external = (float) roll;
-    store->pitch_external = (float) pitch;
+    store->heading_external = (float) headingc;
+    store->roll_external = (float) rollc;
+    store->pitch_external = (float) pitchc;
 
     /* get local translation between lon lat degrees and meters */
     mb_coor_scale(verbose, navlat, &mtodeglon, &mtodeglat);
@@ -548,6 +554,13 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
         status = mb_platform_orientation_offset(verbose, (void *)platform, pars->target_sensor, 0,
                                                 &(tx_align.heading), &(tx_align.roll), &(tx_align.pitch), error);
 
+        // map mount headings to [-180, 180] so that a forward mount such as
+        // 359.83 degrees is not mistaken for a reverse mount */
+        if (tx_align.heading > 180.0)
+          tx_align.heading -= 360.0;
+        else if (tx_align.heading < -180.0)
+          tx_align.heading += 360.0;
+
         // handle reverse mounting of transmit array */
         if (tx_align.heading > 100.0 || tx_align.heading < -100.0) {
           tx_align.heading -= 180.0;
@@ -558,6 +571,10 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
 
         status = mb_platform_orientation_offset(verbose, (void *)platform, pars->target_sensor, 1,
                                                 &(rx_align.heading), &(rx_align.roll), &(rx_align.pitch), error);
+        if (rx_align.heading > 180.0)
+          rx_align.heading -= 360.0;
+        else if (rx_align.heading < -180.0)
+          rx_align.heading += 360.0;
         if (rx_align.heading > 100.0 || rx_align.heading < -100.0) {
           rx_align.heading -= 180.0;
           if (rx_align.heading < 0.0)
@@ -610,7 +627,7 @@ int mbsys_image83p_preprocess(int verbose,     /* in: verbosity level set on com
           rx_orientation.roll = beamroll;
           rx_orientation.pitch = beampitch + ((double)store->profile_tilt_angle - 180.0);
           rx_orientation.heading = beamheading;
-          double reference_heading = heading;
+          double reference_heading = headingc; /* the stored sonar heading */
           double beamAzimuth;
           double beamDepression;
           status = mb_beaudoin(verbose, tx_align, tx_orientation, tx_steer, rx_align, rx_orientation, rx_steer,
@@ -713,15 +730,15 @@ int mbsys_image83p_extract_platform(int verbose, void *mbio_ptr, void *store_ptr
       }
       if (status == MB_SUCCESS)
         status = mb_platform_set_sensor_offset(
-            verbose, (void *)platform, 0, 0, MB_SENSOR_POSITION_OFFSET_STATIC,
+            verbose, (void *)platform, 0, 0,
             (double)store->sonar_x_offset, (double)store->sonar_y_offset,
-            (double)store->sonar_z_offset, MB_SENSOR_ATTITUDE_OFFSET_STATIC,
+            (double)store->sonar_z_offset,
             (double)0.0, (double)0.0, (double)0.0, error);
       if (status == MB_SUCCESS)
         status = mb_platform_set_sensor_offset(
-            verbose, (void *)platform, 0, 1, MB_SENSOR_POSITION_OFFSET_STATIC,
+            verbose, (void *)platform, 0, 1,
            (double)store->sonar_x_offset, (double)store->sonar_y_offset,
-           (double)store->sonar_z_offset, MB_SENSOR_ATTITUDE_OFFSET_STATIC,
+           (double)store->sonar_z_offset,
            (double)0.0, (double)0.0, (double)0.0, error);
     }
 
@@ -751,8 +768,8 @@ int mbsys_image83p_extract_platform(int verbose, void *mbio_ptr, void *store_ptr
       }
 
       if (status == MB_SUCCESS)
-        status = mb_platform_set_sensor_offset(verbose, (void *)platform, 1, 0, MB_SENSOR_POSITION_OFFSET_STATIC,
-                                               (double)0.0, (double)0.0, (double)0.0, MB_SENSOR_ATTITUDE_OFFSET_NONE,
+        status = mb_platform_set_sensor_offset(verbose, (void *)platform, 1, 0,
+                                               (double)0.0, (double)0.0, (double)0.0,
                                                (double)0.0, (double)0.0, (double)0.0, error);
       if (status == MB_SUCCESS && store->ping_latency != 0) {
         status =
@@ -789,8 +806,8 @@ int mbsys_image83p_extract_platform(int verbose, void *mbio_ptr, void *store_ptr
       }
 
       if (status == MB_SUCCESS)
-        status = mb_platform_set_sensor_offset(verbose, (void *)platform, 2, 0, MB_SENSOR_POSITION_OFFSET_STATIC,
-                                               (double)0.0, (double)0.0, (double)0.0, MB_SENSOR_ATTITUDE_OFFSET_STATIC,
+        status = mb_platform_set_sensor_offset(verbose, (void *)platform, 2, 0,
+                                               (double)0.0, (double)0.0, (double)0.0,
                                                (double)0.0, (double)0.0, (double)0.0, error);
       if (status == MB_SUCCESS && store->ping_latency != 0) {
         status =

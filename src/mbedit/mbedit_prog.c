@@ -66,6 +66,7 @@
 #include "mb_process.h"
 #include "mb_swap.h"
 #include "mb_xgraphics.h"
+#include "mb_xmutil.h"
 #include "mbedit.h"
 
 /* output mode defines */
@@ -106,10 +107,10 @@
 #define MBEDIT_GRAB_END 2
 
 /* Bottom detect type names */
-char *detect_name[] = {"Unknown", "Amplitude", "Phase"};
+char *detect_name[] = {"Unknown", "Amplitude", "Phase", "Lidar", "Photogrammetry"};
 
 /* Source pulse type names */
-char *pulse_name[] = {"Unknown", "CW", "Up-Chirp", "Down-Chirp"};
+char *pulse_name[] = {"Unknown", "CW", "Up-Chirp", "Down-Chirp", "Lidar"};
 
 /* ping structure definition */
 struct mbedit_ping_struct {
@@ -162,8 +163,17 @@ static const char help_message[] =
     "anomalous beams. Flagging is handled internally by setting\n"
     "depth values negative, so that no information is lost.";
 static const char usage_message[] =
-    "mbedit [-Byr/mo/da/hr/mn/sc -D  -Eyr/mo/da/hr/mn/sc \n\t-Fformat "
-    "-Ifile -Ooutfile -S -X -V -H]";
+    "mbedit\n"
+    "\t--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}\n"
+    "\t--browse {-D}\n"
+    "\t--end-time=yr/mo/da/hr/mn/sc {-Eyr/mo/da/hr/mn/sc}\n"
+    "\t--format=format_id {-Fformat_id}\n"
+    "\t--gui-mode {-G}\n"
+    "\t--help {-H}\n"
+    "\t--input=file {-Ifile}\n"
+    "\t--run-mbprocess {-X}\n"
+    "\t--use-edit-save {-S}\n"
+    "\t--verbose {-V}\n\n";
 
 /* status variables */
 static int error = MB_ERROR_NO_ERROR;
@@ -290,7 +300,7 @@ static int borders[4];
 static int margin;
 static int xmin, xmax;
 static int ymin, ymax;
-static int exager = 100;
+static int exagger = 100;
 static int plot_width = 5000;
 static double xscale;
 static double yscale;
@@ -309,7 +319,7 @@ static int ncolors;
 static unsigned int pixel_values[256];
 
 /*--------------------------------------------------------------------*/
-int mbedit_init(int argc, char **argv, int *startup_file) {
+int mbedit_init(int argc, char **argv, int *startup_file, int *startup_use_esf) {
 	int status = mb_defaults(verbose, &format, &pings, &lonflip, bounds, btime_i, etime_i, &speedmin, &timegap);
 	status = mb_uselockfiles(verbose, &uselockfiles);
 	format = 0;
@@ -338,14 +348,65 @@ int mbedit_init(int argc, char **argv, int *startup_file) {
 	strcpy(ifile, "");
 
 	int fileflag = 0;
+	bool use_esf = false;
 
 	int errflg = 0;
 	int c;
 	int help = 0;
 
+	static struct option options[] = {{"verbose", no_argument, NULL, 0},
+	                                   {"help", no_argument, NULL, 0},
+	                                   {"begin-time", required_argument, NULL, 0},
+	                                   {"browse", no_argument, NULL, 0},
+	                                   {"end-time", required_argument, NULL, 0},
+	                                   {"format", required_argument, NULL, 0},
+	                                   {"gui-mode", no_argument, NULL, 0},
+	                                   {"input", required_argument, NULL, 0},
+	                                   {"run-mbprocess", no_argument, NULL, 0},
+	                                   {"use-edit-save", no_argument, NULL, 0},
+	                                   {NULL, 0, NULL, 0}};
+	int option_index;
+
 	/* process argument list */
-	while ((c = getopt(argc, argv, "VvHhB:b:DdE:e:F:f:GgI:i:SsXx")) != -1) {
+	while ((c = getopt_long(argc, argv, "VvHhB:b:DdE:e:F:f:GgI:i:SsXx", options, &option_index)) != -1) {
 		switch (c) {
+		/* long options all return c=0 */
+		case 0:
+			if (strcmp("verbose", options[option_index].name) == 0) {
+				verbose++;
+			}
+			else if (strcmp("help", options[option_index].name) == 0) {
+				help++;
+			}
+			else if (strcmp("begin-time", options[option_index].name) == 0) {
+				sscanf(optarg, "%d/%d/%d/%d/%d/%d", &btime_i[0], &btime_i[1], &btime_i[2], &btime_i[3], &btime_i[4], &btime_i[5]);
+				btime_i[6] = 0;
+			}
+			else if (strcmp("browse", options[option_index].name) == 0) {
+				output_mode = MBEDIT_OUTPUT_BROWSE;
+			}
+			else if (strcmp("end-time", options[option_index].name) == 0) {
+				sscanf(optarg, "%d/%d/%d/%d/%d/%d", &etime_i[0], &etime_i[1], &etime_i[2], &etime_i[3], &etime_i[4], &etime_i[5]);
+				etime_i[6] = 0;
+			}
+			else if (strcmp("format", options[option_index].name) == 0) {
+				sscanf(optarg, "%d", &format);
+			}
+			else if (strcmp("gui-mode", options[option_index].name) == 0) {
+				gui_mode = true;
+			}
+			else if (strcmp("input", options[option_index].name) == 0) {
+				sscanf(optarg, "%1023s", ifile);
+				do_parse_datalist(ifile, format);
+				fileflag++;
+			}
+			else if (strcmp("run-mbprocess", options[option_index].name) == 0) {
+				run_mbprocess = true;
+			}
+			else if (strcmp("use-edit-save", options[option_index].name) == 0) {
+				use_esf = true;
+			}
+			break;
 		case 'H':
 		case 'h':
 			help++;
@@ -378,13 +439,17 @@ int mbedit_init(int argc, char **argv, int *startup_file) {
 			break;
 		case 'I':
 		case 'i':
-			sscanf(optarg, "%s", ifile);
+			sscanf(optarg, "%1023s", ifile);
 			do_parse_datalist(ifile, format);
 			fileflag++;
 			break;
 		case 'X':
 		case 'x':
 			run_mbprocess = true;
+			break;
+		case 'S':
+		case 's':
+			use_esf = true;
 			break;
 		case '?':
 			errflg++;
@@ -433,11 +498,13 @@ int mbedit_init(int argc, char **argv, int *startup_file) {
 
 	/* if file specified then use it */
 	*startup_file = fileflag > 0;
+	*startup_use_esf = use_esf;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2  Return values:\n");
 		fprintf(stderr, "dbg2       startup_file: %d\n", *startup_file);
+		fprintf(stderr, "dbg2       startup_use_esf: %d\n", *startup_use_esf);
 		fprintf(stderr, "dbg2       error:        %d\n", error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:  %d\n", status);
@@ -501,7 +568,7 @@ int mbedit_set_scaling(int *brdr, int sh_time) {
 		ymin = margin;
 		ymax = borders[3] - margin / 2;
 		xscale = 100.0 * plot_width / (xmax - xmin);
-		yscale = (xscale * exager) / 100.0;
+		yscale = (xscale * exagger) / 100.0;
 	}
 	else {
 		margin = (borders[1] - borders[0]) / 16;
@@ -510,7 +577,7 @@ int mbedit_set_scaling(int *brdr, int sh_time) {
 		ymin = margin;
 		ymax = borders[3] - margin / 2;
 		xscale = 100.0 * plot_width / (xmax - xmin);
-		yscale = (xscale * exager) / 100.0;
+		yscale = (xscale * exagger) / 100.0;
 	}
 
 	const int status = MB_SUCCESS;
@@ -704,7 +771,7 @@ int mbedit_get_defaults(int *plt_size_max, int *plt_size, int *sh_mode, int *sh_
 
 	/* get scaling */
 	*plwd = plot_width;
-	*exgr = exager;
+	*exgr = exagger;
 
 	/* get tick intervals */
 	*xntrvl = x_interval;
@@ -738,7 +805,7 @@ int mbedit_get_defaults(int *plt_size_max, int *plt_size, int *sh_mode, int *sh_
 		fprintf(stderr, "dbg2       hold_size:              %d\n", *hold_size);
 		fprintf(stderr, "dbg2       format:                 %d\n", *form);
 		fprintf(stderr, "dbg2       plot_width:             %d\n", *plwd);
-		fprintf(stderr, "dbg2       exager:                 %d\n", *exgr);
+		fprintf(stderr, "dbg2       exagger:                %d\n", *exgr);
 		fprintf(stderr, "dbg2       x_interval:             %d\n", *xntrvl);
 		fprintf(stderr, "dbg2       y_interval:             %d\n", *yntrvl);
 		for (int i = 0; i < 7; i++)
@@ -810,7 +877,7 @@ int mbedit_action_open(char *file, int form, int fileid, int numfiles, int savem
 		fprintf(stderr, "dbg2       savemode:        %d\n", savemode);
 		fprintf(stderr, "dbg2       outmode:         %d\n", outmode);
 		fprintf(stderr, "dbg2       plot_width:      %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:          %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:         %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:      %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:      %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:       %d\n", plt_size);
@@ -899,7 +966,7 @@ int mbedit_action_next_buffer(int hold_size, int buffer_size, int plwd, int exgr
 		fprintf(stderr, "dbg2       hold_size:   %d\n", hold_size);
 		fprintf(stderr, "dbg2       buffer_size: %d\n", buffer_size);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -1162,7 +1229,7 @@ int mbedit_action_step(int step, int plwd, int exgr, int xntrvl, int yntrvl, int
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       step:        %d\n", step);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -1236,7 +1303,7 @@ int mbedit_action_plot(int plwd, int exgr, int xntrvl, int yntrvl, int plt_size,
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -1294,7 +1361,7 @@ int mbedit_action_mouse_toggle(int x_loc, int y_loc, int plwd, int exgr, int xnt
 		fprintf(stderr, "dbg2       x_loc:       %d\n", x_loc);
 		fprintf(stderr, "dbg2       y_loc:       %d\n", y_loc);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -1417,15 +1484,17 @@ int mbedit_action_mouse_toggle(int x_loc, int y_loc, int plwd, int exgr, int xnt
 		*icurrent = current_id;
 
 		/* replot the affected beam and ping */
-		status = mbedit_plot_ping(iping);
-		status = mbedit_plot_beam(iping, jbeam - 1);
-		status = mbedit_plot_beam(iping, jbeam);
-		status = mbedit_plot_beam(iping, jbeam + 1);
+		if (found) {
+			status = mbedit_plot_ping(iping);
+			status = mbedit_plot_beam(iping, jbeam - 1);
+			status = mbedit_plot_beam(iping, jbeam);
+			status = mbedit_plot_beam(iping, jbeam + 1);
 
-		/* if beam out of bounds replot label */
-		if (ping[iping].bath_x[jbeam] < xmin || ping[iping].bath_x[jbeam] > xmax || ping[iping].bath_y[jbeam] < ymin ||
-		    ping[iping].bath_y[jbeam] > ymax)
-			status = mbedit_plot_ping_label(iping, false);
+			/* if beam out of bounds replot label */
+			if (ping[iping].bath_x[jbeam] < xmin || ping[iping].bath_x[jbeam] > xmax || ping[iping].bath_y[jbeam] < ymin ||
+			    ping[iping].bath_y[jbeam] > ymax)
+				status = mbedit_plot_ping_label(iping, false);
+		}
 	} else if (!file_open) {
 		// if no file open set failure status
 		status = MB_FAILURE;
@@ -1458,7 +1527,7 @@ int mbedit_action_mouse_pick(int x_loc, int y_loc, int plwd, int exgr, int xntrv
 		fprintf(stderr, "dbg2       x_loc:       %d\n", x_loc);
 		fprintf(stderr, "dbg2       y_loc:       %d\n", y_loc);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -1563,15 +1632,17 @@ int mbedit_action_mouse_pick(int x_loc, int y_loc, int plwd, int exgr, int xntrv
 		*icurrent = current_id;
 
 		/* replot the affected beam and ping */
-		status = mbedit_plot_ping(iping);
-		status = mbedit_plot_beam(iping, jbeam - 1);
-		status = mbedit_plot_beam(iping, jbeam);
-		status = mbedit_plot_beam(iping, jbeam + 1);
+		if (found) {
+			status = mbedit_plot_ping(iping);
+			status = mbedit_plot_beam(iping, jbeam - 1);
+			status = mbedit_plot_beam(iping, jbeam);
+			status = mbedit_plot_beam(iping, jbeam + 1);
 
-		/* if beam out of bounds replot label */
-		if (ping[iping].bath_x[jbeam] < xmin || ping[iping].bath_x[jbeam] > xmax || ping[iping].bath_y[jbeam] < ymin ||
-		    ping[iping].bath_y[jbeam] > ymax)
-			status = mbedit_plot_ping_label(iping, false);
+			/* if beam out of bounds replot label */
+			if (ping[iping].bath_x[jbeam] < xmin || ping[iping].bath_x[jbeam] > xmax || ping[iping].bath_y[jbeam] < ymin ||
+			    ping[iping].bath_y[jbeam] > ymax)
+				status = mbedit_plot_ping_label(iping, false);
+		}
 	} else if (!file_open) {
 		// if no file open set failure status
 		status = MB_FAILURE;
@@ -1604,7 +1675,7 @@ int mbedit_action_mouse_erase(int x_loc, int y_loc, int plwd, int exgr, int xntr
 		fprintf(stderr, "dbg2       x_loc:       %d\n", x_loc);
 		fprintf(stderr, "dbg2       y_loc:       %d\n", y_loc);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -1740,7 +1811,7 @@ int mbedit_action_mouse_restore(int x_loc, int y_loc, int plwd, int exgr, int xn
 		fprintf(stderr, "dbg2       x_loc:       %d\n", x_loc);
 		fprintf(stderr, "dbg2       y_loc:       %d\n", y_loc);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -1877,7 +1948,7 @@ int mbedit_action_mouse_grab(int grabmode, int x_loc, int y_loc, int plwd, int e
 		fprintf(stderr, "dbg2       x_loc:       %d\n", x_loc);
 		fprintf(stderr, "dbg2       y_loc:       %d\n", y_loc);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2134,7 +2205,7 @@ int mbedit_action_mouse_info(int x_loc, int y_loc, int plwd, int exgr, int xntrv
 		fprintf(stderr, "dbg2       x_loc:       %d\n", x_loc);
 		fprintf(stderr, "dbg2       y_loc:       %d\n", y_loc);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2204,8 +2275,12 @@ int mbedit_action_mouse_info(int x_loc, int y_loc, int plwd, int exgr, int xntrv
 			info_bathacrosstrack = ping[iping].bathacrosstrack[jbeam];
 			info_bathalongtrack = ping[iping].bathalongtrack[jbeam];
 			info_detect = ping[iping].detect[jbeam];
+			if (info_detect < MB_DETECT_UNKNOWN || info_detect > MB_DETECT_PHOTOGRAMMETRY)
+				info_detect = MB_DETECT_UNKNOWN;
 			info_priority = ping[iping].priority[jbeam];
 			info_pulse = ping[iping].pulses[jbeam];
+			if (info_pulse < MB_PULSE_UNKNOWN || info_pulse > MB_PULSE_LIDAR)
+				info_pulse = MB_PULSE_UNKNOWN;
 			/*			fprintf(stderr,"\nping: %d beam:%d depth:%10.3f \n",
 			                iping,jbeam,ping[iping].bath[jbeam]);*/
 
@@ -2251,7 +2326,7 @@ int mbedit_action_zap_outbounds(int iping, int plwd, int exgr, int xntrvl, int y
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       iping:       %d\n", iping);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2354,7 +2429,7 @@ int mbedit_action_bad_ping(int plwd, int exgr, int xntrvl, int yntrvl, int plt_s
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2452,7 +2527,7 @@ int mbedit_action_good_ping(int plwd, int exgr, int xntrvl, int yntrvl, int plt_
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2539,7 +2614,7 @@ int mbedit_action_left_ping(int plwd, int exgr, int xntrvl, int yntrvl, int plt_
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2637,7 +2712,7 @@ int mbedit_action_right_ping(int plwd, int exgr, int xntrvl, int yntrvl, int plt
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2735,7 +2810,7 @@ int mbedit_action_zero_ping(int plwd, int exgr, int xntrvl, int yntrvl, int plt_
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2823,7 +2898,7 @@ int mbedit_action_flag_view(int plwd, int exgr, int xntrvl, int yntrvl, int plt_
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -2916,7 +2991,7 @@ int mbedit_action_unflag_view(int plwd, int exgr, int xntrvl, int yntrvl, int pl
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -3005,7 +3080,7 @@ int mbedit_action_unflag_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -3088,12 +3163,11 @@ int mbedit_action_unflag_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt
 /*--------------------------------------------------------------------*/
 int mbedit_action_filter_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt_size, int sh_mode, int sh_flggdsdg, int sh_flggdprf, int sh_time,
                              int *nbuffer, int *ngood, int *icurrent, int *nplt) {
-	fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -3218,11 +3292,14 @@ int mbedit_filter_ping(int iping) {
 					if (mb_beam_ok(ping[iping].beamflag[jbeam])) {
 						int nbathlist = 0;
 						double bathmedian = 0.0;
-						const int istart = MAX(iping - filter_medianspike_ltrack / 2, 0);
-						const int iend = MIN(iping + filter_medianspike_ltrack / 2, nbuff - 1);
+						/* bathlist holds MBEDIT_MAX_PINGS pings of beams, so limit
+						    the alongtrack window to that many pings */
+						const int ltrack_half = MIN(filter_medianspike_ltrack / 2, (MBEDIT_MAX_PINGS - 1) / 2);
+						const int istart = MAX(iping - ltrack_half, 0);
+						const int iend = MIN(iping + ltrack_half, nbuff - 1);
 						for (int i = istart; i <= iend; i++) {
 							const int jstart = MAX(jbeam - filter_medianspike_xtrack / 2, 0);
-							const int jend = MIN(jbeam + filter_medianspike_xtrack / 2, ping[iping].beams_bath - 1);
+							const int jend = MIN(jbeam + filter_medianspike_xtrack / 2, ping[i].beams_bath - 1);
 							for (int j = jstart; j <= jend; j++) {
 								if (mb_beam_ok(ping[i].beamflag[j])) {
 									bathlist[nbathlist] = ping[i].bath[j];
@@ -3234,7 +3311,8 @@ int mbedit_filter_ping(int iping) {
 							qsort(bathlist, nbathlist, sizeof(double), mb_double_compare);
 							bathmedian = bathlist[nbathlist / 2];
 						}
-						if (100 * fabs(ping[iping].bath[jbeam] - bathmedian) / ping[iping].altitude >
+						if (ping[iping].altitude > 0.0
+						    && 100 * fabs(ping[iping].bath[jbeam] - bathmedian) / ping[iping].altitude >
 						    filter_medianspike_threshold) {
 							/* write edit to save file */
 							if (esffile_open)
@@ -3309,7 +3387,7 @@ int mbedit_filter_ping(int iping) {
 				if (filter_cutbeam_begin <= filter_cutbeam_end) {
 					const int start = MAX(filter_cutbeam_begin, 0);
 					const int end = MIN(filter_cutbeam_end, ping[iping].beams_bath - 1);
-					for (int j = start; j < end; j++) {
+					for (int j = start; j <= end; j++) {
 						if (mb_beam_ok(ping[iping].beamflag[j])) {
 							/* write edit to save file */
 							if (esffile_open)
@@ -3598,7 +3676,12 @@ int mbedit_open_file(char *file, int form, bool savemode) {
 			fprintf(stderr, "\nMBIO Error returned from function <mb_read_init>:\n%s\n", message);
 			fprintf(stderr, "\nMultibeam File <%s> not initialized for reading\n", ifile);
 			status = MB_FAILURE;
-			do_error_dialog("Unable to open input file.", "You may not have read", "permission in this directory!");
+			mb_file_open_error_message(ifile, error1, error2, error3, sizeof(error1));
+			do_error_dialog(error1, error2, error3);
+			if (uselockfiles) {
+				int unlock_error = MB_ERROR_NO_ERROR;
+				mb_pr_unlockswathfile(verbose, ifile, MBP_LOCK_EDITBATHY, program_name, &unlock_error);
+			}
 			return (status);
 		}
 
@@ -3632,6 +3715,7 @@ int mbedit_open_file(char *file, int form, bool savemode) {
 		for (int i = 0; i < MBEDIT_BUFFER_SIZE; i++) {
 			ping[i].allocated = 0;
 			ping[i].beamflag = NULL;
+			ping[i].beamflagorg = NULL;
 			ping[i].bath = NULL;
 			ping[i].amp = NULL;
 			ping[i].bathacrosstrack = NULL;
@@ -3667,6 +3751,13 @@ int mbedit_open_file(char *file, int form, bool savemode) {
     const int outputmode = ((output_mode == MBEDIT_OUTPUT_BROWSE) ? MBP_ESF_NOWRITE : MBP_ESF_WRITE);
 		if (savemode || (outputmode == MBP_ESF_WRITE)) {
 			status = mb_esf_load(verbose, program_name, ifile, savemode, outputmode, esffile, &esf, &error);
+
+			/* no existing edits to load (browse mode) is not an error */
+			if (status == MB_FAILURE && error == MB_ERROR_NO_DATA_LOADED) {
+				status = MB_SUCCESS;
+				error = MB_ERROR_NO_ERROR;
+			}
+
 			if (output_mode != MBEDIT_OUTPUT_BROWSE && status == MB_SUCCESS && esf.esffp != NULL)
 				esffile_open = true;
 			if (status == MB_FAILURE && error == MB_ERROR_OPEN_FAIL) {
@@ -3678,6 +3769,21 @@ int mbedit_open_file(char *file, int form, bool savemode) {
 				esffile_open = false;
 				fprintf(stderr, "\nUnable to allocate memory for edits in esf file %s\n", esf.esffile);
 				do_error_dialog("Unable to allocate memory for.", "edits in existing edit", "save file!");
+			}
+			else if (status == MB_FAILURE) {
+				esffile_open = false;
+				fprintf(stderr, "\nUnable to initialize edit save file %s\n", esf.esffile);
+				do_error_dialog("Unable to initialize", "the edit save file", "for this swath file!");
+			}
+
+			/* on failure close the swath file, release any edits and the lock */
+			if (status == MB_FAILURE) {
+				int close_error = MB_ERROR_NO_ERROR;
+				mb_close(verbose, &imbio_ptr, &close_error);
+				if (esf.edit != NULL || esf.esffp != NULL || esf.essfp != NULL)
+					mb_esf_close(verbose, &esf, &close_error);
+				if (uselockfiles)
+					mb_pr_unlockswathfile(verbose, ifile, MBP_LOCK_EDITBATHY, program_name, &close_error);
 			}
 		}
 	}
@@ -3726,6 +3832,7 @@ int mbedit_close_file() {
 		if (ping[i].allocated > 0) {
 			ping[i].allocated = 0;
 			free(ping[i].beamflag);
+			free(ping[i].beamflagorg);
 			free(ping[i].bath);
 			free(ping[i].amp);
 			free(ping[i].bathacrosstrack);
@@ -3735,6 +3842,17 @@ int mbedit_close_file() {
 			free(ping[i].pulses);
 			free(ping[i].bath_x);
 			free(ping[i].bath_y);
+			ping[i].beamflag = NULL;
+			ping[i].beamflagorg = NULL;
+			ping[i].bath = NULL;
+			ping[i].amp = NULL;
+			ping[i].bathacrosstrack = NULL;
+			ping[i].bathalongtrack = NULL;
+			ping[i].detect = NULL;
+			ping[i].priority = NULL;
+			ping[i].pulses = NULL;
+			ping[i].bath_x = NULL;
+			ping[i].bath_y = NULL;
 
 			/* reset message */
 			if (i % 250 == 0) {
@@ -3815,6 +3933,12 @@ int mbedit_dump_data(int hold_size, int *ndumped, int *nbuffer) {
 
 	int status = MB_SUCCESS;
 
+	/* cannot hold more pings than are in the buffer */
+	if (hold_size > nbuff)
+		hold_size = nbuff;
+	if (hold_size < 0)
+		hold_size = 0;
+
 	/* dump or clear data from the buffer */
 	ndump = 0;
 	if (nbuff > 0) {
@@ -3863,6 +3987,23 @@ int mbedit_dump_data(int hold_size, int *ndumped, int *nbuffer) {
 		/* copy data to be held */
 		for (int iping = 0; iping < hold_size; iping++) {
 			ping[iping] = ping[iping + nbuff - hold_size];
+		}
+
+		/* the vacated slots no longer own any arrays - those arrays were
+		    either freed above or now belong to the held pings */
+		for (int iping = hold_size; iping < nbuff; iping++) {
+			ping[iping].allocated = 0;
+			ping[iping].beamflag = NULL;
+			ping[iping].beamflagorg = NULL;
+			ping[iping].bath = NULL;
+			ping[iping].amp = NULL;
+			ping[iping].bathacrosstrack = NULL;
+			ping[iping].bathalongtrack = NULL;
+			ping[iping].detect = NULL;
+			ping[iping].priority = NULL;
+			ping[iping].pulses = NULL;
+			ping[iping].bath_x = NULL;
+			ping[iping].bath_y = NULL;
 		}
 		ndump = nbuff - hold_size;
 		nbuff = hold_size;
@@ -3965,7 +4106,7 @@ int mbedit_load_data(int buffer_size, int *nloaded, int *nbuffer, int *ngood, in
 			}
 			else {
 				for (int i = 0; i < ping[nbuff].beams_bath; i++) {
-          priority[i] = (detect[i] & 0x0000FF00) << 8;
+          priority[i] = (detect[i] & 0x0000FF00) >> 8;
 					detect[i] = detect[i] & 0x000000FF;
 				}
 			}
@@ -4022,7 +4163,39 @@ int mbedit_load_data(int buffer_size, int *nloaded, int *nbuffer, int *ngood, in
 			ping[nbuff].pulses = (int *)malloc(ping[nbuff].beams_bath * sizeof(int));
 			ping[nbuff].bath_x = (int *)malloc(ping[nbuff].beams_bath * sizeof(int));
 			ping[nbuff].bath_y = (int *)malloc(ping[nbuff].beams_bath * sizeof(int));
-			ping[nbuff].allocated = ping[nbuff].beams_bath;
+			if (ping[nbuff].beamflag == NULL || ping[nbuff].beamflagorg == NULL || ping[nbuff].bath == NULL ||
+			    ping[nbuff].amp == NULL || ping[nbuff].bathacrosstrack == NULL || ping[nbuff].bathalongtrack == NULL ||
+			    ping[nbuff].detect == NULL || ping[nbuff].priority == NULL || ping[nbuff].pulses == NULL ||
+			    ping[nbuff].bath_x == NULL || ping[nbuff].bath_y == NULL) {
+				free(ping[nbuff].beamflag);
+				free(ping[nbuff].beamflagorg);
+				free(ping[nbuff].bath);
+				free(ping[nbuff].amp);
+				free(ping[nbuff].bathacrosstrack);
+				free(ping[nbuff].bathalongtrack);
+				free(ping[nbuff].detect);
+				free(ping[nbuff].priority);
+				free(ping[nbuff].pulses);
+				free(ping[nbuff].bath_x);
+				free(ping[nbuff].bath_y);
+				ping[nbuff].beamflag = NULL;
+				ping[nbuff].beamflagorg = NULL;
+				ping[nbuff].bath = NULL;
+				ping[nbuff].amp = NULL;
+				ping[nbuff].bathacrosstrack = NULL;
+				ping[nbuff].bathalongtrack = NULL;
+				ping[nbuff].detect = NULL;
+				ping[nbuff].priority = NULL;
+				ping[nbuff].pulses = NULL;
+				ping[nbuff].bath_x = NULL;
+				ping[nbuff].bath_y = NULL;
+				ping[nbuff].allocated = 0;
+				status = MB_FAILURE;
+				error = MB_ERROR_MEMORY_FAIL;
+			}
+			else {
+				ping[nbuff].allocated = ping[nbuff].beams_bath;
+			}
 		}
 		if (status == MB_SUCCESS && ping[nbuff].allocated > 0) {
 			for (int i = 0; i < ping[nbuff].beams_bath; i++) {
@@ -4135,8 +4308,10 @@ int mbedit_load_data(int buffer_size, int *nloaded, int *nbuffer, int *ngood, in
 		/* reset message */
 		do_message_on("MBedit is applying saved edits...");
 
-		/* loop over each data record, checking each edit */
-		for (int i = 0; i < nbuff; i++) {
+		/* loop over each newly loaded data record, checking each edit - pings
+		    retained from the previous buffer already have these edits, and
+		    applying them again would undo changes made to those pings since */
+		for (int i = nbuff - nload; i < nbuff; i++) {
 			/* apply edits for this ping */
 			status =
 			    mb_esf_apply(verbose, &esf, ping[i].time_d, ping[i].multiplicity, ping[i].beams_bath, ping[i].beamflag, &error);
@@ -4163,8 +4338,10 @@ int mbedit_load_data(int buffer_size, int *nloaded, int *nbuffer, int *ngood, in
 		/* reset message */
 		do_message_on("MBedit is applying bathymetry filters...");
 
-		/* loop over each data record, checking each edit */
-		for (int i = 0; i < nbuff; i++) {
+		/* loop over each newly loaded data record - filtering pings retained
+		    from the previous buffer again would undo changes made to those
+		    pings since */
+		for (int i = nbuff - nload; i < nbuff; i++) {
 			mbedit_filter_ping(i);
 
 			/* update message every 250 records */
@@ -4237,7 +4414,7 @@ int mbedit_plot_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt_size,
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -4251,7 +4428,7 @@ int mbedit_plot_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt_size,
 
 	/* set scales and tick intervals */
 	plot_width = plwd;
-	exager = exgr;
+	exagger = exgr;
 	show_mode = sh_mode;
 	show_flaggedsoundings = sh_flggdsdg;
 	show_flaggedprofiles = sh_flggdprf;
@@ -4377,7 +4554,7 @@ int mbedit_plot_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt_size,
 		for (int i = current_id; i < current_id + nplot; i++) {
 			fprintf(stderr, "dbg2       %4d %4d %4d  %d/%d/%d %2.2d:%2.2d:%2.2d.%6.6d  %10.3f\n", i, ping[i].id, ping[i].record,
 			        ping[i].time_i[1], ping[i].time_i[2], ping[i].time_i[0], ping[i].time_i[3], ping[i].time_i[4],
-			        ping[i].time_i[5], ping[i].time_i[6], ping[i].bath[ping[i].beams_bath / 2]);
+			        ping[i].time_i[5], ping[i].time_i[6], (ping[i].beams_bath > 0 ? ping[i].bath[ping[i].beams_bath / 2] : 0.0));
 		}
 	}
 
@@ -4393,7 +4570,7 @@ int mbedit_plot_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt_size,
 	// const double dx = ((double)(xmax - xmin)) / plot_size;
 	const double dy = ((double)(ymax - ymin)) / plot_size;
 	xscale = 100.0 * plot_width / (xmax - xmin);
-	yscale = (xscale * 100.0) / exager;
+	yscale = (xscale * 100.0) / exagger;
 	const double dxscale = 100.0 / xscale;
 	const double dyscale = 100.0 / yscale;
 
@@ -4488,7 +4665,7 @@ int mbedit_plot_all(int plwd, int exgr, int xntrvl, int yntrvl, int plt_size,
 		xg_drawstring(mbedit_xgid, sxstart, ymin - margin / 2 + sascent + 5, string, pixel_values[MB_COLOR_GREEN], XG_SOLIDLINE);
 	}
 
-	sprintf(string, "Vertical Exageration: %4.2f   All Distances and Depths in Meters", (exager / 100.));
+	sprintf(string, "Vertical exaggeration: %4.2f   All Distances and Depths in Meters", (exagger / 100.));
 	xg_justify(mbedit_xgid, string, &swidth, &sascent, &sdescent);
 	xg_drawstring(mbedit_xgid, xcen - swidth / 2, ymin - margin / 2 + 2 * (sascent + sdescent) + 5, string, pixel_values[MB_COLOR_BLACK],
 	              XG_SOLIDLINE);
@@ -5122,7 +5299,7 @@ int mbedit_action_goto(int ttime_i[7], int hold_size, int buffer_size, int plwd,
 		fprintf(stderr, "dbg2       hold_size:   %d\n", hold_size);
 		fprintf(stderr, "dbg2       buffer_size: %d\n", buffer_size);
 		fprintf(stderr, "dbg2       plot_width:  %d\n", plwd);
-		fprintf(stderr, "dbg2       exager:      %d\n", exgr);
+		fprintf(stderr, "dbg2       exagger:     %d\n", exgr);
 		fprintf(stderr, "dbg2       x_interval:  %d\n", xntrvl);
 		fprintf(stderr, "dbg2       y_interval:  %d\n", yntrvl);
 		fprintf(stderr, "dbg2       plot_size:   %d\n", plt_size);
@@ -5144,6 +5321,9 @@ int mbedit_action_goto(int ttime_i[7], int hold_size, int buffer_size, int plwd,
 
 	/* get time_d value */
 	mb_get_time(verbose, ttime_i, &ttime_d);
+
+	/* reset info - the buffer may be reloaded below */
+	info_set = false;
 
 	int status = MB_SUCCESS;
 
@@ -5384,7 +5564,7 @@ int mbedit_tsvalue(int iping, int data_id, double *value) {
 			*value = ping[iping].speed;
 			break;
 		case MBEDIT_PLOT_DEPTH:
-			*value = ping[iping].bath[ping[iping].beams_bath / 2];
+			*value = (ping[iping].beams_bath > 0 ? ping[iping].bath[ping[iping].beams_bath / 2] : 0.0);
 			break;
 		case MBEDIT_PLOT_ALTITUDE:
 			*value = ping[iping].altitude;
@@ -5574,12 +5754,13 @@ int mbedit_xtrackslope(int iping, double *slope) {
 		}
 
 		/* get linear fit to ping */
-		if (ns > 0) {
+		if (ns > 1) {
 			const double delta = ns * sxx - sx * sx;
-			/* a = (sxx*sy - sx*sxy)/delta; */
-			const double b = (ns * sxy - sx * sy) / delta;
-			*slope = -RTD * atan(b);
-			;
+			if (delta != 0.0) {
+				/* a = (sxx*sy - sx*sxy)/delta; */
+				const double b = (ns * sxy - sx * sy) / delta;
+				*slope = -RTD * atan(b);
+			}
 		}
 	}
 
