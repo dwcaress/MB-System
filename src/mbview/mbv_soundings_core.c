@@ -586,6 +586,11 @@ void mb3dsoundings_input(const struct mbv_input_event *event) {
         /* set button1down flag */
         mb3dsoundings.button1down = true;
 
+        /* a grab box belongs to one press, begun in the grab mode: forget one
+           that was left for another edit mode before its release */
+        mb3dsoundings.grab_start_defined = false;
+        mb3dsoundings.grab_end_defined = false;
+
         /* deal with pick according to edit_mode */
         if (mb3dsoundings.edit_mode == MBS_EDIT_TOGGLE) {
           mb3dsoundings_pick(mb3dsoundings.button_down_x, mb3dsoundings.button_down_y);
@@ -1125,6 +1130,11 @@ int mb3dsoundings_eraserestore(int x, int y) {
 /*------------------------------------------------------------------------------*/
 int mb3dsoundings_grab(int x, int y, int grabmode) {
   /* fprintf(stderr,"Called mb3dsoundings_grab mode:%d x:%d y:%d\n", grabmode, x, y); */
+
+  /* a box begins with a press in the grab mode: the moves and the release of a
+     press begun in another edit mode have none to draw or to apply */
+  if (grabmode != MBS_EDIT_GRAB_START && !mb3dsoundings.grab_start_defined)
+    return (mbs_status);
 
   /* save grab start point */
   if (grabmode == MBS_EDIT_GRAB_START) {
@@ -3426,9 +3436,11 @@ void mb3dsoundings_dismissed(void) {
   mb3dsoundings.init = MBS_WINDOW_HIDDEN;
 
   /* the calling program releases the soundings in the notify: users of them
-     stop reading (top of this file) */
+     stop reading (top of this file), and none is marked as the last picked */
   mbv_marks_everything(&mb3dsoundings_marks);
   mb3dsoundings_screen.valid = false;
+  mb3dsoundings.last_sounding_defined = false;
+  mb3dsoundings.last_sounding_edited = 0;
 
   (mb3dsoundings.mb3dsoundings_dismiss_notify)();
 }

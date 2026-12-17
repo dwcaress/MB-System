@@ -335,6 +335,131 @@ void click(QWidget *view, QPointF position, Qt::MouseButton button = Qt::LeftBut
   QApplication::sendEvent(view, &release);
 }
 
+/* the left button pressed, moved or released at a pixel of the core (y up) */
+void left_button(QWidget *view, QEvent::Type type, int x, int y) {
+  const double dpr = view->devicePixelRatioF();
+  const int gl_height = static_cast<int>(std::lround(view->height() * dpr));
+  const QPointF position(x / dpr, (gl_height - 1 - y) / dpr);
+  QMouseEvent event(type, position, view->mapToGlobal(position),
+                    type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                    type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(view, &event);
+}
+
+/* a key that chooses an edit mode in the view */
+void mode_key(QWidget *view, Qt::Key code, const char *text) {
+  QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier, QString::fromLatin1(text));
+  QApplication::sendEvent(view, &press);
+  QKeyEvent release(QEvent::KeyRelease, code, Qt::NoModifier, QString::fromLatin1(text));
+  QApplication::sendEvent(view, &release);
+}
+
+/* how many line loops or points the view would draw now, without the black
+   loops of its bounding box: the box of a grab is a yellow loop, the mark of
+   the sounding picked last in the Info mode a point */
+int drawn(int primitive) {
+  struct mbv_draw_batch batch;
+  mbv_draw_batch_init(&batch);
+  mbv_draw_set_target(&batch);
+  int error = MB_ERROR_NO_ERROR;
+  mb3dsoundings_plot(0, &error);
+  mbv_draw_set_target(nullptr);
+  int n = 0;
+  for (int c = 0; c < batch.num_commands; c++) {
+    const struct mbv_draw_command &command = batch.commands[c];
+    if (command.kind != MBV_DRAW_PRIMITIVE || command.primitive != primitive)
+      continue;
+    const struct mbv_draw_vertex &v = batch.vertices[command.first];
+    if (primitive != MBV_DRAW_LINE_LOOP || v.r != 0.0f || v.g != 0.0f || v.b != 0.0f)
+      n++;
+  }
+  mbv_draw_batch_free(&batch);
+  return n;
+}
+
+/* The Grab mode chosen with its key while the left button is down in another
+   mode: that press began no box, so nothing is drawn or flagged, neither from
+   the corner of the view nor from the corner of a grab that was left for
+   another mode before its release. A whole grab flags the good soundings in
+   its box. The Info mode serves as the other mode, since it flags nothing
+   itself. The flags and the Toggle mode are put back at the end. */
+void test_grab_key(mbvq::SoundingsWindow *window) {
+  QWidget *view = window->widget()->view();
+  std::vector<char> flags;
+  for (const auto &s : storage)
+    flags.push_back(s.beamflag);
+  const int flagged_before = soundings.num_soundings_flagged;
+  const int unflagged_before = soundings.num_soundings_unflagged;
+  const auto restore = [&] {
+    for (size_t i = 0; i < storage.size(); i++)
+      storage[i].beamflag = flags[i];
+    soundings.num_soundings_flagged = flagged_before;
+    soundings.num_soundings_unflagged = unflagged_before;
+  };
+  const double dpr = view->devicePixelRatioF();
+  const int width = static_cast<int>(std::lround(view->width() * dpr));
+  const int height = static_cast<int>(std::lround(view->height() * dpr));
+  const int x0 = width * 2 / 5, y0 = height * 2 / 5, x1 = width * 3 / 5, y1 = height * 3 / 5;
+  int error = MB_ERROR_NO_ERROR;
+  mb3dsoundings_screen_positions(0, &error);
+  const auto good_in = [&](int xmin, int ymin, int xmax, int ymax) {
+    int n = 0;
+    for (const auto &s : storage)
+      n += mb_beam_ok(s.beamflag) && s.winx >= xmin && s.winx <= xmax && s.winy >= ymin && s.winy <= ymax ? 1 : 0;
+    return n;
+  };
+  const auto flagged = [&] { return soundings.num_soundings_flagged - flagged_before; };
+
+  /* no grab before: the old corner is that of the view, 0, 0 */
+  const int from_corner = good_in(0, 0, x1, y1);
+  radio(window, "Info")->click();
+  left_button(view, QEvent::MouseButtonPress, x0, y0);
+  mode_key(view, Qt::Key_T, "t");
+  left_button(view, QEvent::MouseMove, x1, y1);
+  int boxes = drawn(MBV_DRAW_LINE_LOOP);
+  left_button(view, QEvent::MouseButtonRelease, x1, y1);
+  check(radio(window, "Grab")->isChecked() && from_corner > 0 && boxes == 0 && flagged() == 0,
+        "the Grab key during a press in the Info mode: no box is drawn (" + std::to_string(boxes) +
+            ") and its release flags nothing (" + std::to_string(flagged()) + " flagged; " +
+            std::to_string(from_corner) + " good soundings between the view's corner and the pointer)");
+  restore();
+
+  /* a grab left for the Info mode before its release, also one whose release
+     the view never gets: it flags nothing and is over for the next press */
+  for (const bool lost : {false, true}) {
+    radio(window, "Grab")->click();
+    left_button(view, QEvent::MouseButtonPress, x0, y0);
+    left_button(view, QEvent::MouseMove, x1, y1);
+    const int own_boxes = drawn(MBV_DRAW_LINE_LOOP);
+    mode_key(view, Qt::Key_Y, "y");
+    if (!lost)
+      left_button(view, QEvent::MouseButtonRelease, x1, y1);
+    const int left = flagged();
+    left_button(view, QEvent::MouseButtonPress, x1, y0);
+    boxes = drawn(MBV_DRAW_LINE_LOOP);
+    mode_key(view, Qt::Key_T, "t");
+    left_button(view, QEvent::MouseMove, x1, y1);
+    left_button(view, QEvent::MouseButtonRelease, x1, y1);
+    check(own_boxes == 1 && left == 0 && good_in(x0, y0, x1, y1) > 0 && boxes == 0 && flagged() == 0,
+          std::string("a grab left for the Info mode") + (lost ? ", its release lost," : "") + " flags nothing (" +
+              std::to_string(left) + "); the next press shows no box (" + std::to_string(boxes) +
+              ") and with the Grab key flags nothing (" + std::to_string(flagged()) + ")");
+    restore();
+  }
+
+  /* a whole grab */
+  const int inside = good_in(x0, y0, x1, y1);
+  left_button(view, QEvent::MouseButtonPress, x0, y0);
+  left_button(view, QEvent::MouseMove, x1, y1);
+  boxes = drawn(MBV_DRAW_LINE_LOOP);
+  left_button(view, QEvent::MouseButtonRelease, x1, y1);
+  check(inside > 0 && boxes == 1 && flagged() == inside && good_in(x0, y0, x1, y1) == 0,
+        "a whole grab draws its box and flags the good soundings in it (" + std::to_string(flagged()) + " of " +
+            std::to_string(inside) + ")");
+  restore();
+  radio(window, "Toggle")->click();
+}
+
 int edit_mode() {
   int edit = -1, mouse = -1;
   mbvq_c_soundings_modes(&edit, &mouse);
@@ -1443,6 +1568,31 @@ int test_null() {
   check(snell != nullptr && snell->value() == 10000 && snell->minimum() == 9900 && snell->maximum() == 10100,
         "the Snell slider runs from 0.99 to 1.01 at 1.0000");
 
+  /* a Grab key while the left button is down; with new soundings, since the ','
+     key flagged all of them */
+  make_soundings(100, 50);
+  open_soundings();
+  test_grab_key(window);
+
+  /* a sounding picked in the Info mode is marked by the drawing until Dismiss:
+     the program releases the soundings then, so a mark left over would point
+     into freed memory (here they stay, and it would show as a drawn point) */
+  {
+    QWidget *view = window->widget()->view();
+    int error = MB_ERROR_NO_ERROR;
+    mb3dsoundings_screen_positions(0, &error);
+    size_t good = 0;
+    while (good < storage.size() && !mb_beam_ok(storage[good].beamflag))
+      good++;
+    const int calls = info_calls;
+    radio(window, "Info")->click();
+    if (good < storage.size()) {
+      left_button(view, QEvent::MouseButtonPress, storage[good].winx, storage[good].winy);
+      left_button(view, QEvent::MouseButtonRelease, storage[good].winx, storage[good].winy);
+    }
+    check(info_calls > calls && drawn(MBV_DRAW_POINTS) == 1, "a sounding picked in the Info mode is marked in the drawing");
+  }
+
   /* Dismiss hides the window and tells the program; open shows it again */
   QAction *dismiss = menu_action(window, "Dismiss", "Dismiss");
   check(dismiss != nullptr, "the Dismiss menu has Dismiss");
@@ -1461,6 +1611,7 @@ int test_null() {
   check(after_dismiss[0] > before_dismiss[0] && after_dismiss[1] > before_dismiss[1] &&
             after_dismiss[2] > before_dismiss[2],
         "Dismiss raises every mark: the program releases the soundings");
+  check(edit_mode() == MBVQ_SDG_EDIT_INFO && drawn(MBV_DRAW_POINTS) == 0, "after Dismiss no sounding is marked");
   open_soundings();
   check(mbvq::soundings_window() == window && window->isVisible(), "a second open shows the same window");
   window->close();

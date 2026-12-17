@@ -333,7 +333,9 @@ bool open_grid(const Grid &grid, const char *grdfile, size_t *instance, bool *pr
   float nodatavalue = -99999.0f;
   int nxy = grid.columns * grid.rows, n_columns = grid.columns, n_rows = grid.rows;
   double zmin = 1.0e9, zmax = -1.0e9, xmin = grid.xmin, xmax = grid.xmax, ymin = grid.ymin, ymax = grid.ymax;
-  double dx = (grid.xmax - grid.xmin) / (grid.columns - 1), dy = (grid.ymax - grid.ymin) / (grid.rows - 1);
+  /* one column or row has no spacing: that of the default grid then */
+  double dx = grid.columns > 1 ? (grid.xmax - grid.xmin) / (grid.columns - 1) : 0.2 / 240;
+  double dy = grid.rows > 1 ? (grid.ymax - grid.ymin) / (grid.rows - 1) : 0.15 / 180;
   float *values = nullptr;
   std::vector<float> synthetic;
   if (grdfile != nullptr) {
@@ -11490,6 +11492,41 @@ void null_gpu_zoom() {
   close_instance(instance);
 }
 
+/* grids of one column or one row, as mbeditviz makes them where its cell size
+   is larger than the area in that direction: a map of them draws, without a
+   triangle and with the whole grid in view. mbview_viewbounds() steps from the
+   first column and row to the last, here the same one, and must end */
+void null_thin_grids() {
+  for (const bool one_column : {true, false})
+    for (const bool mode3d : {false, true}) {
+      Grid grid;
+      grid.holes = false;
+      grid.mode3d = mode3d;
+      if (one_column) {
+        grid.columns = 1;
+        grid.xmax = grid.xmin;
+      }
+      else {
+        grid.rows = 1;
+        grid.ymax = grid.ymin;
+      }
+      const std::string what = std::string("a grid of one ") + (one_column ? "column" : "row") +
+                               (mode3d ? " in 3D" : " in 2D");
+      size_t instance = MBV_NO_WINDOW;
+      check(open_grid(grid, nullptr, &instance), what + " opens");
+      mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+      const bool drawn = renderer.render_map(instance, 320, 240, mbvq::RenderOptions(), nullptr);
+      const mbvq::RenderStats stats = renderer.stats();
+      const int *bounds = data_of(instance)->viewbounds;
+      check(drawn && !stats.failed && stats.fills > 0 && stats.triangles == 0 && bounds[0] == 0 &&
+                bounds[1] == grid.columns - 1 && bounds[2] == 0 && bounds[3] == grid.rows - 1,
+            what + " draws, with " + std::to_string(stats.triangles) + " triangles and columns " +
+                std::to_string(bounds[0]) + " to " + std::to_string(bounds[1]) + " and rows " +
+                std::to_string(bounds[2]) + " to " + std::to_string(bounds[3]) + " in view");
+      close_instance(instance);
+    }
+}
+
 /*--------------------------------------------------------------------*/
 int test_render_null() {
   mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
@@ -11693,6 +11730,8 @@ int test_render_null() {
   null_splat_failures();
   splat_native_failures(mbvq::OffscreenRenderer::Api::Null, "Null");
   null_splat_gate();
+  /* grids of one column or one row */
+  null_thin_grids();
   return result();
 }
 
