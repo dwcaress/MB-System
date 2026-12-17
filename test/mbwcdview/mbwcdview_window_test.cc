@@ -38,6 +38,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
@@ -482,6 +483,18 @@ int main(int argc, char **argv) {
       if (s->toolTip().contains("distance from the transducer"))
         range_slider = s;
     CHECK(range_slider != nullptr);
+    /* three rows: the depths with the across-track maximum, the amplitudes with the replay, the range with the beams */
+    const auto row_of = [&window](const QString &text) {
+      int row = -1, column, rows, columns;
+      for (QGridLayout *grid : window.findChildren<QGridLayout *>())
+        for (QLabel *label : window.findChildren<QLabel *>())
+          if (label->text() == text && grid->indexOf(label) >= 0)
+            grid->getItemPosition(grid->indexOf(label), &row, &column, &rows, &columns);
+      return row;
+    };
+    CHECK(row_of("Depth Max (m):") == 0 && row_of("Across-track Max (m):") == 0);
+    CHECK(row_of("Amp Max (dB):") == 1 && row_of("Replay (pings/s):") == 1);
+    CHECK(row_of("Range Min (m):") == 2 && row_of("Beams:") == 2);
     CHECK(w.slantRangeMin() == 0.0 && std::isinf(w.slantRangeMax()));
     const size_t all = finite();
     w.setSlantRange(400.0, 900.0);
