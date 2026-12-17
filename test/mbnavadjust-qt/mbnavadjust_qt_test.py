@@ -110,9 +110,10 @@ class MbnavadjustQtTest(unittest.TestCase):
         path = os.path.join(work, "p.nvh")
         with open(path, encoding="latin-1") as stream:
             text = stream.read()
-        text = re.sub(r"^PATH\t.*$", "PATH\t" + work + "/", text, count=1, flags=re.M)
-        text = re.sub(r"^HOME\t.*$", "HOME\t" + path, text, count=1, flags=re.M)
-        text = re.sub(r"^DATADIR\t.*$", "DATADIR\t" + work + "/p.dir", text, count=1, flags=re.M)
+        # functions as replacements: the paths are literal text (a Windows path has backslashes)
+        text = re.sub(r"^PATH\t.*$", lambda m: "PATH\t" + work + "/", text, count=1, flags=re.M)
+        text = re.sub(r"^HOME\t.*$", lambda m: "HOME\t" + path, text, count=1, flags=re.M)
+        text = re.sub(r"^DATADIR\t.*$", lambda m: "DATADIR\t" + work + "/p.dir", text, count=1, flags=re.M)
         with open(path, "w", encoding="latin-1") as stream:
             stream.write(text)
         return path

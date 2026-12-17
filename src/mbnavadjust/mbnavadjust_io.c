@@ -72,6 +72,30 @@ extern int isnanf(float x);
 static const char program_name[] = "mbnavadjust i/o functions";
 
 /*--------------------------------------------------------------------*/
+/* The last directory separator in a path: '/' and, on Windows, also '\\'. */
+static char *mbna_lastslash(char *path) {
+  char *lastslash = strrchr(path, '/');
+#ifdef _WIN32
+  char *lastbackslash = strrchr(path, '\\');
+  if (lastbackslash != NULL && (lastslash == NULL || lastbackslash > lastslash))
+    lastslash = lastbackslash;
+#endif
+  return lastslash;
+}
+
+/* An absolute path starts with '/' and, on Windows, also with '\\' or a
+   drive letter ("C:"). */
+static bool mbna_absolute(const char *path) {
+  if (path[0] == '/')
+    return true;
+#ifdef _WIN32
+  if (path[0] == '\\' || (path[0] != '\0' && path[1] == ':'))
+    return true;
+#endif
+  return false;
+}
+
+/*--------------------------------------------------------------------*/
 int mbnavadjust_new_project(int verbose, char *projectpath, double section_length, int section_soundings, double cont_int,
           double col_int, double tick_int, double label_int, int decimation, double smoothing,
           double zoffsetwidth, struct mbna_project *project, int *error) {
@@ -116,7 +140,7 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
   mb_path projectpath_local;
   snprintf(projectpath_local, sizeof(projectpath_local), "%s", projectpath);
   char *nameptr = NULL;
-  char *slashptr = strrchr(projectpath_local, '/');
+  char *slashptr = mbna_lastslash(projectpath_local);
   if (slashptr != NULL)
     nameptr = slashptr + 1;
   else
@@ -446,7 +470,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
   /* work on a local copy so the caller's path is not modified */
   mb_path projectpath_local;
   snprintf(projectpath_local, sizeof(projectpath_local), "%s", projectpath);
-  char *slashptr = strrchr(projectpath_local, '/');
+  char *slashptr = mbna_lastslash(projectpath_local);
   char *nameptr = slashptr != NULL ?slashptr + 1 :projectpath_local;
   if (strlen(nameptr) > 4 && strcmp(&nameptr[strlen(nameptr) - 4], ".nvh") == 0)
     nameptr[strlen(nameptr) - 4] = '\0';
@@ -985,7 +1009,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           /* set file->path as absolute path
               - file->file may be a relative path */
           if (status == MB_SUCCESS) {
-            if (file->file[0] == '/')
+            if (mbna_absolute(file->file))
               strcpy(file->path, file->file);
             else {
               snprintf(file->path, sizeof(file->path), "%s%s", project->path, file->file);
@@ -5463,7 +5487,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
   }
 
   /* turn on message */
-  char *root = (char *)strrchr(ipath, '/');
+  char *root = mbna_lastslash(ipath);
   if (root == NULL)
     root = ipath;
   mb_pathplus message;
@@ -6300,9 +6324,9 @@ int mbnavadjust_update_file(int verbose, struct mbna_project *project,
       mb_pr_get_ofile(verbose, project->files[ifile].path, &ofile_specified, ipath, error);
       if (ofile_specified == MB_YES) {
         int len = 0;
-		if (strlen(ipath) > 0 && ipath[0] != '/' 
-			&& strrchr(project->files[ifile].path, '/') != NULL 
-			&& (len = strrchr(project->files[ifile].path, '/') - project->files[ifile].path + 1) > 1) {
+		if (strlen(ipath) > 0 && !mbna_absolute(ipath) 
+			&& mbna_lastslash(project->files[ifile].path) != NULL 
+			&& (len = mbna_lastslash(project->files[ifile].path) - project->files[ifile].path + 1) > 1) {
           mb_path tmpstr;
 		  snprintf(tmpstr, sizeof(tmpstr), "%s", ipath);
 		  snprintf(ipath, sizeof(ipath), "%.*s%s", len, project->files[ifile].path, tmpstr);
@@ -7119,8 +7143,8 @@ int mbnavadjust_import_reference(int verbose, struct mbna_project *project, char
   if (status == MB_SUCCESS) {
     if (project->num_refgrids < MBNA_REFGRID_NUM_MAX) {
       mb_path name;
-      if (strrchr(path, '/') != NULL) {
-        strncpy(name, strrchr(path, '/')+1, sizeof(name));
+      if (mbna_lastslash(path) != NULL) {
+        strncpy(name, mbna_lastslash(path)+1, sizeof(name));
       } else {
         strncpy(name, path, sizeof(name));
       }
