@@ -33,6 +33,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -295,6 +296,17 @@ void mbvq_c_soundings_modes(int *edit_mode, int *mouse_mode);
    flagged as the Grab mode flags those inside its box, with the same calls
    to the program; returns the number of soundings flagged */
 int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints);
+/* For the undo of the Qt window (mbvq::SoundingsWidget), which Motif does
+   not have: the flags of the soundings, copied into flags (at most n, none
+   where flags is NULL); returns the number of soundings, 0 without any */
+int mbvq_c_soundings_flags(char *flags, int n);
+/* the core's marks (mb3dsoundings_getmarks): color rises with every edit,
+   mask where the soundings are handed over or released */
+void mbvq_c_soundings_marks(uint64_t *color, uint64_t *mask);
+/* each sounding index[k] whose flag is still from[k] gets to[k], as an edit:
+   the counts, the calls to the program (edit_notify), the colour mark, the
+   drawing and the status follow as after a grab; returns the number set */
+int mbvq_c_soundings_setflags(const int *index, const char *from, const char *to, int n);
 
 /* View menu toggles (MBS_VIEWTOGGLE_*), profiles (MBS_VIEW_PROFILES_*) and
    colouring (MBS_VIEW_COLOR_*) */

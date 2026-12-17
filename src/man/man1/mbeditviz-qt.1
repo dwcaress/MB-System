@@ -211,7 +211,18 @@ Grab, y, ] or } Info, h Lasso. The ping keys act on the ping of the last edited
 sounding: z or m flags and s or k unflags all its soundings, a or j flags its
 soundings on one side of that sounding (beam numbers up to it) and d or l
 those on the other side, and ! sets its soundings to null. x, < or , flags
-and c, > or . unflags all soundings in view.
+and c, > or . unflags all soundings in view. Keys pressed with Control or Meta
+(on macOS Command or Control) are not edit keys; on Windows a character typed
+with AltGr, such as [ on a German keyboard, still is.
+
+The Edit menu (not in the Motif mbeditviz) has Undo and Redo, with the usual
+shortcuts of the system. One click, one Erase or Restore stroke, one Grab
+rectangle or lasso, one key or one Action menu item is one step; Undo during
+a stroke takes back what it changed so far. Undo and Redo set the flags as
+edits do, so the program records them. The history ends when the window is
+dismissed or other soundings are shown in it. It keeps about 20 million flag
+changes, dropping the oldest steps first; the last step always stays, however
+large.
 
 The View menu shows or hides the bounding box, flagged soundings and secondary
 picks, draws profiles, scales with flagged soundings, and colours the

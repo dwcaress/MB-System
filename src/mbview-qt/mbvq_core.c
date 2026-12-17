@@ -1609,6 +1609,73 @@ int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints) {
 	return (neditevent);
 }
 
+/* The undo of the Qt window (mbvq_bridge.h) */
+int mbvq_c_soundings_flags(char *flags, int n) {
+	struct mb3dsoundings_struct *soundingdata = (struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
+	if (soundingdata == NULL || soundingdata->soundings == NULL)
+		return 0;
+	if (flags != NULL) {
+		const int count = MIN(n, soundingdata->num_soundings);
+		for (int i = 0; i < count; i++)
+			flags[i] = soundingdata->soundings[i].beamflag;
+	}
+	return (soundingdata->num_soundings);
+}
+
+void mbvq_c_soundings_marks(uint64_t *color, uint64_t *mask) {
+	uint64_t position = 0;
+	mb3dsoundings_getmarks(mbs_verbose, &position, color, mask, &mbs_error);
+}
+
+int mbvq_c_soundings_setflags(const int *index, const char *from, const char *to, int n) {
+	struct mb3dsoundings_struct *soundingdata = (struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
+	if (soundingdata == NULL || soundingdata->soundings == NULL || index == NULL || from == NULL || to == NULL)
+		return 0;
+
+	int neditevent = 0;
+	for (int k = 0; k < n; k++) {
+		if (index[k] < 0 || index[k] >= soundingdata->num_soundings || from[k] == to[k])
+			continue;
+		struct mb3dsoundings_sounding_struct *sounding = &(soundingdata->soundings[index[k]]);
+		if (sounding->beamflag != from[k])
+			continue;
+
+		/* the counts, as the edits keep them: a null sounding (Zero Ping) is
+		   in neither */
+		if (!mb_beam_check_flag_null(sounding->beamflag)) {
+			if (mb_beam_ok(sounding->beamflag))
+				soundingdata->num_soundings_unflagged--;
+			else
+				soundingdata->num_soundings_flagged--;
+		}
+		if (!mb_beam_check_flag_null(to[k])) {
+			if (mb_beam_ok(to[k]))
+				soundingdata->num_soundings_unflagged++;
+			else
+				soundingdata->num_soundings_flagged++;
+		}
+		sounding->beamflag = to[k];
+		neditevent++;
+
+		/* communicate edit event back to calling application */
+		if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
+			(mb3dsoundings.mb3dsoundings_edit_notify)(sounding->ifile, sounding->iping, sounding->ibeam,
+			                                          sounding->beamflag, MB3DSDG_EDIT_NOFLUSH);
+	}
+
+	/* as after a grab: raise the colour mark, draw, show the counts, and flush
+	   the edit events in the calling application */
+	if (neditevent > 0) {
+		mb3dsoundings_colors_changed(mbs_verbose, &mbs_error);
+		mb3dsoundings_plot(mbs_verbose, &mbs_error);
+		mb3dsoundings_updatestatus();
+		if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
+			(mb3dsoundings.mb3dsoundings_edit_notify)(0, 0, 0, MB_FLAG_NULL, MB3DSDG_EDIT_FLUSHPREVIOUS);
+	}
+
+	return (neditevent);
+}
+
 /* the drawing without its profile lines (mbvq_bridge.h); the mode is set
    directly, since mb3dsoundings_setprofiles() would draw again */
 void mbvq_c_soundings_plot_decorations(void) {

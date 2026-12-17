@@ -76,6 +76,7 @@
 #include <QEventLoop>
 #include <QHideEvent>
 #include <QImage>
+#include <QKeySequence>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
@@ -151,6 +152,10 @@ int edit_calls = 0;
 int edit_ifile = -1, edit_iping = -1, edit_ibeam = -1;
 char edit_flag = 0;
 int info_calls = 0;
+/* the beams per ping of make_soundings(), and the flags the program was
+   told, per sounding, while the vector is not empty (the undo's checks) */
+int soundings_nbeams = 1;
+std::vector<char> program_flags;
 
 void dismiss_notify() {
   dismiss_calls++;
@@ -166,6 +171,9 @@ void edit_notify(int ifile, int iping, int ibeam, char beamflag, int flush) {
   edit_iping = iping;
   edit_ibeam = ibeam;
   edit_flag = beamflag;
+  const size_t k = static_cast<size_t>(iping) * soundings_nbeams + ibeam;
+  if (k < program_flags.size())
+    program_flags[k] = beamflag;
 }
 int bias_calls = 0, biasapply_calls = 0;
 double bias_values[5] = {};
@@ -186,9 +194,23 @@ void biasapply_notify(double roll, double pitch, double heading, double timelag,
   biasapply_calls++;
 }
 int sparse_cells = -1, sparse_n = -1;
+/* the undo's checks: the filter flags every 7th good sounding itself and
+   tells the edit call, as mbeditviz flags those in sparse voxels */
+bool sparse_flags = false;
 void sparse_notify(int cells, int n) {
   sparse_cells = cells;
   sparse_n = n;
+  if (!sparse_flags)
+    return;
+  int k = 0;
+  for (auto &s : storage)
+    if (mb_beam_ok(s.beamflag) && k++ % 7 == 0) {
+      s.beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_FILTER);
+      soundings.num_soundings_unflagged--;
+      soundings.num_soundings_flagged++;
+      edit_notify(s.ifile, s.iping, s.ibeam, s.beamflag, MB3DSDG_EDIT_NOFLUSH);
+    }
+  edit_notify(0, 0, 0, MB_FLAG_NULL, MB3DSDG_EDIT_FLUSHPREVIOUS);
 }
 int color_notified = -1;
 void color_notify(int color) { color_notified = color; }
@@ -245,6 +267,7 @@ void make_soundings(int npings, int nbeams) {
   soundings.num_soundings_flagged = flagged;
   soundings.num_soundings_unflagged = soundings.num_soundings - flagged;
   soundings.soundings = storage.data();
+  soundings_nbeams = nbeams;
 }
 
 void open_soundings() {
@@ -601,6 +624,374 @@ void test_lasso(mbvq::SoundingsWindow *window) {
   check(edit_mode() == mode_before && mouse_mode() == mouse_before, "the edit and mouse modes are back as before");
 }
 
+/* the Edit menu's Undo (k 0) or Redo (k 1), whatever its text */
+QAction *edit_item(QMainWindow *window, int k) {
+  for (QAction *top : window->menuBar()->actions())
+    if (top->text() == QStringLiteral("Edit") && top->menu() != nullptr) {
+      const QList<QAction *> items = top->menu()->actions();
+      return k < items.size() ? items[k] : nullptr;
+    }
+  return nullptr;
+}
+
+std::vector<char> window_flags() {
+  std::vector<char> flags;
+  flags.reserve(storage.size());
+  for (const auto &s : storage)
+    flags.push_back(s.beamflag);
+  return flags;
+}
+
+int flags_changed(const std::vector<char> &a, const std::vector<char> &b) {
+  int n = 0;
+  for (size_t i = 0; i < a.size() && i < b.size(); i++)
+    n += a[i] != b[i] ? 1 : 0;
+  return n;
+}
+
+/* The undo of the Edit menu, which Motif does not have: an edit (a click, an
+   Erase stroke, a Grab box, a lasso, a key, the program's sparse voxel
+   filter) is a step that Undo takes back and Redo makes again, exactly,
+   telling the program every flag as an edit does. The soundings are handed
+   over again first, as mbeditviz does for a new area, which starts a new
+   history; the flags, the modes and the dismiss count are as before at the
+   end. */
+void test_undo(mbvq::SoundingsWindow *window) {
+  QWidget *view = window->widget()->view();
+  const int dismiss_before = dismiss_calls;
+  int error = MB_ERROR_NO_ERROR;
+  open_soundings();
+  QAction *undo = edit_item(window, 0);
+  QAction *redo = edit_item(window, 1);
+  check(undo != nullptr && redo != nullptr, "the soundings window has an Edit menu with Undo and Redo");
+  if (undo == nullptr || redo == nullptr)
+    return;
+  check(undo->shortcut() == QKeySequence(QKeySequence::Undo) && redo->shortcut() == QKeySequence(QKeySequence::Redo),
+        "Undo and Redo have the standard keys");
+  check(!undo->isEnabled() && !redo->isEnabled() && undo->text() == QStringLiteral("Undo") &&
+            redo->text() == QStringLiteral("Redo"),
+        "new soundings have nothing to undo or redo");
+
+  /* the flags at the start, in the window, its counts and the program */
+  const std::vector<char> flags0 = window_flags();
+  program_flags = flags0;
+  /* the counts as the core keeps them: a null sounding is in neither */
+  const auto as_after = [&](const std::vector<char> &flags) {
+    int flagged = 0;
+    int unflagged = 0;
+    for (char f : flags)
+      if (!mb_beam_check_flag_null(f))
+        (mb_beam_ok(f) ? unflagged : flagged)++;
+    return window_flags() == flags && program_flags == flags && soundings.num_soundings_flagged == flagged &&
+           soundings.num_soundings_unflagged == unflagged;
+  };
+  const auto as_start = [&] { return as_after(flags0); };
+  check(as_start(), "the counts at the start are those of the flags");
+
+  /* the soundings' place in the view, as in test_lasso */
+  mb3dsoundings_screen_positions(0, &error);
+  const double dpr = view->devicePixelRatioF();
+  const int gl_height = static_cast<int>(std::lround(view->height() * dpr));
+  const auto at = [&](int x, int y) { return QPointF(x / dpr, (gl_height - 1 - y) / dpr); };
+  int bx0 = storage[0].winx, bx1 = bx0, by0 = storage[0].winy, by1 = by0;
+  for (const auto &s : storage) {
+    bx0 = std::min(bx0, s.winx);
+    bx1 = std::max(bx1, s.winx);
+    by0 = std::min(by0, s.winy);
+    by1 = std::max(by1, s.winy);
+  }
+  const int x0 = bx0 + (bx1 - bx0) / 5, x1 = bx0 + 4 * (bx1 - bx0) / 5, xm = (x0 + x1) / 2;
+  const int y0 = by0 + (by1 - by0) / 5, y1 = by0 + 4 * (by1 - by0) / 5, ym = (y0 + y1) / 2;
+  /* the good sounding nearest a screen position */
+  const auto good_near = [&](int x, int y) {
+    size_t best = 0;
+    double best_d = 1.0e30;
+    for (size_t i = 0; i < storage.size(); i++) {
+      const double d = std::hypot(storage[i].winx - x, storage[i].winy - y);
+      if (mb_beam_ok(storage[i].beamflag) && d < best_d) {
+        best_d = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+  std::vector<QPointF> row;
+  for (int x = x0; x <= x1; x += 2)
+    row.push_back(at(x, ym));
+  const std::vector<QPointF> half_row(row.begin(), row.begin() + row.size() / 2);
+
+  /* a click in Toggle mode */
+  radio(window, "Toggle")->click();
+  const size_t a = good_near(xm, ym);
+  int calls = edit_calls;
+  click(view, at(storage[a].winx, storage[a].winy));
+  const std::vector<char> flags_toggle = window_flags();
+  check(edit_calls == calls + 1 && flags_changed(flags_toggle, flags0) == 1 && !mb_beam_ok(storage[a].beamflag) &&
+            undo->isEnabled() && undo->text() == QStringLiteral("Undo Toggle") && !redo->isEnabled(),
+        "a click in Toggle mode is a step: Undo Toggle");
+  uint64_t position1 = 0, color1 = 0, mask1 = 0, position2 = 0, color2 = 0, mask2 = 0;
+  mb3dsoundings_getmarks(0, &position1, &color1, &mask1, &error);
+  calls = edit_calls;
+  undo->trigger();
+  mb3dsoundings_getmarks(0, &position2, &color2, &mask2, &error);
+  check(as_start() && edit_calls == calls + 1 && edit_iping == storage[a].iping && edit_ibeam == storage[a].ibeam &&
+            edit_flag == flags0[a],
+        "Undo sets the flag back and tells the program, as an edit; the counts follow");
+  check(color2 > color1 && position2 == position1 && mask2 == mask1, "Undo raises the colour mark only");
+  check(!undo->isEnabled() && undo->text() == QStringLiteral("Undo") && redo->isEnabled() &&
+            redo->text() == QStringLiteral("Redo Toggle"),
+        "then nothing is left to undo, and Redo names the step");
+  const QString undone = label_containing(window, "Undone:");
+  check(undone.contains(QStringLiteral("Tot:")) && undone.endsWith(QStringLiteral("Undone: Toggle, 1 sounding")),
+        "the status line names the step undone after the counts: " + undone.toStdString());
+  calls = edit_calls;
+  redo->trigger();
+  check(as_after(flags_toggle) && edit_calls == calls + 1 && undo->text() == QStringLiteral("Undo Toggle") &&
+            !redo->isEnabled() && label_containing(window, "Redone:").endsWith(QStringLiteral("Redone: Toggle, 1 sounding")),
+        "Redo makes the edit again, tells the program and says so");
+  undo->trigger();
+
+  /* an Erase stroke */
+  radio(window, "Erase")->click();
+  lasso_drag(view, row);
+  const std::vector<char> flags_erase = window_flags();
+  const int erased = flags_changed(flags_erase, flags0);
+  check(erased > 1 && undo->text() == QStringLiteral("Undo Erase") && !redo->isEnabled(),
+        "an Erase stroke is one step (" + std::to_string(erased) + " soundings), and Redo has nothing left");
+  undo->trigger();
+  check(as_start() && redo->text() == QStringLiteral("Redo Erase") &&
+            label_containing(window, "Undone:").endsWith(QStringLiteral("Undone: Erase, ") + QString::number(erased) +
+                                                         QStringLiteral(" soundings")),
+        "Undo takes back the whole stroke");
+  redo->trigger();
+  check(as_after(flags_erase), "Redo erases the same soundings again");
+  undo->trigger();
+
+  /* a Grab box and a lasso */
+  radio(window, "Grab")->click();
+  lasso_drag(view, {at(x0, y0), at(xm, y1)});
+  const int grabbed = flags_changed(window_flags(), flags0);
+  check(grabbed > 0 && undo->text() == QStringLiteral("Undo Grab"), "a Grab box is a step: Undo Grab");
+  undo->trigger();
+  check(as_start(), "Undo takes back the box");
+  radio(window, "Lasso")->click();
+  lasso_drag(view, {at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)});
+  const std::vector<char> flags_lasso = window_flags();
+  check(flags_changed(flags_lasso, flags0) > 0 && undo->text() == QStringLiteral("Undo Lasso"),
+        "a lasso is a step: Undo Lasso");
+  undo->trigger();
+  check(as_start(), "Undo takes back the lasso");
+  redo->trigger();
+  check(as_after(flags_lasso), "Redo flags the lasso's soundings again");
+  undo->trigger();
+
+  /* keys: a mode key makes no step, the edit keys do */
+  view->setFocus();
+  key(view, Qt::Key_T, "t");
+  check(!undo->isEnabled() && redo->text() == QStringLiteral("Redo Lasso"), "a key that edits nothing makes no step");
+  key(view, Qt::Key_Comma, ",");
+  check(flags_changed(window_flags(), flags0) > 0 && undo->text() == QStringLiteral("Undo Flag View"),
+        "the , key is a step: Undo Flag View");
+  undo->trigger();
+  check(as_start(), "Undo takes back Flag View");
+  /* the ping keys act on the ping of the last edited sounding, which Flag
+     View forgets: a click and its undo set it */
+  radio(window, "Toggle")->click();
+  click(view, at(storage[a].winx, storage[a].winy));
+  undo->trigger();
+  key(view, Qt::Key_Z, "z");
+  const int bad_ping = flags_changed(window_flags(), flags0);
+  check(bad_ping > 0 && undo->text() == QStringLiteral("Undo Bad Ping"),
+        "the z key is a step: Undo Bad Ping (" + std::to_string(bad_ping) + " soundings)");
+  undo->trigger();
+  check(as_start(), "Undo takes back Bad Ping");
+  /* ! sets the ping's soundings to null, which neither count holds (the
+     ping has a flagged sounding too): Undo and Redo keep the counts so */
+  click(view, at(storage[a].winx, storage[a].winy));
+  undo->trigger();
+  key(view, Qt::Key_Exclam, "!");
+  const std::vector<char> flags_zero = window_flags();
+  const int zeroed = flags_changed(flags_zero, flags0);
+  int zeroed_flagged = 0;
+  for (size_t i = 0; i < flags0.size(); i++)
+    zeroed_flagged += flags_zero[i] != flags0[i] && !mb_beam_ok(flags0[i]) ? 1 : 0;
+  check(zeroed > 1 && zeroed_flagged > 0 && undo->text() == QStringLiteral("Undo Zero Ping") && as_after(flags_zero),
+        "the ! key is a step: Undo Zero Ping (" + std::to_string(zeroed) + " soundings, " +
+            std::to_string(zeroed_flagged) + " flagged)");
+  undo->trigger();
+  check(as_start(), "Undo takes back Zero Ping; the counts follow");
+  redo->trigger();
+  check(as_after(flags_zero), "Redo sets the ping to null again; the counts follow");
+  undo->trigger();
+
+  /* z with Control (Command on macOS) or Meta is not the Bad Ping key: a
+     shortcut that did not act never flags a ping */
+  calls = edit_calls;
+  for (Qt::KeyboardModifier modifier : {Qt::ControlModifier, Qt::MetaModifier}) {
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_Z, modifier, QStringLiteral("z"));
+    QApplication::sendEvent(view, &press);
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Z, modifier, QStringLiteral("z"));
+    QApplication::sendEvent(view, &release);
+  }
+  check(edit_calls == calls && as_start() && !undo->isEnabled(),
+        "z pressed with Control (Command on macOS) or Meta flags nothing");
+  /* [ typed with AltGr: Windows reports Control and Alt, and the key chooses
+     Grab; elsewhere Control and Alt make no key */
+  {
+    const int mode_before = edit_mode();
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_BracketLeft, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("["));
+    QApplication::sendEvent(view, &press);
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_BracketLeft, Qt::ControlModifier | Qt::AltModifier,
+                      QStringLiteral("["));
+    QApplication::sendEvent(view, &release);
+#ifdef _WIN32
+    check(edit_mode() == MBVQ_SDG_EDIT_GRAB && mode_before != MBVQ_SDG_EDIT_GRAB,
+          "[ typed with AltGr (Control and Alt on Windows) chooses Grab");
+#else
+    check(edit_mode() == mode_before && mode_before != MBVQ_SDG_EDIT_GRAB,
+          "[ with Control and Alt is no key outside Windows");
+#endif
+    radio(window, "Toggle")->click();
+  }
+
+  /* the program's own edits: the sparse voxel filter */
+  sparse_flags = true;
+  menu_action(window, "Action", "Filter by sparse voxels (1 X cell, n<10)")->trigger();
+  sparse_flags = false;
+  const std::vector<char> flags_sparse = window_flags();
+  check(flags_changed(flags_sparse, flags0) > 0 &&
+            undo->text() == QStringLiteral("Undo Filter by sparse voxels (1 X cell, n<10)"),
+        "the program's sparse voxel filter is a step");
+  undo->trigger();
+  check(as_start(), "Undo takes back the filter's flags");
+  redo->trigger();
+  check(as_after(flags_sparse), "Redo sets the filter's flags again");
+  undo->trigger();
+  menu_action(window, "Action", "Color Unflagged Soundings Red")->trigger();
+  check(!undo->isEnabled() && redo->isEnabled(), "an action that flags nothing makes no step");
+
+  /* two steps go back and come again in order; a new edit ends Redo */
+  radio(window, "Toggle")->click();
+  click(view, at(storage[a].winx, storage[a].winy));
+  const std::vector<char> flags_1 = window_flags();
+  radio(window, "Lasso")->click();
+  lasso_drag(view, {at(x0, y0), at(xm, y0), at(xm, ym), at(x0, ym)});
+  const std::vector<char> flags_2 = window_flags();
+  undo->trigger();
+  check(as_after(flags_1) && undo->text() == QStringLiteral("Undo Toggle") && redo->text() == QStringLiteral("Redo Lasso"),
+        "Undo takes back the last of two steps");
+  undo->trigger();
+  check(as_start() && redo->text() == QStringLiteral("Redo Toggle"), "a second Undo the first");
+  redo->trigger();
+  redo->trigger();
+  check(as_after(flags_2) && !redo->isEnabled(), "Redo makes both again, in order");
+  undo->trigger();
+  radio(window, "Toggle")->click();
+  const size_t b = good_near(x1, y1);
+  click(view, at(storage[b].winx, storage[b].winy));
+  check(!redo->isEnabled() && undo->text() == QStringLiteral("Undo Toggle"), "a new edit ends what Redo had");
+  undo->trigger();
+  undo->trigger();
+  check(as_start() && !undo->isEnabled(), "and everything is undone");
+
+  /* Undo during a stroke takes back what it erased so far and stays on for
+     what the stroke erases next; the rest of the stroke is a step of its own */
+  const auto move_through = [&](size_t from, size_t to) {
+    for (size_t k = from; k < to; k++) {
+      QMouseEvent move(QEvent::MouseMove, row[k], view->mapToGlobal(row[k]), Qt::NoButton, Qt::LeftButton,
+                       Qt::NoModifier);
+      QApplication::sendEvent(view, &move);
+    }
+  };
+  const size_t quarter = row.size() / 4;
+  radio(window, "Erase")->click();
+  lasso_drag(view, std::vector<QPointF>(row.begin(), row.begin() + static_cast<std::ptrdiff_t>(quarter)), false);
+  check(flags_changed(window_flags(), flags0) > 0, "a quarter of a stroke erased soundings");
+  check(undo->isEnabled(), "Undo is on during a stroke, with nothing in the history before it");
+  undo->trigger();
+  check(as_start() && redo->text() == QStringLiteral("Redo Erase") && undo->isEnabled(),
+        "Undo during a stroke takes back what it erased so far, and stays on");
+  move_through(quarter, half_row.size());
+  check(flags_changed(window_flags(), flags0) > 0, "the stroke goes on erasing");
+  undo->trigger();
+  check(as_start() && undo->isEnabled(), "a second Undo in the stroke takes back what it erased since the first");
+  move_through(half_row.size(), row.size());
+  lasso_release(view, row.back());
+  check(flags_changed(window_flags(), flags0) > 0 && undo->text() == QStringLiteral("Undo Erase") && !redo->isEnabled(),
+        "the rest of the stroke is a new step");
+  undo->trigger();
+  check(as_start() && !undo->isEnabled(), "Undo takes back the rest");
+
+  /* a stroke whose release the view will not get is a step at once; a key
+     after it is a step of its own, and the late release makes none */
+  lasso_drag(view, half_row, false);
+  QEvent deactivate(QEvent::WindowDeactivate);
+  QApplication::sendEvent(view, &deactivate);
+  check(undo->text() == QStringLiteral("Undo Erase"), "a stroke ends as a step with its window deactivated");
+  QEvent activate(QEvent::WindowActivate);
+  QApplication::sendEvent(view, &activate);
+  view->setFocus();
+  key(view, Qt::Key_Comma, ",");
+  check(undo->text() == QStringLiteral("Undo Flag View"), "a key after it is a step of its own");
+  lasso_release(view, half_row.back());
+  check(undo->text() == QStringLiteral("Undo Flag View"), "the late release makes no step in Erase mode");
+  undo->trigger();
+  undo->trigger();
+  check(as_start() && !undo->isEnabled(), "both are undone");
+  /* in Grab mode the core flags the box at the release, also a late one:
+     that is one step, named Grab */
+  radio(window, "Grab")->click();
+  lasso_drag(view, {at(x0, y0), at(xm, y1)}, false);
+  QApplication::sendEvent(view, &deactivate);
+  check(!undo->isEnabled() && flags_changed(window_flags(), flags0) == 0,
+        "a Grab box whose window is deactivated has flagged nothing yet");
+  QApplication::sendEvent(view, &activate);
+  lasso_release(view, at(xm, y1));
+  check(flags_changed(window_flags(), flags0) == grabbed && undo->text() == QStringLiteral("Undo Grab"),
+        "its late release flags the box as one step: Undo Grab");
+  undo->trigger();
+  check(as_start() && !undo->isEnabled(), "Undo takes it back");
+
+  /* a click in Info mode makes no step */
+  mbvq_c_soundings_edit_mode(MBVQ_SDG_EDIT_INFO);
+  click(view, at(storage[a].winx, storage[a].winy));
+  check(!undo->isEnabled(), "a click in Info mode makes no step");
+
+  /* Dismiss and new soundings end the history, Undo's and Redo's steps; the
+     edits stay with the program */
+  radio(window, "Toggle")->click();
+  click(view, at(storage[a].winx, storage[a].winy));
+  const size_t c = good_near(x0, y0);
+  click(view, at(storage[c].winx, storage[c].winy));
+  undo->trigger();
+  check(undo->isEnabled() && redo->isEnabled(), "two clicks and an Undo leave a step to undo and one to redo");
+  const std::vector<char> flags_dismissed = window_flags();
+  menu_action(window, "Dismiss", "Dismiss")->trigger();
+  check(!undo->isEnabled() && !redo->isEnabled() && program_flags == window_flags(),
+        "Dismiss ends the history; the program keeps the edit");
+  calls = edit_calls;
+  window->widget()->undo();
+  window->widget()->redo();
+  check(edit_calls == calls && window_flags() == flags_dismissed, "after Dismiss Undo and Redo set no flag");
+  open_soundings();
+  check(!undo->isEnabled() && !redo->isEnabled(), "showing the soundings again brings no history back");
+  mb3dsoundings_screen_positions(0, &error);
+  click(view, at(storage[a].winx, storage[a].winy));
+  check(undo->isEnabled() && as_start(), "a click is a step (the sounding good again)");
+  click(view, at(storage[a].winx, storage[a].winy));
+  undo->trigger();
+  check(undo->isEnabled() && redo->isEnabled() && as_start(), "a second click and its Undo leave both on");
+  open_soundings();
+  check(!undo->isEnabled() && !redo->isEnabled(), "new soundings in the shown window end the history at once");
+  calls = edit_calls;
+  window->widget()->redo();
+  check(edit_calls == calls && as_start(), "Redo then sets no flag");
+
+  program_flags.clear();
+  dismiss_calls = dismiss_before;
+  radio(window, "Toggle")->click();
+}
+
 /*------------------------------------------------------------------------------*/
 int test_null() {
   make_soundings(100, 50);
@@ -816,6 +1207,7 @@ int test_null() {
   }
 
   test_lasso(window);
+  test_undo(window);
 
   /* the drawing as data (src/mbview/mbv_draw_batch.h): with a batch as the
      target the view is recorded, not drawn - here without any OpenGL context,
@@ -1137,6 +1529,40 @@ int test_gl(bool rhi) {
   click(view, window_position(view, storage[i]));
   spin(100);
   check(edit_calls == 2 && mb_beam_ok(storage[i].beamflag), "a second click unflags it");
+
+  /* Undo and Redo in the Edit menu: the view draws the flags they set as it
+     drew those of the edit. The , key flags every sounding in view, drawn
+     red (one sounding would hide here among the pings of its beam, which
+     this view shows end-on). */
+  QAction *undo = edit_item(window, 0);
+  QAction *redo = edit_item(window, 1);
+  check(undo != nullptr && redo != nullptr && undo->text() == QStringLiteral("Undo Toggle"),
+        "the Edit menu can undo the click");
+  if (undo != nullptr && redo != nullptr) {
+    const int good = soundings.num_soundings_unflagged;
+    const QImage good_image = grab(view);
+    view->setFocus();
+    key(view, Qt::Key_Comma, ",");
+    spin(100);
+    const QImage flagged_image = grab(view);
+    check(undo->text() == QStringLiteral("Undo Flag View") && soundings.num_soundings_unflagged < good &&
+              flagged_image != good_image,
+          "the , key flags the soundings in view (" + std::to_string(good - soundings.num_soundings_unflagged) +
+              "), and the view draws them");
+    undo->trigger();
+    spin(100);
+    const bool undone_flags = soundings.num_soundings_unflagged == good;
+    const QImage undone = grab(view);
+    redo->trigger();
+    spin(100);
+    const bool redone_flags = soundings.num_soundings_unflagged < good;
+    const QImage redone = grab(view);
+    undo->trigger();
+    spin(100);
+    check(undone_flags && undone == good_image, "Undo unflags them, drawn as before the key");
+    check(redone_flags && redone == flagged_image, "Redo flags them again, drawn as after the key");
+    check(soundings.num_soundings_unflagged == good, "a second Undo unflags them again");
+  }
 
   /* Lasso: an outline drawn around the sounding flags it, at the screen
      positions of the drawn frame, and is shown over the view meanwhile */
