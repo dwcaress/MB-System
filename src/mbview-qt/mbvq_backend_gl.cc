@@ -54,6 +54,7 @@
 #include "mbv_gl.h"
 #include "mbv_input.h"
 #include "mbv_render.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
 #include "mbvq_input.h"
@@ -69,6 +70,7 @@ class GlMapView final : public QOpenGLWidget {
   ~GlMapView() override;
   /* queue a drawing at resolution rez; false if it must be drawn now */
   bool defer(int rez);
+  AxesPainter *axes() { return &axes_; }
 
  protected:
   void initializeGL() override;
@@ -87,6 +89,7 @@ class GlMapView final : public QOpenGLWidget {
   std::deque<int> queue_;
   bool painting_ = false;
   std::unique_ptr<QOpenGLFramebufferObject> pick_fbo_;
+  AxesPainter axes_;
 };
 
 GlMapView *views[MBVQ_MAX_WINDOWS] = {};
@@ -119,6 +122,7 @@ class GlSoundingsView final : public QOpenGLWidget {
   explicit GlSoundingsView(QWidget *parent);
   ~GlSoundingsView() override;
   bool defer();
+  AxesPainter *axes() { return &axes_; }
 
  protected:
   void resizeGL(int width, int height) override;
@@ -130,9 +134,55 @@ class GlSoundingsView final : public QOpenGLWidget {
   int pixel_height() const { return static_cast<int>(std::lround(height() * devicePixelRatioF())); }
 
   bool painting_ = false;
+  AxesPainter axes_;
 };
 
 GlSoundingsView *soundings_view = nullptr;
+
+/* The axes' picture (mbvq_axes.h) over the lower left corner of a view of
+   pixel_width x pixel_height, drawn last in its paintGL(): glDrawPixels
+   with the colours premultiplied, the OpenGL state of the core's drawing
+   saved and restored around it (OpenGL 1.1 only). */
+void draw_axes(AxesPainter *axes, int pixel_width, int pixel_height, double ratio) {
+  const QImage picture = axes->picture(ratio, true);
+  if (picture.isNull())
+    return;
+  const QRect at = axes_rect(QSize(pixel_width, pixel_height), ratio);
+  glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_VIEWPORT_BIT | GL_TRANSFORM_BIT |
+               GL_PIXEL_MODE_BIT);
+  glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+  glMatrixMode(GL_PROJECTION);
+  glPushMatrix();
+  glLoadIdentity();
+  glMatrixMode(GL_MODELVIEW);
+  glPushMatrix();
+  glLoadIdentity();
+  glViewport(0, 0, pixel_width, pixel_height);
+  static const GLenum kOff[] = {GL_DEPTH_TEST, GL_LIGHTING,  GL_TEXTURE_2D,     GL_FOG,   GL_ALPHA_TEST,
+                                GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_COLOR_LOGIC_OP, GL_DITHER};
+  for (const GLenum capability : kOff)
+    glDisable(capability);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glPixelZoom(1.0f, 1.0f);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  /* the picture's lower left pixel on the window's pixel at.left(), at its
+     bottom row counted from below */
+  const int bottom = pixel_height - 1 - at.bottom();
+  glRasterPos2f(-1.0f + 2.0f * static_cast<float>(at.left()) / static_cast<float>(pixel_width),
+                -1.0f + 2.0f * static_cast<float>(bottom) / static_cast<float>(pixel_height));
+  glDrawPixels(picture.width(), picture.height(), GL_RGBA, GL_UNSIGNED_BYTE, picture.constBits());
+  glMatrixMode(GL_MODELVIEW);
+  glPopMatrix();
+  glMatrixMode(GL_PROJECTION);
+  glPopMatrix();
+  glPopClientAttrib();
+  glPopAttrib();
+}
 
 GlSoundingsView::GlSoundingsView(QWidget *parent) : QOpenGLWidget(parent) {
   setFocusPolicy(Qt::StrongFocus);
@@ -162,6 +212,7 @@ void GlSoundingsView::paintGL() {
   painting_ = true;
   mbvq_c_soundings_plot();
   painting_ = false;
+  draw_axes(&axes_, pixel_width(), pixel_height(), devicePixelRatioF());
 }
 
 bool GlSoundingsView::event(QEvent *qevent) {
@@ -255,6 +306,7 @@ void GlMapView::paintGL() {
   painting_ = true;
   mbvq_c_plot(instance_, rez);
   painting_ = false;
+  draw_axes(&axes_, pixel_width(), pixel_height(), devicePixelRatioF());
   if (!queue_.empty())
     update();
 }
@@ -335,6 +387,14 @@ QWidget *create_map_view(size_t instance, QWidget *parent) { return new GlMapVie
 QWidget *create_profile_view(size_t instance, QWidget *parent) { return new GlProfileView(instance, parent); }
 
 QWidget *create_soundings_view(QWidget *parent) { return new GlSoundingsView(parent); }
+
+AxesPainter *view_axes(QWidget *view) {
+  if (auto *map = dynamic_cast<GlMapView *>(view))
+    return map->axes();
+  if (auto *soundings = dynamic_cast<GlSoundingsView *>(view))
+    return soundings->axes();
+  return nullptr;
+}
 
 }  // namespace gl_backend
 }  // namespace mbvq

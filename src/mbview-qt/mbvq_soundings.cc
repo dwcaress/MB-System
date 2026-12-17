@@ -54,6 +54,7 @@
 #include "mbv_input.h"
 #include "mbv_ui.h"
 #include "mbvq.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_input.h"
 
@@ -230,6 +231,17 @@ SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("
             [toggle](bool on) { mbvq_c_soundings_viewtoggle(toggle, on); });
   };
   add_view(MBVQ_SDG_VIEW_BOUNDINGBOX, "Show Bounding Box");
+  /* not in Motif: the axes over the view */
+  QAction *axes_action = view_menu->addAction(tr("Show Axes"));
+  axes_action->setCheckable(true);
+  axes_action->setChecked(axes_default());
+  connect(axes_action, &QAction::toggled, this, [this](bool shown) {
+    AxesPainter *axes = view_axes(view_);
+    if (axes == nullptr)
+      return;
+    axes->set_shown(shown);
+    view_->update();
+  });
   view_menu->addSeparator();
   add_view(MBVQ_SDG_VIEW_FLAGGED, "Show Flagged Soundings");
   add_view(MBVQ_SDG_VIEW_SECONDARY, "View Secondary Pick Soundings");
@@ -418,6 +430,10 @@ SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("
   view_ = create_soundings_view(this);
   view_->setMinimumSize(200, 150);
   view_->installEventFilter(this);
+  if (AxesPainter *axes = view_axes(view_)) {
+    axes->set_source([](struct mbvq_axes *out) { return mbvq_c_soundings_axes(out); });
+    axes->set_shown(axes_default());
+  }
   layout->addWidget(view_, 1);
   set_view_cursor(MBV_CURSOR_TARGET_RED);
   refresh();

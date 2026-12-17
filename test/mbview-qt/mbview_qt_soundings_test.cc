@@ -83,6 +83,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QPixmap>
 #include <QPointer>
 #ifdef MBVQ_HAVE_GL
 #include <QOpenGLWidget>
@@ -111,6 +112,7 @@ extern "C" {
 #include "mbv_draw_batch.h"
 }
 #include "mbvq.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
 #include "mbvq_soundings.h"
@@ -118,6 +120,7 @@ extern "C" {
 #include "mbvq_rhi.h"
 #include "mbvq_rhi_model.h"
 #endif
+#include "mbview_qt_test_axes.h"
 
 /* from the private soundings header, which needs the Motif-shaped headers */
 extern "C" void mb3dsoundings_setviewtoggle(int toggle, bool state);
@@ -1038,6 +1041,59 @@ int test_null() {
   check(status.contains(QStringLiteral("Tot:5000")) && status.contains(QStringLiteral("Flagged:218")),
         "Reset View shows the sounding counts in the status line: " + status.toStdString());
 
+  /* the axes over the view (mbvq_axes.h): the View menu item, off by
+     default in the library (the programs turn the axes on), the directions
+     after Reset View (elevation 0, azimuth 0: the soundings seen from the
+     side) for the bearing 90 of these soundings (x east) and for the bearing
+     0 (x north), and where the view draws their arrows */
+  {
+    QWidget *view = window->widget()->view();
+    mbvq::AxesPainter *painter = mbvq::view_axes(view);
+    QAction *item = menu_action(window, "View", "Show Axes");
+    check(painter != nullptr && item != nullptr && item->isCheckable() && !item->isChecked() && !painter->shown(),
+          "the view has axes, not shown by default, with Show Axes unchecked in View");
+    if (item != nullptr)
+      item->trigger();
+    check(item != nullptr && item->isChecked() && painter != nullptr && painter->shown(), "Show Axes shows them");
+    const auto near = [](const double v[3], double x, double y, double z) {
+      return std::fabs(v[0] - x) < 1.0e-9 && std::fabs(v[1] - y) < 1.0e-9 && std::fabs(v[2] - z) < 1.0e-9;
+    };
+    const double ratio = view->devicePixelRatioF();
+    const double width = static_cast<double>(std::lround(view->width() * ratio));
+    const double height = static_cast<double>(std::lround(view->height() * ratio));
+    struct mbvq_axes axes;
+    check(mbvq_c_soundings_axes(&axes) && axes.display_3d && near(axes.east, 1.0, 0.0, 0.0) &&
+              near(axes.north, 0.0, 0.0, -1.0) && near(axes.up, 0.0, 1.0, 0.0) &&
+              std::fabs(axes.across - width / std::max(width, height)) < 1.0e-6 &&
+              std::fabs(axes.upward - height / std::max(width, height)) < 1.0e-6,
+          "Reset View, bearing 90: X (east) to the right, Y (north) away from the viewer, Z (up) up the view, "
+          "stretched as the view stretches the soundings");
+    {
+      const QImage image = mbvq_test::axes_corner(view->grab().toImage());
+      const double r = image.devicePixelRatio();
+      const auto pixel = [&image, r](double dx, double dy) {
+        return image.pixel(static_cast<int>(std::lround(0.5 * image.width() + dx * r)),
+                           static_cast<int>(std::lround(0.5 * image.height() + dy * r)));
+      };
+      const QRgb x_pixel = pixel(28.0, 0.0), z_pixel = pixel(0.0, -28.0);
+      check(qAlpha(x_pixel) > 200 && qRed(x_pixel) > qGreen(x_pixel) + 40 && qRed(x_pixel) > qBlue(x_pixel) + 40 &&
+                qAlpha(z_pixel) > 200 && qBlue(z_pixel) > qRed(z_pixel) + 40 && qBlue(z_pixel) > qGreen(z_pixel) + 40,
+            "the view draws X red to the right and Z blue upwards in its lower left corner, as long as each other "
+            "though the view stretches the soundings");
+    }
+    if (item != nullptr)
+      item->trigger();
+    check(item != nullptr && !item->isChecked() && painter != nullptr && !painter->shown(),
+          "and Show Axes hides them again");
+    soundings.sinbearing = 0.0;
+    soundings.cosbearing = 1.0;
+    check(mbvq_c_soundings_axes(&axes) && near(axes.east, 0.0, 0.0, 1.0) && near(axes.north, 1.0, 0.0, 0.0) &&
+              near(axes.up, 0.0, 1.0, 0.0),
+          "bearing 0 (x north): east towards the viewer, north to the right");
+    soundings.sinbearing = 1.0;
+    soundings.cosbearing = 0.0;
+  }
+
   /* the soundings as data, for a renderer without OpenGL
      (src/mbview/mbv_soundings_core.c): what changed, the colours and display
      positions it draws, and the screen positions a pick needs - which the null
@@ -1604,6 +1660,58 @@ int test_gl(bool rhi) {
   check(any_slider != nullptr && !any_slider->isVisible(), "the sliders give way to the sounding information");
   mbvq_c_soundings_edit_mode(MBVQ_SDG_EDIT_TOGGLE);
   check(any_slider != nullptr && any_slider->isVisible(), "the sliders come back in Toggle mode");
+
+  /* the axes follow the soundings on screen: after a rotation with the
+     middle button (Rotate Soundings), the view drew the axes of the turned
+     soundings last, to within the change that makes no new picture
+     (mbvq::axes_still(), about a quarter of a physical pixel at a tip); and,
+     shown for the check, the view draws their picture, upright, over the
+     soundings in its lower left corner and changes nothing else
+     (mbvq_axes.h) */
+  {
+    mbvq::AxesPainter *painter = mbvq::view_axes(view);
+    if (painter != nullptr)
+      painter->set_shown(true);
+    const int pictures = painter != nullptr ? painter->pictures() : 0;
+    mbvq_c_soundings_mouse_mode(MBVQ_SDG_MOUSE_ROTATE);
+    struct mbvq_axes before, after;
+    const bool there = mbvq_c_soundings_axes(&before);
+    const QPointF a(view->width() * 0.4, view->height() * 0.5), b(view->width() * 0.6, view->height() * 0.4);
+    QMouseEvent press(QEvent::MouseButtonPress, a, view->mapToGlobal(a), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &press);
+    for (int k = 1; k <= 10; k++) {
+      const QPointF p = a + (b - a) * (k / 10.0);
+      QMouseEvent move(QEvent::MouseMove, p, view->mapToGlobal(p), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+      QApplication::sendEvent(view, &move);
+      spin(30);
+    }
+    QMouseEvent release(QEvent::MouseButtonRelease, b, view->mapToGlobal(b), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &release);
+    spin(500);
+    const bool turned = there && mbvq_c_soundings_axes(&after);
+    struct mbvq_axes drawn = {};
+    const bool shown = painter != nullptr && painter->drawn(&drawn);
+    double change = 0.0, lag = 0.0;
+    for (int r = 0; r < 3; r++) {
+      if (turned)
+        change = std::max(change, std::max(std::fabs(after.east[r] - before.east[r]), std::fabs(after.up[r] - before.up[r])));
+      lag = std::max(lag, std::max(std::fabs(after.east[r] - drawn.east[r]),
+                                   std::max(std::fabs(after.north[r] - drawn.north[r]),
+                                            std::fabs(after.up[r] - drawn.up[r]))));
+    }
+    const int made = painter != nullptr ? painter->pictures() - pictures : 0;
+    check(turned && change > 0.1 && shown && made > 0 && lag < mbvq::axes_still(drawn, view->devicePixelRatioF()),
+          "a rotation changes the directions by up to " + std::to_string(change) + ", the view made " +
+              std::to_string(made) + " pictures of the axes, the last one with the directions of the turned " +
+              "soundings (difference " + std::to_string(lag) + ")");
+    if (painter != nullptr)
+      painter->set_shown(false);
+    const mbvq_test::AxesDrawn picture = mbvq_test::axes_drawn(view, grab, rhi ? "soundings_rhi" : "soundings_gl");
+    check(picture.differ == 0 && picture.painted > 200 && picture.outside == 0 && picture.changed == 0,
+          "the axes drawn by the view over the soundings: " + std::to_string(picture.painted) + " pixels painted, " +
+              std::to_string(picture.differ) + " pixels off in the corner, " + std::to_string(picture.outside) +
+              " changed outside it, " + std::to_string(picture.changed) + " changed without them");
+  }
 
   int error = MB_ERROR_NO_ERROR;
   mb3dsoundings_end(0, &error);

@@ -46,6 +46,8 @@
  *
  * The synthetic grid is a smooth surface known in closed form, so that the
  * picked depths can be checked against it. --gl and --rhi have a watchdog.
+ * With MBVIEW_QT_TEST_AXES=directory, --null saves the pictures of its
+ * checks of the axes and north arrow there.
  */
 
 #include <QAction>
@@ -62,6 +64,7 @@
 #ifdef MBVQ_HAVE_GL
 #include <QOpenGLWidget>
 #endif
+#include <QPixmap>
 #include <QScrollArea>
 #include <QPushButton>
 #include <QRadioButton>
@@ -89,11 +92,17 @@ extern "C" {
 }
 #include "mbv_draw_batch.h"
 #include "mbvq.h"
+#include "mbvq_axes.h"
 #include "mbvq_bridge.h"
 #include "mbvq_dialogs.h"
 #include "mbvq_lists.h"
 #include "mbvq_profile.h"
 #include "mbvq_window.h"
+#include "mbview_qt_test_axes.h"
+
+/* mbview_qt_test_core.c */
+extern "C" bool mbview_qt_test_project(size_t instance);
+extern "C" void mbview_qt_test_unproject(size_t instance);
 
 namespace {
 
@@ -268,6 +277,267 @@ void click(QWidget *view, QPointF position) {
   QApplication::sendEvent(view, &release);
 }
 
+/* The axes and north arrow over the map view (mbvq_axes.h): the View menu
+   item, off by default in the library (the programs turn the axes on), the
+   directions the core gives them for known camera angles and, in a UTM
+   display off its central meridian, against the grid convergence, and where
+   the view draws their arrows, in its lower left corner also when it grows.
+   The null backend never plots, so the data are projected here as a plot
+   projects them; the display projection, the display mode, the angles and
+   the menu item are set back afterwards. */
+void test_axes(size_t instance, QWidget *window) {
+  constexpr double kPi = 3.14159265358979323846;
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  mbview_getdataptr(0, instance, &data, &error);
+  auto *map = window->findChild<mbvq::MapWidget *>();
+  QWidget *view = map != nullptr ? map->map_view() : nullptr;
+  mbvq::AxesPainter *painter = view != nullptr ? mbvq::view_axes(view) : nullptr;
+  QAction *item = mouse_action(window, QStringLiteral("Axes and North Arrow"));
+  check(data != nullptr && painter != nullptr && item != nullptr && item->isCheckable() && !item->isChecked() &&
+            !painter->shown() && !mbvq::axes_default(),
+        "the map view has axes, not shown by default, with Axes and North Arrow unchecked in View");
+  if (data == nullptr || painter == nullptr || item == nullptr)
+    return;
+  item->trigger();
+  check(item->isChecked() && painter->shown(), "Axes and North Arrow shows them");
+
+  struct mbvq_axes axes;
+  mbview_qt_test_unproject(instance);
+  check(!mbvq_c_map_axes(instance, &axes), "no axes while the data are not projected");
+
+  /* set back at the end */
+  const int display_mode = data->display_mode;
+  const int projection_mode = data->display_projection_mode;
+  const std::string projection_id = data->display_projection_id;
+  const double model_elevation = data->modelelevation3d, model_azimuth = data->modelazimuth3d;
+  const double view_elevation = data->viewelevation3d, view_azimuth = data->viewazimuth3d;
+
+  const auto project = [instance, data](int mode, const char *id) {
+    data->display_projection_mode = mode;
+    std::snprintf(data->display_projection_id, sizeof(data->display_projection_id), "%s", id);
+    return mbview_qt_test_project(instance);
+  };
+  const auto turn = [instance, data, &axes](int mode, double elevation, double azimuth) {
+    data->display_mode = mode;
+    data->modelelevation3d = elevation;
+    data->modelazimuth3d = azimuth;
+    data->viewelevation3d = 90.0;
+    data->viewazimuth3d = 0.0;
+    return mbvq_c_map_axes(instance, &axes);
+  };
+  const auto near = [](const double v[3], double x, double y, double z, double tolerance) {
+    return std::fabs(v[0] - x) <= tolerance && std::fabs(v[1] - y) <= tolerance && std::fabs(v[2] - z) <= tolerance;
+  };
+  const auto square = [&axes]() { return std::fabs(axes.across - 1.0) < 1.0e-5 && std::fabs(axes.upward - 1.0) < 1.0e-5; };
+  /* the view's picture under the axes, and its pixel at logical dx, dy from
+     the centre */
+  const char *save = std::getenv("MBVIEW_QT_TEST_AXES");
+  const auto picture = [view, save](const char *name) {
+    const QImage image = mbvq_test::axes_corner(view->grab().toImage());
+    if (save != nullptr)
+      image.save(QString::fromLocal8Bit(save) + QStringLiteral("/") + QString::fromLatin1(name));
+    return image;
+  };
+  const auto pixel = [](const QImage &image, double dx, double dy) {
+    const double ratio = image.devicePixelRatio();
+    return image.pixel(static_cast<int>(std::lround(0.5 * image.width() + dx * ratio)),
+                       static_cast<int>(std::lround(0.5 * image.height() + dy * ratio)));
+  };
+  /* red (0), green (1) or blue (2) well above the other two, opaque */
+  const auto colour = [](QRgb p, int channel) {
+    const int c[3] = {qRed(p), qGreen(p), qBlue(p)};
+    return qAlpha(p) > 200 && c[channel] > c[(channel + 1) % 3] + 40 && c[channel] > c[(channel + 2) % 3] + 40;
+  };
+
+  /* a geographic display: east, north and up are the display's axes */
+  check(project(MBV_PROJECTION_GEOGRAPHIC, "EPSG:4326"), "the data projected in a geographic display");
+  check(turn(MBV_DISPLAY_2D, 90.0, 0.0) && !axes.display_3d && near(axes.north, 0.0, 1.0, 0.0, 1.0e-9) &&
+            near(axes.east, 1.0, 0.0, 0.0, 1.0e-9) && square(),
+        "2D, geographic: north up the view, east to the right");
+  check(turn(MBV_DISPLAY_3D, 90.0, 0.0) && axes.display_3d && near(axes.east, 1.0, 0.0, 0.0, 1.0e-9) &&
+            near(axes.north, 0.0, 1.0, 0.0, 1.0e-9) && near(axes.up, 0.0, 0.0, 1.0, 1.0e-9) && square(),
+        "3D seen from above: X (east) to the right, Y (north) up the view, Z (up) towards the viewer");
+  {
+    const QImage image = picture("axes_above.png");
+    check(colour(pixel(image, 18.0, 0.0), 0) && colour(pixel(image, 0.0, -18.0), 1) &&
+              colour(pixel(image, 0.0, 0.0), 2),
+          "the view draws X red to the right, Y green upwards and Z blue at the centre of its lower left corner");
+    const QSize window_size = window->size();
+    const int view_height = view->height();
+    window->resize(window_size + QSize(40, 30));
+    QCoreApplication::processEvents();
+    const bool grown = view->height() > view_height;
+    const QImage moved = picture("axes_above_grown.png");
+    check(grown && colour(pixel(moved, 18.0, 0.0), 0) && colour(pixel(moved, 0.0, -18.0), 1) &&
+              colour(pixel(moved, 0.0, 0.0), 2),
+          "and there also when the view grows");
+    window->resize(window_size);
+    QCoreApplication::processEvents();
+    item->trigger();
+    const QImage hidden = picture("axes_hidden.png");
+    check(!item->isChecked() && !painter->shown() && !colour(pixel(hidden, 18.0, 0.0), 0) &&
+              !colour(pixel(hidden, 0.0, 0.0), 2),
+          "Axes and North Arrow hides them");
+    item->trigger();
+    check(item->isChecked() && colour(pixel(picture("axes_shown.png"), 0.0, 0.0), 2), "and shows them again");
+  }
+  check(turn(MBV_DISPLAY_3D, 90.0, 90.0) && near(axes.east, 0.0, 1.0, 0.0, 1.0e-9) &&
+            near(axes.north, -1.0, 0.0, 0.0, 1.0e-9) && near(axes.up, 0.0, 0.0, 1.0, 1.0e-9),
+        "a model azimuth of 90 degrees turns east up the view and north to the left");
+  {
+    const QImage image = picture("axes_azimuth90.png");
+    check(colour(pixel(image, 0.0, -18.0), 0) && colour(pixel(image, -18.0, 0.0), 1),
+          "and the view draws X upwards and Y to the left");
+  }
+  /* the arrows look as long as each other (mbvq_axes.h): east, north and up
+     tilted 35 degrees towards the viewer (seen from above the north-east),
+     in a picture stretched to half its height as the 3D soundings view
+     stretches the soundings; each measured from the ball along its
+     direction on the screen to its tip */
+  {
+    struct mbvq_axes oblique = {};
+    const double h = std::sqrt(0.5), l = std::sqrt(1.0 / 6.0), t = std::sqrt(1.0 / 3.0);
+    const double east[3] = {-h, -l, t}, north[3] = {h, -l, t}, up[3] = {0.0, 2.0 * l, t};
+    for (int r = 0; r < 3; r++) {
+      oblique.east[r] = east[r];
+      oblique.north[r] = north[r];
+      oblique.up[r] = up[r];
+    }
+    oblique.across = 1.0;
+    oblique.upward = 0.5;
+    oblique.display_3d = true;
+    const double ratio = 2.0;
+    const QImage image = mbvq::axes_picture(&oblique, QSize(208, 208), ratio).convertToFormat(QImage::Format_ARGB32);
+    const auto reach = [&image, &oblique, &colour, ratio](const double v[3], int channel) {
+      const double dx = oblique.across * v[0], dy = -oblique.upward * v[1];
+      const double length = std::hypot(dx, dy);
+      double reached = 0.0;
+      for (double d = 6.0; d < 50.0; d += 0.25) {
+        const QRgb p = image.pixel(static_cast<int>(std::lround(0.5 * image.width() + ratio * d * dx / length)),
+                                   static_cast<int>(std::lround(0.5 * image.height() + ratio * d * dy / length)));
+        if (!colour(p, channel))
+          break;
+        reached = d;
+      }
+      return reached;
+    };
+    const double x = reach(east, 0), y = reach(north, 1), z = reach(up, 2);
+    check(std::min(x, std::min(y, z)) > 32.0 && std::max(x, std::max(y, z)) - std::min(x, std::min(y, z)) < 1.5,
+          "the arrows look as long as each other, tilted 35 degrees towards the viewer in a picture stretched to "
+          "half its height: X " +
+              std::to_string(x) + ", Y " + std::to_string(y) + ", Z " + std::to_string(z) + " logical pixels");
+  }
+  /* and two arrows on one line of the screen have their letters side by
+     side: looking due north from 45 degrees above, Y (away from the viewer)
+     and Z (towards it, the nearer, its letter to the right) both point up;
+     the middles of the green and blue letters' pixels more than 40 logical
+     pixels above the centre */
+  {
+    struct mbvq_axes due_north = {};
+    const double h = std::sqrt(0.5);
+    const double east[3] = {1.0, 0.0, 0.0}, north[3] = {0.0, h, -h}, up[3] = {0.0, h, h};
+    for (int r = 0; r < 3; r++) {
+      due_north.east[r] = east[r];
+      due_north.north[r] = north[r];
+      due_north.up[r] = up[r];
+    }
+    due_north.across = 1.0;
+    due_north.upward = 1.0;
+    due_north.display_3d = true;
+    const double ratio = 2.0;
+    const QImage image = mbvq::axes_picture(&due_north, QSize(208, 208), ratio).convertToFormat(QImage::Format_ARGB32);
+    double sum[2] = {0.0, 0.0};
+    int count[2] = {0, 0};
+    for (int row = 0; row < image.height() / 2 - static_cast<int>(40.0 * ratio); row++)
+      for (int column = 0; column < image.width(); column++)
+        for (int k = 0; k < 2; k++)
+          if (colour(image.pixel(column, row), k + 1)) {
+            sum[k] += column / ratio;
+            count[k]++;
+          }
+    const double green = count[0] > 0 ? sum[0] / count[0] : 0.0, blue = count[1] > 0 ? sum[1] / count[1] : 0.0;
+    check(count[0] > 10 && count[1] > 10 && blue - green > 8.0,
+          "Y and Z on one line of the screen (looking due north): their letters side by side, Y at " +
+              std::to_string(green) + " and Z at " + std::to_string(blue) + " logical pixels from the left (" +
+              std::to_string(count[0]) + " and " + std::to_string(count[1]) + " pixels)");
+  }
+  /* a 2D north arrow seen nearly end on, as near the edge of a globe where
+     north points mostly away from the viewer, turns faster: its picture is
+     made again after a smaller change (mbvq::axes_still()) */
+  {
+    struct mbvq_axes flat = {}, limb = {};
+    flat.across = flat.upward = limb.across = limb.upward = 1.0;
+    flat.north[1] = 1.0;
+    limb.north[1] = 0.05;
+    limb.north[2] = -std::sqrt(1.0 - 0.05 * 0.05);
+    const double still_flat = mbvq::axes_still(flat, 2.0), still_limb = mbvq::axes_still(limb, 2.0);
+    check(still_limb > 0.0 && still_limb < 0.06 * still_flat,
+          "a 2D north arrow seen nearly end on is made again after a smaller change: " + std::to_string(still_limb) +
+              " against " + std::to_string(still_flat) + " for north in the screen's plane");
+  }
+  check(turn(MBV_DISPLAY_3D, 0.0, 0.0) && near(axes.east, 1.0, 0.0, 0.0, 1.0e-9) &&
+            near(axes.north, 0.0, 0.0, -1.0, 1.0e-9) && near(axes.up, 0.0, 1.0, 0.0, 1.0e-9),
+        "a model elevation of 0 degrees shows the map edge on: north away from the viewer, up up the view");
+  {
+    const QImage image = picture("axes_elevation0.png");
+    check(colour(pixel(image, 18.0, 0.0), 0) && colour(pixel(image, 0.0, -18.0), 2),
+          "and the view draws X to the right and Z upwards");
+  }
+  /* elevation 30, azimuth 30: turned by 30 degrees about up, then tilted by
+     60 degrees about the view's horizontal */
+  const double c30 = std::sqrt(3.0) / 2.0;
+  check(turn(MBV_DISPLAY_3D, 30.0, 30.0) && near(axes.east, c30, 0.25, -0.5 * c30, 1.0e-6) &&
+            near(axes.north, -0.5, 0.5 * c30, -0.75, 1.0e-6) && near(axes.up, 0.0, c30, 0.5, 1.0e-6),
+        "elevation and azimuth 30 degrees: east to the right and away, north to the left and away, up towards the "
+        "viewer");
+  {
+    const QImage image = picture("axes_oblique.png");
+    check(colour(pixel(image, 26.0 * c30, -6.5), 0) && colour(pixel(image, 0.0, -26.0 * c30), 2),
+          "and the view draws X red to the right and Z blue upwards");
+  }
+
+  /* UTM zone 32 (central meridian 9 E): at the grid's centre, 10.1 E
+     54.075 N, true north lies west of grid north by the convergence
+     atan(tan(1.1 degrees) sin(54.075 degrees)), 0.891 degree */
+  check(project(MBV_PROJECTION_PROJECTED, "UTM32N"), "the data projected in UTM zone 32");
+  const double convergence = std::atan(std::tan(1.1 * kPi / 180.0) * std::sin(54.075 * kPi / 180.0));
+  const bool utm = turn(MBV_DISPLAY_2D, 90.0, 0.0);
+  check(utm && std::fabs(axes.north[0] + std::sin(convergence)) < 1.0e-4 &&
+            std::fabs(axes.north[1] - std::cos(convergence)) < 1.0e-4 &&
+            std::fabs(axes.east[1] - std::sin(convergence)) < 1.0e-4 && square(),
+        "2D, UTM: north leans west by " + std::to_string(std::atan2(-axes.north[0], axes.north[1]) * 180.0 / kPi) +
+            " degrees, the grid convergence " + std::to_string(convergence * 180.0 / kPi));
+  {
+    const QImage image = picture("north_utm.png");
+    const QRgb dark = pixel(image, -3.0, 3.0), light = pixel(image, 3.0, 3.0);
+    check(qAlpha(dark) > 200 && qRed(dark) < 90 && qGreen(dark) < 90 && qBlue(dark) < 90 && qAlpha(light) > 200 &&
+              qRed(light) > 200 && qGreen(light) > 200 && qBlue(light) > 200,
+          "the view draws the north arrow, its left half dark and its right half light");
+  }
+
+  /* a spheroid display around the grid's centre: seen from above, up
+     towards the viewer, and east, north and up a right-handed frame */
+  check(project(MBV_PROJECTION_SPHEROID, "EPSG:4326"), "the data projected in a spheroid display");
+  const bool spheroid = turn(MBV_DISPLAY_3D, 90.0, 0.0);
+  const double up_from_frame[3] = {axes.east[1] * axes.north[2] - axes.east[2] * axes.north[1],
+                                   axes.east[2] * axes.north[0] - axes.east[0] * axes.north[2],
+                                   axes.east[0] * axes.north[1] - axes.east[1] * axes.north[0]};
+  check(spheroid && near(axes.up, 0.0, 0.0, 1.0, 1.0e-3) &&
+            near(up_from_frame, axes.up[0], axes.up[1], axes.up[2], 1.0e-6),
+        "3D on the spheroid: up towards the viewer seen from above, east x north = up");
+
+  data->display_mode = display_mode;
+  data->modelelevation3d = model_elevation;
+  data->modelazimuth3d = model_azimuth;
+  data->viewelevation3d = view_elevation;
+  data->viewazimuth3d = view_azimuth;
+  check(project(projection_mode, projection_id.c_str()), "the data projected again in the display of before");
+  mbview_qt_test_unproject(instance);
+  item->trigger();
+  check(!item->isChecked() && !painter->shown(), "the axes hidden again");
+}
+
 int test_null() {
   size_t instance = MBV_NO_WINDOW;
   check(open_view(false, nullptr, &instance), "mbview_open with the null backend");
@@ -308,6 +578,7 @@ int test_null() {
         "3D Display sets the 3D display and enables Rotate Model");
   view_item("Map Display")->trigger();
   check(!mbvq_c_display_3d(instance) && !rotate->isEnabled(), "Map Display returns to 2D");
+  test_axes(instance, window);
   view_item("Bright Rainbow Colortable")->trigger();
   check(data->primary_colortable == MBV_COLORTABLE_BRIGHT && view_item("Bright Rainbow Colortable")->isChecked() &&
             !view_item("Haxby Colortable")->isChecked(),
@@ -792,6 +1063,20 @@ int test_drawing(bool mode3d, bool rhi) {
   if (const char *snapshot = std::getenv("MBVIEW_QT_TEST_SNAPSHOT"))
     image.save(QString::fromLocal8Bit(snapshot));
 
+  /* the axes (3D) or the north arrow (2D), shown for the check: the view
+     draws their picture, upright, over the map in its lower left corner and
+     changes nothing else (mbvq_axes.h) */
+  {
+    const mbvq_test::AxesDrawn drawn = mbvq_test::axes_drawn(
+        view, grab, mode3d ? (rhi ? "map3d_rhi" : "map3d_gl") : (rhi ? "map2d_rhi" : "map2d_gl"));
+    check(drawn.differ == 0 && drawn.axes.display_3d == mode3d && drawn.painted > 200 && drawn.outside == 0 &&
+              drawn.changed == 0,
+          std::string(mode3d ? "the axes" : "the north arrow") + " drawn by the view over the map: " +
+              std::to_string(drawn.painted) + " pixels painted, " + std::to_string(drawn.differ) +
+              " pixels off in the corner, " + std::to_string(drawn.outside) + " changed outside it, " +
+              std::to_string(drawn.changed) + " changed without them");
+  }
+
   /* picks: mouse clicks in Pan and Zoom mode pick a point; its depth is the
      mean of the three grid nodes of the picked triangle, close to the surface */
   struct mbview_struct *data = nullptr;
@@ -931,6 +1216,68 @@ int test_drawing(bool mode3d, bool rhi) {
               ", more than the " + std::to_string(frame_bound) + " of a " + std::to_string(frame_px) +
               " px frame around the picture; the core's drawing " + std::to_string(data->prwidth) + " x " +
               std::to_string(data->prheight) + " pixels)");
+  }
+
+  /* the axes follow the map on screen: after a drag with the middle button,
+     which rotates the model in 3D (Rotate Model) and pans in 2D (Pan and
+     Zoom: the centre of the view then lies beyond the grid's edge, and the
+     north arrow leans as at the nearest place of the grid, 0.1 degree from
+     the central meridian of this projected display, by 0.0814 degree), the
+     view drew the axes of the moved map last, to within the change that
+     makes no new picture (mbvq::axes_still(), about a quarter of a physical
+     pixel at a tip); a rotation makes new pictures, a pan of a 2D map may
+     not */
+  {
+    mbvq::AxesPainter *painter = mbvq::view_axes(view);
+    if (painter != nullptr)
+      painter->set_shown(true);
+    const int pictures = painter != nullptr ? painter->pictures() : 0;
+    if (mode3d) {
+      QAction *rotate = mouse_action(mbvq::window(instance), QStringLiteral("Rotate Model"));
+      if (rotate != nullptr)
+        rotate->trigger();
+    }
+    struct mbvq_axes before, after;
+    const bool there = mbvq_c_map_axes(instance, &before);
+    const double from = mode3d ? 0.4 : 0.1, to = mode3d ? 0.6 : 0.9;
+    const QPointF a(view->width() * from, view->height() * 0.5), b(view->width() * to, view->height() * 0.45);
+    QMouseEvent press(QEvent::MouseButtonPress, a, view->mapToGlobal(a), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &press);
+    for (int k = 1; k <= 10; k++) {
+      const QPointF p = a + (b - a) * (k / 10.0);
+      QMouseEvent move(QEvent::MouseMove, p, view->mapToGlobal(p), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+      QApplication::sendEvent(view, &move);
+      spin(30);
+    }
+    QMouseEvent release(QEvent::MouseButtonRelease, b, view->mapToGlobal(b), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &release);
+    spin(500);
+    const bool moved = there && mbvq_c_map_axes(instance, &after);
+    struct mbvq_axes drawn = {};
+    const bool shown = painter != nullptr && painter->drawn(&drawn);
+    double change = 0.0, lag = 0.0;
+    for (int r = 0; r < 3; r++) {
+      if (moved)
+        change = std::max(change, std::max(std::fabs(after.east[r] - before.east[r]),
+                                           std::fabs(after.north[r] - before.north[r])));
+      lag = std::max(lag, std::max(std::fabs(after.east[r] - drawn.east[r]),
+                                   std::max(std::fabs(after.north[r] - drawn.north[r]),
+                                            std::fabs(after.up[r] - drawn.up[r]))));
+    }
+    const int made = painter != nullptr ? painter->pictures() - pictures : 0;
+    check(moved && change > 1.0e-3 && shown && lag < mbvq::axes_still(drawn, view->devicePixelRatioF()) &&
+              (!mode3d || made > 0),
+          std::string(mode3d ? "a rotation" : "a pan") + " changes the directions by up to " + std::to_string(change) +
+              ", the view made " + std::to_string(made) +
+              " pictures of the axes, the last one with the directions of the moved map (difference " +
+              std::to_string(lag) + ")");
+    if (painter != nullptr)
+      painter->set_shown(false);
+    if (mode3d) {
+      QAction *pan = mouse_action(mbvq::window(instance), QStringLiteral("Pan and Zoom"));
+      if (pan != nullptr)
+        pan->trigger();
+    }
   }
 
   /* closing the window removes the drawing view and frees the instance */

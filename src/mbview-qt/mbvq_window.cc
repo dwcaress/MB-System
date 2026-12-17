@@ -43,6 +43,7 @@
 
 #include "mbv_ui.h"
 #include "mbvq.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_dialogs.h"
 #include "mbvq_lists.h"
@@ -214,6 +215,10 @@ MapWidget::MapWidget(size_t instance, QWidget *parent) : QWidget(parent), instan
   map_view_ = create_map_view(instance, central);
   map_view_->setMinimumSize(100, 100);
   map_view_->resize(width, height);
+  if (AxesPainter *axes = view_axes(map_view_)) {
+    axes->set_source([instance](struct mbvq_axes *out) { return mbvq_c_map_axes(instance, out); });
+    axes->set_shown(axes_default());
+  }
   layout->addWidget(map_view_, 1);
   outer_->addWidget(central, 1);
 
@@ -286,6 +291,19 @@ void MapWidget::build_view_menu() {
       connect(action, &QAction::triggered, this, [this, item](bool checked) { mbvq_c_view(instance_, item, checked); });
     view_action_[item] = action;
   }
+
+  /* not in Motif: the axes over a 3D map, the north arrow over a 2D map */
+  menu->addSeparator();
+  QAction *axes_action = menu->addAction(tr("Axes and North Arrow"));
+  axes_action->setCheckable(true);
+  axes_action->setChecked(axes_default());
+  connect(axes_action, &QAction::toggled, this, [this](bool shown) {
+    AxesPainter *axes = view_axes(map_view_);
+    if (axes == nullptr)
+      return;
+    axes->set_shown(shown);
+    map_view_->update();
+  });
 }
 
 void MapWidget::refresh_modes() {

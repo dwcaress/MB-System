@@ -50,6 +50,8 @@ class QWidget;
 
 namespace mbvq {
 
+class AxesPainter;
+
 /* the backend and API that a value of MB_RENDERER names: auto, metal, d3d11,
    d3d12, vulkan and opengl (QRhi with that API; auto with the platform's),
    legacy-gl (the OpenGL backend) and null (the null backend); false for
@@ -87,6 +89,10 @@ const char *rhi_api_name(RhiApi api);
 QWidget *create_map_view(size_t instance, QWidget *parent);
 QWidget *create_profile_view(size_t instance, QWidget *parent);
 QWidget *create_soundings_view(QWidget *parent);
+/* the axes of a map or 3D soundings view (mbvq_axes.h), which the view
+   draws over its lower left corner at the end of each frame; null for any
+   other widget */
+AxesPainter *view_axes(QWidget *view);
 /* the profile window sizes its view: a QRhi profile view takes again the
    largest size its QRhi can draw at its pixel ratio; nothing for the other
    backends */
@@ -125,6 +131,7 @@ void install();
 QWidget *create_map_view(size_t instance, QWidget *parent);
 QWidget *create_profile_view(size_t instance, QWidget *parent);
 QWidget *create_soundings_view(QWidget *parent);
+AxesPainter *view_axes(QWidget *view);
 }  // namespace gl_backend
 #endif
 
@@ -133,6 +140,7 @@ void install();
 QWidget *create_map_view(size_t instance, QWidget *parent);
 QWidget *create_profile_view(size_t instance, QWidget *parent);
 QWidget *create_soundings_view(QWidget *parent);
+AxesPainter *view_axes(QWidget *view);
 }  // namespace null_backend
 
 #ifdef MBVQ_HAVE_RHI
@@ -141,6 +149,7 @@ void install();
 QWidget *create_map_view(size_t instance, QWidget *parent);
 QWidget *create_profile_view(size_t instance, QWidget *parent);
 QWidget *create_soundings_view(QWidget *parent);
+AxesPainter *view_axes(QWidget *view);
 void cap_profile_view(QWidget *view);
 void release_soundings_view(QWidget *view);
 /* the point-size control of the 3D soundings view: the view draws again */
