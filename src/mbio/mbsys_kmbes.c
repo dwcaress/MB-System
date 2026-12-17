@@ -1152,9 +1152,18 @@ int mbsys_kmbes_preprocess(int verbose, void *mbio_ptr, void *store_ptr,
       double rx_steer;
       int tx_sign = 1.0;
       int rx_sign = 1.0;
+      /* position of the TX array relative to the RX array (m; starboard, forward, up) */
+      double txrx_starboard = 0.0;
+      double txrx_forward = 0.0;
+      double txrx_up = 0.0;
       if (platform != NULL && pars->target_sensor >= 0 && pars->target_sensor < platform->num_sensors
           && platform->sensors[pars->target_sensor].num_offsets > 0) {
         const struct mb_sensor_struct *sensor_target = &platform->sensors[pars->target_sensor];
+        if (sensor_target->num_offsets > 1) {
+          txrx_starboard = sensor_target->offsets[0].position_offset_x - sensor_target->offsets[1].position_offset_x;
+          txrx_forward = sensor_target->offsets[0].position_offset_y - sensor_target->offsets[1].position_offset_y;
+          txrx_up = sensor_target->offsets[0].position_offset_z - sensor_target->offsets[1].position_offset_z;
+        }
         tx_align.heading = sensor_target->offsets[0].attitude_offset_heading;
         tx_align.roll = sensor_target->offsets[0].attitude_offset_roll;
         tx_align.pitch = sensor_target->offsets[0].attitude_offset_pitch;
@@ -1369,6 +1378,12 @@ int mbsys_kmbes_preprocess(int verbose, void *mbio_ptr, void *store_ptr,
                                            receive_time_d, &receive_heave, &jattitude, &interp_error);
         }
 
+        if (soundspeed > 0.0 && (txrx_starboard != 0.0 || txrx_forward != 0.0 || txrx_up != 0.0)) {
+          const double txrx_projection = txrx_starboard * sin(DTR * theta) * cos(DTR * phi)
+                                       - txrx_forward * sin(DTR * theta) * sin(DTR * phi)
+                                       + txrx_up * cos(DTR * theta);
+          ttime += txrx_projection / soundspeed;
+        }
         xmt->xmtSounding[i].soundingIndex = mrz->sounding[i].soundingIndex;
         xmt->xmtSounding[i].padding0 = 0;
         xmt->xmtSounding[i].twtt = ttime;
