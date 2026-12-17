@@ -43,7 +43,7 @@ endif()
 
 set(CMAKE_AUTOMOC ON)
 
-add_executable(mbview_qt_test mbview_qt_test.cc)
+add_executable(mbview_qt_test mbview_qt_test.cc mbview_qt_test_core.c)
 set_target_properties(mbview_qt_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbview_qt_test PRIVATE mbview-qt mbaux mbio Qt6::Widgets ${mbvq_test_gl} ${MB_SYSLIBS})
 

@@ -24,7 +24,8 @@
 /*
  * One whole mbview map as a widget (MapWidget): the map view of the backend,
  * the View, Controls, Mouse, Action and Dismiss menus, the mouse mode buttons,
- * the pick information and the status line. MapWindow is the window of the
+ * the pick information and the status line, and the axes or north arrow over
+ * the view (mbvq_axes.h). MapWindow is the window of the
  * standalone programs: a MapWidget with a menu bar and a status bar.
  */
 

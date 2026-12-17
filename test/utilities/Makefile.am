@@ -5,6 +5,9 @@ TESTS =
 # if HAVE_PYTHON
 check_SCRIPTS =
 
+TESTS += em3002_backscatter_test.py
+check_SCRIPTS += em3002_backscatter_test.py
+
 TESTS += kmall_backscatter_test.py
 check_SCRIPTS += kmall_backscatter_test.py
 
@@ -173,6 +176,9 @@ check_SCRIPTS += mbvoxelclean_test.py
 
 TESTS += r2sonic_format_test.py
 check_SCRIPTS += r2sonic_format_test.py
+
+TESTS += simrad2_dual_head_test.py
+check_SCRIPTS += simrad2_dual_head_test.py
 
 ## HAVE_PYTHON
 # endif

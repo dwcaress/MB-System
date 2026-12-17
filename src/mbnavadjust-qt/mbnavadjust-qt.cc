@@ -366,6 +366,8 @@ int main(int argc, char **argv) {
          that can draw here, or the end of this start (a restart with the
          legacy OpenGL drawing, or status 14) */
       if (mbvq::check_renderer(renderer, verbose, &status) == mbvq::StartNext::Go) {
+        /* the map shows its axes or north arrow (its View menu switches it) */
+        mbvq::set_axes_default(true);
         mbvq::start(verbose);
         ProjectController *controller = ProjectController::create();
         controller->session().setVerbose(verbose);

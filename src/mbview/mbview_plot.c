@@ -1825,8 +1825,9 @@ int mbview_viewbounds(size_t instance) {
 					}
 				}
 			}
-			for (int i = 0; i < data->primary_n_columns; i += data->primary_n_columns - 1) {
-				for (int j = 0; j < data->primary_n_rows; j += data->primary_n_rows - 1) {
+			/* the corners of the grid, in steps of at least 1: a grid can have a single column or row */
+			for (int i = 0; i < data->primary_n_columns; i += MAX(data->primary_n_columns - 1, 1)) {
+				for (int j = 0; j < data->primary_n_rows; j += MAX(data->primary_n_rows - 1, 1)) {
 					const int k = i * data->primary_n_rows + j;
 					if (data->primary_data[k] != data->primary_nodatavalue && data->primary_x[k] >= left2d &&
 					    data->primary_x[k] <= right2d && data->primary_y[k] >= bottom2d && data->primary_y[k] <= top2d) {

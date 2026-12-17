@@ -1536,9 +1536,11 @@ int main(int argc, char **argv) {
 
 			/* set correction modes according to format */
 			if (format == MBF_SB2100RW || format == MBF_SB2100B1 || format == MBF_SB2100B2 || format == MBF_EDGJSTAR ||
-			    format == MBF_EDGJSTR2 || format == MBF_RESON7KR || format == MBF_RESON7K3)
+			    format == MBF_EDGJSTR2 || format == MBF_RESON7KR)
 				ss_corr_type = MBP_SSCORR_DIVISION;
-			else if (format == MBF_MBLDEOIH)
+			/* format 89 sidescan is linear from snippets and dB from calibrated snippets:
+			   ask the format (mb_sidescantype()) */
+			else if (format == MBF_MBLDEOIH || format == MBF_RESON7K3)
 				ss_corr_type = MBP_SSCORR_UNKNOWN;
 			else
 				ss_corr_type = MBP_SSCORR_SUBTRACTION;
@@ -1899,6 +1901,8 @@ int main(int argc, char **argv) {
 							geometry.grid_nodatavalue = bs_grid.nodatavalue;
 							geometry.grid_data = bs_grid.data;
 						}
+						int amp_state_new = amp_state;
+						int ss_state_new = ss_state;
 						if (bs_level_on) {
 							double beamwidth_across = bs_process.mbp_bslevel_beamwidth_across;
 							double beamwidth_along = bs_process.mbp_bslevel_beamwidth_along;
@@ -1911,7 +1915,7 @@ int main(int argc, char **argv) {
 								if (beamwidth_along <= 0.0)
 									beamwidth_along = data_ltrack;
 							}
-							int amp_state_new, ss_state_new, namp_reduced, nss_reduced;
+							int namp_reduced, nss_reduced;
 							if (bs_ctd_on) {
 								int nreplaced = 0;
 								mb_pr_ctd_absorption_beams(verbose, &bs_ctd, sensordepth, beams_bath, bath, rad_frequency,
@@ -1928,14 +1932,24 @@ int main(int argc, char **argv) {
 							ping_amp_state = amp_state_new;
 							ping_ss_state = ss_state_new;
 						}
-						/* as mbprocess: not to pings whose manufacturer calibration differs from the table's */
-						if (bs_pattern_on && mb_pr_bspattern_state_ok(bs_pattern, amp_state)) {
+						/* as mbprocess: not to amplitudes or sidescan already corrected, or whose manufacturer
+						   calibration differs from the table's; the mean samples, not used any more, take the
+						   place of amplitudes that are to be kept */
+						const int ping_state = amp_state & ~MB_RADIO_BEAM_PATTERN;
+						const bool amp_pattern =
+						    bs_pattern_on && mb_pr_bspattern_state_ok(bs_pattern, ping_state | (amp_state_new & MB_RADIO_BEAM_PATTERN));
+						const bool ss_pattern =
+						    bs_pattern_on && mb_pr_bspattern_state_ok(bs_pattern, ping_state | (ss_state_new & MB_RADIO_BEAM_PATTERN));
+						if (amp_pattern || ss_pattern) {
 							int namp_corrected, nss_corrected, namp_fallback;
-							mb_pr_bspattern_apply(verbose, bs_pattern, beams_bath, beamflag, bathacrosstrack, amp, rad_sector,
-							                      rad_frequency, rad_pulse_length, rad_rx_angle, pixels_ss, ss, ssacrosstrack,
-							                      &namp_corrected, &nss_corrected, &namp_fallback, &rad_error);
-							ping_amp_state |= MB_RADIO_BEAM_PATTERN;
-							ping_ss_state |= MB_RADIO_BEAM_PATTERN;
+							mb_pr_bspattern_apply(verbose, bs_pattern, beams_bath, beamflag, bathacrosstrack,
+							                      amp_pattern ? amp : rad_ss_mean, rad_sector,
+							                      rad_frequency, rad_pulse_length, rad_rx_angle, ss_pattern ? pixels_ss : 0, ss,
+							                      ssacrosstrack, &namp_corrected, &nss_corrected, &namp_fallback, &rad_error);
+							if (amp_pattern)
+								ping_amp_state |= MB_RADIO_BEAM_PATTERN;
+							if (ss_pattern)
+								ping_ss_state |= MB_RADIO_BEAM_PATTERN;
 						}
 					}
 				}
@@ -2010,8 +2024,14 @@ int main(int argc, char **argv) {
 
 				/* process the pings */
 				if (error == MB_ERROR_NO_ERROR || error == MB_ERROR_TIME_GAP) {
-					/* if needed, attempt to get sidescan correction type */
-					if (ss_corr_type == MBP_SSCORR_UNKNOWN) {
+					/* if needed, attempt to get sidescan correction type, from the first
+					   survey ping that holds sidescan (format 89 may return a ping without
+					   its sidescan record first) */
+					bool ping_has_ss = false;
+					if (ss_corr_type == MBP_SSCORR_UNKNOWN && kind == MB_DATA_DATA)
+						for (int i = 0; i < pixels_ss && !ping_has_ss; i++)
+							ping_has_ss = ss[i] > MB_SIDESCAN_NULL;
+					if (ss_corr_type == MBP_SSCORR_UNKNOWN && ping_has_ss) {
 						status = mb_sidescantype(verbose, mbio_ptr, nullptr, &ss_type, &error);
 						if (status == MB_SUCCESS) {
 							if (ss_type == MB_SIDESCAN_LINEAR) {
@@ -2277,9 +2297,18 @@ int main(int argc, char **argv) {
 				}
 			}
 
-			/* close the swath sonar file */
+			/* no ping held sidescan: get the sidescan correction type as before */
 	    	status = MB_SUCCESS;
 	    	error = MB_ERROR_NO_ERROR;
+			if (ss_corr_type == MBP_SSCORR_UNKNOWN) {
+				if (mb_sidescantype(verbose, mbio_ptr, nullptr, &ss_type, &error) == MB_SUCCESS && ss_type == MB_SIDESCAN_LINEAR)
+					ss_corr_type = MBP_SSCORR_DIVISION;
+				else
+					ss_corr_type = MBP_SSCORR_SUBTRACTION;
+				error = MB_ERROR_NO_ERROR;
+			}
+
+			/* close the swath sonar file */
 			status = mb_close(verbose, &mbio_ptr, &error);
 
 			/* Close ESF file if avialable and open */

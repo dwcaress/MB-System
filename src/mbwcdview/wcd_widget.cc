@@ -42,6 +42,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHideEvent>
@@ -372,6 +373,21 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   rmax_->setToolTip("End of the water column shown along every beam, as the range from the transducer (m)");
   replay_ = new QPushButton("Replay");
   replay_->setCheckable(true);
+  /* the window's three rows of these controls and the beams, in columns of labels and controls */
+  QGridLayout *rows = panel ? nullptr : new QGridLayout;
+  /* adds controls shown only for swath data: one, or several beside each other */
+  const auto swath_cell = [this, rows](int row, int column, int columns, std::initializer_list<QWidget *> widgets) {
+    QHBoxLayout *cell = widgets.size() > 1 ? new QHBoxLayout : nullptr;
+    for (QWidget *w : widgets) {
+      if (cell != nullptr)
+        cell->addWidget(w, qobject_cast<RangeSlider *>(w) != nullptr ? 1 : 0);
+      else
+        rows->addWidget(w, row, column, 1, columns);
+      toggles_.push_back({w});
+    }
+    if (cell != nullptr)
+      rows->addLayout(cell, row, column, 1, columns);
+  };
   if (panel) {
     /* the numbers are in a popup, so that the plot keeps the space */
     auto *scales = new QWidget;
@@ -405,38 +421,30 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
     swath_only(replay_, to_header(replay_));
   }
   else {
-    auto *depth_row = new QHBoxLayout;
-    depth_row->addWidget(new QLabel("Depth Min (m):"));
-    depth_row->addWidget(dmin_);
-    depth_row->addWidget(new QLabel("Depth Max (m):"));
-    depth_row->addWidget(dmax_);
-    layout->addLayout(depth_row);
-    auto *amp_row = new QHBoxLayout;
-    amp_row->addWidget(amin_label_);
-    amp_row->addWidget(amin_);
-    amp_row->addWidget(amax_label_);
-    amp_row->addWidget(amax_);
-    layout->addLayout(amp_row);
-    auto *x_widget = new QWidget;
-    auto *x_row = new QHBoxLayout(x_widget);
-    x_row->setContentsMargins(0, 0, 0, 0);
-    x_row->addWidget(new QLabel("Across-track Max (m):"));
-    x_row->addWidget(xmax_);
-    x_row->addWidget(new QLabel("Replay (pings/s):"));
-    x_row->addWidget(replay_rate_);
-    x_row->addWidget(replay_);
-    layout->addWidget(x_widget);
-    swath_only(x_widget, nullptr);
-    auto *range_widget = new QWidget;
-    auto *range_row = new QHBoxLayout(range_widget);
-    range_row->setContentsMargins(0, 0, 0, 0);
-    range_row->addWidget(new QLabel("Range Min (m):"));
-    range_row->addWidget(rmin_);
-    range_row->addWidget(range_slider_, 1);
-    range_row->addWidget(new QLabel("Range Max (m):"));
-    range_row->addWidget(rmax_);
-    layout->addWidget(range_widget);
-    swath_only(range_widget, nullptr);
+    layout->addLayout(rows);
+    rows->addWidget(new QLabel("Depth Min (m):"), 0, 0);
+    rows->addWidget(dmin_, 0, 1);
+    rows->addWidget(new QLabel("Depth Max (m):"), 0, 2);
+    rows->addWidget(dmax_, 0, 3);
+    rows->addWidget(amin_label_, 1, 0);
+    rows->addWidget(amin_, 1, 1);
+    rows->addWidget(amax_label_, 1, 2);
+    rows->addWidget(amax_, 1, 3);
+    swath_cell(0, 4, 1, {new QLabel("Across-track Max (m):")});
+    swath_cell(0, 5, 2, {xmax_});
+    swath_cell(1, 4, 1, {new QLabel("Replay (pings/s):")});
+    swath_cell(1, 5, 1, {replay_rate_});
+    swath_cell(1, 6, 1, {replay_});
+    swath_cell(2, 0, 1, {new QLabel("Range Min (m):")});
+    swath_cell(2, 1, 3, {rmin_, range_slider_, new QLabel("Range Max (m):"), rmax_});
+    setTabOrder(dmax_, xmax_);  // along the rows
+    /* the numbers' columns share the width to spare, for two sliders of about the same length; set for the controls
+       and not for the columns, so that hidden ones take no width */
+    for (QDoubleSpinBox *box : {amin_, amax_, replay_rate_}) {
+      QSizePolicy policy = box->sizePolicy();
+      policy.setHorizontalStretch(box == replay_rate_ ? 5 : 2);
+      box->setSizePolicy(policy);
+    }
   }
   /* curtain: beam range, combination, palette, layout and scale */
   first_beam_ = new QSpinBox;
@@ -542,28 +550,33 @@ WaterColumnWidget::WaterColumnWidget(Presentation presentation, QWidget *parent)
   }
   else {
     auto *curtain_row = new QHBoxLayout;
-    /* groups of a label and its controls, shown for one kind of data */
-    const auto group = [this, curtain_row](const QString &label, std::initializer_list<QWidget *> widgets, bool sbes,
-                                           int stretch = 0) {
+    /* labels as wide as their text, so that the controls get the width to spare */
+    const auto caption = [](const QString &text) {
+      auto *label = new QLabel(text);
+      label->setSizePolicy(QSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred, QSizePolicy::Label));
+      return label;
+    };
+    /* a label and its control, shown for one kind of data */
+    const auto group = [this, curtain_row, caption](const QString &label, QWidget *control, bool sbes) {
       auto *box = new QWidget;
       auto *row = new QHBoxLayout(box);
       row->setContentsMargins(0, 0, 0, 0);
-      row->addWidget(new QLabel(label));
-      for (QWidget *w : widgets)
-        row->addWidget(w, w == beam_slider_ ? 1 : 0);
-      curtain_row->addWidget(box, stretch);
+      row->addWidget(caption(label));
+      row->addWidget(control);
+      curtain_row->addWidget(box);
       toggles_.push_back({box, nullptr, nullptr, nullptr, sbes});
     };
-    group("Beams:", {first_beam_, beam_slider_, last_beam_, beam_count_, beam_angles_}, false, 1);
-    group("Channel:", {channel_}, true);
-    group("Value:", {value_}, true);
-    group("Combine:", {combine_}, false);
-    curtain_row->addWidget(new QLabel("Palette:"));
+    swath_cell(2, 4, 1, {new QLabel("Beams:")});
+    swath_cell(2, 5, 2, {first_beam_, beam_slider_, last_beam_, beam_count_, beam_angles_});
+    group("Channel:", channel_, true);
+    group("Value:", value_, true);
+    group("Combine:", combine_, false);
+    curtain_row->addWidget(caption("Palette:"));
     curtain_row->addWidget(palette_);
-    group("Curtain:", {curtain_layout_}, false);
-    curtain_row->addWidget(new QLabel("Axis:"));
+    group("Curtain:", curtain_layout_, false);
+    curtain_row->addWidget(caption("Axis:"));
     curtain_row->addWidget(axis_);
-    curtain_row->addWidget(new QLabel("Vertical exaggeration:"));
+    curtain_row->addWidget(caption("Vertical exaggeration:"));
     curtain_row->addWidget(exaggeration_);
     curtain_row->addWidget(fit);
     curtain_row->addWidget(one_to_one);
@@ -1570,17 +1583,21 @@ void WaterColumnWidget::setCurtainLayout(CurtainLayout layout) {
 /* single beam data: the curtain alone, a channel instead of the beam range */
 void WaterColumnWidget::applySingleBeam(bool on, bool sub_bottom) {
   single_beam_ = on;
-  for (const Toggle &t : toggles_) {
-    const bool visible = t.sbes ? on && !(sub_bottom && t.no_sub_bottom) : !on;
-    if (t.action != nullptr)
-      t.action->setVisible(visible);
-    else if (t.form != nullptr && t.widget != nullptr)
-      t.form->setRowVisible(t.widget, visible);
-    else if (t.form != nullptr && t.row_layout != nullptr)
-      t.form->setRowVisible(t.row_layout, visible);
-    else if (t.widget != nullptr)
-      t.widget->setVisible(visible);
-  }
+  /* hides before it shows, so that the window does not grow for controls that go */
+  for (const bool show : {false, true})
+    for (const Toggle &t : toggles_) {
+      const bool visible = t.sbes ? on && !(sub_bottom && t.no_sub_bottom) : !on;
+      if (visible != show)
+        continue;
+      if (t.action != nullptr)
+        t.action->setVisible(visible);
+      else if (t.form != nullptr && t.widget != nullptr)
+        t.form->setRowVisible(t.widget, visible);
+      else if (t.form != nullptr && t.row_layout != nullptr)
+        t.form->setRowVisible(t.row_layout, visible);
+      else if (t.widget != nullptr)
+        t.widget->setVisible(visible);
+    }
   if (on) {
     replay_->setChecked(false);
     raytrace_->setChecked(false);

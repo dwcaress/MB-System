@@ -584,6 +584,10 @@ struct mbsys_simrad2_ping_struct {
 	int png_raw3_xducer_depth; /* transmit transducer depth (0.01 m) */
 	int png_raw3_ssv;          /* sound speed at transducer (0.1 m/sec) */
 	int png_raw3_nbeams_max;   /* maximum number of beams possible */
+	int png_raw3_amp_state;    /* format 57 only: backscatter level states of the beam amplitude and */
+	int png_raw3_ss_state;     /* sidescan set by MB-System processing (MB_RADIO_* bits, 0 = as recorded
+	                          by the sonar), kept in the two spare values of the record header; see
+	                          mbsys_simrad2_insert_radiometry() */
 	int png_raw3_txtiltangle[MBSYS_SIMRAD2_MAXTX];    /* tilt angle (0.01 deg) */
 	int png_raw3_txfocus[MBSYS_SIMRAD2_MAXTX];        /* focus range (0.1 m)
 	                                 0 = no focus */
@@ -1108,6 +1112,7 @@ int mbsys_simrad2_ssv_alloc(int verbose, void *mbio_ptr, void *store_ptr, int *e
 int mbsys_simrad2_tilt_alloc(int verbose, void *mbio_ptr, void *store_ptr, int *error);
 int mbsys_simrad2_deall(int verbose, void *mbio_ptr, void **store_ptr, int *error);
 int mbsys_simrad2_zero_ss(int verbose, void *store_ptr, int *error);
+void mbsys_simrad2_zero_ping_ss(struct mbsys_simrad2_ping_struct *ping);
 int mbsys_simrad2_dimensions(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbath, int *namp, int *nss,
                              int *error);
 int mbsys_simrad2_pingnumber(int verbose, void *mbio_ptr, unsigned int *pingnumber, int *error);
@@ -1145,6 +1150,12 @@ int mbsys_simrad2_insert_nav(int verbose, void *mbio_ptr, void *store_ptr, int t
 int mbsys_simrad2_extract_svp(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nsvp, double *depth, double *velocity,
                               int *error);
 int mbsys_simrad2_insert_svp(int verbose, void *mbio_ptr, void *store_ptr, int nsvp, double *depth, double *velocity, int *error);
+int mbsys_simrad2_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error);
+int mbsys_simrad2_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                                     int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique, double *crossover_angle,
+                                     double *range_normal, double *calibration_offset, double *soundspeed, int *sector,
+                                     double *frequency, double *pulse_length, double *absorption, double *source_level,
+                                     double *receive_sensitivity, double *tvg, double *ss_mean, double *rx_angle, int *error);
 int mbsys_simrad2_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_ptr, int *error);
 int mbsys_simrad2_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error);

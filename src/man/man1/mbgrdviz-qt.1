@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "30 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -185,6 +185,17 @@ Mouse menu of \fBmbgrdviz\fP switches the overlay on without redrawing.
 
 Pressing Full when the map is already drawn at full resolution shows
 "Already at full resolution" in the status line.
+
+The View menu has an item Axes and North Arrow, checked at the start, that
+\fBmbgrdviz\fP does not have. It shows in the lower left corner of a map
+window the directions at the place seen at the centre of the window (at the
+nearest edge of the grid when that place lies beyond it). In the
+3D display three arrows point east (X, red), north (Y, green) and up (Z,
+blue), and turn with the map when it is rotated or seen from another
+direction. In the 2D display, which does not rotate, a north arrow points to
+true north: straight up in a geographic display, and in a projected display,
+such as UTM, leaning from the vertical by the convergence of the projection
+at that place, as Y does in the 3D display.
 
 Messages name the program \fBmbgrdviz-qt\fP; the files it writes say "Output
 by Program MBgrdviz", as those of \fBmbgrdviz\fP do.

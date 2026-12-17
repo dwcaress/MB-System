@@ -30,7 +30,7 @@ long inspheroid;	/* input spheroid code				*/
 char *fn27;		/* NAD 1927 parameter file			*/
 char *fn83;		/* NAD 1983 parameter file			*/
 long *iflg;		/* status flag					*/
-long (*inv_trans[])(double x, double y, double *lon, double *lat);	/* inverse function pointer			*/
+long (*inv_trans[])();	/* inverse function pointer			*/
 {
 long zone;		/* zone number					*/
 double azimuth;		/* azimuth					*/
@@ -62,11 +62,38 @@ long satnum;		/* SOM satellite number				*/
 long mode;		/* which format is used	A or B			*/
 long tmpspheroid;	/* temporary spheroid for UTM			*/
 
-	/* Note: forward declarations for these functions are no longer
-	   needed here - they are already fully prototyped in proj.h
-	   (included via cproj.h). See the matching comment in for_init.c
-	   for why the old empty-parens declarations were removed.
+	/* Function declarations for inverse function pointer
 	---------------------------------------------------*/
+long utminv();
+long stplninv();
+long alberinv();
+long lamccinv();
+long merinv();
+long psinv();
+long polyinv();
+long eqconinv();
+long tminv();
+long sterinv();
+long lamazinv();
+long aziminv();
+long gnominv();
+long orthinv();
+long gvnspinv();
+long sininv();
+long equiinv();
+long millinv();
+long vandginv();
+long omerinv();
+long sominv();
+long haminv();
+long robinv();
+long goodinv();
+long molwinv();
+long imolwinv();
+long alconinv();
+long wivinv();
+long wviiinv();
+long obleqinv();
 
 /* Initialize inverse transformations
 -----------------------------------*/

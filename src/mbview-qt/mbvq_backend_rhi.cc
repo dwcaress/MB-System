@@ -91,6 +91,7 @@
 
 #include "mbv_input.h"
 #include "mbv_render.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
 #include "mbvq_input.h"
@@ -169,6 +170,9 @@ class RhiView : public QRhiWidget {
   /* for tests (mbvq::set_gpu_wait): the GPU-time fallback's fake wait in
      ms, handed to the renderer in every frame (< 0: measured) */
   void set_gpu_wait(double wait_ms) { gpu_wait_ms_ = wait_ms; }
+  /* the axes the map and 3D soundings views draw over their lower left
+     corner (mbvq_axes.h; view_axes()) */
+  AxesPainter *axes() { return &axes_; }
 
  protected:
   void initialize(QRhiCommandBuffer *cb) override;
@@ -195,6 +199,10 @@ class RhiView : public QRhiWidget {
      another window. The QRhi of renderer_ whenever there is one. */
   QRhi *view_rhi() const { return rhi_; }
   double gpu_wait_ms() const { return gpu_wait_ms_; }
+  /* the axes' picture for a frame of pixels, after its camera is set: its
+     upload into the frame's updates, before the pass that takes them; drawn
+     by the renderer's record_corner() last in the pass */
+  void prepare_axes(rhi::BatchRenderer *renderer, QRhiResourceUpdateBatch *updates, QSize pixels);
 
   /* The mouse buttons of the map and 3D soundings views (bit 0 left, 1
      middle, 2 right). A release lost to a grab, a hide, another window, a
@@ -220,6 +228,7 @@ class RhiView : public QRhiWidget {
   QLabel *failure_ = nullptr;
   int failures_ = 0;
   double gpu_wait_ms_ = -1.0;
+  AxesPainter axes_;
 };
 
 RhiView::RhiView(QWidget *parent) : QRhiWidget(parent) {
@@ -405,6 +414,20 @@ void RhiView::report_failure() {
 void RhiView::hide_failure() {
   if (failure_ != nullptr)
     failure_->hide();
+}
+
+void RhiView::prepare_axes(rhi::BatchRenderer *renderer, QRhiResourceUpdateBatch *updates, QSize pixels) {
+  /* the picture top down: the quad puts the texture's first row at its top
+     on every API */
+  const double ratio = devicePixelRatioF();
+  if (!renderer->set_corner(updates, axes_.picture(ratio, false), axes_rect(pixels, ratio), pixels)) {
+    /* the view draws on without them: one line per process on stderr */
+    static bool reported = false;
+    if (!reported) {
+      std::fprintf(stderr, "mbview-qt: the axes could not be drawn with QRhi (%s)\n", widget_api_name(api()));
+      reported = true;
+    }
+  }
 }
 
 /* Qt frees the buffers a renderer released in a later frame of their QRhi,
@@ -647,11 +670,14 @@ void RhiMapView::render(QRhiCommandBuffer *cb) {
     hide_failure();
   }
 
+  /* the axes of this frame's camera, drawn over the map */
+  prepare_axes(renderer, updates, pixels);
   /* opaque white, as the OpenGL views show it */
   const rhi::Clock::time_point pass = rhi::Clock::now();
   cb->beginPass(renderTarget(), Qt::white, {1.0f, 0}, updates);
   const rhi::Clock::time_point commands = rhi::Clock::now();
   renderer->record(cb, pixels);
+  renderer->record_corner(cb);
   cb->endPass();
   const rhi::Clock::time_point end = rhi::Clock::now();
   /* for measurements: QRhiWidget waits for its frame after render(), so the
@@ -981,6 +1007,9 @@ void RhiSoundingsView::render(QRhiCommandBuffer *cb) {
     hide_failure();
   }
 
+  /* the axes of this frame's camera, drawn over the soundings; their upload
+     goes with the frame's updates, which a compute pass may take */
+  prepare_axes(renderer, updates, pixels);
   /* opaque white, as the OpenGL view clears; the splat's compute passes
      before the render pass, which then take the updates */
   const rhi::Clock::time_point pass = rhi::Clock::now();
@@ -988,6 +1017,7 @@ void RhiSoundingsView::render(QRhiCommandBuffer *cb) {
   cb->beginPass(renderTarget(), Qt::white, {1.0f, 0}, updates);
   const rhi::Clock::time_point commands = rhi::Clock::now();
   renderer->record(cb, pixels);
+  renderer->record_corner(cb);
   cb->endPass();
   const rhi::Clock::time_point end = rhi::Clock::now();
   const double gpu = cb->lastCompletedGpuTime();
@@ -1022,7 +1052,7 @@ bool RhiSoundingsView::event(QEvent *qevent) {
     /* nothing is drawn before the first frame, so nothing can be picked, and
        the view's size is not known yet */
     if (drawn_)
-      mb3dsoundings_input(&event);
+      soundings_input(&event);
     return true;
   }
   if (buttons != buttons_)
@@ -1055,6 +1085,14 @@ QWidget *create_map_view(size_t instance, QWidget *parent) { return new RhiMapVi
 QWidget *create_profile_view(size_t instance, QWidget *parent) { return new RhiProfileView(instance, parent); }
 
 QWidget *create_soundings_view(QWidget *parent) { return new RhiSoundingsView(parent); }
+
+AxesPainter *view_axes(QWidget *view) {
+  if (auto *map = dynamic_cast<RhiMapView *>(view))
+    return map->axes();
+  if (auto *soundings = dynamic_cast<RhiSoundingsView *>(view))
+    return soundings->axes();
+  return nullptr;
+}
 
 void cap_profile_view(QWidget *view) {
   if (auto *profile = dynamic_cast<RhiProfileView *>(view))

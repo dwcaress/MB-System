@@ -4001,6 +4001,12 @@ int mbsys_kmbes_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr,
       if (ss_state_xmt != 0)
         *ss_state = ss_state_xmt;
 
+      /* the amplitudes were reduced before but the sidescan was not, or was made anew since: its
+         reduction has to know that TVG_dB holds the angle model */
+      if (mrz0->header.dgmVersion >= 1 && mrz0->pingInfo.lambertsLawApplied && !(*amp_state & MB_RADIO_ANGLE_MODEL)
+          && !(*ss_state & MB_RADIO_AREA_TRUE))
+        *amp_state |= MB_RADIO_GAIN_MODEL;
+
       /* Kongsberg angular response model of the ping */
       *bs_normal = mrz0->rxInfo.BSnormal_dB;
       *bs_oblique = mrz0->rxInfo.BSoblique_dB;
@@ -4116,6 +4122,9 @@ int mbsys_kmbes_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, 
 
   int status = MB_SUCCESS;
   if (store->kind == MB_DATA_DATA) {
+    /* known from the sonar's datagram, see mbsys_kmbes_extract_radiometry() */
+    amp_state &= ~MB_RADIO_GAIN_MODEL;
+
     const int n_mrz = MIN(store->n_mrz_read, MBSYS_KMBES_MAX_NUM_MRZ_DGMS);
     for (int imrz = 0; imrz < n_mrz; imrz++) {
       store->xmt[imrz].xmtPingInfo.bsAmpState = (mb_u_char)(amp_state & 0xff);
@@ -4351,6 +4360,13 @@ int mbsys_kmbes_makess(
 
   /* insert data in structure */
 	if (store->kind == MB_DATA_DATA) {
+		/* the new sidescan is at the level of the seabed image samples, whatever MB-System
+		   processing did to the one it replaces: clear the sidescan state */
+		for (int imrz = 0; imrz < MIN(store->n_mrz_read, MBSYS_KMBES_MAX_NUM_MRZ_DGMS); imrz++) {
+				store->xmt[imrz].xmtPingInfo.bsSsState = 0;
+				store->xmt[imrz].xmtPingInfo.bsSsStateHigh = 0;
+		}
+
 		/* get number of swaths */
 		const int num_swaths = (store->n_mrz_read > 0)
 													 ? store->mrz[0].cmnPart.swathsPerPing

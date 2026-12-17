@@ -3093,6 +3093,9 @@ backscattering strength), \fBMB_RADIO_UNKNOWN\fP (the format does not
 record what was applied) and \fBMB_RADIO_BEAM_PATTERN\fP (the residual beam
 pattern of a reference-area table subtracted, set by \fBmbprocess\fP; see
 \fBmbbackpattern\fP(1)). No bit set means a raw level.
+\fBMB_RADIO_GAIN_MODEL\fP in \fI*amp_state\fP is no correction of the values: the
+gain in \fItvg\fP holds the manufacturer's angle model although the amplitudes
+have lost it in processing, while the sidescan is still to be reduced.
 Per ping, \fI*bs_normal\fP and \fI*bs_oblique\fP (dB),
 \fI*crossover_angle\fP (degrees from vertical) and \fI*range_normal\fP (m)
 describe the manufacturer's angular response model, and
@@ -3133,6 +3136,14 @@ angle and range to normal incidence come from the seabed image datagram. Sector,
 frequency, signal length and absorption come from the raw range and angle
 datagram; the applied source level, receiver sensitivity and gain are not
 recorded.
+For second generation data (formats 56 and 57) only the EM3002 is supported, as
+the seabed image datagram of the other sonars can have other definitions of its
+first fields. BSN, BSO, crossover angle, range to normal incidence and the mean
+absorption come from the seabed image datagram, sector, frequency, signal length
+and beam angle from the raw range and beam angle datagram. The beams and sectors
+of the second head of a dual head EM3002 follow those of the first. The level
+state is unknown, and no sectors and beam angles are returned, if a head lacks
+one of its datagrams.
 This function is not implemented for all data formats; it then returns
 \fBMB_FAILURE\fP with \fI*error\fP set to \fBMB_ERROR_BAD_SYSTEM\fP.
 
@@ -3150,8 +3161,9 @@ The function \fBmb_insert_radiometry\fP records in the current survey record
 the level states (\fBMB_RADIO_*\fP bits) of the beam amplitude and sidescan
 after a program has changed the values, so that \fBmb_extract_radiometry\fP
 reports them when the written file is read again. A state of 0 means the values
-as recorded by the sonar. Implemented for Kongsberg kmall data (format 261);
-other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
+as recorded by the sonar. Implemented for Kongsberg kmall data (format 261),
+processed Kongsberg third generation data (format 59) and processed EM3002 data
+(format 57); other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
 \fBMB_ERROR_BAD_SYSTEM\fP.
 
 \---------------------------------------------------------

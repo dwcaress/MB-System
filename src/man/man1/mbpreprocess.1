@@ -952,7 +952,9 @@ records will be used. If \fISOURCE\fP = C or c, then the source records will be
 calibrated snippets. If \fISOURCE\fP = B or b, then the source will be wide
 beam backscatter that is provided in a sidescan-like port and starboard time
 series. Finally, if \fISOURCE\fP = W or w, then the source records will be
-calibrated wide beam backscatter. By default, for the relevant formats
+calibrated wide beam backscatter. For Teledyne 7k3 data, sidescan made from
+calibrated snippets is backscattering strength in dB (averaged as power),
+while sidescan made from snippets is linear amplitude. By default, for the relevant formats
 \fBmbpreprocess\fP will attempt to use the best available source, with a
 preference order of calibrated snippets, then snippets, then calibrated wide
 beam, then wide beam.

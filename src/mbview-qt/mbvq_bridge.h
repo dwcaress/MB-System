@@ -33,6 +33,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -258,7 +259,11 @@ void mbvq_c_setlonlatstyle(size_t instance, int style);
 #define MBVQ_SDG_EDIT_RESTORE 3
 #define MBVQ_SDG_EDIT_GRAB 4
 #define MBVQ_SDG_EDIT_INFO 5
-#define MBVQ_SDG_EDIT_MODES 6
+/* the lasso, a mode of the Qt window only (Motif has none): the core stays
+   in the Grab mode while it is on, and the view gives the left button to the
+   lasso instead of the core (mbvq::soundings_input) */
+#define MBVQ_SDG_EDIT_LASSO 6
+#define MBVQ_SDG_EDIT_MODES 7
 #define MBVQ_SDG_MOUSE_ROTATE 0
 #define MBVQ_SDG_MOUSE_PANZOOM 1
 
@@ -286,6 +291,22 @@ void mbvq_c_soundings_resetview(void);
    releases the soundings in its notification (mbvq_qt_soundings_released) */
 void mbvq_c_soundings_dismiss(void);
 void mbvq_c_soundings_modes(int *edit_mode, int *mouse_mode);
+/* the lasso's closed outline of npoints points (x, y in physical pixels from
+   the top left, as mbv_input_event): the good soundings inside it are
+   flagged as the Grab mode flags those inside its box, with the same calls
+   to the program; returns the number of soundings flagged */
+int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints);
+/* For the undo of the Qt window (mbvq::SoundingsWidget), which Motif does
+   not have: the flags of the soundings, copied into flags (at most n, none
+   where flags is NULL); returns the number of soundings, 0 without any */
+int mbvq_c_soundings_flags(char *flags, int n);
+/* the core's marks (mb3dsoundings_getmarks): color rises with every edit,
+   mask where the soundings are handed over or released */
+void mbvq_c_soundings_marks(uint64_t *color, uint64_t *mask);
+/* each sounding index[k] whose flag is still from[k] gets to[k], as an edit:
+   the counts, the calls to the program (edit_notify), the colour mark, the
+   drawing and the status follow as after a grab; returns the number set */
+int mbvq_c_soundings_setflags(const int *index, const char *from, const char *to, int n);
 
 /* View menu toggles (MBS_VIEWTOGGLE_*), profiles (MBS_VIEW_PROFILES_*) and
    colouring (MBS_VIEW_COLOR_*) */
@@ -427,6 +448,39 @@ int mbvq_c_soundings_camera(double projection[16], double modelview[16]);
    2 (count - 1) entries each, or are NULL to count only; n_black and n_red
    get the entries. Returns the number of soundings (0: none). */
 int mbvq_c_soundings_profile_pairs(unsigned int *black, int *n_black, unsigned int *red, int *n_red);
+
+/* What the axes overlay (mbvq_axes.h) draws: east, north and up as the
+   camera of a view turns them, each a unit vector in eye coordinates (x to
+   the right, y up, z towards the viewer), and the pixels an eye unit spans
+   across and up the view, divided by the larger of the two (1 and 1 unless
+   the view stretches its drawing, as the 3D soundings view does in a window
+   that is not square). */
+struct mbvq_axes {
+	double east[3];
+	double north[3];
+	double up[3];
+	double across;
+	double upward;
+	bool display_3d; /* a map in 3D (else in 2D, where only north counts) */
+};
+/* The axes of a map view, at the place of the map seen at the centre of the
+   view, so that north is true north in geographic, projected and spheroid
+   displays: where the line through the centre meets the level of the grid's
+   middle value, kept within the grid (its nearest edge where that place
+   lies beyond it; the grid's centre where the line does not meet the level,
+   or in 3D only behind the camera), or where it meets the globe of an
+   earth-centred spheroid display (the place of the line nearest the globe's
+   centre where it misses the globe, or in 3D meets it only behind the
+   camera). Takes the camera with mbvq_c_camera(), which sets the view's
+   extents as a drawing does. False while the data are not projected. */
+bool mbvq_c_map_axes(size_t instance, struct mbvq_axes *axes);
+/* The axes of the 3D soundings view: east and north of the UTM grid that
+   mbeditviz projects the selected soundings in, turned by its bearing (grid
+   north, which differs from true north by the grid convergence away from
+   the zone's central meridian), and up. Takes the camera with
+   mbvq_c_soundings_camera(). False without soundings or before the view has
+   a size. */
+bool mbvq_c_soundings_axes(struct mbvq_axes *axes);
 
 /* ---- implemented by the Qt half ---- */
 

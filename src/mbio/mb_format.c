@@ -1780,7 +1780,7 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
   }
 
   FILE *checkfp;
-  mb_path parfile;
+  mb_pathplus parfile;
   mb_path dummy;
   int pformat;
   struct stat statbuf;
@@ -3077,7 +3077,7 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
   }
 
   /* finally check for parameter file */
-  sprintf(parfile, "%s.par", filename);
+  snprintf(parfile, sizeof(parfile), "%s.par", filename);
   if (stat(parfile, &statbuf) == 0) {
     if ((checkfp = fopen(parfile, "r")) != NULL) {
       while ((result = fgets(buffer, MBP_FILENAMESIZE, checkfp)) == buffer) {
@@ -3189,12 +3189,32 @@ int mb_datalist_open(int verbose, void **datalist_ptr, char *path, int look_proc
 
     if ((datalist->fp = fopen(path, "r")) == NULL) {
       mb_freed(verbose, __FILE__, __LINE__, (void **)datalist_ptr, error);
+      datalist = NULL;
       status = MB_FAILURE;
       *error = MB_ERROR_OPEN_FAIL;
     }
     else {
-      strcpy(datalist->path, path);
-      datalist->open = true;
+      /* a datalist is text: refuse a binary file, usually a swath file given in
+          place of a datalist (regular files only, a pipe cannot be rewound) */
+      struct stat file_status;
+      if (stat(path, &file_status) == 0 && (file_status.st_mode & S_IFMT) == S_IFREG) {
+        char start[MB_PATH_MAXLINE];
+        const size_t nstart = fread(start, 1, sizeof(start), datalist->fp);
+        rewind(datalist->fp);
+        if (memchr(start, '\0', nstart) != NULL) {
+          fprintf(stderr, "\nMBIO Error: %s is not a datalist but a binary file.\n", path);
+          fprintf(stderr, "To use a single swath file, put its name into a datalist.\n");
+          fclose(datalist->fp);
+          mb_freed(verbose, __FILE__, __LINE__, (void **)datalist_ptr, error);
+          datalist = NULL;
+          status = MB_FAILURE;
+          *error = MB_ERROR_OPEN_FAIL;
+        }
+      }
+      if (status == MB_SUCCESS) {
+        snprintf(datalist->path, sizeof(mb_path), "%s", path);
+        datalist->open = true;
+      }
     }
   }
 
@@ -3402,7 +3422,7 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
   int pformat;
   struct stat file_status;
   int fstat;
-  int file_ok;
+  bool file_ok;
   bool rawspecified = false;
   bool processedspecified = false;
   int istart;
@@ -3477,12 +3497,19 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
             nscan = sscanf(&(buffer[istart]), "%s %d %lf", path, format, weight);
 
             /* get path */
+            file_ok = false;
             if (nscan >= 1 && path[0] != '/' && strrchr(datalist->path, '/') != NULL &&
                 (len = strrchr(datalist->path, '/') - datalist->path + 1) > 1) {
-              strcpy(tmpstr, path);
-              strncpy(path, datalist->path, len);
-              path[len] = '\0';
-              strcat(path, tmpstr);
+              /* skip an entry whose full path does not fit */
+              if (len + strlen(path) >= MB_PATH_MAXLINE) {
+                nscan = 0;
+              }
+              else {
+                strcpy(tmpstr, path);
+                strncpy(path, datalist->path, len);
+                path[len] = '\0';
+                strcat(path, tmpstr);
+              }
             }
 
             /* guess format if no format specified */
@@ -3519,7 +3546,7 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
             if (file_ok) {
               mb_pr_get_ofile(verbose, path, &pfile_specified, pfile, error);
               if (strlen(pfile) > 0 && pfile[0] != '/' && strrchr(path, '/') != NULL &&
-                  (len = strrchr(path, '/') - path + 1) > 1) {
+                  (len = strrchr(path, '/') - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
                 strcpy(tmpstr, pfile);
                 strncpy(pfile, path, len);
                 pfile[len] = '\0';
@@ -3678,7 +3705,7 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
   int pformat;
   struct stat file_status;
   int fstat;
-  int file_ok;
+  bool file_ok;
   bool rawspecified = false;
   bool processedspecified = false;
   bool altnavspecified = false;
@@ -3771,12 +3798,19 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
             }
 
             /* get path */
+            file_ok = false;
             if (nscan >= 1 && path[0] != '/' && strrchr(datalist->path, '/') != NULL &&
                 (len = strrchr(datalist->path, '/') - datalist->path + 1) > 1) {
-              strcpy(tmpstr, path);
-              strncpy(path, datalist->path, len);
-              path[len] = '\0';
-              strcat(path, tmpstr);
+              /* skip an entry whose full path does not fit */
+              if (len + strlen(path) >= MB_PATH_MAXLINE) {
+                nscan = 0;
+              }
+              else {
+                strcpy(tmpstr, path);
+                strncpy(path, datalist->path, len);
+                path[len] = '\0';
+                strcat(path, tmpstr);
+              }
             }
 
             /* guess format if no format specified */
@@ -3813,7 +3847,7 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
             if (file_ok) {
               mb_pr_get_ofile(verbose, path, &pfile_specified, pfile, error);
               if (strlen(pfile) > 0 && pfile[0] != '/' && strrchr(path, '/') != NULL &&
-                  (len = strrchr(path, '/') - path + 1) > 1) {
+                  (len = strrchr(path, '/') - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
                 strcpy(tmpstr, pfile);
                 strncpy(pfile, path, len);
                 pfile[len] = '\0';
@@ -3821,7 +3855,7 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
               }
 
               if (!pfile_specified && *format > 0) {
-                sprintf(pfile, "%sp.mb%d", path, *format);
+                snprintf(pfile, sizeof(pfile), "%sp.mb%d", path, *format);
                 pfile_specified = MB_YES;
               }
 

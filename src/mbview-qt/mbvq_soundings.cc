@@ -30,22 +30,33 @@
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QDoubleSpinBox>
+#include <QFocusEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QMenuBar>
+#include <QPainter>
+#include <QPen>
 #include <QPointer>
+#include <QPolygonF>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
+#include "mbv_input.h"
 #include "mbv_ui.h"
 #include "mbvq.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
+#include "mbvq_input.h"
 
 namespace mbvq {
 
@@ -53,7 +64,9 @@ namespace {
 
 SoundingsWidget *the_widget = nullptr;
 SoundingsWindow *the_window = nullptr;
+SoundingsDock *the_dock = nullptr;
 std::function<void(SoundingsWidget *)> placement;
+std::function<QMainWindow *()> dock_host;
 
 /* Destroyed windows or widgets, hidden; deleted at a safe point (the next
    one, or when the program quits), never by a posted deferred deletion, for
@@ -67,8 +80,12 @@ void delete_closed() {
   closed.clear();
 }
 
-/* the standalone window if there is one, otherwise the widget */
-QWidget *outermost() { return the_window != nullptr ? static_cast<QWidget *>(the_window) : the_widget; }
+/* the dock or the standalone window if there is one, otherwise the widget */
+QWidget *outermost() {
+  if (the_dock != nullptr)
+    return the_dock;
+  return the_window != nullptr ? static_cast<QWidget *>(the_window) : the_widget;
+}
 
 /* the bias sliders in the order of the Motif window */
 const int kBiasOrder[MBVQ_SDG_BIASES] = {MBVQ_SDG_BIAS_HEADING, MBVQ_SDG_BIAS_ROLL, MBVQ_SDG_BIAS_PITCH,
@@ -89,18 +106,121 @@ void set_bias_range(QSlider *slider, int value) {
   slider->setValue(value);
 }
 
-/* the edit modes in the order of the Motif radio box */
-const char *const kEditLabels[MBVQ_SDG_EDIT_MODES] = {"Toggle", "Pick", "Erase", "Restore", "Grab", "Info"};
+/* the edit modes in the order of the Motif radio box, then the lasso */
+const char *const kEditLabels[MBVQ_SDG_EDIT_MODES] = {"Toggle", "Pick", "Erase", "Restore", "Grab", "Info", "Lasso"};
+
+/* the undo keeps at most this many flag changes (6 bytes each), as
+   mbedit-qt: the oldest steps go first, the last one stays */
+constexpr size_t kUndoLimit = 20000000;
+
+/* the undo step of a key of the core (mb3dsoundings_input), named as in
+   mbedit-qt; keys that edit nothing make no step */
+const char *key_step_label(int key) {
+  switch (key) {
+  case 'z':
+  case 'Z':
+  case 'm':
+  case 'M':
+    return "Bad Ping";
+  case 's':
+  case 'S':
+  case 'k':
+  case 'K':
+    return "Good Ping";
+  case 'a':
+  case 'A':
+  case 'j':
+  case 'J':
+    return "Flag Left";
+  case 'd':
+  case 'D':
+  case 'l':
+  case 'L':
+    return "Flag Right";
+  case '!':
+    return "Zero Ping";
+  case 'x':
+  case 'X':
+  case '<':
+  case ',':
+    return "Flag View";
+  case 'c':
+  case 'C':
+  case '>':
+  case '.':
+    return "Unflag View";
+  default:
+    return nullptr;
+  }
+}
+
+/* the undo step of the left button in the edit mode now */
+const char *edit_step_label() {
+  int edit_mode = 0;
+  int mouse_mode = 0;
+  mbvq_c_soundings_modes(&edit_mode, &mouse_mode);
+  return edit_mode >= 0 && edit_mode < MBVQ_SDG_EDIT_MODES ? kEditLabels[edit_mode] : nullptr;
+}
+
+/* The lasso's outline over the soundings view: a child widget that QPainter
+   paints, as the on-screen labels over the views, so it looks the same over
+   every backend's view and adds nothing to the drawing. Yellow and 3 pixels
+   wide as the Grab mode's box, with a black line along its middle that shows
+   on the white background. */
+class LassoOverlay final : public QWidget {
+ public:
+  LassoOverlay(QWidget *view, const std::vector<QPoint> *points) : QWidget(view), points_(points) {
+    setObjectName(QStringLiteral("mbvq_soundings_lasso"));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_NoSystemBackground);
+    setFocusPolicy(Qt::NoFocus);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent *) override {
+    if (points_->size() < 2)
+      return;
+    /* the points are the view's physical pixels */
+    const double ratio = devicePixelRatioF();
+    QPolygonF outline;
+    for (const QPoint &point : *points_)
+      outline << QPointF(point.x() / ratio, point.y() / ratio);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor(255, 255, 0), 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPolyline(outline);
+    painter.setPen(QPen(Qt::black, 1.0));
+    painter.drawPolyline(outline);
+  }
+
+ private:
+  const std::vector<QPoint> *points_;
+};
 
 }  // namespace
 
 SoundingsWindow *soundings_window() { return the_window; }
 
+SoundingsDock *soundings_dock() { return the_dock; }
+
 SoundingsWidget *soundings_widget() { return the_widget; }
 
 void set_soundings_placement(std::function<void(SoundingsWidget *)> place) { placement = std::move(place); }
 
+void set_soundings_dock_host(std::function<QMainWindow *()> host) { dock_host = std::move(host); }
+
 SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("3D Soundings")) {
+
+  /* Edit menu, which Motif does not have: Undo and Redo, with the standard
+     keys (Command+Z and Shift+Command+Z on macOS) */
+  QMenu *edit_menu = new_menu(tr("Edit"));
+  undo_action_ = edit_menu->addAction(tr("Undo"));
+  undo_action_->setShortcut(QKeySequence::Undo);
+  connect(undo_action_, &QAction::triggered, this, [this] { undo(); });
+  redo_action_ = edit_menu->addAction(tr("Redo"));
+  redo_action_->setShortcut(QKeySequence::Redo);
+  connect(redo_action_, &QAction::triggered, this, [this] { redo(); });
+  update_undo_actions();
 
   /* View menu, as in Motif */
   QMenu *view_menu = new_menu(tr("View"));
@@ -111,6 +231,17 @@ SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("
             [toggle](bool on) { mbvq_c_soundings_viewtoggle(toggle, on); });
   };
   add_view(MBVQ_SDG_VIEW_BOUNDINGBOX, "Show Bounding Box");
+  /* not in Motif: the axes over the view */
+  QAction *axes_action = view_menu->addAction(tr("Show Axes"));
+  axes_action->setCheckable(true);
+  axes_action->setChecked(axes_default());
+  connect(axes_action, &QAction::toggled, this, [this](bool shown) {
+    AxesPainter *axes = view_axes(view_);
+    if (axes == nullptr)
+      return;
+    axes->set_shown(shown);
+    view_->update();
+  });
   view_menu->addSeparator();
   add_view(MBVQ_SDG_VIEW_FLAGGED, "Show Flagged Soundings");
   add_view(MBVQ_SDG_VIEW_SECONDARY, "View Secondary Pick Soundings");
@@ -177,8 +308,13 @@ SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("
     if (action == MBVQ_SDG_ACTION_SPARSEVOXELS || action == MBVQ_SDG_ACTION_COLOR ||
         action == MBVQ_SDG_ACTION_OPTIMIZE)
       action_menu->addSeparator();
-    connect(action_menu->addAction(tr(action_labels[action])), &QAction::triggered, this,
-            [action] { mbvq_c_soundings_action(action); });
+    /* a step of the undo: the sparse voxel filters flag soundings */
+    const char *label = action_labels[action];
+    connect(action_menu->addAction(tr(label)), &QAction::triggered, this, [this, action, label] {
+      begin_step(label);
+      mbvq_c_soundings_action(action);
+      end_step();
+    });
   }
 
   QMenu *dismiss_menu = new_menu(tr("Dismiss"));
@@ -293,6 +429,11 @@ SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("
 
   view_ = create_soundings_view(this);
   view_->setMinimumSize(200, 150);
+  view_->installEventFilter(this);
+  if (AxesPainter *axes = view_axes(view_)) {
+    axes->set_source([](struct mbvq_axes *out) { return mbvq_c_soundings_axes(out); });
+    axes->set_shown(axes_default());
+  }
   layout->addWidget(view_, 1);
   set_view_cursor(MBV_CURSOR_TARGET_RED);
   refresh();
@@ -333,6 +474,15 @@ bool SoundingsWidget::prepareToClose(std::function<void()> closed_later) {
 }
 
 void SoundingsWidget::refresh() {
+  /* new soundings, which mb3dsoundings_open() shows through here: the
+     history of those before goes, also from the Edit menu */
+  if (flags_ok_) {
+    uint64_t color = 0;
+    uint64_t mask = 0;
+    mbvq_c_soundings_marks(&color, &mask);
+    if (mask != flags_mask_)
+      clear_undo();
+  }
   int edit_mode = 0;
   int mouse_mode = 0;
   mbvq_c_soundings_modes(&edit_mode, &mouse_mode);
@@ -427,8 +577,298 @@ void SoundingsWidget::set_view_cursor(int cursor) {
 }
 
 void SoundingsWidget::delete_view() {
+  /* the lasso's overlay goes with the view, its child */
+  lasso_.clear();
   delete view_;
   view_ = nullptr;
+}
+
+bool SoundingsWidget::lasso_input(const struct mbv_input_event &event) {
+  int edit_mode = 0;
+  int mouse_mode = 0;
+  mbvq_c_soundings_modes(&edit_mode, &mouse_mode);
+  const bool lasso = edit_mode == MBVQ_SDG_EDIT_LASSO;
+  const QPoint point(event.x, event.y);
+  switch (event.type) {
+  case MBV_INPUT_KEYPRESS:
+    /* h chooses the lasso, as in mbedit-qt (the core has no h key) */
+    if (event.key != 'h' && event.key != 'H')
+      return false;
+    mbvq_c_soundings_edit_mode(MBVQ_SDG_EDIT_LASSO);
+    return true;
+  case MBV_INPUT_PRESS:
+    /* a press ends an outline still being drawn: another button's, or the
+       next after a left release that the view never got */
+    end_lasso();
+    if (!lasso || event.button != 1 || view_ == nullptr)
+      return false;
+    if (lasso_overlay_ == nullptr)
+      lasso_overlay_ = new LassoOverlay(view_, &lasso_);
+    lasso_.push_back(point);
+    lasso_overlay_->setGeometry(view_->rect());
+    lasso_overlay_->show();
+    lasso_overlay_->raise();
+    return true;
+  case MBV_INPUT_MOTION: {
+    if (lasso_.empty())
+      return false;
+    /* a point within a few pixels of the last adds nothing to the outline;
+       only the new piece of the outline is painted again */
+    const QPoint last = lasso_.back();
+    if ((point - last).manhattanLength() >= 3) {
+      lasso_.push_back(point);
+      if (lasso_overlay_ != nullptr) {
+        const double ratio = lasso_overlay_->devicePixelRatioF();
+        const QRectF piece = QRectF(QPointF(last.x() / ratio, last.y() / ratio),
+                                    QPointF(point.x() / ratio, point.y() / ratio))
+                                 .normalized();
+        lasso_overlay_->update(piece.toAlignedRect().adjusted(-3, -3, 3, 3));
+      }
+    }
+    return true;
+  }
+  case MBV_INPUT_RELEASE: {
+    /* the core gets the other buttons' releases, as it got their presses */
+    if (lasso_.empty() || event.button != 1)
+      return false;
+    lasso_.push_back(point);
+    std::vector<int> x;
+    std::vector<int> y;
+    x.reserve(lasso_.size());
+    y.reserve(lasso_.size());
+    for (const QPoint &p : lasso_) {
+      x.push_back(p.x());
+      y.push_back(p.y());
+    }
+    end_lasso();
+    /* a key may have chosen another mode meanwhile: then nothing is flagged */
+    if (lasso)
+      mbvq_c_soundings_lasso(x.data(), y.data(), static_cast<int>(x.size()));
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+void SoundingsWidget::end_lasso() {
+  lasso_.clear();
+  if (lasso_overlay_ != nullptr)
+    lasso_overlay_->hide();
+}
+
+/* An edit is a step of the undo: a left press with its drag up to the
+   release (a click, an Erase or Restore stroke, a Grab box, a lasso), a key
+   outside such a drag, an item of the Action menu. A key inside a drag
+   joins the drag's step. Undo during a drag takes back what it edited so
+   far (undo), so it is on until the release (update_undo_actions). */
+void SoundingsWidget::input(const struct mbv_input_event &event) {
+  const bool left = event.button == 1;
+  if (event.type == MBV_INPUT_PRESS && left) {
+    begin_step(edit_step_label());
+    stroke_ = true;
+    update_undo_actions();
+  }
+  else if (event.type == MBV_INPUT_KEYPRESS && !stroke_) {
+    begin_step(key_step_label(event.key));
+  }
+  if (!lasso_input(event))
+    mb3dsoundings_input(&event);
+  if (event.type == MBV_INPUT_RELEASE && left) {
+    /* the release of a drag that already ended as a step (lost_release)
+       still goes to the core, which edits at it in Grab mode: what it edits
+       is a step named after the edit mode */
+    if (!stroke_)
+      step_label_ = edit_step_label();
+    stroke_ = false;
+    end_step();
+  }
+  else if (event.type == MBV_INPUT_KEYPRESS && !stroke_) {
+    end_step();
+  }
+}
+
+void SoundingsWidget::begin_step(const char *label) {
+  /* edits not yet in a step (after a drag whose release was lost) are a step
+     of their own */
+  stroke_ = false;
+  end_step();
+  step_label_ = label;
+}
+
+void SoundingsWidget::end_step(bool scan) {
+  /* a drag still held keeps its label for what it edits after this */
+  const char *label = step_label_;
+  if (!stroke_)
+    step_label_ = nullptr;
+  uint64_t color = 0;
+  uint64_t mask = 0;
+  mbvq_c_soundings_marks(&color, &mask);
+  const int count = mbvq_c_soundings_flags(nullptr, 0);
+
+  /* other soundings than those of the history (or the first step): a new
+     history, from the flags now */
+  if (!flags_ok_ || mask != flags_mask_ || count != static_cast<int>(flags_.size())) {
+    undo_.clear();
+    redo_.clear();
+    undo_total_ = 0;
+    flags_.assign(static_cast<size_t>(count), 0);
+    mbvq_c_soundings_flags(flags_.data(), count);
+    flags_color_ = color;
+    flags_mask_ = mask;
+    flags_ok_ = true;
+  }
+
+  /* every edit raises the colour mark: without it nothing changed */
+  else if (color != flags_color_ || scan) {
+    flags_color_ = color;
+    flags_now_.resize(static_cast<size_t>(count));
+    mbvq_c_soundings_flags(flags_now_.data(), count);
+    UndoStep step;
+    for (int i = 0; i < count; i++)
+      if (flags_now_[i] != flags_[i]) {
+        step.index.push_back(i);
+        step.before.push_back(flags_[i]);
+        step.after.push_back(flags_now_[i]);
+      }
+    flags_.swap(flags_now_);
+    if (!step.index.empty()) {
+      step.label = label != nullptr ? label : "Edit";
+      undo_total_ += step.index.size();
+      undo_.push_back(std::move(step));
+      redo_.clear();
+      while (undo_total_ > kUndoLimit && undo_.size() > 1) {
+        undo_total_ -= undo_.front().index.size();
+        undo_.erase(undo_.begin());
+      }
+    }
+  }
+  update_undo_actions();
+}
+
+void SoundingsWidget::undo() {
+  end_step(true);
+  if (undo_.empty())
+    return;
+  UndoStep step = std::move(undo_.back());
+  undo_.pop_back();
+  undo_total_ -= step.index.size();
+  apply_step(step, false);
+  redo_.push_back(std::move(step));
+  update_undo_actions();
+}
+
+void SoundingsWidget::redo() {
+  end_step(true);
+  if (redo_.empty())
+    return;
+  UndoStep step = std::move(redo_.back());
+  redo_.pop_back();
+  apply_step(step, true);
+  undo_total_ += step.index.size();
+  undo_.push_back(std::move(step));
+  update_undo_actions();
+}
+
+void SoundingsWidget::apply_step(const UndoStep &step, bool forward) {
+  const std::vector<char> &from = forward ? step.before : step.after;
+  const std::vector<char> &to = forward ? step.after : step.before;
+  const int n = static_cast<int>(step.index.size());
+  const int set = mbvq_c_soundings_setflags(step.index.data(), from.data(), to.data(), n);
+
+  /* the flags as the core set them, those it left aside as they were, and
+     the colour mark it raised, so that this makes no step */
+  for (int k = 0; k < n; k++) {
+    const size_t i = static_cast<size_t>(step.index[k]);
+    if (i < flags_.size() && flags_[i] == from[k])
+      flags_[i] = to[k];
+  }
+  uint64_t mask = 0;
+  mbvq_c_soundings_marks(&flags_color_, &mask);
+
+  /* the status line names the step after the counts the core put there */
+  if (set > 0) {
+    const QString soundings = set == 1 ? tr("1 sounding") : tr("%1 soundings").arg(set);
+    const QString note = (forward ? tr("Redone: %1, %2") : tr("Undone: %1, %2")).arg(tr(step.label), soundings);
+    set_status(status_due_ + QStringLiteral("   ") + note, sliders_due_);
+  }
+}
+
+void SoundingsWidget::clear_undo() {
+  undo_.clear();
+  redo_.clear();
+  undo_total_ = 0;
+  std::vector<char>().swap(flags_);
+  std::vector<char>().swap(flags_now_);
+  flags_ok_ = false;
+  step_label_ = nullptr;
+  stroke_ = false;
+  update_undo_actions();
+}
+
+void SoundingsWidget::update_undo_actions() {
+  /* on during a drag, which may have edited since the last step */
+  undo_action_->setEnabled(!undo_.empty() || stroke_);
+  undo_action_->setText(undo_.empty() ? tr("Undo") : tr("Undo %1").arg(tr(undo_.back().label)));
+  redo_action_->setEnabled(!redo_.empty());
+  redo_action_->setText(redo_.empty() ? tr("Redo") : tr("Redo %1").arg(tr(redo_.back().label)));
+}
+
+/* An outline or a drag whose left release the view will not get ends at
+   the events where the QRhi views let go of their buttons
+   (RhiView::lost_release), for every backend: the view hidden, its window
+   deactivated or blocked, the mouse grab lost, a popup taking the focus.
+   The release, if it comes, goes to the core, which never got the press of
+   an outline. A key pressed with Control (Command on macOS) or Meta is not
+   a key of the core, as under X, where such keys give control characters:
+   a shortcut that did not act, such as Undo with nothing to undo, never
+   acts as the z key (Bad Ping). On Windows Qt reports AltGr as Control and
+   Alt (unless started with -platform windows:altgr): a character typed
+   with it, such as [ on a German keyboard, is a key of the core. */
+bool SoundingsWidget::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == view_) {
+    bool lost = false;
+    switch (event->type()) {
+    case QEvent::KeyPress:
+    case QEvent::KeyRelease: {
+      const auto *key = static_cast<QKeyEvent *>(event);
+      const Qt::KeyboardModifiers modifiers = key->modifiers();
+      bool altgr = false;
+#ifdef _WIN32
+      altgr = (modifiers & Qt::ControlModifier) && (modifiers & Qt::AltModifier) &&
+              !(modifiers & Qt::MetaModifier) && !key->text().isEmpty() && key->text().at(0).isPrint();
+#endif
+      if ((modifiers & (Qt::ControlModifier | Qt::MetaModifier)) && !altgr)
+        return true;
+      break;
+    }
+    case QEvent::UngrabMouse:
+    case QEvent::Hide:
+    case QEvent::WindowDeactivate:
+    case QEvent::WindowBlocked:
+      lost = true;
+      break;
+    case QEvent::FocusOut:
+      lost = static_cast<QFocusEvent *>(event)->reason() == Qt::PopupFocusReason;
+      break;
+    default:
+      break;
+    }
+    if (lost && !lasso_.empty())
+      end_lasso();
+    if (lost && stroke_) {
+      stroke_ = false;
+      end_step();
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void soundings_input(const struct mbv_input_event *event) {
+  if (the_widget != nullptr)
+    the_widget->input(*event);
+  else
+    mb3dsoundings_input(event);
 }
 
 SoundingsWindow::SoundingsWindow(SoundingsWidget *widget) : widget_(widget) {
@@ -442,6 +882,59 @@ SoundingsWindow::SoundingsWindow(SoundingsWidget *widget) : widget_(widget) {
 
 void SoundingsWindow::closeEvent(QCloseEvent *event) {
   /* as Dismiss: hide the window and tell the calling program */
+  event->ignore();
+  widget_->dismiss();
+}
+
+SoundingsDock::SoundingsDock(SoundingsWidget *widget, QMainWindow *host) : QDockWidget(host), widget_(widget) {
+  setObjectName(QStringLiteral("mbvq_soundings_dock"));
+  setWindowTitle(widget->title());
+  connect(widget, &SoundingsWidget::titleChanged, this, &QWidget::setWindowTitle);
+  setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+  setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
+  /* not in the host's menu of docks (its menu bar's context menu): only the
+     core shows the soundings (mbvq_qt_soundings_show), never after the
+     program released them */
+  toggleViewAction()->setVisible(false);
+  /* a dock has no menu bar: the menus go in the widget's own, also on macOS */
+  widget->setMenuBarShown(true);
+  setWidget(widget);
+  /* hidden until mbvq_qt_soundings_show(); floating, with the size of the
+     standalone window, over the middle of the host on its screen */
+  hide();
+  host->addDockWidget(Qt::RightDockWidgetArea, this);
+  setFloating(true);
+  resize(1040, 600);
+  QRect frame(QPoint(0, 0), size());
+  frame.moveCenter(host->frameGeometry().center());
+  if (const QScreen *screen = host->screen()) {
+    const QRect area = screen->availableGeometry();
+    frame.moveRight(std::min(frame.right(), area.right()));
+    frame.moveBottom(std::min(frame.bottom(), area.bottom()));
+    frame.moveLeft(std::max(frame.left(), area.left()));
+    frame.moveTop(std::max(frame.top(), area.top()));
+  }
+  move(frame.topLeft());
+}
+
+SoundingsDock::~SoundingsDock() {
+  /* the host is deleted before the soundings window (the program had not
+     ended it): the soundings move to a window of their own, shown if the
+     dock was, so that the program can still show and end them */
+  if (the_dock != this)
+    return;
+  the_dock = nullptr;
+  if (the_widget != widget_)
+    return;
+  const bool shown = !isHidden();
+  widget_->setMenuBarShown(false);
+  the_window = new SoundingsWindow(widget_);
+  if (shown)
+    the_window->show();
+}
+
+void SoundingsDock::closeEvent(QCloseEvent *event) {
+  /* as Dismiss: hide the dock and tell the calling program */
   event->ignore();
   widget_->dismiss();
 }
@@ -460,8 +953,11 @@ void mbvq_qt_soundings_create(void) {
   if (mbvq::the_widget != nullptr)
     return;
   mbvq::the_widget = new mbvq::SoundingsWidget;
+  QMainWindow *host = nullptr;
   if (mbvq::placement)
     mbvq::placement(mbvq::the_widget);
+  else if (mbvq::dock_host && (host = mbvq::dock_host()) != nullptr)
+    mbvq::the_dock = new mbvq::SoundingsDock(mbvq::the_widget, host);
   else
     mbvq::the_window = new mbvq::SoundingsWindow(mbvq::the_widget);
 }
@@ -472,6 +968,9 @@ void mbvq_qt_soundings_show(void) {
   QWidget *top = mbvq::outermost();
   top->show();
   top->raise();
+  /* a floating dock is a tool window, which showing does not activate */
+  if (top == mbvq::the_dock)
+    top->activateWindow();
   if (mbvq::the_widget->view() != nullptr)
     mbvq::the_widget->view()->setFocus();
   emit mbvq::the_widget->opened();
@@ -485,7 +984,11 @@ void mbvq_qt_soundings_hide(void) {
 }
 
 void mbvq_qt_soundings_released(void) {
-  if (mbvq::the_widget != nullptr && mbvq::the_widget->view() != nullptr)
+  if (mbvq::the_widget == nullptr)
+    return;
+  /* the edits stay with the program; their history goes with the soundings */
+  mbvq::the_widget->clear_undo();
+  if (mbvq::the_widget->view() != nullptr)
     mbvq::release_soundings_view(mbvq::the_widget->view());
 }
 
@@ -499,7 +1002,9 @@ void mbvq_qt_soundings_destroy(void) {
   QWidget *top = mbvq::outermost();
   mbvq::the_widget = nullptr;
   mbvq::the_window = nullptr;
+  mbvq::the_dock = nullptr;
   top->hide();
+  widget->clear_undo();
   widget->delete_view();
   mbvq::closed.push_back(top);
   emit widget->closed();

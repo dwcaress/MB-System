@@ -1,4 +1,4 @@
-.TH mbeditviz-qt 1 "30 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbeditviz-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbeditviz-qt\fP \- Bathymetry editor and patch test tool (Qt6 version).
 
@@ -42,8 +42,9 @@ compatibility context: QRhi is the default where the program is built with
 it, and the legacy OpenGL drawing where it is not. Where QRhi cannot draw at
 the start, a program built with both can start again with the legacy OpenGL
 drawing, except on Apple Silicon (see ENVIRONMENT). The
-map window is described in \fBmbgrdviz\fP(1); its differences under QRhi (the
-Resolution dialog) in \fBmbgrdviz-qt\fP(1). The windows can be resized.
+map window is described in \fBmbgrdviz\fP(1); its differences (the axes and
+north arrow of the View menu, and the Resolution dialog under QRhi) in
+\fBmbgrdviz-qt\fP(1). The windows can be resized.
 
 .SH MB-SYSTEM AUTHORSHIP
 David W. Caress
@@ -196,28 +197,55 @@ the grid and shows it in the map window; Dismiss closes the window.
 Choose the Pick Area mouse mode in the map window and drag a line across the
 data, or pick a region or a navigation track, to show the soundings inside it.
 
+The soundings window is a dock of the map window (not in the Motif
+mbeditviz), with its menus in a bar of its own. It opens floating over the
+map. Dragged by its title onto the left, right or bottom edge of the map
+window it docks there, and a double click on its title floats it again (or,
+while it floats, docks it where it was). Dismiss or its close button hides
+it, and it comes back where it was. On macOS a floating dock stays above the
+map window and is hidden while another program is active.
+
 The edit mode buttons set what the left mouse button does: Toggle flags or
 unflags the sounding nearest the mouse, Pick flags it, Erase flags and Restore
 unflags the soundings the mouse passes over, Grab flags the soundings in a
-dragged rectangle, and Info shows a sounding's file, ping and beam in the
-status line. The middle and right buttons rotate the soundings and change the
+dragged rectangle, Info shows a sounding's file, ping and beam in the status
+line, and Lasso (not in the Motif mbeditviz) flags the soundings inside an
+outline drawn with the left button held down, closed from its end back to its
+start. The middle and right buttons rotate the soundings and change the
 vertical exaggeration, or pan and zoom (Mouse menu, or the buttons beside Reset
 View).
 
 Keys: u or q Toggle, i or w Pick, o or e Erase, p or r Restore, t, [ or {
-Grab, y, ] or } Info. The ping keys act on the ping of the last edited
+Grab, y, ] or } Info, h Lasso. The ping keys act on the ping of the last edited
 sounding: z or m flags and s or k unflags all its soundings, a or j flags its
 soundings on one side of that sounding (beam numbers up to it) and d or l
 those on the other side, and ! sets its soundings to null. x, < or , flags
-and c, > or . unflags all soundings in view.
+and c, > or . unflags all soundings in view. Keys pressed with Control or Meta
+(on macOS Command or Control) are not edit keys; on Windows a character typed
+with AltGr, such as [ on a German keyboard, still is.
+
+The Edit menu (not in the Motif mbeditviz) has Undo and Redo, with the usual
+shortcuts of the system. One click, one Erase or Restore stroke, one Grab
+rectangle or lasso, one key or one Action menu item is one step; Undo during
+a stroke takes back what it changed so far. Undo and Redo set the flags as
+edits do, so the program records them. The history ends when the window is
+dismissed or other soundings are shown in it. It keeps about 20 million flag
+changes, dropping the oldest steps first; the last step always stays, however
+large.
 
 The View menu shows or hides the bounding box, flagged soundings and secondary
 picks, draws profiles, scales with flagged soundings, and colours the
-soundings by flag state, topography, sounding colour or amplitude. The Action
+soundings by flag state, topography, sounding colour or amplitude. Its item
+Show Axes (not in the Motif mbeditviz), checked at the start, shows three
+arrows in the lower left corner of the view, pointing east (X, red), north
+(Y, green) and up (Z, blue); they turn with the soundings. East and north
+are those of the UTM grid that the soundings are shown in: away from the
+zone's central meridian, grid north differs from the true north of the map's
+arrows by the grid convergence. The Action
 menu applies the bias values to the grid, flags soundings in sparse voxels,
 colours the unflagged soundings and optimises the bias values. The Heading,
 Roll and Pitch Bias, Time Lag and Snell Correction sliders set the values; a
-slider's range moves when it reaches an end. Dismiss closes the window.
+slider's range moves when it reaches an end. Dismiss hides the window.
 
 Where the soundings are drawn with QRhi, the Point size box beside the edit
 mode buttons sets their size, from 0.5 to 8 logical pixels in steps of 0.5

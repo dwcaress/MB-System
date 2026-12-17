@@ -670,7 +670,11 @@ The \fBmbprocess\fP commands found in parameter files are:
         for formats recording the sonar gain per beam
         (Kongsberg kmall) or using the sonar's flat
         seafloor gain with the range to normal incidence
-        (Kongsberg .all, formats 58 and 59) [0]
+        (Kongsberg .all, formats 58 and 59, and EM3002
+        data of formats 56 and 57) [0]. Copy EM3002 data
+        of format 56 to format 57 first (mbcopy -F56/57):
+        format 56 files keep neither the reduced sidescan
+        nor the record of what was applied
           0: off
           1: on
    BSLEVELSLOPE mode
@@ -709,7 +713,8 @@ The \fBmbprocess\fP commands found in parameter files are:
              (Francois and Garrison, pH 8), averaged
              from the sonar down to each beam's depth;
              for formats that log their absorption
-             (Kongsberg kmall and .all: 261, 58, 59);
+             (Kongsberg kmall and .all: 261, 58, 59, and
+             EM3002 data of 56 and 57);
              the logged absorption still rebuilds a
              gain the data do not record
    BSLEVELABSORPTIONFILE filename

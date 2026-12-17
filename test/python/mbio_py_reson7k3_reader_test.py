@@ -20,7 +20,8 @@
 """The Reson 7k format 89 reader (mbr_reson7k3.c) on broken and rewritten copies of the
 synthetic *.s7k line of synth_s7k.py: record sizes below the frame header, beam and
 detection counts beyond the arrays, a round trip through the format 89 writer (file
-catalog), and a sequence of 7012 Ping Motion records printed with --debug-record-contents."""
+catalog), pings with a 7610 Sound Velocity record of the same time in a file with a catalog,
+and a sequence of 7012 Ping Motion records printed with --debug-record-contents."""
 
 import os
 import re
@@ -150,6 +151,51 @@ class Reson7k3ReaderTest(unittest.TestCase):
     got = pings(read(copy))
     self.assertEqual([rec.ping_number for rec in got], self.numbers)
     self.assertEqual([rec.time_d for rec in got], [rec.time_d for rec in pings(self.original)])
+
+  def test_catalog_sound_velocity(self):
+    """In a file with a 7300 catalog, which the reader sorts by time, a 7610 Sound Velocity
+    record with the time of a ping does not end the ping before all its records are read
+    (the water column, read last, used to be lost), neither when it stands before the ping
+    in the file, nor when the times within the ping differ by the 4 microseconds that the
+    32-bit seconds can be off and the 7610 record has the later one."""
+    copy = self.path("plain.mb89")
+    subprocess.run([os.path.join(self.utilities, "mbcopy"), "-F89/89", "-I", self.s7k, "-O", copy],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    header = [r for r in records(copy) if rtype(r) == 7200][0]
+    frame = [r for r in records(copy) if rtype(r) == 7300][0][:64]
+
+    def with_catalog(name, late):
+      recs = [header]
+      for record in self.recs:
+        record = bytearray(record)
+        seconds = struct.unpack_from("<f", record, 24)[0]
+        if rtype(record) == 7000:
+          sv = bytearray(S.sound_velocity(S.T0, S.SOUNDSPEED))
+          sv[20:30] = record[20:30]
+          if late:
+            struct.pack_into("<f", sv, 24, seconds + 4.0e-6)
+          recs.append(checksum(sv))
+        elif late and rtype(record) == 7042:
+          struct.pack_into("<f", record, 24, seconds + 4.0e-6)
+          checksum(record)
+        recs.append(record)
+      entries, offset = b"", 0
+      for record in recs:
+        entries += struct.pack("<IQHHH", len(record), offset, rtype(record), 0, 0) + record[20:30]
+        entries += struct.pack("<I", 1) + bytes(16)
+        offset += len(record)
+      catalog = frame + struct.pack("<IHII", 14, 1, len(recs), 0) + entries + bytes(4)
+      struct.pack_into("<I", catalog, 8, len(catalog))
+      struct.pack_into("<IQ", recs[0], len(recs[0]) - 16, len(catalog), offset)
+      checksum(recs[0])
+      return write_records(self.path(name), recs + [checksum(catalog)])
+
+    def water_columns(path):
+      return [(rec.ping_number, rec.water_column is not None) for rec in pings(read(path))]
+    expected = water_columns(self.s7k)
+    self.assertEqual(sum(wc for _, wc in expected), S.NPINGS - len(S.NO_WC))
+    self.assertEqual(water_columns(with_catalog("same_time.s7k", False)), expected)
+    self.assertEqual(water_columns(with_catalog("late_7610.s7k", True)), expected)
 
   def test_ping_motion(self):
     """7012 Ping Motion records are read whole every time (the arrays used to be read only

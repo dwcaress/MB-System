@@ -59,6 +59,9 @@
 // #define MBR_RESON7K3_DEBUG2 1
 // #define MBR_RESON7K3_DEBUG3 1
 
+/* records of a file catalog closer in time than this (seconds) are sorted as simultaneous */
+#define MBR_RESON7K3_SAMETIME 0.0001
+
 /*--------------------------------------------------------------------*/
 int mbr_info_reson7k3(int verbose, int *system, int *beams_bath_max, int *beams_amp_max, int *pixels_ss_max, char *format_name,
                       char *system_name, char *format_description, int *numfile, int *filetype, bool *variable_beams,
@@ -8828,10 +8831,37 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
     result = -1;
   else if (aa->time_d > bb->time_d)
     result = 1;
+
+  /* a non-ping record with the timestamp of a ping (e.g. 7610 SoundVelocity) goes
+     before the ping's records - comparing it as equal would let the sort place it
+     inside the ping, where the reader would end the ping and drop the rest of it */
+  else if (bb->pingrecord)
+    result = -1;
+  else if (aa->pingrecord)
+    result = 1;
+
+  /* other records of equal time stay in file order */
+  else if (aa->sequence < bb->sequence)
+    result = -1;
+  else if (aa->sequence > bb->sequence)
+    result = 1;
   else
     result = 0;
 
   return(result);
+};
+/*--------------------------------------------------------------------*/
+
+int mbr_reson7k3_FileCatalog_compare_time(const void *a, const void *b) {
+  const s7k3_filecatalogdata *aa = (const s7k3_filecatalogdata *) a;
+  const s7k3_filecatalogdata *bb = (const s7k3_filecatalogdata *) b;
+
+  // time order, records of equal time in file order
+  if (aa->time_d < bb->time_d)
+    return(-1);
+  if (aa->time_d > bb->time_d)
+    return(1);
+  return(aa->sequence < bb->sequence ? -1 : (aa->sequence > bb->sequence ? 1 : 0));
 };
 /*--------------------------------------------------------------------*/
 int mbr_reson7k3_rd_FileCatalog(int verbose, char *buffer, void *mbio_ptr, void *store_ptr, int *error){
@@ -8977,6 +9007,19 @@ int mbr_reson7k3_rd_FileCatalog(int verbose, char *buffer, void *mbio_ptr, void 
 // fprintf(stderr, "   %f\n", filecatalogdata->time_d);
       }
     }
+  }
+
+  // the records of a ping should all have the same timestamp, but the seconds are
+  // stored as 32-bit floats, and in some pings the values differ in the last digits
+  // (by up to 11 microseconds in Norbit data) - give records within MBR_RESON7K3_SAMETIME
+  // of each other one time for sorting so that they are not taken for different pings
+  // and no other record is sorted between them
+  qsort((void *)FileCatalog->filecatalogdata, FileCatalog->n,
+        sizeof(s7k3_filecatalogdata), mbr_reson7k3_FileCatalog_compare_time);
+  for (unsigned int i = 1; i < FileCatalog->n; i++) {
+    const double time_d = FileCatalog->filecatalogdata[i - 1].time_d;
+    if (FileCatalog->filecatalogdata[i].time_d - time_d < MBR_RESON7K3_SAMETIME)
+      FileCatalog->filecatalogdata[i].time_d = time_d;
   }
 
   // sort the data records, leaving the FileHeader record in place at the start

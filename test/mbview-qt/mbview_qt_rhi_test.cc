@@ -132,6 +132,11 @@
  *   Every mode takes --watchdog s: its watchdog's limit in seconds (1 to
  *   900; else 10 for the headless modes, 60 with a window, 900 for the
  *   benches), for the runs under Metal's validation layers.
+ *   The modes with a window (--display, --quit and both benches) take
+ *   --axes: the views show their axes or north arrow (mbvq_axes.h), as the
+ *   programs show them; without it none, the library's default. --display
+ *   then compares a view's picture with the offscreen renderer's, which
+ *   draws no axes, outside the axes' corner.
  *   Both benches report the time of the renderer's create() under QRhi.
  *   --display prints it for the map, profile and soundings views after
  *   their first frame (the soundings in their dock) and for the soundings
@@ -216,6 +221,7 @@ extern "C" {
 #include "mbv_input.h"
 #include "mbv_render.h"
 #include "mbvq.h"
+#include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
 #include "mbvq_profile.h"
@@ -327,7 +333,9 @@ bool open_grid(const Grid &grid, const char *grdfile, size_t *instance, bool *pr
   float nodatavalue = -99999.0f;
   int nxy = grid.columns * grid.rows, n_columns = grid.columns, n_rows = grid.rows;
   double zmin = 1.0e9, zmax = -1.0e9, xmin = grid.xmin, xmax = grid.xmax, ymin = grid.ymin, ymax = grid.ymax;
-  double dx = (grid.xmax - grid.xmin) / (grid.columns - 1), dy = (grid.ymax - grid.ymin) / (grid.rows - 1);
+  /* one column or row has no spacing: that of the default grid then */
+  double dx = grid.columns > 1 ? (grid.xmax - grid.xmin) / (grid.columns - 1) : 0.2 / 240;
+  double dy = grid.rows > 1 ? (grid.ymax - grid.ymin) / (grid.rows - 1) : 0.15 / 180;
   float *values = nullptr;
   std::vector<float> synthetic;
   if (grdfile != nullptr) {
@@ -7753,6 +7761,44 @@ void model_profile_files() {
   mb3dsoundings_end(0, &error);
 }
 
+/* A map opened in the slot of a closed one has no profile: mbview_destroy()
+   frees the profile's points and clears their count. The first map gets its
+   profile as in the programs, from a left drag in the move mode through the
+   core's input, released away from the press. The second map's profile
+   window is shown before any pick; with the first map's count left, drawing
+   it would read the points through a null pointer, which ends the test. */
+void null_profile_slot() {
+  Grid grid;
+  size_t first = MBV_NO_WINDOW;
+  check(open_grid(grid, nullptr, &first), "Null: a map to pick a profile in");
+  const mbvq::RenderOptions options;
+  {
+    /* a frame gives the core the size and the camera of the picks */
+    mbvq::OffscreenRenderer map(mbvq::OffscreenRenderer::Api::Null);
+    map.render_map(first, 640, 480, options, nullptr);
+  }
+  core_drag(first, MBV_MOUSE_MOVE, 1, 8, 10);
+  const struct mbv_input_event release = {MBV_INPUT_RELEASE, 1, 200, 280, 0};
+  mbview_input(first, &release);
+  const bool two_point = data_of(first)->pick_type == MBV_PICK_TWOPOINT;
+  const int picked = data_of(first)->profile.npoints;
+  close_instance(first);
+
+  size_t second = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &second);
+  const struct mbview_struct *data = data_of(second);
+  check(two_point && picked > 2 && opened && second == first && data->profile.npoints == 0 &&
+            data->profile.points == nullptr,
+        "Null: a map opened in the slot of a closed one, whose two-point pick had a profile of " +
+            std::to_string(picked) + " points, has no profile (" + std::to_string(data->profile.npoints) + " points)");
+  mbvq_c_profile_show(second, true);
+  mbvq::OffscreenRenderer profile(mbvq::OffscreenRenderer::Api::Null);
+  const bool drawn = profile.render_profile(second, 600, 200, options, nullptr);
+  check(drawn && !profile.stats().failed, "Null: its profile window, shown before any pick, draws");
+  mbvq_c_profile_show(second, false);
+  close_instance(second);
+}
+
 /* 7a: each renderer times its create() into RenderStats::create_ms: -1
    before a renderer was made, set after the first frame of the map, profile
    and soundings renderers, and again by a renderer made anew after
@@ -7766,9 +7812,6 @@ void null_create_time() {
   Grid grid;
   size_t instance = MBV_NO_WINDOW;
   check(open_grid(grid, nullptr, &instance), "7a Null: a map for the renderers' create() times");
-  /* the map's slot may have held a profile: mbview_destroy frees its points
-     but leaves their count, so the picks go first, which clears it */
-  mbview_clearpicks(instance);
   mbvq_c_profile_show(instance, true);
   make_sdg(40, 25, 7);
   open_sdg();
@@ -11449,6 +11492,41 @@ void null_gpu_zoom() {
   close_instance(instance);
 }
 
+/* grids of one column or one row, as mbeditviz makes them where its cell size
+   is larger than the area in that direction: a map of them draws, without a
+   triangle and with the whole grid in view. mbview_viewbounds() steps from the
+   first column and row to the last, here the same one, and must end */
+void null_thin_grids() {
+  for (const bool one_column : {true, false})
+    for (const bool mode3d : {false, true}) {
+      Grid grid;
+      grid.holes = false;
+      grid.mode3d = mode3d;
+      if (one_column) {
+        grid.columns = 1;
+        grid.xmax = grid.xmin;
+      }
+      else {
+        grid.rows = 1;
+        grid.ymax = grid.ymin;
+      }
+      const std::string what = std::string("a grid of one ") + (one_column ? "column" : "row") +
+                               (mode3d ? " in 3D" : " in 2D");
+      size_t instance = MBV_NO_WINDOW;
+      check(open_grid(grid, nullptr, &instance), what + " opens");
+      mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+      const bool drawn = renderer.render_map(instance, 320, 240, mbvq::RenderOptions(), nullptr);
+      const mbvq::RenderStats stats = renderer.stats();
+      const int *bounds = data_of(instance)->viewbounds;
+      check(drawn && !stats.failed && stats.fills > 0 && stats.triangles == 0 && bounds[0] == 0 &&
+                bounds[1] == grid.columns - 1 && bounds[2] == 0 && bounds[3] == grid.rows - 1,
+            what + " draws, with " + std::to_string(stats.triangles) + " triangles and columns " +
+                std::to_string(bounds[0]) + " to " + std::to_string(bounds[1]) + " and rows " +
+                std::to_string(bounds[2]) + " to " + std::to_string(bounds[3]) + " in view");
+      close_instance(instance);
+    }
+}
+
 /*--------------------------------------------------------------------*/
 int test_render_null() {
   mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
@@ -11627,6 +11705,8 @@ int test_render_null() {
   null_meshes();
   null_soundings();
   null_failures();
+  /* a map in the slot of a closed one that had a profile */
+  null_profile_slot();
   /* 7a: the renderers' create() times */
   null_create_time();
   /* 7b: the profile mode after fills that hide it, and the profile lines
@@ -11650,6 +11730,8 @@ int test_render_null() {
   null_splat_failures();
   splat_native_failures(mbvq::OffscreenRenderer::Api::Null, "Null");
   null_splat_gate();
+  /* grids of one column or one row */
+  null_thin_grids();
   return result();
 }
 
@@ -14841,8 +14923,9 @@ int npoints_of(const struct mbview_struct *data) { return data->profile.npoints;
    ratio, with the program's point size and splat mode (7d2); both Metal, so
    the same pixels (design 16), and both splatted or neither (the view's
    statistics of the grabbed frame against the offscreen renderer's).
-   Elsewhere skipped. The check is named by the sub-PR that asks for it (6d
-   unless given). */
+   Elsewhere skipped. Where the view shows its axes (--axes), which the
+   offscreen renderer does not draw, their corner (axes_rect()) is left out.
+   The check is named by the sub-PR that asks for it (6d unless given). */
 void same_as_offscreen(QRhiWidget *view, const QImage &picture, double ratio, const std::string &what,
                        const std::function<bool(mbvq::OffscreenRenderer &, const mbvq::RenderOptions &, QImage *)> &render,
                        const std::string &part = "6d") {
@@ -14859,11 +14942,18 @@ void same_as_offscreen(QRhiWidget *view, const QImage &picture, double ratio, co
   const bool view_splat = mbvq::view_stats(view).splat;
   const bool drawn = offscreen.valid() && render(offscreen, options, &c);
   const bool offscreen_splat = offscreen.stats().splat;
-  const int differ = drawn ? differing(picture, c) : -1;
+  int differ = drawn ? differing(picture, c) : -1;
+  const mbvq::AxesPainter *axes = mbvq::view_axes(view);
+  const bool corner = axes != nullptr && axes->shown();
+  if (corner && differ > 0) {
+    const QRect rect = mbvq::axes_rect(picture.size(), ratio);
+    differ -= differing(picture.copy(rect), c.copy(rect));
+  }
   check(drawn && differ == 0 && offscreen_splat == view_splat,
         part + ": " + what + " view's picture (grabFramebuffer, " + std::to_string(picture.width()) + " x " +
             std::to_string(picture.height()) + ") equals the offscreen renderer's at its size and ratio " +
-            text("%.2f", ratio) + " (" + std::to_string(differ) + " px differ; splat " +
+            text("%.2f", ratio) + (corner ? ", the axes' corner left out" : "") + " (" + std::to_string(differ) +
+            " px differ; splat " +
             std::to_string(view_splat ? 1 : 0) + " in the view, " + std::to_string(offscreen_splat ? 1 : 0) +
             " offscreen)");
 }
@@ -18407,9 +18497,12 @@ int main(int argc, char **argv) {
   mbvq::Splat splat = mbvq::Splat::Auto;
   bool splat_given = false;
   int watchdog = 0;
+  bool axes = false;
   for (int i = quit || soundings_bench ? 3 : 2; i < argc; i++) {
     if (std::strcmp(argv[i], "--3d") == 0)
       mode3d = true;
+    else if (std::strcmp(argv[i], "--axes") == 0)
+      axes = true;
     else if (quit && std::strcmp(argv[i], "--maps-only") == 0)
       maps_only = true;
     else if (std::strcmp(argv[i], "--save") == 0 && i + 1 < argc)
@@ -18486,6 +18579,9 @@ int main(int argc, char **argv) {
     sounding_count = 0;
   const bool bench_mode = std::strcmp(mode, "--bench") == 0 || soundings_bench;
   const bool display = std::strcmp(mode, "--display") == 0 || quit || bench_mode;
+  /* the axes only in the modes with a window */
+  if (axes && !display)
+    arguments = false;
   const bool known = arguments &&
                      (std::strcmp(mode, "--model") == 0 || std::strcmp(mode, "--widgets") == 0 ||
                       std::strcmp(mode, "--render-null") == 0 || std::strcmp(mode, "--render-metal") == 0 ||
@@ -18498,7 +18594,7 @@ int main(int argc, char **argv) {
                          "[--point-size p] [--splat auto|off|on]] [grid] "
                          "| --bench [--3d] [--frames n] [--size WxH] [--nav list] [--gis N] [grid] "
                          "| --bench-soundings n [--frames n] [--point-size p] [--splat auto|off|on] [--files k] "
-                         "[--order pings|tiles]; every mode also [--watchdog s]\n");
+                         "[--order pings|tiles]; every mode also [--watchdog s], those with a window [--axes]\n");
     return 2;
   }
   /* the bench of the legacy OpenGL backend needs it: a build without it
@@ -18540,6 +18636,7 @@ int main(int argc, char **argv) {
   initial_backend = mbvq::backend();
   initial_api = mbvq::rhi_api();
   mbvq::set_backend(backend, api);
+  mbvq::set_axes_default(axes);
   /* the program's own arguments stay away from Qt, whose X11 platform would
      take the one after --display for the name of a display */
   int qt_argc = 1;

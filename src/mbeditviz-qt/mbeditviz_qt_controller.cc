@@ -29,6 +29,7 @@
 #include <QDialog>
 #include <QFile>
 #include <QLabel>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QTimer>
@@ -197,6 +198,12 @@ bool SwathController::prepareToClose() {
   /* as the Motif Quit: unload the files (unlocking them) */
   mbeditviz_qt_quit();
   return true;
+}
+
+QMainWindow *SwathController::mapWindow() const {
+  /* mbview_init() sets the instance of the map; MBV_NO_WINDOW and other
+     instances without a window give nullptr (mbvq::window) */
+  return qobject_cast<QMainWindow *>(mbvq::window(mbev_instance));
 }
 
 void SwathController::about() {

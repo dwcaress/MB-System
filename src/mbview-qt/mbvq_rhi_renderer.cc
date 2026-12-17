@@ -129,6 +129,8 @@ void BatchRenderer::release_batch_part() {
 
 void BatchRenderer::release_fixed() {
   release_view_pipelines();
+  release_corner();
+  corner_failed_ = QSize();
   for (auto &pipeline : pipelines_) {
     pipeline[0].reset();
     pipeline[1].reset();
@@ -136,6 +138,19 @@ void BatchRenderer::release_fixed() {
   bindings_.reset();
   uniforms_.reset();
   slot_capacity_ = 0;
+}
+
+void BatchRenderer::release_corner() {
+  /* the pipeline before the bindings it names, they before the texture */
+  corner_.pipeline.reset();
+  corner_.bindings.reset();
+  corner_.texture.reset();
+  corner_.sampler.reset();
+  corner_.quad.reset();
+  corner_.picture = 0;
+  corner_.rect = QRect();
+  corner_.pixels = QSize();
+  corner_.drawn = false;
 }
 
 std::unique_ptr<QRhiBuffer> BatchRenderer::make_buffer(QRhiBuffer::UsageFlags usage, quint32 size,
@@ -153,6 +168,8 @@ int BatchRenderer::fixed_resources() const {
   n += bindings_ != nullptr;
   n += uniforms_ != nullptr;
   n += pass_ != nullptr;
+  n += (corner_.pipeline != nullptr) + (corner_.bindings != nullptr) + (corner_.sampler != nullptr) +
+       (corner_.quad != nullptr) + (corner_.texture != nullptr);
   return n;
 }
 
@@ -822,6 +839,122 @@ bool BatchRenderer::slot_floats(int slot, float out[kSlotBytes / sizeof(float)])
 }
 
 void BatchRenderer::record_view(QRhiCommandBuffer *, QSize, const DrawItem &, int) {}
+
+/*--------------------------------------------------------------------*/
+bool BatchRenderer::make_corner(QSize size) {
+  if (corner_.pipeline != nullptr && corner_.texture->pixelSize() == size)
+    return true;
+  if (pass_ == nullptr)
+    return false;
+  if (corner_.sampler == nullptr) {
+    corner_.sampler.reset(rhi_->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
+                                           QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+    if (!corner_.sampler->create()) {
+      corner_.sampler.reset();
+      return false;
+    }
+  }
+  if (corner_.quad == nullptr) {
+    if ((corner_.quad = make_buffer(QRhiBuffer::VertexBuffer, 16 * sizeof(float), QRhiBuffer::Dynamic)) == nullptr)
+      return false;
+    /* written by the next set_corner() */
+    corner_.rect = QRect();
+  }
+
+  /* the texture of the picture's size, and the bindings and pipeline that
+     name it (the pipeline first, the bindings before the texture) */
+  corner_.pipeline.reset();
+  corner_.bindings.reset();
+  corner_.texture.reset(rhi_->newTexture(QRhiTexture::RGBA8, size));
+  corner_.picture = 0;
+  if (!corner_.texture->create()) {
+    corner_.texture.reset();
+    return false;
+  }
+  corner_.bindings.reset(rhi_->newShaderResourceBindings());
+  corner_.bindings->setBindings({QRhiShaderResourceBinding::sampledTexture(
+      1, QRhiShaderResourceBinding::FragmentStage, corner_.texture.get(), corner_.sampler.get())});
+  if (!corner_.bindings->create()) {
+    corner_.bindings.reset();
+    return false;
+  }
+  std::unique_ptr<QRhiGraphicsPipeline> pipeline(rhi_->newGraphicsPipeline());
+  pipeline->setShaderStages({{QRhiShaderStage::Vertex, load_shader(":/mbvq/mbvq_corner.vert.qsb")},
+                             {QRhiShaderStage::Fragment, load_shader(":/mbvq/mbvq_corner.frag.qsb")}});
+  /* per corner its position (normalized device coordinates) and texture
+     coordinates */
+  QRhiVertexInputLayout layout;
+  layout.setBindings({{4 * sizeof(float)}});
+  layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float2, 0},
+                        {0, 1, QRhiVertexInputAttribute::Float2, 2 * sizeof(float)}});
+  pipeline->setVertexInputLayout(layout);
+  pipeline->setShaderResourceBindings(corner_.bindings.get());
+  pipeline->setRenderPassDescriptor(pass_.get());
+  pipeline->setSampleCount(samples_);
+  pipeline->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+  /* the picture's colours are premultiplied by its alpha; no depth test */
+  QRhiGraphicsPipeline::TargetBlend blend;
+  blend.enable = true;
+  blend.srcColor = QRhiGraphicsPipeline::One;
+  blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  blend.srcAlpha = QRhiGraphicsPipeline::One;
+  blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  pipeline->setTargetBlends({blend});
+  if (!pipeline->create())
+    return false;
+  corner_.pipeline = std::move(pipeline);
+  return true;
+}
+
+bool BatchRenderer::set_corner(QRhiResourceUpdateBatch *updates, const QImage &picture, QRect rect, QSize pixels) {
+  corner_.drawn = false;
+  if (picture.isNull() || rect.isEmpty() || pixels.isEmpty())
+    return true;
+  /* a size whose resources could not be made is not tried in every frame */
+  if (picture.size() == corner_failed_)
+    return false;
+  if (picture.size() != rect.size() || picture.format() != QImage::Format_RGBA8888_Premultiplied ||
+      !make_corner(picture.size())) {
+    release_corner();
+    corner_failed_ = picture.size();
+    return false;
+  }
+  if (picture.cacheKey() != corner_.picture) {
+    updates->uploadTexture(corner_.texture.get(), picture);
+    corner_.picture = picture.cacheKey();
+  }
+  /* the quad's corners in normalized device coordinates, whose y points up
+     except on Vulkan; the texture's first row at the top */
+  if (rect != corner_.rect || pixels != corner_.pixels) {
+    const float width = static_cast<float>(pixels.width());
+    const float height = static_cast<float>(pixels.height());
+    const float up = rhi_->isYUpInNDC() ? 1.0f : -1.0f;
+    const float left = -1.0f + 2.0f * static_cast<float>(rect.left()) / width;
+    const float right = -1.0f + 2.0f * static_cast<float>(rect.left() + rect.width()) / width;
+    const float top = up * (1.0f - 2.0f * static_cast<float>(rect.top()) / height);
+    const float bottom = up * (1.0f - 2.0f * static_cast<float>(rect.top() + rect.height()) / height);
+    const float quad[16] = {left, top, 0.0f, 0.0f, left, bottom, 0.0f, 1.0f,
+                            right, top, 1.0f, 0.0f, right, bottom, 1.0f, 1.0f};
+    updates->updateDynamicBuffer(corner_.quad.get(), 0, sizeof(quad), quad);
+    corner_.rect = rect;
+    corner_.pixels = pixels;
+  }
+  corner_.drawn = true;
+  return true;
+}
+
+void BatchRenderer::record_corner(QRhiCommandBuffer *cb) {
+  if (!corner_.drawn)
+    return;
+  cb->setGraphicsPipeline(corner_.pipeline.get());
+  /* after every pipeline: Vulkan takes the scissor from the viewport */
+  cb->setViewport(QRhiViewport(0, 0, static_cast<float>(corner_.pixels.width()),
+                               static_cast<float>(corner_.pixels.height())));
+  cb->setShaderResources(corner_.bindings.get());
+  const QRhiCommandBuffer::VertexInput input(corner_.quad.get(), 0);
+  cb->setVertexInput(0, 1, &input);
+  cb->draw(4);
+}
 
 QRhiResourceUpdateBatch *BatchRenderer::compute(QRhiCommandBuffer *, QRhiResourceUpdateBatch *updates, QSize) {
   return updates;
