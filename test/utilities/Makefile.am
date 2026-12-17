@@ -5,6 +5,9 @@ TESTS =
 # if HAVE_PYTHON
 check_SCRIPTS =
 
+TESTS += em3002_backscatter_test.py
+check_SCRIPTS += em3002_backscatter_test.py
+
 TESTS += kmall_backscatter_test.py
 check_SCRIPTS += kmall_backscatter_test.py
 
