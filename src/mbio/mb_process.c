@@ -154,6 +154,17 @@ int mb_pr_checkstatus(int verbose, char *file, int *prstatus, int *error) {
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Last folder separator of a path: '/', or on Windows also '\\'. */
+static char *mb_pr_lastslash(const char *path) {
+	char *lastslash = strrchr(path, '/');
+#ifdef _WIN32
+	char *lastbackslash = strrchr(path, '\\');
+	if (lastbackslash != NULL && (lastslash == NULL || lastbackslash > lastslash))
+		lastslash = lastbackslash;
+#endif
+	return lastslash;
+}
+/*--------------------------------------------------------------------*/
 int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_struct *process, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -960,7 +971,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 
 	/* Make output file global if local */
 	if (process->mbp_ofile[0] != '/' && process->mbp_ofile[1] != ':') {
-		char *lastslash = strrchr(process->mbp_ifile, '/');
+		char *lastslash = mb_pr_lastslash(process->mbp_ifile);
 		if (lastslash != NULL) {
 			strcpy(dummy, process->mbp_ofile);
 			strcpy(process->mbp_ofile, process->mbp_ifile);
@@ -1048,90 +1059,90 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 
 		/* reset navadj file */
 		char *lastslash;
-		if ((lastslash = strrchr(process->mbp_navadjfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_navadjfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_navadjfile, dummy);
 		}
 
 		/* reset nav file */
-		if ((lastslash = strrchr(process->mbp_navfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_navfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_navfile, dummy);
 		}
 
 		/* reset edit file */
-		if ((lastslash = strrchr(process->mbp_editfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_editfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_editfile, dummy);
 		}
 
 		/* reset static file */
-		if ((lastslash = strrchr(process->mbp_staticfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_staticfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_staticfile, dummy);
 		}
 
 		/* reset attitude file */
-		if ((lastslash = strrchr(process->mbp_attitudefile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_attitudefile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_attitudefile, dummy);
 		}
 
 		/* reset sensordepth file */
-		if ((lastslash = strrchr(process->mbp_sensordepthfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_sensordepthfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_sensordepthfile, dummy);
 		}
 
 		/* reset tide file */
-		if ((lastslash = strrchr(process->mbp_tidefile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_tidefile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_tidefile, dummy);
 		}
 
 		/* reset ampcorr file */
-		if ((lastslash = strrchr(process->mbp_ampcorrfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_ampcorrfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_ampcorrfile, dummy);
 		}
 
 		/* reset sscorr file */
-		if ((lastslash = strrchr(process->mbp_sscorrfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_sscorrfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_sscorrfile, dummy);
 		}
 
 		/* reset mbp_ampsscorr_topo file */
-		if ((lastslash = strrchr(process->mbp_ampsscorr_topofile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_ampsscorr_topofile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_ampsscorr_topofile, dummy);
 		}
 
 		/* reset theme correction files */
-		if ((lastslash = strrchr(process->mbp_ampcorr_themefile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_ampcorr_themefile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_ampcorr_themefile, dummy);
 		}
-		if ((lastslash = strrchr(process->mbp_sscorr_themefile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_sscorr_themefile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_sscorr_themefile, dummy);
 		}
 
 		/* reset bspattern file */
-		if ((lastslash = strrchr(process->mbp_bspattern_file, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_bspattern_file)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_bspattern_file, dummy);
 		}
 
 		/* reset CTD cast file */
-		if ((lastslash = strrchr(process->mbp_bslevel_absorptionfile, '/')) != NULL && strlen(lastslash) > 1) {
+		if ((lastslash = mb_pr_lastslash(process->mbp_bslevel_absorptionfile)) != NULL && strlen(lastslash) > 1) {
 			strcpy(dummy, &(lastslash[1]));
 			strcpy(process->mbp_bslevel_absorptionfile, dummy);
 		}
 	}
 
 	/* Now make filenames global if local */
-	char *lastslash = strrchr(process->mbp_ifile, '/');
+	char *lastslash = mb_pr_lastslash(process->mbp_ifile);
 	const int len = lastslash - process->mbp_ifile + 1;
 
 	/* reset navadj file */
@@ -1587,12 +1598,9 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 
 	/* try to avoid absolute pathnames - get pwd; on Windows a path may also
 	   use backslashes and start with a drive letter */
-	char *lastslash = strrchr(file, '/');
+	char *lastslash = mb_pr_lastslash(file);
 	bool absolute = file[0] == '/';
 #ifdef _WIN32
-	char *lastbackslash = strrchr(file, '\\');
-	if (lastbackslash != NULL && (lastslash == NULL || lastbackslash > lastslash))
-		lastslash = lastbackslash;
 	if (file[0] == '\\' || (file[0] != '\0' && file[1] == ':'))
 		absolute = true;
 #endif
@@ -1607,12 +1615,7 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		if (lastslash != NULL) {
 			strcat(pwd, "/");
 			strcat(pwd, file);
-			lastslash = strrchr(pwd, '/');
-#ifdef _WIN32
-			lastbackslash = strrchr(pwd, '\\');
-			if (lastbackslash != NULL && lastbackslash > lastslash)
-				lastslash = lastbackslash;
-#endif
+			lastslash = mb_pr_lastslash(pwd);
 			pwd[strlen(pwd) - strlen(lastslash)] = '\0';
     }
 	}
