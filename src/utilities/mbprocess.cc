@@ -842,7 +842,6 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   bool variable_beams = false;
   bool traveltime = false;
   bool beam_flagging = false;
-  char mbp_pfile[MBP_FILENAMESIZE];
   FILE *tfp;
   int nnav = 0;
   int nanav = 0;
@@ -7055,7 +7054,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MB_PR_TOPOGRID_NUM_MAX; i++) {
           if (grids_read[i] && grids_countSinceUsed[i] > MB_PR_TOPOGRID_NONUSE_MAX) {
             mb_freed(verbose, __FILE__, __LINE__, (void **)&grids[i].data, &error);
-            memset(&grids[i], 0, sizeof(struct mbprocess_grid_struct));
+            grids[i] = mbprocess_grid_struct();
             grids_read[i] = false;
             grids_countSinceUsed[i] = 0;
           }
@@ -7066,20 +7065,16 @@ int main(int argc, char **argv) {
           // find the first available grid slot or delete a grid to make room
           int igrid_use = -1;
           int igrid_delete = -1;
-          int largest_count_since_used = -1;
           for (int i = 0; i < MB_PR_TOPOGRID_NUM_MAX && igrid_use == -1; i++) {
             if (!grids_read[i]) {
               igrid_use = i;
-            } else {
-              if (grids_countSinceUsed[i] > largest_count_since_used) {
-                largest_count_since_used = grids_countSinceUsed[i];
-                igrid_delete = i;
-              }
+            } else if (igrid_delete < 0 || grids_countSinceUsed[i] > grids_countSinceUsed[igrid_delete]) {
+              igrid_delete = i;
             }
           }
           if (igrid_use < 0 && igrid_delete >= 0) {
             mb_freed(verbose, __FILE__, __LINE__, (void **)&grids[igrid_delete].data, &error);
-            memset(&grids[igrid_delete], 0, sizeof(struct mbprocess_grid_struct));
+            grids[igrid_delete] = mbprocess_grid_struct();
             grids_read[igrid_delete] = false;
             grids_countSinceUsed[igrid_delete] = 0;
             igrid_use = igrid_delete;
@@ -7133,11 +7128,14 @@ int main(int argc, char **argv) {
             // let the files already started finish, and unlock them and this one, before stopping
             for (unsigned int ithread = 0; ithread < n_thread_set; ithread++) {
               mbprocessThreads[ithread].join();
-              if (uselockfiles)
+              if (uselockfiles) {
+                locked_files[ithread] = nullptr;
                 mb_pr_unlockswathfile(verbose, processPars[ithread].mbp_ifile, MBP_LOCK_PROCESS, program_name,
                                       &thread_error[ithread]);
+              }
             }
             if (uselockfiles) {
+              locked_files[n_thread_set] = nullptr;
               int unlock_error = MB_ERROR_NO_ERROR;
               mb_pr_unlockswathfile(verbose, process->mbp_ifile, MBP_LOCK_PROCESS, program_name, &unlock_error);
             }
@@ -7188,7 +7186,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < MB_PR_TOPOGRID_NUM_MAX; i++) {
     if (grids_read[i]) {
       mb_freed(verbose, __FILE__, __LINE__, (void **)&grids[i].data, &error);
-      memset(&grids[i], 0, sizeof(struct mbprocess_grid_struct));
+      grids[i] = mbprocess_grid_struct();
       grids_read[i] = false;
       grids_countSinceUsed[i] = 0;
     }
