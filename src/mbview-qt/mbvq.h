@@ -39,6 +39,7 @@
 #include <utility>
 #include <vector>
 
+class QMainWindow;
 class QString;
 class QWidget;
 
@@ -160,6 +161,17 @@ void start(int verbose);
    shows and removes the widget; a host never deletes it. */
 void set_map_placement(std::function<void(MapWidget *)> place);
 void set_soundings_placement(std::function<void(SoundingsWidget *)> place);
+
+/* For a program without a soundings placement: the main window (as a map
+   window of the library) whose dock the 3D soundings window becomes, asked
+   when the window is made. The dock opens floating; dragged onto the left,
+   right or bottom edge of that main window it docks there, and a double
+   click on its title floats it again. Its menus are in a bar of its own.
+   Without a function, or where it gives nullptr, the soundings get a window
+   of their own. Should the main window be deleted before the soundings
+   window, the soundings move to a window of their own, shown if the dock
+   was. */
+void set_soundings_dock_host(std::function<QMainWindow *()> host);
 
 /* the window of an mbview instance, or its widget if a host placed it;
    nullptr if it has none */
