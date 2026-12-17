@@ -92,9 +92,9 @@ class MbinfoTest(unittest.TestCase):
     # the acquisition parameters of the raw range and angle datagram.
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                        'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
-    output = subprocess.check_output([self.cmd, '-I' + src]).decode()
+    output = subprocess.check_output([self.cmd, '-I' + src], text=True)
     self.assertNotIn('Backscatter:', output)
-    output = subprocess.check_output([self.cmd, '-I' + src, '--backscatter']).decode()
+    output = subprocess.check_output([self.cmd, '-I' + src, '--backscatter'], text=True)
     self.assertIn('Backscatter:', output)
     # without XYZ 88 detection info bit 4 (2011 file) the beam amplitude is range loss only
     self.assertIn('Applied to beam amplitude (2 pings):  source level, receiver sensitivity, range loss\n',

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <string>
 
 #include "mb_define.h"
@@ -28,8 +29,11 @@ TEST(MbVersion, Basic) {
             mb_version(verbose, version_string, &version_id, &version_major,
                        &version_minor, &version_archive, &error));
   EXPECT_EQ(MB_ERROR_NO_ERROR, error);
-  EXPECT_THAT(version_string,
-              testing::ContainsRegex("^[0-9]+[.][0-9]+[.][0-9]+"));
+  // std::regex: GoogleTest's own regular expressions on Windows have no
+  // bracket expressions
+  EXPECT_TRUE(std::regex_search(version_string,
+                                std::regex("^[0-9]+[.][0-9]+[.][0-9]+")))
+      << version_string;
   EXPECT_GE(version_id, 50700009);
   EXPECT_LT(version_id, 70000000);
   EXPECT_GE(version_major, 4);
@@ -63,6 +67,28 @@ TEST(MbDefaultDefaults, Basic) {
   EXPECT_DOUBLE_EQ(1.0, timegap);
 }
 
+namespace {
+
+// setenv() and unsetenv() are POSIX; Windows has _putenv_s(), where an
+// empty value removes the variable.
+int SetEnv(const char *name, const char *value) {
+#ifdef _WIN32
+  return _putenv_s(name, value);
+#else
+  return setenv(name, value, 1);
+#endif
+}
+
+void UnsetEnv(const char *name) {
+#ifdef _WIN32
+  _putenv_s(name, "");
+#else
+  unsetenv(name);
+#endif
+}
+
+}  // namespace
+
 // Test the functions that read ~/.mbio_defaults, with HOME set to a
 // temporary directory holding a file in the form written by mbdefaults.
 class MbioDefaultsFileTest : public testing::Test {
@@ -75,7 +101,7 @@ class MbioDefaultsFileTest : public testing::Test {
     dir_ = std::filesystem::temp_directory_path() / "mb_defaults_test_home";
     std::filesystem::remove_all(dir_);
     std::filesystem::create_directories(dir_);
-    ASSERT_EQ(0, setenv("HOME", dir_.string().c_str(), 1));
+    ASSERT_EQ(0, SetEnv("HOME", dir_.string().c_str()));
     std::ofstream out(dir_ / ".mbio_defaults");
     out << "MBIO Default Control Parameters\n"
         << "lonflip:    1\n"
@@ -100,9 +126,9 @@ class MbioDefaultsFileTest : public testing::Test {
   }
   void TearDown() override {
     if (had_home_)
-      setenv("HOME", old_home_.c_str(), 1);
+      SetEnv("HOME", old_home_.c_str());
     else
-      unsetenv("HOME");
+      UnsetEnv("HOME");
     std::filesystem::remove_all(dir_);
   }
   std::filesystem::path dir_;
