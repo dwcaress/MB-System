@@ -1183,6 +1183,12 @@ typedef char mbvq_check_sdg_mouse[(MBVQ_SDG_MOUSE_ROTATE == MBS_MOUSE_ROTATE && 
 /* the status line text (mb3dsoundings_updatestatus) */
 static mb_path mbvq_soundings_text;
 
+/* the lasso (MBVQ_SDG_EDIT_LASSO), on while the core stays in the Grab mode
+   that mbvq_c_soundings_edit_mode() set with it; the core's mode keys end it
+   (mb3dsoundings_updatemodetoggles) */
+static bool mbvq_soundings_lasso = false;
+static bool mbvq_lasso_on(void) { return mbvq_soundings_lasso && mb3dsoundings.edit_mode == MBS_EDIT_GRAB; }
+
 int mb3dsoundings_startup(int verbose, Widget parent, XtAppContext app, int *error) {
 	/* set local verbosity */
 	mbs_verbose = verbose;
@@ -1297,6 +1303,9 @@ int mb3dsoundings_updatecursor(void) {
 /* the edit mode radio buttons and the mouse mode label, as the Motif
    mb3dsoundings_updatemodetoggles() (whose label always names Pan and Zoom) */
 int mb3dsoundings_updatemodetoggles(void) {
+	/* only the core's mode keys call this, after setting their mode: that
+	   mode replaces the lasso */
+	mbvq_soundings_lasso = false;
 	mbvq_qt_soundings_refresh();
 	const char *mode = "Toggle";
 	if (mb3dsoundings.edit_mode == MBS_EDIT_PICK)
@@ -1349,7 +1358,17 @@ int mb3dsoundings_updategui(void) {
 	return (mbs_status);
 }
 
-void mbv_ui_soundings_mousemode(char *text) { mbvq_qt_soundings_mousemode(text); }
+void mbv_ui_soundings_mousemode(char *text) {
+	/* with the lasso on, the core's label names its Grab mode: name the lasso */
+	const char *grab = mbvq_lasso_on() ? strstr(text, "(Grab)") : NULL;
+	if (grab != NULL) {
+		mb_path label;
+		snprintf(label, sizeof(label), "%.*s(Lasso)%s", (int)(grab - text), text, grab + strlen("(Grab)"));
+		mbvq_qt_soundings_mousemode(label);
+	}
+	else
+		mbvq_qt_soundings_mousemode(text);
+}
 void mbv_ui_soundings_cursor(int cursor) { mbvq_qt_soundings_cursor(cursor); }
 void mbv_ui_soundings_bell(void) { mbvq_qt_bell(); }
 
@@ -1366,6 +1385,21 @@ void mbvq_c_soundings_plot(void) {
 }
 
 void mbvq_c_soundings_edit_mode(int mode) {
+	/* the lasso sets the core's Grab mode, whose box it never starts: the
+	   view gives the left button to the lasso (mbvq::soundings_input); set
+	   before the core's mode function, whose label names the lasso then */
+	mbvq_soundings_lasso = mode == MBVQ_SDG_EDIT_LASSO;
+	/* a left press the core still holds (made in another mode, or one whose
+	   release the view never got) would end in that Grab mode as a box from
+	   an old corner, as the core's own Grab keys end one; the lasso ends it
+	   here, and a box shown for it goes from the view */
+	bool box = false;
+	if (mode == MBVQ_SDG_EDIT_LASSO && mb3dsoundings.button1down) {
+		box = mb3dsoundings.grab_start_defined && mb3dsoundings.grab_end_defined;
+		mb3dsoundings.button1down = false;
+		mb3dsoundings.grab_start_defined = false;
+		mb3dsoundings.grab_end_defined = false;
+	}
 	if (mode == MBS_EDIT_TOGGLE)
 		do_mb3dsdg_mouse_toggle(NULL, NULL, NULL);
 	else if (mode == MBS_EDIT_PICK)
@@ -1374,10 +1408,15 @@ void mbvq_c_soundings_edit_mode(int mode) {
 		do_mb3dsdg_mouse_erase(NULL, NULL, NULL);
 	else if (mode == MBS_EDIT_RESTORE)
 		do_mb3dsdg_mouse_restore(NULL, NULL, NULL);
-	else if (mode == MBS_EDIT_GRAB)
+	else if (mode == MBS_EDIT_GRAB || mode == MBVQ_SDG_EDIT_LASSO)
 		do_mb3dsdg_mouse_grab(NULL, NULL, NULL);
 	else if (mode == MBS_EDIT_INFO)
 		do_mb3dsdg_mouse_info(NULL, NULL, NULL);
+	if (box)
+		mb3dsoundings_plot(mbs_verbose, &mbs_error);
+	/* the lasso's key (h) comes without a button click: the buttons follow */
+	if (mode == MBVQ_SDG_EDIT_LASSO)
+		mbvq_qt_soundings_refresh();
 }
 
 void mbvq_c_soundings_mouse_mode(int mode) {
@@ -1446,7 +1485,7 @@ void mbvq_c_soundings_bias(int bias, int value) {
 }
 
 void mbvq_c_soundings_state(struct mbvq_soundings_state *state) {
-	state->edit_mode = mb3dsoundings.edit_mode;
+	state->edit_mode = mbvq_lasso_on() ? MBVQ_SDG_EDIT_LASSO : mb3dsoundings.edit_mode;
 	state->mouse_mode = mb3dsoundings.mouse_mode;
 	state->view[MBVQ_SDG_VIEW_FLAGGED] = mb3dsoundings.view_flagged;
 	state->view[MBVQ_SDG_VIEW_SECONDARY] = mb3dsoundings.view_secondary;
@@ -1462,8 +1501,112 @@ void mbvq_c_soundings_state(struct mbvq_soundings_state *state) {
 }
 
 void mbvq_c_soundings_modes(int *edit_mode, int *mouse_mode) {
-	*edit_mode = mb3dsoundings.edit_mode;
+	*edit_mode = mbvq_lasso_on() ? MBVQ_SDG_EDIT_LASSO : mb3dsoundings.edit_mode;
 	*mouse_mode = mb3dsoundings.mouse_mode;
+}
+
+/* The lasso (mbvq_bridge.h): as mb3dsoundings_grab() at the end of its box,
+   with the even-odd rule for the outline, closed from its last point to its
+   first; a sounding exactly on the outline may count either way. */
+int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints) {
+	struct mb3dsoundings_struct *soundingdata = (struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
+	if (soundingdata == NULL || x == NULL || y == NULL || npoints < 3)
+		return 0;
+
+	/* the outline's box; an outline without area flags nothing */
+	int xmin = x[0], xmax = x[0], ymin = y[0], ymax = y[0];
+	for (int i = 1; i < npoints; i++) {
+		xmin = MIN(xmin, x[i]);
+		xmax = MAX(xmax, x[i]);
+		ymin = MIN(ymin, y[i]);
+		ymax = MAX(ymax, y[i]);
+	}
+	if (xmin == xmax || ymin == ymax)
+		return 0;
+
+	/* the even-odd test as a table, so that a sounding looks at the edges
+	   crossing its own pixel row only, not at every edge: row ymin + r holds
+	   cross[start[r]] to cross[start[r + 1] - 1], the x at which each edge
+	   crossing it is compared (an edge from y[k] to y[j] crosses the rows
+	   from the lower of the two up to the one below the higher) */
+	const int rows = ymax - ymin + 1;
+	size_t ncross = 0;
+	for (int j = 0, k = npoints - 1; j < npoints; k = j++)
+		ncross += (size_t)abs(y[j] - y[k]);
+	size_t *start = (size_t *)calloc(2 * (size_t)rows + 1, sizeof(size_t));
+	double *cross = (double *)malloc(ncross * sizeof(double));
+	if (start == NULL || cross == NULL) {
+		free(start);
+		free(cross);
+		return 0;
+	}
+	size_t *next = start + rows + 1;
+	for (int j = 0, k = npoints - 1; j < npoints; k = j++)
+		for (int r = MIN(y[j], y[k]); r < MAX(y[j], y[k]); r++)
+			start[r - ymin + 1]++;
+	for (int r = 0; r < rows; r++) {
+		next[r] = start[r];
+		start[r + 1] += start[r];
+	}
+	for (int j = 0, k = npoints - 1; j < npoints; k = j++)
+		for (int r = MIN(y[j], y[k]); r < MAX(y[j], y[k]); r++)
+			cross[next[r - ymin]++] = x[j] + (double)(x[k] - x[j]) * (double)(r - y[j]) / (double)(y[k] - y[j]);
+
+	/* the screen positions of the current camera */
+	mb3dsoundings_screen_positions(mbs_verbose, &mbs_error);
+
+	/* loop over all soundings */
+	int neditevent = 0;
+	for (int i = 0; i < soundingdata->num_soundings; i++) {
+		struct mb3dsoundings_sounding_struct *sounding = &(soundingdata->soundings[i]);
+		if (!mb_beam_ok(sounding->beamflag))
+			continue;
+
+		/* the core counts rows from the bottom (mb3dsoundings_input), the
+		   outline from the top */
+		const int sx = sounding->winx;
+		const int sy = mb3dsoundings.gl_height - 1 - sounding->winy;
+		if (sx < xmin || sx > xmax || sy < ymin || sy > ymax)
+			continue;
+		bool inside = false;
+		for (size_t c = start[sy - ymin]; c < start[sy - ymin + 1]; c++)
+			if (sx < cross[c])
+				inside = !inside;
+		if (!inside)
+			continue;
+
+		/* flag it as the grab does */
+		if (sounding->beamflag != sounding->beamflagorg)
+			sounding->beamflag = sounding->beamflagorg;
+		else
+			sounding->beamflag = MB_FLAG_FLAG + MB_FLAG_MANUAL;
+		soundingdata->num_soundings_unflagged--;
+		soundingdata->num_soundings_flagged++;
+		neditevent++;
+
+		/* last sounding edited */
+		mb3dsoundings.last_sounding_defined = true;
+		mb3dsoundings.last_sounding_edited = i;
+
+		/* communicate edit event back to calling application */
+		if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
+			(mb3dsoundings.mb3dsoundings_edit_notify)(sounding->ifile, sounding->iping, sounding->ibeam,
+			                                          sounding->beamflag, MB3DSDG_EDIT_NOFLUSH);
+	}
+	free(start);
+	free(cross);
+
+	/* as after a grab: raise the colour mark, draw, show the counts, and flush
+	   the edit events in the calling application */
+	if (neditevent > 0) {
+		mb3dsoundings_colors_changed(mbs_verbose, &mbs_error);
+		mb3dsoundings_plot(mbs_verbose, &mbs_error);
+		mb3dsoundings_updatestatus();
+		if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
+			(mb3dsoundings.mb3dsoundings_edit_notify)(0, 0, 0, MB_FLAG_NULL, MB3DSDG_EDIT_FLUSHPREVIOUS);
+	}
+
+	return (neditevent);
 }
 
 /* the drawing without its profile lines (mbvq_bridge.h); the mode is set

@@ -30,11 +30,15 @@
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QDoubleSpinBox>
+#include <QFocusEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenuBar>
+#include <QPainter>
+#include <QPen>
 #include <QPointer>
+#include <QPolygonF>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSignalBlocker>
@@ -43,9 +47,11 @@
 #include <cmath>
 #include <vector>
 
+#include "mbv_input.h"
 #include "mbv_ui.h"
 #include "mbvq.h"
 #include "mbvq_backend.h"
+#include "mbvq_input.h"
 
 namespace mbvq {
 
@@ -89,8 +95,43 @@ void set_bias_range(QSlider *slider, int value) {
   slider->setValue(value);
 }
 
-/* the edit modes in the order of the Motif radio box */
-const char *const kEditLabels[MBVQ_SDG_EDIT_MODES] = {"Toggle", "Pick", "Erase", "Restore", "Grab", "Info"};
+/* the edit modes in the order of the Motif radio box, then the lasso */
+const char *const kEditLabels[MBVQ_SDG_EDIT_MODES] = {"Toggle", "Pick", "Erase", "Restore", "Grab", "Info", "Lasso"};
+
+/* The lasso's outline over the soundings view: a child widget that QPainter
+   paints, as the on-screen labels over the views, so it looks the same over
+   every backend's view and adds nothing to the drawing. Yellow and 3 pixels
+   wide as the Grab mode's box, with a black line along its middle that shows
+   on the white background. */
+class LassoOverlay final : public QWidget {
+ public:
+  LassoOverlay(QWidget *view, const std::vector<QPoint> *points) : QWidget(view), points_(points) {
+    setObjectName(QStringLiteral("mbvq_soundings_lasso"));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_NoSystemBackground);
+    setFocusPolicy(Qt::NoFocus);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent *) override {
+    if (points_->size() < 2)
+      return;
+    /* the points are the view's physical pixels */
+    const double ratio = devicePixelRatioF();
+    QPolygonF outline;
+    for (const QPoint &point : *points_)
+      outline << QPointF(point.x() / ratio, point.y() / ratio);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor(255, 255, 0), 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPolyline(outline);
+    painter.setPen(QPen(Qt::black, 1.0));
+    painter.drawPolyline(outline);
+  }
+
+ private:
+  const std::vector<QPoint> *points_;
+};
 
 }  // namespace
 
@@ -293,6 +334,7 @@ SoundingsWidget::SoundingsWidget(QWidget *parent) : QWidget(parent), title_(tr("
 
   view_ = create_soundings_view(this);
   view_->setMinimumSize(200, 150);
+  view_->installEventFilter(this);
   layout->addWidget(view_, 1);
   set_view_cursor(MBV_CURSOR_TARGET_RED);
   refresh();
@@ -427,8 +469,115 @@ void SoundingsWidget::set_view_cursor(int cursor) {
 }
 
 void SoundingsWidget::delete_view() {
+  /* the lasso's overlay goes with the view, its child */
+  lasso_.clear();
   delete view_;
   view_ = nullptr;
+}
+
+bool SoundingsWidget::lasso_input(const struct mbv_input_event &event) {
+  int edit_mode = 0;
+  int mouse_mode = 0;
+  mbvq_c_soundings_modes(&edit_mode, &mouse_mode);
+  const bool lasso = edit_mode == MBVQ_SDG_EDIT_LASSO;
+  const QPoint point(event.x, event.y);
+  switch (event.type) {
+  case MBV_INPUT_KEYPRESS:
+    /* h chooses the lasso, as in mbedit-qt (the core has no h key) */
+    if (event.key != 'h' && event.key != 'H')
+      return false;
+    mbvq_c_soundings_edit_mode(MBVQ_SDG_EDIT_LASSO);
+    return true;
+  case MBV_INPUT_PRESS:
+    /* a press ends an outline still being drawn: another button's, or the
+       next after a left release that the view never got */
+    end_lasso();
+    if (!lasso || event.button != 1 || view_ == nullptr)
+      return false;
+    if (lasso_overlay_ == nullptr)
+      lasso_overlay_ = new LassoOverlay(view_, &lasso_);
+    lasso_.push_back(point);
+    lasso_overlay_->setGeometry(view_->rect());
+    lasso_overlay_->show();
+    lasso_overlay_->raise();
+    return true;
+  case MBV_INPUT_MOTION: {
+    if (lasso_.empty())
+      return false;
+    /* a point within a few pixels of the last adds nothing to the outline;
+       only the new piece of the outline is painted again */
+    const QPoint last = lasso_.back();
+    if ((point - last).manhattanLength() >= 3) {
+      lasso_.push_back(point);
+      if (lasso_overlay_ != nullptr) {
+        const double ratio = lasso_overlay_->devicePixelRatioF();
+        const QRectF piece = QRectF(QPointF(last.x() / ratio, last.y() / ratio),
+                                    QPointF(point.x() / ratio, point.y() / ratio))
+                                 .normalized();
+        lasso_overlay_->update(piece.toAlignedRect().adjusted(-3, -3, 3, 3));
+      }
+    }
+    return true;
+  }
+  case MBV_INPUT_RELEASE: {
+    /* the core gets the other buttons' releases, as it got their presses */
+    if (lasso_.empty() || event.button != 1)
+      return false;
+    lasso_.push_back(point);
+    std::vector<int> x;
+    std::vector<int> y;
+    x.reserve(lasso_.size());
+    y.reserve(lasso_.size());
+    for (const QPoint &p : lasso_) {
+      x.push_back(p.x());
+      y.push_back(p.y());
+    }
+    end_lasso();
+    /* a key may have chosen another mode meanwhile: then nothing is flagged */
+    if (lasso)
+      mbvq_c_soundings_lasso(x.data(), y.data(), static_cast<int>(x.size()));
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+void SoundingsWidget::end_lasso() {
+  lasso_.clear();
+  if (lasso_overlay_ != nullptr)
+    lasso_overlay_->hide();
+}
+
+/* An outline whose left release the view will not get ends at the events
+   where the QRhi views let go of their buttons (RhiView::lost_release), for
+   every backend: the view hidden, its window deactivated or blocked, the
+   mouse grab lost, a popup taking the focus. The release, if it comes, goes
+   to the core, which never got the press. */
+bool SoundingsWidget::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == view_ && !lasso_.empty()) {
+    switch (event->type()) {
+    case QEvent::UngrabMouse:
+    case QEvent::Hide:
+    case QEvent::WindowDeactivate:
+    case QEvent::WindowBlocked:
+      end_lasso();
+      break;
+    case QEvent::FocusOut:
+      if (static_cast<QFocusEvent *>(event)->reason() == Qt::PopupFocusReason)
+        end_lasso();
+      break;
+    default:
+      break;
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void soundings_input(const struct mbv_input_event *event) {
+  if (the_widget != nullptr && the_widget->lasso_input(*event))
+    return;
+  mb3dsoundings_input(event);
 }
 
 SoundingsWindow::SoundingsWindow(SoundingsWidget *widget) : widget_(widget) {

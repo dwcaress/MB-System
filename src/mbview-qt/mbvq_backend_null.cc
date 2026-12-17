@@ -94,7 +94,7 @@ class NullSoundingsView final : public QWidget {
   bool event(QEvent *qevent) override {
     struct mbv_input_event event;
     if (translate_event(qevent, devicePixelRatioF(), &event)) {
-      mb3dsoundings_input(&event);
+      soundings_input(&event);
       return true;
     }
     return QWidget::event(qevent);

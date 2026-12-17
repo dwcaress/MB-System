@@ -1022,7 +1022,7 @@ bool RhiSoundingsView::event(QEvent *qevent) {
     /* nothing is drawn before the first frame, so nothing can be picked, and
        the view's size is not known yet */
     if (drawn_)
-      mb3dsoundings_input(&event);
+      soundings_input(&event);
     return true;
   }
   if (buttons != buttons_)

@@ -258,7 +258,11 @@ void mbvq_c_setlonlatstyle(size_t instance, int style);
 #define MBVQ_SDG_EDIT_RESTORE 3
 #define MBVQ_SDG_EDIT_GRAB 4
 #define MBVQ_SDG_EDIT_INFO 5
-#define MBVQ_SDG_EDIT_MODES 6
+/* the lasso, a mode of the Qt window only (Motif has none): the core stays
+   in the Grab mode while it is on, and the view gives the left button to the
+   lasso instead of the core (mbvq::soundings_input) */
+#define MBVQ_SDG_EDIT_LASSO 6
+#define MBVQ_SDG_EDIT_MODES 7
 #define MBVQ_SDG_MOUSE_ROTATE 0
 #define MBVQ_SDG_MOUSE_PANZOOM 1
 
@@ -286,6 +290,11 @@ void mbvq_c_soundings_resetview(void);
    releases the soundings in its notification (mbvq_qt_soundings_released) */
 void mbvq_c_soundings_dismiss(void);
 void mbvq_c_soundings_modes(int *edit_mode, int *mouse_mode);
+/* the lasso's closed outline of npoints points (x, y in physical pixels from
+   the top left, as mbv_input_event): the good soundings inside it are
+   flagged as the Grab mode flags those inside its box, with the same calls
+   to the program; returns the number of soundings flagged */
+int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints);
 
 /* View menu toggles (MBS_VIEWTOGGLE_*), profiles (MBS_VIEW_PROFILES_*) and
    colouring (MBS_VIEW_COLOR_*) */

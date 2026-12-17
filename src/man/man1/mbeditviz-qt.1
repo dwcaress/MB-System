@@ -1,4 +1,4 @@
-.TH mbeditviz-qt 1 "30 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbeditviz-qt 1 "14 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbeditviz-qt\fP \- Bathymetry editor and patch test tool (Qt6 version).
 
@@ -199,13 +199,15 @@ data, or pick a region or a navigation track, to show the soundings inside it.
 The edit mode buttons set what the left mouse button does: Toggle flags or
 unflags the sounding nearest the mouse, Pick flags it, Erase flags and Restore
 unflags the soundings the mouse passes over, Grab flags the soundings in a
-dragged rectangle, and Info shows a sounding's file, ping and beam in the
-status line. The middle and right buttons rotate the soundings and change the
+dragged rectangle, Info shows a sounding's file, ping and beam in the status
+line, and Lasso (not in the Motif mbeditviz) flags the soundings inside an
+outline drawn with the left button held down, closed from its end back to its
+start. The middle and right buttons rotate the soundings and change the
 vertical exaggeration, or pan and zoom (Mouse menu, or the buttons beside Reset
 View).
 
 Keys: u or q Toggle, i or w Pick, o or e Erase, p or r Restore, t, [ or {
-Grab, y, ] or } Info. The ping keys act on the ping of the last edited
+Grab, y, ] or } Info, h Lasso. The ping keys act on the ping of the last edited
 sounding: z or m flags and s or k unflags all its soundings, a or j flags its
 soundings on one side of that sounding (beam numbers up to it) and d or l
 those on the other side, and ! sets its soundings to null. x, < or , flags

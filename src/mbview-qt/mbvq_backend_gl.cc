@@ -169,7 +169,7 @@ bool GlSoundingsView::event(QEvent *qevent) {
   if (translate_event(qevent, devicePixelRatioF(), &event)) {
     /* nothing is drawn before the first paint, so nothing can be picked */
     if (isValid())
-      mb3dsoundings_input(&event);
+      soundings_input(&event);
     return true;
   }
   return QOpenGLWidget::event(qevent);
