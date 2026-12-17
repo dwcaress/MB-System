@@ -5738,17 +5738,29 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
           bslevel_nss_total += nss_reduced;
         }
 
-        /* subtract the residual beam pattern per transmit sector and beam angle */
+        /* subtract the residual beam pattern per transmit sector and beam angle, from the
+           amplitudes and the sidescan separately: one of them can have been corrected before. Whether
+           the ping's manufacturer calibration is that of the table is told by the amplitude state. */
         int namp_corrected = 0;
         int nss_corrected = 0;
-        int namp_fallback = 0;
-        if (bspattern != nullptr && !mb_pr_bspattern_state_ok(bspattern, amp_state)) {
+        const int ping_state = amp_state & ~MB_RADIO_BEAM_PATTERN;
+        const bool amp_pattern =
+            bspattern != nullptr && mb_pr_bspattern_state_ok(bspattern, ping_state | (amp_state_new & MB_RADIO_BEAM_PATTERN));
+        const bool ss_pattern =
+            bspattern != nullptr && mb_pr_bspattern_state_ok(bspattern, ping_state | (ss_state_new & MB_RADIO_BEAM_PATTERN));
+        if (bspattern != nullptr && !amp_pattern && !ss_pattern) {
           bspattern_nping_skipped++;
         }
         else if (bspattern != nullptr) {
-          mb_pr_bspattern_apply(verbose, bspattern, nbath, beamflag, bathacrosstrack, amp, rad_sector, rad_frequency,
-                                rad_pulse_length, rad_rx_angle, nss, ss, ssacrosstrack, &namp_corrected,
-                                &nss_corrected, &namp_fallback, &rad_error);
+          /* the mean samples, not used any more, take the place of amplitudes that are to be kept */
+          int namp_fallback = 0;
+          mb_pr_bspattern_apply(verbose, bspattern, nbath, beamflag, bathacrosstrack, amp_pattern ? amp : rad_ss_mean,
+                                rad_sector, rad_frequency, rad_pulse_length, rad_rx_angle, ss_pattern ? nss : 0, ss,
+                                ssacrosstrack, &namp_corrected, &nss_corrected, &namp_fallback, &rad_error);
+          if (!amp_pattern) {
+            namp_corrected = 0;
+            namp_fallback = 0;
+          }
           if (namp_corrected > 0)
             amp_state_new |= MB_RADIO_BEAM_PATTERN;
           if (nss_corrected > 0)
@@ -5758,10 +5770,9 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
           bspattern_namp_fallback_total += namp_fallback;
         }
 
+        /* the states are stored together: values left as they were keep the state they had */
         if (namp_reduced > 0 || nss_reduced > 0 || namp_corrected > 0 || nss_corrected > 0)
-          mb_insert_radiometry(verbose, imbio_ptr, store_ptr,
-                               namp_reduced > 0 || namp_corrected > 0 ? amp_state_new : 0,
-                               nss_reduced > 0 || nss_corrected > 0 ? ss_state_new : 0, &rad_error);
+          mb_insert_radiometry(verbose, imbio_ptr, store_ptr, amp_state_new, ss_state_new, &rad_error);
       }
     }
 
