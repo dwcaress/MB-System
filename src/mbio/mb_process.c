@@ -1585,9 +1585,18 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
   assert(strlen(file) < MB_PATH_MAXLINE);
   assert(process != NULL);
 
-	/* try to avoid absolute pathnames - get pwd */
+	/* try to avoid absolute pathnames - get pwd; on Windows a path may also
+	   use backslashes and start with a drive letter */
 	char *lastslash = strrchr(file, '/');
-	if (file[0] == '/' && lastslash != NULL) {
+	bool absolute = file[0] == '/';
+#ifdef _WIN32
+	char *lastbackslash = strrchr(file, '\\');
+	if (lastbackslash != NULL && (lastslash == NULL || lastbackslash > lastslash))
+		lastslash = lastbackslash;
+	if (file[0] == '\\' || (file[0] != '\0' && file[1] == ':'))
+		absolute = true;
+#endif
+	if (absolute && lastslash != NULL) {
 		strcpy(pwd, file);
 		pwd[strlen(file) - strlen(lastslash)] = '\0';
 	}
@@ -1599,6 +1608,11 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 			strcat(pwd, "/");
 			strcat(pwd, file);
 			lastslash = strrchr(pwd, '/');
+#ifdef _WIN32
+			lastbackslash = strrchr(pwd, '\\');
+			if (lastbackslash != NULL && lastbackslash > lastslash)
+				lastslash = lastbackslash;
+#endif
 			pwd[strlen(pwd) - strlen(lastslash)] = '\0';
     }
 	}

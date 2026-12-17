@@ -30,6 +30,7 @@
  */
 
 #include <assert.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -4604,6 +4605,10 @@ int mb_get_relative_path(int verbose, char *path, char *ipwd, int *error) {
   int pwdlen = strlen(ipwd);
 
 #ifdef WIN32
+  /* a path on another drive than pwd cannot be made relative: keep it */
+  if (pathlen > 1 && pwdlen > 1 && path[1] == ':' && ipwd[1] == ':' && toupper((unsigned char)path[0]) != toupper((unsigned char)ipwd[0]))
+    return (MB_SUCCESS);
+
   /* The approximation here is to try to make a Windows path like a unix one and expect that
      the same algorithm still applies. Off course, there probably many ways this can go wrong
      because we trim the first 2 chars in strings like C:\blabla and don't put it back. But
@@ -4611,6 +4616,8 @@ int mb_get_relative_path(int verbose, char *path, char *ipwd, int *error) {
   */
   mb_cvt_to_nix_path(path);
   mb_cvt_to_nix_path(ipwd);
+  pathlen = strlen(path);
+  pwdlen = strlen(ipwd);
 #endif
 
   int status = MB_SUCCESS;
