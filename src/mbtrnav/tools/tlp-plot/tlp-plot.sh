@@ -61,6 +61,7 @@ QX_SESSION_ID="-"
 QX_DATA_SET_ID="undefined"
 QX_JOB_DIR=${QX_JOB_DIR:-"jobs"}
 QX_PLOTSET_COUNT=0
+QX_SESSION_TIME=$(date +%Y%m%d-%H%M%S)
 declare -a QX_LOG_PATHS
 declare -a QX_SESSION_IDS
 declare -a QX_DATA_SET_IDS
@@ -362,7 +363,7 @@ run_jobs(){
         export QU_SESSION_ID=${QX_SESSION_IDS[$i]}
         export QU_DATA_SET_ID="${QX_DATA_SET_IDS[$i]}"
 
-        QX_JOB_N_DIR="${QX_JOB_DIR}/job-${i}-$$"
+        QX_JOB_N_DIR="${QX_JOB_DIR}/job-${QX_SESSION_TIME}-${i}"
         vout "running job : [$i]"
         vout "     output : [${QX_JOB_N_DIR}]"
 	# generate plot data and plots
