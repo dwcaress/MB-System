@@ -142,6 +142,23 @@ if(GMT_FOUND)
                           INTERFACE_INCLUDE_DIRECTORIES "${GMT_INCLUDE_DIR}")
   endif()
 
+  # Fedora compiles GMT with GLIB support (`gmt-config --has-gthread` returns "yes")
+  # while ubuntu and debian do not.  Unfortunately the glib dependence is not
+  # included in the output of `gmt-config --includedir` or `gmt-config --cflags`,
+  # so we need to make the GMT::GMT target depend on GLIB when necessary
+
+  # Check if the symbol HAVE_GLIB_GTHREAD is defined in gmt_config.h 
+  include(CheckSymbolExists)
+  cmake_path(SET GMT_CONFIG_H "${GMT_INCLUDE_DIR}/gmt_config.h")
+  check_symbol_exists(HAVE_GLIB_GTHREAD ${GMT_CONFIG_H} HAS_HAVE_GLIB_GTHREAD)
+
+  # If so, find glib-2.0 using pkg-config and add it to GMT::GMT
+  if(HAS_HAVE_GLIB_GTHREAD)
+	find_package(PkgConfig REQUIRED)
+	pkg_check_modules(GLIB2 REQUIRED IMPORTED_TARGET glib-2.0)
+	target_link_libraries(GMT::GMT INTERFACE PkgConfig::GLIB2)
+  endif(HAS_HAVE_GLIB_GTHREAD)
+
   if(NOT TARGET GMT::PSL)
     add_library(GMT::PSL UNKNOWN IMPORTED)
     set_target_properties(
