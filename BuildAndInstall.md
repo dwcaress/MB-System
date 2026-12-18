@@ -174,7 +174,7 @@ be ignored (such as "Locale not supported for XmbText...").
 
 	    brew install cmake pkg-config fftw gdal netcdf gmt \
 	      ghostscript proj libx11 libxt openmotif \
-	      mesa mesa-glu opencv qt@6 vtk
+	      mesa mesa-glu opencv qt@6
 
   Note: as of September 15, 2026, the Homebrew package mesa (version 26.2.2) is broken 
   such that the MB-System programs mbgrdviz, mbeditviz, and mbnavadjust do not display 
@@ -190,7 +190,7 @@ be ignored (such as "Locale not supported for XmbText...").
 	      ghostscript proj libx11 libxt openmotif \
 	      dwcaress/mbsystem/mb-mesa \
 	      dwcaress/mbsystem/mb-mesa-glu \
-	      opencv qt@6 vtk
+	      opencv qt@6
 
 * Download and unpack the MB-System source as described in "Download and Install 
   MB-System" below.

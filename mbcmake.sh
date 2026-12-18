@@ -6,11 +6,11 @@
 
 # Boolean options are specified as option=0 or option=1
 validBoolOptions=(buildGUIs buildOpenCV buildPCL
-                  buildTRN buildTRNLCM buildTNav buildQt buildGSF buildTest)
+                  buildTRN buildTRNLCM buildTNav buildGSF buildTest)
 
 # Module include directories and library files options are specified as
 # <module>_include=<DIR> and <module>_lib=<LIBS>, respectively
-validModules=(GMT Proj OpenGL X11 Motif GDAL NetCDF FFTW VTK)
+validModules=(GMT Proj OpenGL X11 Motif GDAL NetCDF FFTW)
 
 # Directory parameters have format param=<DIR>
 validDirParams=(otpsDir installDir)

@@ -89,7 +89,7 @@ Homebrew 6 requires third-party taps to be trusted before their code runs, hence
 brew update
 brew tap dwcaress/mbsystem
 brew trust dwcaress/mbsystem
-brew install cmake pkg-config fftw gdal netcdf gmt proj libx11 libxt openmotif opencv qt@6 vtk
+brew install cmake pkg-config fftw gdal netcdf gmt proj libx11 libxt openmotif opencv qt@6
 brew install dwcaress/mbsystem/mb-mesa
 brew install dwcaress/mbsystem/mb-mesa-glu
 cpan Parallel::ForkManager     # needed by mbm_multiprocess, mbm_multicopy, mbm_multidatalist
@@ -97,7 +97,7 @@ cpan Parallel::ForkManager     # needed by mbm_multiprocess, mbm_multicopy, mbm_
 
 The tap supplies `mb-mesa` and `mb-mesa-glu`, private kegs with a pinned Mesa version.
 `openmotif`, `libx11` and `libxt` are needed for the GUI programs, `opencv` for the
-photomosaicing tools, and `qt@6` and `vtk` only with `-DbuildQt=ON`.
+photomosaicing tools, and `qt@6` only with `-DbuildQt6Tools=ON`.
 
 Optional, for the documentation targets:
 
@@ -183,7 +183,6 @@ the mbgrdviz 3D view goes blank. Always use the two kegs together.
 | `buildGSF` | ON | OFF removes GSF format support |
 | `buildTRN` | ON | OFF skips the TRN tools |
 | `buildTests` | ON | Configures the `test/` suite run by `ctest` |
-| `buildQt` | OFF | Qt GUIs (VTK 9.3 or later) |
 | `buildPCL` | OFF | Point-cloud-library tools |
 | `buildDeprecated` | OFF | Deprecated programs |
 

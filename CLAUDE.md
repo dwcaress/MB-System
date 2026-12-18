@@ -35,8 +35,8 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   the directory's CMakeLists.txt and Makefile.am (and configure.ac when a
   new directory or library is added). Do not regenerate configure,
   Makefile.in, aclocal.m4 etc. unless asked; the maintainer does that.
-  Exception: the Qt prototype programs (src/qt-*, src/pointCloudEditor)
-  are CMake-only (-DbuildQt=ON); never add them to the Autotools build.
+  Exception: the Qt6 tools (-DbuildQt6Tools=ON) are CMake-only; never
+  add them to the Autotools build.
   Header install lists differ today: src/mbio/Makefile.am installs the
   per-format headers (mbf_*.h, mbsys_*.h) via include_HEADERS, while the
   CMake HEADERS list holds only the core mb_*.h headers. Follow each build
@@ -47,7 +47,7 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   tap kegs mb-mesa and mb-mesa-glu together; never mix with standard
   mesa-glu, which blanks the mbgrdviz 3D view).
 - Common options: buildGUIs, buildOpenCV, buildGSF, buildTRN (all ON),
-  buildQt, buildPCL, buildDeprecated (OFF), buildTests (ON),
+  buildQt6Tools, buildPCL, buildDeprecated (OFF), buildTests (ON),
   CMAKE_BUILD_TYPE (Release by default), otpsDir (defaults to
   /usr/local/src/otps). Use $HOME, not ~, inside -D arguments. Do not change
   the developer's configured option set without asking; check

@@ -25,7 +25,7 @@ dnl-----------------------------------------------------------------------------
 dnl--------------------------------------------------------------------
 
 dnl Initialize and set version and version date
-AC_INIT([mbsystem],[5.8.3beta36],[http://listserver.mbari.org/sympa/arc/mbsystem],[mbsystem],[http://www.mbari.org/data/mbsystem/])
+AC_INIT([mbsystem],[5.8.3beta37],[http://listserver.mbari.org/sympa/arc/mbsystem],[mbsystem],[http://www.mbari.org/data/mbsystem/])
 
 AS_ECHO([" "])
 AS_ECHO(["------------------------------------------------------------------------------"])
@@ -1305,8 +1305,8 @@ fi
 
 dnl--------------------------------------------------------------------
 dnl Qt Section
-dnl   - The Qt-based prototype graphical tools (src/qt-*) are built only
-dnl     by CMake (-DbuildQt=ON); the Autotools build does not build them.
+dnl   - The Qt6 graphical tools are built only by CMake
+dnl     (-DbuildQt6Tools=ON); the Autotools build does not build them.
 dnl--------------------------------------------------------------------
 
 dnl--------------------------------------------------------------------
