@@ -21,6 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
+- Version 5.8.3beta37    December 18, 2026
 - Version 5.8.3beta36    December 17, 2026
 - Version 5.8.3beta35    December 13, 2026
 - Version 5.8.3beta34    December 11, 2026
@@ -90,6 +91,39 @@ or beta, are equally accessible as tarballs through the Github interface.
 - Version 5.8.1beta02    February 7, 2024
 - Version 5.8.1beta01    February 1, 2024
 - **Version 5.8.0          January 22, 2024**
+
+---
+
+#### 5.8.3beta37 (December 18, 2026)
+
+Build systems (CMakeLists.txt, configure.ac, mbcmake.sh, BuildAndInstall.md): removed
+the old Qt prototype programs built with the CMake option -DbuildQt=ON (src/qt-guilib,
+src/qt-mbgrdviz, src/qt-mbgrdviz-3, src/qt-mbedit, src/qt-mbedit-widgets and
+src/pointCloudEditor), their Doxygen setup (qt-documentation), and the buildQt option.
+These were the only parts of MB-System that used VTK, so VTK is no longer a dependency;
+the unused VTK Autoconf macros (m4/am\_vtk.m4, m4/vtk-macros.m4) and
+build-utils/vtkVersionCheck.awk were removed as well. The Qt6 tools built with
+-DbuildQt6Tools=ON are not affected.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.5 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision and review.
+
+Build system (build-utils/FindGMT.cmake): when GMT was built with glib-2.0 threading
+support (HAVE\_GLIB\_GTHREAD in gmt\_config.h), as on Fedora, glib-2.0 is now added to
+the GMT dependencies so programs get the right include and library flags. Contributed
+by Zac Berkowitz.
+
+Library mbmesh (src/mbmesh/tests/test\_point\_spill.cpp): the mbmesh\_test\_point\_spill
+test compares coordinates with a tolerance instead of exact equality, which failed on
+some platforms. Contributed by Zac Berkowitz.
+
+Library trnav and program mbtrnpp (src/mbtrnav, src/mbtrnutils, CMakeLists.txt):
+synced with the libtrnav geocon-build branch. Coordinate conversions use GeoCon instead
+of the qnx-utils NavUtils and Math code, and the new CMake options buildGeoPROJ (ON)
+and buildGeoGCTP (OFF) choose the PROJ or legacy gctp implementation, so the gctp code
+with K&R constructs is no longer compiled unless requested. The utility frames7k
+(src/mbtrn/utils/frames7k.c) no longer switches to file input when a socket is given,
+and tlp-plot.sh names its output files by date and time instead of process id.
+Contributed by Kent Headley.
 
 ---
 

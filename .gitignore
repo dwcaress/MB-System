@@ -152,14 +152,7 @@ test/utilities/datalist_timelaghist.txt
 test/utilities/datalist_timelagest.txt
 *.cmd
 *.stash
-src/qt-mbgrdviz-1/mbgrdviz-1
-src/qt-mbgrdviz-2/mbgrdviz-2
-src/qt-mbgrdviz-3/mbgrdviz-3
-src/qt*/moc*
-src/qt*/qrc_qml.cpp
-src/qt-mbgrdviz-3/mbgrdviz-3
 *.dylib
-src/qt-mbgui/libmbgui.1.0.0.dylib
 src/photo/mbphotogrammetry
 src/photo/mbphoto2tiles
 src/photo/mbphotomosaic
