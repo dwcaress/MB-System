@@ -258,6 +258,17 @@ static char usage_message[] =
     "\t--verbose --help]\n";
 
 /*--------------------------------------------------------------------*/
+/* The last directory separator in a path: '/' and, on Windows, also '\\'. */
+static char *mbnavadjustmerge_lastslash(char *path) {
+  char *lastslash = strrchr(path, '/');
+#ifdef _WIN32
+  char *lastbackslash = strrchr(path, '\\');
+  if (lastbackslash != NULL && (lastslash == NULL || lastbackslash > lastslash))
+    lastslash = lastbackslash;
+#endif
+  return lastslash;
+}
+/*--------------------------------------------------------------------*/
 /* Floor the uncertainty magnitudes of an active global tie in the same
    way mbnavadjust does when it reads a project or picks a global tie, so
    that a zero sigma cannot produce an infinite inversion weight. */
@@ -4641,14 +4652,14 @@ int main(int argc, char **argv) {
         /* figure out the file and section */
         found = false;
         {
-          char *slash = strrchr(import_globaltie_file_path, '/');
+          char *slash = mbnavadjustmerge_lastslash(import_globaltie_file_path);
           strcpy(import_globaltie_file_name, slash ? slash + 1 : import_globaltie_file_path);
         }
         for (int ifile = 0; ifile < project_output.num_files && !found; ifile++) {
           /* compare the file name rather than the path */
           file = &(project_output.files[ifile]);
           {
-            char *slash = strrchr(file->path, '/');
+            char *slash = mbnavadjustmerge_lastslash(file->path);
             strcpy(filename, slash ? slash + 1 : file->path);
           }
           if (strcmp(import_globaltie_file_name, filename) == 0) {
@@ -4730,14 +4741,14 @@ int main(int argc, char **argv) {
         /* figure out the file and block ids for the first file */
         found = false;
         {
-          char *slash = strrchr(import_tie_file_1_path, '/');
+          char *slash = mbnavadjustmerge_lastslash(import_tie_file_1_path);
           strcpy(import_tie_file_1_name, slash ? slash + 1 : import_tie_file_1_path);
         }
         for (int ifile = 0; ifile < project_output.num_files; ifile++) {
           /* compare the file name rather than the path */
           file1 = &(project_output.files[ifile]);
           {
-            char *slash = strrchr(file1->path, '/');
+            char *slash = mbnavadjustmerge_lastslash(file1->path);
             strcpy(filename, slash ? slash + 1 : file1->path);
           }
           if (strcmp(import_tie_file_1_name, filename) == 0) {
@@ -4768,14 +4779,14 @@ int main(int argc, char **argv) {
         if (found) {
           found = false;
           {
-            char *slash = strrchr(import_tie_file_2_path, '/');
+            char *slash = mbnavadjustmerge_lastslash(import_tie_file_2_path);
             strcpy(import_tie_file_2_name, slash ? slash + 1 : import_tie_file_2_path);
           }
           for (int ifile = 0; ifile < project_output.num_files; ifile++) {
             /* compare the file name rather than the path */
             file2 = &(project_output.files[ifile]);
             {
-              char *slash = strrchr(file2->path, '/');
+              char *slash = mbnavadjustmerge_lastslash(file2->path);
               strcpy(filename, slash ? slash + 1 : file2->path);
             }
             if (strcmp(import_tie_file_2_name, filename) == 0) {
