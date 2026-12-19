@@ -51,6 +51,12 @@
 #include "mb_process.h"
 #include "mb_status.h"
 
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
+
 /* mode defines */
 typedef enum {
     MBBACKANGLE_AMP = 1,
@@ -1040,6 +1046,8 @@ int main(int argc, char **argv) {
 	mb_path zlabel;
 	mb_path title;
 	mb_command plot_cmd;
+	char qpath[2 * MB_PATH_MAXLINE + 2];
+	char qpath2[2 * MB_PATH_MAXLINE + 2];
 	const char *projection = "GenericLinear";
 
 	double mtodeglon, mtodeglat;
@@ -2360,7 +2368,8 @@ int main(int argc, char **argv) {
 
 				/* run mbm_grdplot */
 	      		memset(plot_cmd, 0, sizeof(plot_cmd));
-				snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -JX9/5 -G1 -MGQ100 -MXI%s -L\"File %s - %s:%s\"", gridfile, amptablefile,
+				snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -JX9/5 -G1 -MGQ100 -MXI%s -L\"File %s - %s:%s\"",
+				        shell_word(gridfile, qpath, sizeof(qpath)), shell_word(amptablefile, qpath2, sizeof(qpath2)),
 				        gridfile, title, zlabel);
 				if (verbose) {
 					fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
@@ -2401,7 +2410,8 @@ int main(int argc, char **argv) {
 
 				/* run mbm_grdplot */
 	      		memset(plot_cmd, 0, sizeof(plot_cmd));
-				snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -JX9/5 -G1 -MGQ100 -MXI%s -L\"File %s - %s:%s\"", gridfile, sstablefile,
+				snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -JX9/5 -G1 -MGQ100 -MXI%s -L\"File %s - %s:%s\"",
+				        shell_word(gridfile, qpath, sizeof(qpath)), shell_word(sstablefile, qpath2, sizeof(qpath2)),
 				        gridfile, title, zlabel);
 				if (verbose) {
 					fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
