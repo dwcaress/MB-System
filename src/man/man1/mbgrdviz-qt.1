@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "19 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -192,7 +192,9 @@ window the directions at the place seen at the centre of the window (at the
 nearest edge of the grid when that place lies beyond it). In the
 3D display three arrows point east (X, red), north (Y, green) and up (Z,
 blue), and turn with the map when it is rotated or seen from another
-direction. In the 2D display, which does not rotate, a north arrow points to
+direction; each is as long as a step along its axis looks at that place,
+shorter where it is tilted towards or away from the viewer. In the 2D
+display, which does not rotate, a north arrow points to
 true north: straight up in a geographic display, and in a projected display,
 such as UTM, leaning from the vertical by the convergence of the projection
 at that place, as Y does in the 3D display.

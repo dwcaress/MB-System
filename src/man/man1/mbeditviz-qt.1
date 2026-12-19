@@ -1,4 +1,4 @@
-.TH mbeditviz-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbeditviz-qt 1 "19 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbeditviz-qt\fP \- Bathymetry editor and patch test tool (Qt6 version).
 
@@ -238,7 +238,11 @@ picks, draws profiles, scales with flagged soundings, and colours the
 soundings by flag state, topography, sounding colour or amplitude. Its item
 Show Axes (not in the Motif mbeditviz), checked at the start, shows three
 arrows in the lower left corner of the view, pointing east (X, red), north
-(Y, green) and up (Z, blue); they turn with the soundings. East and north
+(Y, green) and up (Z, blue); they turn with the soundings, and each is as
+long as a step along its axis looks in the view, as the edges of the
+bounding box are: shorter where it is tilted towards or away from the
+viewer, and where it lies along the shorter side of a window that is not
+square (the soundings are stretched to the window's shape). East and north
 are those of the UTM grid that the soundings are shown in: away from the
 zone's central meridian, grid north differs from the true north of the map's
 arrows by the grid convergence. The Action

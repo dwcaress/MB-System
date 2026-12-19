@@ -390,11 +390,13 @@ void test_axes(size_t instance, QWidget *window) {
     check(colour(pixel(image, 0.0, -18.0), 0) && colour(pixel(image, -18.0, 0.0), 1),
           "and the view draws X upwards and Y to the left");
   }
-  /* the arrows look as long as each other (mbvq_axes.h): east, north and up
-     tilted 35 degrees towards the viewer (seen from above the north-east),
-     in a picture stretched to half its height as the 3D soundings view
-     stretches the soundings; each measured from the ball along its
-     direction on the screen to its tip */
+  /* each arrow is as long on the screen as a step along its axis
+     (mbvq_axes.h), as the 3D soundings view draws the edges of its box:
+     east, north and up tilted 35 degrees towards the viewer (seen from above
+     the north-east), in a picture stretched to half its height as the 3D
+     soundings view stretches the soundings; each measured from the ball
+     along its direction on the screen to its tip, against the length of a
+     step of one arrow (36 logical pixels) on the screen */
   {
     struct mbvq_axes oblique = {};
     const double h = std::sqrt(0.5), l = std::sqrt(1.0 / 6.0), t = std::sqrt(1.0 / 3.0);
@@ -422,17 +424,23 @@ void test_axes(size_t instance, QWidget *window) {
       }
       return reached;
     };
+    const auto step = [&oblique](const double v[3]) {
+      return 36.0 * std::hypot(oblique.across * v[0], oblique.upward * v[1]);
+    };
     const double x = reach(east, 0), y = reach(north, 1), z = reach(up, 2);
-    check(std::min(x, std::min(y, z)) > 32.0 && std::max(x, std::max(y, z)) - std::min(x, std::min(y, z)) < 1.5,
-          "the arrows look as long as each other, tilted 35 degrees towards the viewer in a picture stretched to "
-          "half its height: X " +
-              std::to_string(x) + ", Y " + std::to_string(y) + ", Z " + std::to_string(z) + " logical pixels");
+    const double step_x = step(east), step_y = step(north), step_z = step(up);
+    check(std::fabs(x - step_x) < 1.5 && std::fabs(y - step_y) < 1.5 && std::fabs(z - step_z) < 1.5,
+          "each arrow as long as a step along its axis, tilted 35 degrees towards the viewer in a picture "
+          "stretched to half its height: X " +
+              std::to_string(x) + " (step " + std::to_string(step_x) + "), Y " + std::to_string(y) + " (step " +
+              std::to_string(step_y) + "), Z " + std::to_string(z) + " (step " + std::to_string(step_z) +
+              ") logical pixels");
   }
   /* and two arrows on one line of the screen have their letters side by
      side: looking due north from 45 degrees above, Y (away from the viewer)
-     and Z (towards it, the nearer, its letter to the right) both point up;
-     the middles of the green and blue letters' pixels more than 40 logical
-     pixels above the centre */
+     and Z (towards it, the nearer, its letter to the right) both point up,
+     their tips 25.5 logical pixels above the centre; the middles of the
+     green and blue letters' pixels more than 30 logical pixels above it */
   {
     struct mbvq_axes due_north = {};
     const double h = std::sqrt(0.5);
@@ -449,7 +457,7 @@ void test_axes(size_t instance, QWidget *window) {
     const QImage image = mbvq::axes_picture(&due_north, QSize(208, 208), ratio).convertToFormat(QImage::Format_ARGB32);
     double sum[2] = {0.0, 0.0};
     int count[2] = {0, 0};
-    for (int row = 0; row < image.height() / 2 - static_cast<int>(40.0 * ratio); row++)
+    for (int row = 0; row < image.height() / 2 - static_cast<int>(30.0 * ratio); row++)
       for (int column = 0; column < image.width(); column++)
         for (int k = 0; k < 2; k++)
           if (colour(image.pixel(column, row), k + 1)) {

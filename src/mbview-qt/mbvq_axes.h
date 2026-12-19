@@ -25,12 +25,13 @@
  * The orientation of a view, drawn over its lower left corner: in a 3D view
  * an axis triad, X (east) red, Y (north) green and Z (up) blue, as shaded
  * arrows that turn as the view's camera turns the scene. They point where
- * the axes point on the screen, as the view shows the scene (the 3D
- * soundings view stretches its picture to the view's shape, as the Motif
- * mbeditviz does), and look about as long as each other: an arrow's tilt
- * towards or away from the viewer is drawn smaller, so that only an arrow
- * within a few degrees of the line of sight is much shorter, down to its tip
- * seen end on. Two arrows that point the same way on the screen (looking due
+ * the axes point on the screen and are as long there as a step along each
+ * axis, as the view shows the scene (the 3D soundings view stretches its
+ * picture to the view's shape, as the Motif mbeditviz does, and draws the
+ * edges of its box so): an arrow tilted towards or away from the viewer is
+ * shorter, down to its tip seen end on, and so is one along the direction
+ * in which the view squeezes its picture; their shafts and cones keep their
+ * width. Two arrows that point the same way on the screen (looking due
  * north, Y away from the viewer and Z towards it) lie one over the other,
  * their letters side by side. A map's axes are those at the place of the map
  * seen at the centre of the view (at the grid's nearest edge where that
@@ -91,13 +92,14 @@ QRect axes_rect(QSize pixels, double ratio);
 
 /* The change of a component of axes (an eye coordinate of east, north or
    up, or a pixel scale) from which a picture of them at ratio is made again
-   (AxesPainter::picture()): it moves the tip of an arrow by about a quarter
-   of a physical pixel, a letter by at most about twice that. Sized for the
-   fastest turn: in a 3D view always as for an arrow near the line of sight
-   (kDepth), whatever the axes' directions; in a 2D view by the length of
-   north on the screen (short where north points mostly towards or away from
-   the viewer, as near the edge of a globe); smaller still in a view that
-   stretches its picture. */
+   (AxesPainter::picture()): it moves an arrow by about a quarter of a
+   physical pixel, a letter by at most about twice that. Sized for the
+   fastest turn: in a 3D view by the smaller pixel scale (an arrow along the
+   direction in which a view squeezes its picture turns fastest), whatever
+   the axes' directions; in a 2D view by the length of north on the screen
+   (short where north points mostly towards or away from the viewer, as near
+   the edge of a globe), smaller still in a view that stretches its
+   picture. */
 double axes_still(const struct mbvq_axes &axes, double ratio);
 
 /* The axes of a view and their picture. The view takes the picture in each
