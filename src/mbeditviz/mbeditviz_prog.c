@@ -226,7 +226,7 @@ int mbeditviz_init(int argc, char **argv,
 
   bool input_file_set = false;
   bool delete_input_file = false;
-  mb_path ifile;
+  mb_path ifile = "";
 
   {
   int errflg = 0;
