@@ -123,9 +123,9 @@ if ($verbose) {
 # get list of files in specified directory, with desired suffix if specified
 if ($directory) {
     if ($suffix) {
-        $lsarg = "$directory/*$suffix";
+        $lsarg = shell_quote($directory) . "/*$suffix";
     } else {
-        $lsarg = "$directory/*";
+        $lsarg = shell_quote($directory) . "/*";
     }
 } elsif ($suffix) {
     $lsarg = "*$suffix";
@@ -141,7 +141,7 @@ if ($ignoreprocessed && $suffix) {
 
 $size_threshold = 2 * $size_threshold;
 foreach $line (@filelistraw) {
-  ($size, $file) = $line =~ /(\S+)\s+(\S+)/;
+  ($size, $file) = $line =~ /(\S+)\s+(.*\S)/;
   if ($size >= $size_threshold) {
     push(@filelist, $file);
   }
@@ -153,7 +153,7 @@ foreach $file (@filelist) {
   if ($format_specified) {
     $format = $format_specified;
   } else {
-    $format = `mbformat -L -I $file`;
+    $format = `mbformat -L -I @{[shell_quote($file)]}`;
     chop $format;
   }
 
@@ -268,6 +268,15 @@ exit 0;
 #      do Getopts('a:b+c'); # -a takes arg, -b concatenates args,
 #          # -c does not take arg. Sets opt_* as a
 #                           # side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub MBGetopts {
     local($argumentative) = @_;

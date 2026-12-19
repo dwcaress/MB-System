@@ -99,7 +99,7 @@ elsif (!open(OUT,">$ofile"))
 	}
 
 # Just call the GMT module grdconvert
-$command = "gmt grdconvert $ifile -G$ofile=ef+n$nodata -V";
+$command = "gmt grdconvert @{[shell_quote($ifile)]} -G@{[shell_quote($ofile . '=ef+n' . $nodata)]} -V";
 if ($verbose) {
   print "Calling: $command\n";
 }
@@ -116,6 +116,15 @@ exit 0;
 ;# Usage:
 ;#      do Getopts('a:bc');  # -a takes arg. -b & -c not. Sets opt_* as a
 ;#                           #  side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub Getopts {
     local($argumentative) = @_;

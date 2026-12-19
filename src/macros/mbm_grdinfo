@@ -123,7 +123,7 @@ if ($bounds)
 	$ymax = &GetDecimalDegrees($ymax_raw);
 
 	# get bounds from file
-	@rawgrdinfo = `gmt grdinfo $file_input`;
+	@rawgrdinfo = `gmt grdinfo @{[shell_quote($file_input)]}`;
 	while (@rawgrdinfo)
 		{
 		$line = shift @rawgrdinfo;
@@ -237,7 +237,7 @@ if ($bounds)
 			print "\nRunning mbm_grdcut...\n";
 			print "\tmbm_grdcut -I$file_input -O$file_grd -R$xmin/$xmax/$ymin/$ymax -V\n";
 			}
-		@grdcut = `mbm_grdcut -I$file_input -O$file_grd -R$xmin/$xmax/$ymin/$ymax -V 2>&1`;
+		@grdcut = `mbm_grdcut -I@{[shell_quote($file_input)]} -O@{[shell_quote($file_grd)]} -R$xmin/$xmax/$ymin/$ymax -V 2>&1`;
 
 		if ($verbose > 0)
 			{
@@ -248,24 +248,24 @@ if ($bounds)
 				}
 			}
 
-		@grdinfo = `gmt grdinfo $file_grd 2>&1`;
-		@rminfo = `rm -f $file_grd`;
+		@grdinfo = `gmt grdinfo @{[shell_quote($file_grd)]} 2>&1`;
+		@rminfo = `rm -f @{[shell_quote($file_grd)]}`;
 
 		# if it doesn't work just gmt grdinfo the whole file
 		if (!@grdinfo)
 			{
-			@grdinfo = `gmt grdinfo $file_input 2>&1`;
+			@grdinfo = `gmt grdinfo @{[shell_quote($file_input)]} 2>&1`;
 			}
 		}
 	else
 		{
-		@grdinfo = `gmt grdinfo $file_input 2>&1`;
+		@grdinfo = `gmt grdinfo @{[shell_quote($file_input)]} 2>&1`;
  		}
 
  	}
 else
 	{
-	@grdinfo = `gmt grdinfo $file_input 2>&1`;
+	@grdinfo = `gmt grdinfo @{[shell_quote($file_input)]} 2>&1`;
  	}
 
 # now spit out grdinfo results
@@ -281,6 +281,15 @@ while (@grdinfo)
 exit 0;
 
 #-----------------------------------------------------------------------
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
+
 sub GetDecimalDegrees {
 
 	# make local variables

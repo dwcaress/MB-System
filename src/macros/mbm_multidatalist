@@ -98,7 +98,7 @@ else
 	}
 
 # loop over all files referenced in datalist
-@mbdatalist = `mbdatalist -F-1 -I$datalist`;
+@mbdatalist = `mbdatalist -F-1 -I@{[shell_quote($datalist)]}`;
 while (@mbdatalist)
 	{
 	$line = shift @mbdatalist;
@@ -121,12 +121,12 @@ foreach $file_mb (@files_data)
 	my $pid = $pm->start and next;
 	if ($verbose)
 		{
-		$command = "mbdatalist -I$file_mb $option -V";
+		$command = "mbdatalist -I@{[shell_quote($file_mb)]} $option -V";
 		print "Executing $command\n";
 		}
 	else
 		{
-		$command = "mbdatalist -I$file_mb $option";
+		$command = "mbdatalist -I@{[shell_quote($file_mb)]} $option";
 		}
 	system $command;
 	$pm->finish;
@@ -145,6 +145,15 @@ exit 0;
 ;# Usage:
 ;#      do Getopts('a:bc');  # -a takes arg. -b & -c not. Sets opt_* as a
 ;#                           #  side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub Getopts {
     local($argumentative) = @_;
