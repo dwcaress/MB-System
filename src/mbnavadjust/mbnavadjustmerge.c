@@ -2251,7 +2251,7 @@ int main(int argc, char **argv) {
       char qout[2 * MB_PATH_MAXLINE + 2];
       const char *outdir = shell_word(project_output.datadir, qout, sizeof(qout));
       snprintf(command, sizeof(command), "mv %s/log.txt %s/logorg.txt", outdir, outdir);
-      /* int shellstatus = */ system(command);
+      /* int shellstatus = */ mbnavadjust_system(verbose, command);
     }
     // fprintf(stderr, "Executing in shell: %s\n", command);
     {
@@ -2261,7 +2261,7 @@ int main(int argc, char **argv) {
       const char *outdir = shell_word(project_output.datadir, qout, sizeof(qout));
       snprintf(command, sizeof(command), "cat %s/log.txt %s/logorg.txt > %s/log.txt", shell_word(project_inputbase.datadir, qin, sizeof(qin)),
                outdir, outdir);
-      /* int shellstatus = */ system(command);
+      /* int shellstatus = */ mbnavadjust_system(verbose, command);
     }
 
     /* now fix the data file paths to be relative to the new project location */
@@ -2534,7 +2534,7 @@ int main(int argc, char **argv) {
       snprintf(command, sizeof(command), "cat %s/log.txt %s/logorg.txt > %s/log.txt", shell_word(project_inputadd.datadir, qin, sizeof(qin)),
                outdir, outdir);
       // fprintf(stderr, "Executing in shell: %s\n", command);
-      /* int shellstatus = */ system(command);
+      /* int shellstatus = */ mbnavadjust_system(verbose, command);
     }
 
     /* now fix the data file paths to be relative to the new project location */
@@ -4458,7 +4458,7 @@ int main(int argc, char **argv) {
           snprintf(command, sizeof(command), "mblist -I %s -OtMXYHScRPr=X=Y+X+Y > %s/nvs_%4.4d.mb166",
                    shell_word(file->path, qfile, sizeof(qfile)), shell_word(project_output.datadir, qout, sizeof(qout)), ifile);
           fprintf(stderr, "Executing in shell: %s\n", command);
-          /* int shellstatus = */ system(command);
+          /* int shellstatus = */ mbnavadjust_system(verbose, command);
         }
       }
       break;
@@ -5194,7 +5194,7 @@ int main(int argc, char **argv) {
         mb_command command = "";
         snprintf(dir, sizeof(dir), "%s/%s.dir", project_output.path, project_output.name);
         snprintf(command, sizeof(command), "cd %s ; mbdatalist -Idatalist.mb-1 -O -Z -V", shell_word(dir, qdir, sizeof(qdir)));
-        /* int shellstatus = */ system(command);
+        /* int shellstatus = */ mbnavadjust_system(verbose, command);
       }
       sprintf(filename, "%s/%s.dir/mbgrid.cmd", project_output.path, project_output.name);
       if ((tfp = fopen(filename, "w")) != NULL) {

@@ -553,6 +553,7 @@ int mbnavadjust_crossing_compare(const void *a, const void *b);
 int mbnavadjust_tie_compare(const void *a, const void *b);
 int mbnavadjust_globaltie_compare(const void *a, const void *b);
 int mbnavadjust_info_add(int verbose, struct mbna_project *project, char *info, bool timetag, int *error);
+int mbnavadjust_system(int verbose, const char *command);
 
 #endif /* MBNAVADJUST_IO_H_ */
 /*--------------------------------------------------------------------*/
