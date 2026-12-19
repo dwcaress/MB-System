@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%d", &format);
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", swathdata);
+					snprintf(swathdata, sizeof(swathdata), "%s", optarg);
 				}
 				else if (strcmp("lag-range", options[option_index].name) == 0) {
 					sscanf(optarg, "%d/%lf/%lf", &nlag, &lagstart, &lagend);
@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%d", &npings);
 				}
 				else if (strcmp("output", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", outroot);
+					snprintf(outroot, sizeof(outroot), "%s", optarg);
 					outroot_defined = true;
 				}
 				else if (strcmp("roll-source", options[option_index].name) == 0) {
@@ -158,7 +158,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", swathdata);
+				snprintf(swathdata, sizeof(swathdata), "%s", optarg);
 				break;
 			case 'K':
 			case 'k':
@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'O':
 			case 'o':
-				sscanf(optarg, "%1023s", outroot);
+				snprintf(outroot, sizeof(outroot), "%s", optarg);
 				outroot_defined = true;
 				break;
 			case 'S':

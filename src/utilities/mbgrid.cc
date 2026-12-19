@@ -710,14 +710,14 @@ int main(int argc, char **argv) {
           help = true;
         }
         else if (strcmp("input", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", filelist);
+          snprintf(filelist, sizeof(filelist), "%s", optarg);
         }
         else if (strcmp("projection", options[option_index].name) == 0) {
           sscanf(optarg, "%1023s", projection_pars);
           projection_pars_f = true;
         }
         else if (strcmp("background-data", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", backgroundfile);
+          snprintf(backgroundfile, sizeof(backgroundfile), "%s", optarg);
           if ((grdrasterid = (int)strtol(backgroundfile, NULL, 10)) <= 0)
             grdrasterid = -1;
         }
@@ -731,7 +731,7 @@ int main(int argc, char **argv) {
           use_NaN = true;
         }
         else if (strcmp("output", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", fileroot);
+          snprintf(fileroot, sizeof(fileroot), "%s", optarg);
         }
         else if (strcmp("pings", options[option_index].name) == 0) {
           sscanf(optarg, "%d", &pings);
@@ -899,7 +899,7 @@ int main(int argc, char **argv) {
         break;
       case 'I':
       case 'i':
-        sscanf(optarg, "%1023s", filelist);
+        snprintf(filelist, sizeof(filelist), "%s", optarg);
         break;
       case 'J':
       case 'j':
@@ -908,7 +908,7 @@ int main(int argc, char **argv) {
         break;
       case 'K':
       case 'k':
-        sscanf(optarg, "%1023s", backgroundfile);
+        snprintf(backgroundfile, sizeof(backgroundfile), "%s", optarg);
         if ((grdrasterid = (int)strtol(backgroundfile, NULL, 10)) <= 0)
           grdrasterid = -1;
         break;
@@ -926,7 +926,7 @@ int main(int argc, char **argv) {
         break;
       case 'O':
       case 'o':
-        sscanf(optarg, "%1023s", fileroot);
+        snprintf(fileroot, sizeof(fileroot), "%s", optarg);
         break;
       case 'P':
       case 'p':

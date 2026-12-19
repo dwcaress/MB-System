@@ -710,7 +710,7 @@ int main(int argc, char **argv) {
 					help = true;
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", read_file);  // MB_PATH_MAXLINE - 1
+					snprintf(read_file, sizeof(read_file), "%s", optarg);  // MB_PATH_MAXLINE - 1
 				}
 				else if (strcmp("angle-bins", options[option_index].name) == 0) {
 					sscanf(optarg, "%d/%lf", &nangles, &angle_max);
@@ -742,7 +742,7 @@ int main(int argc, char **argv) {
 						average_error = true;
 				}
 				else if (strcmp("response", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", response_file);  // MB_PATH_MAXLINE - 1
+					snprintf(response_file, sizeof(response_file), "%s", optarg);  // MB_PATH_MAXLINE - 1
 				}
 				else if (strcmp("response-only", options[option_index].name) == 0) {
 					response_only = true;
@@ -751,7 +751,7 @@ int main(int argc, char **argv) {
 					remove_lambert = true;
 				}
 				else if (strcmp("topography-grid", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", grid.file);  // MB_PATH_MAXLINE - 1
+					snprintf(grid.file, sizeof(grid.file), "%s", optarg);  // MB_PATH_MAXLINE - 1
 					corr_topogrid = true;
 				}
 				else if (strcmp("verbose", options[option_index].name) == 0) {
@@ -841,7 +841,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", read_file);  // MB_PATH_MAXLINE - 1
+				snprintf(read_file, sizeof(read_file), "%s", optarg);  // MB_PATH_MAXLINE - 1
 				break;
 			case 'N':
 			case 'n':
@@ -865,7 +865,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'O':
 			case 'o':
-				sscanf(optarg, "%1023s", response_file);  // MB_PATH_MAXLINE - 1
+				snprintf(response_file, sizeof(response_file), "%s", optarg);  // MB_PATH_MAXLINE - 1
 				break;
 			case 'P':
 			case 'p':
@@ -885,7 +885,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'T':
 			case 't':
-				sscanf(optarg, "%1023s", grid.file);  // MB_PATH_MAXLINE - 1
+				snprintf(grid.file, sizeof(grid.file), "%s", optarg);  // MB_PATH_MAXLINE - 1
 				corr_topogrid = true;
 				break;
 			case 'V':

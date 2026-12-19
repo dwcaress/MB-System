@@ -437,18 +437,18 @@ int main(int argc, char **argv) {
           /* n = */ sscanf(optarg, "%d", &format);
         }
         else if (strcmp("output-directory", options[option_index].name) == 0) {
-          const int n = sscanf(optarg, "%1023s", output_directory);
-          if (n == 1 && strlen(output_directory) > 0)
+          snprintf(output_directory, sizeof(output_directory), "%s", optarg);
+          if (strlen(output_directory) > 0)
             output_directory_set = true;
         }
         else if (strcmp("output-datalist", options[option_index].name) == 0) {
-          const int n = sscanf(optarg, "%1023s", output_datalist);
-          if (n == 1 && strlen(output_datalist) > 0)
+          snprintf(output_datalist, sizeof(output_datalist), "%s", optarg);
+          if (strlen(output_datalist) > 0)
             output_datalist_set = true;
         }
         else if (strcmp("platform-file", options[option_index].name) == 0) {
-          const int n = sscanf(optarg, "%1023s", platform_file);
-          if (n == 1 && strlen(platform_file) > 0)
+          snprintf(platform_file, sizeof(platform_file), "%s", optarg);
+          if (strlen(platform_file) > 0)
             use_platform_file = true;
         }
         else if (strcmp("platform-target-sensor", options[option_index].name) == 0) {

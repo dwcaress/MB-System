@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", iesffile);
+				snprintf(iesffile, sizeof(iesffile), "%s", optarg);
 				input_specified = true;
 				break;
 			case '?':

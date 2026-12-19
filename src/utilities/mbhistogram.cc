@@ -208,7 +208,7 @@ int main(int argc, char **argv) {
 					gaussian = true;
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", read_file);
+					snprintf(read_file, sizeof(read_file), "%s", optarg);
 				}
 				else if (strcmp("intervals", options[option_index].name) == 0) {
 					sscanf(optarg, "%d", &nintervals);
@@ -266,7 +266,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", read_file);
+				snprintf(read_file, sizeof(read_file), "%s", optarg);
 				break;
 			case 'L':
 			case 'l':

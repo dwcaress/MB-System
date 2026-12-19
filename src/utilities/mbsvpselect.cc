@@ -1522,7 +1522,7 @@ int main(int argc, char **argv) {
 					help = true;
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", datalist);
+					snprintf(datalist, sizeof(datalist), "%s", optarg);
 				}
 				else if (strcmp("method", options[option_index].name) == 0) {
 					int n1;
@@ -1582,7 +1582,7 @@ int main(int argc, char **argv) {
 					}
 				}
 				else if (strcmp("svplist", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", svplist);
+					snprintf(svplist, sizeof(svplist), "%s", optarg);
 				}
 				else if (strcmp("verbose", options[option_index].name) == 0) {
 					verbose++;
@@ -1594,7 +1594,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", datalist);
+				snprintf(datalist, sizeof(datalist), "%s", optarg);
 				break;
 			case 'N':
 			case 'n':
@@ -1662,7 +1662,7 @@ int main(int argc, char **argv) {
 			}
 			case 'S':
 			case 's':
-				sscanf(optarg, "%1023s", svplist);
+				snprintf(svplist, sizeof(svplist), "%s", optarg);
 				break;
 			case 'V':
 			case 'v':

@@ -461,7 +461,7 @@ int main(int argc, char **argv) {
         break;
       case 'I':
       case 'i':
-        sscanf(optarg, "%1023s", read_file);
+        snprintf(read_file, sizeof(read_file), "%s", optarg);
         break;
       case 'J':
       case 'j':
@@ -474,7 +474,7 @@ int main(int argc, char **argv) {
         break;
       case 'O':
       case 'o':
-        sscanf(optarg, "%1023s", output_file);
+        snprintf(output_file, sizeof(output_file), "%s", optarg);
         output_file_set = true;
         break;
       case 'P':

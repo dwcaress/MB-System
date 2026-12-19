@@ -261,7 +261,7 @@ int main(int argc, char **argv) {
 			/* long options */
 			case 0:
 				if (strcmp("input", options[option_index].name) == 0) {
-          sscanf(optarg, "%s", read_file);
+          snprintf(read_file, sizeof(read_file), "%s", optarg);
           mbotps_mode = mbotps_mode | MBOTPS_MODE_NAVIGATION;
 				}
 				else if (strcmp("format", options[option_index].name) == 0) {
@@ -274,7 +274,7 @@ int main(int argc, char **argv) {
           mbprocess_update = true;
 				}
 				else if (strcmp("tide-output", options[option_index].name) == 0) {
-          sscanf(optarg, "%s", tide_file);
+          snprintf(tide_file, sizeof(tide_file), "%s", optarg);
 				}
 				else if (strcmp("tide-position", options[option_index].name) == 0) {
 				  sscanf(optarg, "%lf/%lf", &tidelon, &tidelat);
@@ -300,7 +300,7 @@ int main(int argc, char **argv) {
           etime_i[6] = 0;
 				}
 				else if (strcmp("tide-station-file", options[option_index].name) == 0) {
-          sscanf(optarg, "%s", tidestation_file);
+          snprintf(tidestation_file, sizeof(tidestation_file), "%s", optarg);
           mbotps_mode = mbotps_mode | MBOTPS_MODE_TIDESTATION;
 				}
 				else if (strcmp("tide-station-position", options[option_index].name) == 0) {
@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
           otps_model_set = true;
 				}
 				else if (strcmp("otps-path", options[option_index].name) == 0) {
-          sscanf(optarg, "%s", otps_location_use);
+          snprintf(otps_location_use, sizeof(otps_location_use), "%s", optarg);
 				}
 				else if (strcmp("help", options[option_index].name) == 0) {
 					help = true;
@@ -364,7 +364,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%s", read_file);
+				snprintf(read_file, sizeof(read_file), "%s", optarg);
 				mbotps_mode = mbotps_mode | MBOTPS_MODE_NAVIGATION;
 				break;
 			case 'M':
@@ -373,16 +373,16 @@ int main(int argc, char **argv) {
 				break;
 			case 'N':
 			case 'n':
-				sscanf(optarg, "%s", tidestation_file);
+				snprintf(tidestation_file, sizeof(tidestation_file), "%s", optarg);
 				mbotps_mode = mbotps_mode | MBOTPS_MODE_TIDESTATION;
 				break;
 			case 'O':
 			case 'o':
-				sscanf(optarg, "%s", tide_file);
+				snprintf(tide_file, sizeof(tide_file), "%s", optarg);
 				break;
 			case 'P':
 			case 'p':
-				sscanf(optarg, "%s", otps_location_use);
+				snprintf(otps_location_use, sizeof(otps_location_use), "%s", optarg);
 				break;
 			case 'R':
 			case 'r':
