@@ -572,9 +572,9 @@ int mbprocess_read_theme(int verbose, const char *file, const char *data, struct
         theme->nthemes = 0;
     }
     else if (strncmp(line, "# theme grid:", 13) == 0)
-      sscanf(line + 13, "%1023s", theme_grid);
+      sscanf(line + 13, " %1023[^\r\n]", theme_grid);
     else if (strncmp(line, "# confidence grid:", 18) == 0)
-      sscanf(line + 18, "%1023s", confidence_grid);
+      sscanf(line + 18, " %1023[^\r\n]", confidence_grid);
     else if (strncmp(line, "# grid check:", 13) == 0) {
       char *end = nullptr;
       grid_check = strtoull(line + 13, &end, 16);

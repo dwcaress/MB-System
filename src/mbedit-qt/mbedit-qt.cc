@@ -53,6 +53,28 @@
 
 namespace {
 
+/* A file path argument of a replay script line: one word, or text in
+   double quotes, which may contain blanks. Returns the rest of the line. */
+const char *path_arg(const char *rest, char *path, size_t size) {
+  rest += strspn(rest, " \t");
+  size_t n;
+  const char *next;
+  if (*rest == '"') {
+    rest++;
+    n = strcspn(rest, "\"\r\n");
+    next = rest[n] == '"' ? rest + n + 1 : rest + n;
+  }
+  else {
+    n = strcspn(rest, " \t\r\n");
+    next = rest + n;
+  }
+  if (n > size - 1)
+    n = size - 1;
+  memcpy(path, rest, n);
+  path[n] = '\0';
+  return next;
+}
+
 constexpr char help_message[] =
     "mbedit-qt is an interactive editor used to identify and flag\n"
     "artifacts in swath sonar bathymetry data. Once a file has been read\n"
@@ -285,13 +307,13 @@ int replay(const std::string &path, int verbose) {
     }
 #endif
     if (c == "unlock") {
-      sscanf(rest, "%1023s", a1);
+      path_arg(rest, a1, sizeof(a1));
       printf("unlock: %d\n", mbe::Session::removeLock(a1) ? 1 : 0);
       continue;
     }
 
     if (c == "open" || c == "recover") {
-      sscanf(rest, "%1023s %d %d %63s", a1, &v[0], &v[1], a2);
+      sscanf(path_arg(rest, a1, sizeof(a1)), "%d %d %63s", &v[0], &v[1], a2);
       status = s.open(a1, v[0], v[1] != 0, strcmp(a2, "browse") == 0 ? mbe::OUTPUT_BROWSE : mbe::OUTPUT_EDIT, c == "recover");
     }
     else if (c == "pings") {
@@ -375,18 +397,18 @@ int replay(const std::string &path, int verbose) {
       continue;
     }
     else if (c == "previewesf") {
-      sscanf(rest, "%1023s", a1);
+      const char *options = path_arg(rest, a1, sizeof(a1));
       std::string message;
       mbe::FlagPreview preview;
       const bool ok = s.previewEditFile(a1, preview, message);
       printf("previewesf: ok %d flag %ld unflag %ld pings %d complete %d\n", ok ? 1 : 0, preview.nflag, preview.nunflag, preview.npings, preview.complete ? 1 : 0);
-      if (ok && strstr(rest, "accept") != nullptr)
+      if (ok && strstr(options, "accept") != nullptr)
         status = s.applyPreview(preview, "Preview");
       else
         continue;
     }
     else if (c == "reference") {
-      sscanf(rest, "%1023s", a1);
+      path_arg(rest, a1, sizeof(a1));
       std::string message;
       status = s.loadReference(a1, message) ? MB_SUCCESS : MB_FAILURE;
       if (!message.empty())
@@ -400,7 +422,7 @@ int replay(const std::string &path, int verbose) {
       continue;
     }
     else if (c == "writeedits") {
-      sscanf(rest, "%1023s", a1);
+      path_arg(rest, a1, sizeof(a1));
       status = s.writeCurrentEdits(a1) ? MB_SUCCESS : MB_FAILURE;
     }
     else if (c == "unflagreason") {
