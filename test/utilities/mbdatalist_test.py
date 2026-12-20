@@ -101,6 +101,43 @@ class MbdatalistTest(unittest.TestCase):
     self.assertEqual(0, returncode)
     self.assertIn('directory/a.mb89 89 1.000000', output)
 
+  def testPrefixAppliesToItsEntryOnly(self):
+    # an R:, P: or A: prefix on an entry that is skipped (here: a file that
+    # does not exist) must not change which file the next entry resolves to
+    files = {'a.mb89': b'x', 'ap.mb89': b'x', 'a.mb89.par': b'OUTFILE ap.mb89\n', 'nav.txt': b'x'}
+    for lines, expected in ((b'P:a.mb89 89\n', 'ap.mb89'),
+                            (b'P:missing.mb89 89\na.mb89 89\n', 'a.mb89'),
+                            (b'A:missing.mb89 89 1.0 nav.txt\na.mb89 89\n', 'a.mb89'),
+                            (b'$PROCESSED\nR:a.mb89 89\n', 'a.mb89'),
+                            (b'$PROCESSED\nR:missing.mb89 89\na.mb89 89\n', 'ap.mb89')):
+      returncode, output = self.RunInDirectory(dict(files, **{'top.mb-1': lines}), 'top.mb-1')
+      self.assertEqual(0, returncode)
+      self.assertEqual(expected + ' 89 1.000000', output.split('\n')[0], lines)
+
+  def testAltNavAppliesToItsEntryOnly(self):
+    # the alternate navigation of a skipped A: entry must not be applied to
+    # the next entry; mbinfo reads its datalist with mb_datalist_read3()
+    synthetic = os.path.abspath('mbcube_synthetic')
+    if not os.path.exists(synthetic):
+      self.skipTest('mbcube_synthetic not built')
+    mbinfo = os.path.join(os.path.dirname(os.path.abspath(self.cmd)), 'mbinfo')
+    with tempfile.TemporaryDirectory() as tmpdir:
+      subprocess.check_output([synthetic, os.path.join(tmpdir, 'a.mb71'), 'flat', '100', '0'])
+      # navigation one degree east of the file's own (its pings start at 1.7e9 s)
+      with open(os.path.join(tmpdir, 'nav.txt'), 'w') as nav:
+        nav.write('2023 11 14 22 13 10.0 1699999990.0 -123.5 40.8 0 3.6 0 0 0 0 0\n'
+                  '2023 11 14 22 25 0.0 1700000700.0 -123.5 40.81 0 3.6 0 0 0 0 0\n')
+
+      def west(lines):
+        with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+          datalist.write(lines)
+        output = subprocess.check_output([mbinfo, '-Idatalist.mb-1'], stderr=subprocess.STDOUT, cwd=tmpdir).decode()
+        return float([line.split()[2] for line in output.splitlines() if line.startswith('Minimum Longitude')][0])
+
+      self.assertLess(west('a.mb71 71\n'), -124.4)
+      self.assertGreater(west('A:a.mb71 71 1.0 nav.txt\n'), -123.6)
+      self.assertLess(west('A:missing.mb71 71 1.0 nav.txt\na.mb71 71\n'), -124.4)
+
 
 if __name__ == '__main__':
   unittest.main()
