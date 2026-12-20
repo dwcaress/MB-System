@@ -140,13 +140,21 @@ struct RenderOptions {
   /* soundings per chunk of the soundings' GPU buffers (2^21, the views'),
      smaller in tests, so that small sets take several chunks and frames */
   int soundings_chunk = 1 << 21;
-  /* the GPU-time fallback's input in ms, in place of the measured paint's
-     wait after render() and the frame's total (an offscreen frame has no
-     paint; < 0: measured). A fake wait alone replaces the wait inside the
-     measured total. With either set the fallback acts on every API, Null
-     included (gpu_wait_counts). */
+  /* the GPU-time fallback's input in ms, in place of the measured wait (the
+     paint's after render(), or where the present is measured the time from
+     the end of render() to the submission) and the frame's total (an
+     offscreen frame has no paint; < 0: measured). A fake wait alone
+     replaces the wait inside the measured total. With either set the
+     fallback acts on every API, Null included (gpu_measure). */
   double gpu_wait_ms = -1.0;
   double gpu_total_ms = -1.0;
+  /* tests: the fallback judges a frame as on OpenGL and Direct3D 11, on any
+     API (GpuMeasure::Present: the wait from the end of render() to the
+     frame's end, the window's submission or offscreen the end of
+     endOffscreenFrame(); the mark and least wait of the screen's refresh
+     rate, 60 Hz offscreen; and the lag). An offscreen frame is measured only
+     where endOffscreenFrame() waits for the GPU or with fake times. */
+  bool gpu_present = false;
   /* the 3D soundings drawn at this level of detail in every frame (0 to 4:
      every 1st, 2nd, 4th, 8th or 16th sounding); < 0: the GPU-time fallback's */
   int soundings_lod = -1;
@@ -433,17 +441,25 @@ struct RenderStats {
      from its start to the end of endOffscreenFrame(); and, while a fake time
      is set (RenderOptions::gpu_wait_ms, gpu_total_ms), an offscreen frame on
      any API, Null included, with its own times (the fake values go into the
-     rule's input only). Whether the fallback can act in the last frame, by
-     its backend check (Metal, Vulkan and Direct3D 12, or with fake times:
-     gpu_wait_counts; it acts only during the view's press), whether the
-     map's last frame passed over a level it marked, the 3D soundings' level
-     of detail in the last frame (0 to 4) and the frames drawn at a level
-     above 0, and the bytes between two soundings drawn in the last frame's
+     rule's input only). The rule's input for that frame: its wait (the
+     paint's, or on OpenGL and Direct3D 11 from the end of render() to the
+     submission: GpuMeasure), its total, both after the fake values, the
+     mark it was judged by and the least wait (gpu_input). Whether the
+     fallback judges the last frame's API (every API but Null, which with
+     fake times or the tests' switch: gpu_measure; it acts only during the
+     view's press, and on the frames measured), whether the map's
+     last frame passed over a level it marked, the 3D soundings' level of
+     detail in the last frame (0 to 4) and the frames drawn at a level above
+     0, and the bytes between two soundings drawn in the last frame's
      positions (12 at level 0, 12 times 2^k at level k, which draws every
      2^k-th sounding). */
   double wait_ms = -1.0;
   double frame_ms = -1.0;
   int wait_frames = 0;
+  double rule_wait_ms = -1.0;
+  double rule_frame_ms = -1.0;
+  double rule_mark_ms = -1.0;
+  double rule_least_wait_ms = -1.0;
   bool gpu_rule = false;
   bool gpu_coarser = false;
   int soundings_lod = 0;

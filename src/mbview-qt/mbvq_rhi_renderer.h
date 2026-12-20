@@ -273,14 +273,20 @@ class BatchRenderer : public ViewRenderer {
                               double end_ms);
   /* The GPU-time fallback's signal. A view painted the frame whose render()
      ran last (its paint began at or before that render()): the paint's
-     start and end (ms since the epoch of the clock, as begin_ms); the time
-     from the end of render() to the paint's end is the frame's wait, in
-     which QRhiWidget ends the offscreen frame and waits for it. */
-  void frame_painted(double paint_start_ms, double paint_end_ms);
+     start and end (ms since the epoch of the clock, as begin_ms), and the
+     refresh rate of the view's screen (Hz, for present_mark_ms). The time
+     from the end of render() to the paint's end is the paint's wait, in
+     which QRhiWidget ends the offscreen frame and, where the API does,
+     waits for it. */
+  void frame_painted(double paint_start_ms, double paint_end_ms, double refresh_hz);
   /* the view's window submitted the frame (QRhiWidget::frameSubmitted) at
      a time of the same clock: the frame painted last is measured, from the
-     paint's start to here, once (a window can submit frames this view did
-     not paint) */
+     paint's start and from the end of its render() to here, once (a window
+     can submit frames this view did not paint). A painted frame is dropped
+     when the view renders again (begin_frame()); one whose window submits
+     nothing before another widget's frame is measured to that submission
+     (in a press the view renders every frame, and one such frame marks
+     nothing: kGpuSlowFrames) */
   virtual void frame_submitted(double at_ms);
   /* an offscreen frame of the tests ended (endOffscreenFrame, which waits
      for the GPU where the API does: Metal, Vulkan and Direct3D 12): its wait
@@ -370,20 +376,31 @@ class BatchRenderer : public ViewRenderer {
            QRhiBuffer::UsageFlags usage = QRhiBuffer::VertexBuffer, bool *new_object = nullptr);
   /* a shader of the resources (":/mbvq/...qsb") */
   static QShader shader(const char *name);
-  /* the GPU-time fallback: a frame's measured wait and total into the
-     statistics, then, with the fake times where set, to feed_gpu() */
-  void measured(double wait_ms, double total_ms);
+  /* the GPU-time fallback: a frame's measured paint's wait and total into
+     the statistics, then its input to the rule (gpu_input(): the paint's
+     wait, or where the present is measured after_ms, the time from the end
+     of render() to the frame's end; the fake times where set; the mark,
+     least wait and lag of the measure) into the statistics and to
+     feed_gpu() */
+  void measured(double wait_ms, double total_ms, double after_ms);
   /* a measured frame for the view's rule (the map, the 3D soundings) */
-  virtual void feed_gpu(double /* wait_ms */, double /* total_ms */) {}
+  virtual void feed_gpu(const GpuInput & /* input */) {}
   /* the QRhi's backend as the model's plain value */
   WaitApi wait_api() const;
-  /* the fallback can act in this frame (it acts only during the view's
-     press): the QRhi's API waits for the GPU in endOffscreenFrame(), or the
-     times are fake (gpu_wait_counts) */
+  /* how the fallback measures a frame (gpu_measure: by the QRhi's API, the
+     fake times and RenderOptions::gpu_present) */
+  GpuMeasure measure_kind() const;
+  /* the fallback judges this API's frames (gpu_measure: every API but Null,
+     which with fake times or the tests' switch; it acts only during the
+     view's press). A view's frames are measured at its window's
+     submission; an offscreen frame only where endOffscreenFrame() waits for
+     the GPU (Metal, Vulkan, Direct3D 12) or with fake times. */
   bool gpu_rule() const;
   /* uploads are copies on the GPU in the frame's command buffer (Vulkan,
-     Direct3D 12), so a measured wait holds them (on Metal they are copied on
-     the CPU in render()); false while a fake wait replaces the measured one */
+     Direct3D 12) or recorded copies replayed in endOffscreenFrame() (OpenGL,
+     Direct3D 11), so a measured wait holds them (on Metal they are copied
+     on the CPU in render()); false while a fake wait replaces the measured
+     one */
   bool uploads_in_wait() const;
   /* the device pixel ratio the sizes are scaled with: the view's, else the
      options' */
@@ -410,10 +427,14 @@ class BatchRenderer : public ViewRenderer {
 
  private:
   /* the GPU-time fallback: a painted frame whose submission is still to
-     come, its paint's start and its wait */
+     come, its paint's start, the end of its render(), its wait, and the
+     refresh rate of the view's screen at that paint (0: none, as before the
+     first paint) */
   bool paint_due_ = false;
   double paint_start_ms_ = 0.0;
+  double paint_render_end_ms_ = 0.0;
   double paint_wait_ms_ = 0.0;
+  double refresh_hz_ = 0.0;
   struct MeshGpu {
     struct mbv_draw_shape shape;
     GluVariant variant = GluVariant::Sgi;
@@ -550,7 +571,7 @@ class MapRenderer final : public BatchRenderer {
   int view_fixed_resources() const override;
   void record_view(QRhiCommandBuffer *cb, QSize pixels, const DrawItem &item, int depth) override;
   void release_view() override { drop_tiles(); }
-  void feed_gpu(double wait_ms, double total_ms) override;
+  void feed_gpu(const GpuInput &input) override;
 
  private:
   struct TileGpu {
@@ -655,7 +676,7 @@ class SoundingsRenderer final : public BatchRenderer {
   int view_fixed_resources() const override;
   void record_view(QRhiCommandBuffer *cb, QSize pixels, const DrawItem &item, int depth) override;
   void release_view() override { drop_soundings(); }
-  void feed_gpu(double wait_ms, double total_ms) override;
+  void feed_gpu(const GpuInput &input) override;
 
  private:
   /* the buffers of a chunk: positions and colours in two sets, the index

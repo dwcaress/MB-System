@@ -81,6 +81,7 @@
 #include <QPaintEvent>
 #include <QResizeEvent>
 #include <QRhiWidget>
+#include <QScreen>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -326,7 +327,9 @@ void RhiView::resizeEvent(QResizeEvent *event) {
 void RhiView::paintEvent(QPaintEvent *event) {
   /* QRhiWidget ends the offscreen frame after render() and waits for it, so
      the time from the end of render() to the end of the paint is the
-     frame's GPU work where the API waits there. Only a paint that ran this
+     frame's GPU work where the API waits there (on OpenGL and Direct3D 11
+     the fallback measures up to the window's submission, against a mark
+     from the refresh rate of the view's screen). Only a paint that ran this
      view's render() counts: Qt's early returns, the view's own, and a grab
      (render() outside a paint) do not. The renderer may be another after
      the paint (a failure, a new QRhi). */
@@ -334,7 +337,7 @@ void RhiView::paintEvent(QPaintEvent *event) {
   QRhiWidget::paintEvent(event);
   const double end = rhi::milliseconds(rhi::Clock::now());
   if (renderer_ != nullptr && renderer_->stats().render_begin_ms >= start)
-    renderer_->frame_painted(start, end);
+    renderer_->frame_painted(start, end, screen() != nullptr ? screen()->refreshRate() : 0.0);
 }
 
 bool RhiView::lost_release(QEvent *qevent) {
