@@ -3895,7 +3895,6 @@ int main(int argc, char **argv) {
 			          	fprintf(dfp, "P:%s %d %f\n", path, format, file_weight);
 			        else
 			          	fprintf(dfp, "R:%s %d %f\n", path, format, file_weight);
-					fprintf(dfp, "%s %d %f\n", path, format, file_weight);
 					fflush(dfp);
 				}
 			} /* end if (format > 0) */

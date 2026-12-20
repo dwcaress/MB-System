@@ -161,6 +161,23 @@ class MbmosaicTest(unittest.TestCase):
         values = [float(v) for line in lines[6:] for v in line.split()]
         self.assertGreater(len([v for v in values if v != nodata]), 20, datatype)
 
+  def testOutputDatalist(self):
+    # the output datalist lists each contributing file once, with its prefix,
+    # also when it is written in the second (averaging) pass
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      for root, average in (('single', []), ('average', ['--priority-range=1'])):
+        cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--grid-spacing=5/5/meters!',
+               '--bounds=-120.0121/-120.0108/39.2139/39.2155', '--grid-format=4', '--output=' + root] + average
+        subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmpdir)
+        with open(os.path.join(tmpdir, root + '.mb-1')) as datalist:
+          entries = [line.split()[:2] for line in datalist if line.strip()]
+        self.assertEqual([['R:' + swath, '51']], entries, root)
+
 
 if __name__ == '__main__':
   unittest.main()
