@@ -894,7 +894,7 @@ int main(int argc, char **argv) {
 
 			/* read next record */
 			error = MB_ERROR_NO_ERROR;
-			status &= mb_read(verbose, mbio_ptr, &kind, &pingsread, time_i, &time_d, &navlon, &navlat, &speed, &heading, &distance,
+			status = mb_read(verbose, mbio_ptr, &kind, &pingsread, time_i, &time_d, &navlon, &navlat, &speed, &heading, &distance,
 			                 &altitude, &sensordepth, &beams_bath, &beams_amp, &pixels_ss, beamflag, bath, amp, bathlon, bathlat,
 			                 ss, sslon, sslat, comment, &error);
 			if (verbose >= 2) {
