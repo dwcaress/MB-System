@@ -6258,7 +6258,7 @@ int mb_pr_point_in_quad(int verbose, double px, double py, double *x, double *y,
 		fprintf(stderr, "dbg2  Input arguments:\n");
 		fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
 		fprintf(stderr, "dbg2       px:              %f\n", px);
-		fprintf(stderr, "dbg2       py:              %f\n", px);
+		fprintf(stderr, "dbg2       py:              %f\n", py);
 		fprintf(stderr, "dbg2       x[0]: %f   y[0]: %f\n", x[0], y[0]);
 		fprintf(stderr, "dbg2       x[1]: %f   y[1]: %f\n", x[1], y[1]);
 		fprintf(stderr, "dbg2       x[2]: %f   y[2]: %f\n", x[2], y[2]);
@@ -6273,7 +6273,10 @@ int mb_pr_point_in_quad(int verbose, double px, double py, double *x, double *y,
 	    each quad point to the next with the vector from the
 	    quad point to the candidate point - if all four cross
 	    product z components are positive, the point is inside
-	    the quad */
+	    the quad (all four negative for a clockwise quad); the
+	    product of the four is not used because it is also
+	    positive when two components are negative, which is the
+	    case for points beyond a corner of the quad */
 
 	double ax = x[1] - x[0];
 	double ay = y[1] - y[0];
@@ -6299,10 +6302,7 @@ int mb_pr_point_in_quad(int verbose, double px, double py, double *x, double *y,
 	by = py - y[3];
 	const double z4 = ax * by - ay * bx;
 
-	const double z = z1 * z2 * z3 * z4;
-	bool inside = true;
-	if (z <= 0.0)
-		inside = false;
+	const bool inside = (z1 > 0.0 && z2 > 0.0 && z3 > 0.0 && z4 > 0.0) || (z1 < 0.0 && z2 < 0.0 && z3 < 0.0 && z4 < 0.0);
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
