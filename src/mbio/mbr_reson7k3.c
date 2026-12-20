@@ -8675,8 +8675,13 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
   //
   //  - records associated with pings have nonzero ping_number values
 
-  // deal with FileHeader
-  if (aa->record_type == R7KRECID_FileHeader) {
+  // deal with FileHeader - joined files can have more than one, which stay
+  // in file order (see the end)
+  if (aa->record_type == R7KRECID_FileHeader
+    && bb->record_type == R7KRECID_FileHeader) {
+    result = 0;
+  }
+  else if (aa->record_type == R7KRECID_FileHeader) {
     result = -1;
   }
   else if (bb->record_type == R7KRECID_FileHeader) {
@@ -8744,9 +8749,13 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
       result = 1;
     }
 
-    // case of records from the same ping
+    // case of records from the same ping - records of the same type stay in
+    // file order (see the end), the rules below would put each one first
     else {
-      if (aa->record_type == R7KRECID_SonarSettings)
+      if (aa->record_type == bb->record_type)
+        result = 0;
+
+      else if (aa->record_type == R7KRECID_SonarSettings)
         result = -1;
       else if (bb->record_type == R7KRECID_SonarSettings)
         result = 1;
@@ -8839,14 +8848,18 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
     result = -1;
   else if (aa->pingrecord)
     result = 1;
-
-  /* other records of equal time stay in file order */
-  else if (aa->sequence < bb->sequence)
-    result = -1;
-  else if (aa->sequence > bb->sequence)
-    result = 1;
   else
     result = 0;
+
+  /* qsort() needs a consistent order and is not stable, so that it orders
+     equal entries differently on different platforms - keep equal entries
+     in file order */
+  if (result == 0) {
+    if (aa->sequence < bb->sequence)
+      result = -1;
+    else if (aa->sequence > bb->sequence)
+      result = 1;
+  }
 
   return(result);
 };
