@@ -1180,6 +1180,161 @@ int mbsys_gsf_detects(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* true if the ping carries one of the R2Sonic sensor specific subrecords */
+static bool mbsys_gsf_is_r2sonic(const gsfSwathBathyPing *mb_ping) {
+	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC;
+}
+/*--------------------------------------------------------------------*/
+int mbsys_gsf_gains(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *transmit_gain, double *pulse_length,
+                    double *receive_gain, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+	}
+
+	/* get data structure pointer */
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	gsfSwathBathyPing *mb_ping = &(store->records.mb_ping);
+
+	/* get data kind */
+	*kind = store->kind;
+
+	int status = MB_SUCCESS;
+
+	/* the gains are known for R2Sonic pings only: transmit power (dB re 1 uPa at 1 m),
+	    pulse length (seconds) and receiver gain as logged by the sonar */
+	if (*kind == MB_DATA_DATA) {
+		if (mbsys_gsf_is_r2sonic(mb_ping)) {
+			*transmit_gain = mb_ping->sensor_data.gsfR2SonicSpecific.tx_power;
+			*pulse_length = mb_ping->sensor_data.gsfR2SonicSpecific.tx_pulse_width;
+			*receive_gain = mb_ping->sensor_data.gsfR2SonicSpecific.rx_gain;
+			*error = MB_ERROR_NO_ERROR;
+			status = MB_SUCCESS;
+		}
+		else {
+			*error = MB_ERROR_UNINTELLIGIBLE;
+			status = MB_FAILURE;
+		}
+	}
+
+	/* deal with comment */
+	else if (*kind == MB_DATA_COMMENT) {
+		*error = MB_ERROR_COMMENT;
+		status = MB_FAILURE;
+	}
+
+	/* deal with other record type */
+	else {
+		*error = MB_ERROR_OTHER;
+		status = MB_FAILURE;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       kind:          %d\n", *kind);
+	}
+	if (verbose >= 2 && *error == MB_ERROR_NO_ERROR) {
+		fprintf(stderr, "dbg2       transmit_gain: %f\n", *transmit_gain);
+		fprintf(stderr, "dbg2       pulse_length:  %f\n", *pulse_length);
+		fprintf(stderr, "dbg2       receive_gain:  %f\n", *receive_gain);
+	}
+	if (verbose >= 2) {
+		fprintf(stderr, "dbg2       error:         %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:        %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+int mbsys_gsf_sonarsettings(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *frequency,
+                            double *sample_rate, double *tx_pulse_width, double *power_selection, double *gain_selection,
+                            double *absorption, double *spreading, double *sound_velocity, double *beamwidth_tx,
+                            double *beamwidth_rx, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+	}
+
+	/* get data structure pointer */
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	gsfSwathBathyPing *mb_ping = &(store->records.mb_ping);
+
+	/* get data kind - the store keeps the last ping while other records are read,
+	    so the settings are only returned for survey pings */
+	*kind = store->kind;
+
+	int status = MB_SUCCESS;
+
+	/* extract the settings the sonar logged in its sensor specific subrecord
+	    (R2Sonic pings only; units as decoded by the GSF library) */
+	if (*kind == MB_DATA_DATA) {
+		if (mbsys_gsf_is_r2sonic(mb_ping)) {
+			const t_gsfR2SonicSpecific *r2s = &(mb_ping->sensor_data.gsfR2SonicSpecific);
+			*frequency = r2s->frequency;                  /* Hz */
+			*sample_rate = r2s->rx_sample_rate;           /* Hz */
+			*tx_pulse_width = r2s->tx_pulse_width;        /* seconds */
+			*power_selection = r2s->tx_power;             /* dB re 1 uPa at 1 m */
+			*gain_selection = r2s->rx_gain;               /* receiver gain setting as logged */
+			*absorption = r2s->rx_absorption;             /* dB/km */
+			*spreading = r2s->rx_spreading;               /* coefficient N of the N log10(R) spreading */
+			*sound_velocity = r2s->sound_speed;           /* m/s */
+			*beamwidth_tx = DTR * r2s->tx_beamwidth_vert; /* degrees in GSF, returned in radians */
+			*beamwidth_rx = NAN;                          /* not logged by R2Sonic */
+			*error = MB_ERROR_NO_ERROR;
+			status = MB_SUCCESS;
+		}
+		else {
+			*error = MB_ERROR_UNINTELLIGIBLE;
+			status = MB_FAILURE;
+		}
+	}
+
+	/* deal with comment */
+	else if (*kind == MB_DATA_COMMENT) {
+		*error = MB_ERROR_COMMENT;
+		status = MB_FAILURE;
+	}
+
+	/* deal with other record type */
+	else {
+		*error = MB_ERROR_OTHER;
+		status = MB_FAILURE;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       kind:            %d\n", *kind);
+		if (*error == MB_ERROR_NO_ERROR) {
+			fprintf(stderr, "dbg2       frequency:       %f\n", *frequency);
+			fprintf(stderr, "dbg2       sample_rate:     %f\n", *sample_rate);
+			fprintf(stderr, "dbg2       tx_pulse_width:  %f\n", *tx_pulse_width);
+			fprintf(stderr, "dbg2       power_selection: %f\n", *power_selection);
+			fprintf(stderr, "dbg2       gain_selection:  %f\n", *gain_selection);
+			fprintf(stderr, "dbg2       absorption:      %f\n", *absorption);
+			fprintf(stderr, "dbg2       spreading:       %f\n", *spreading);
+			fprintf(stderr, "dbg2       sound_velocity:  %f\n", *sound_velocity);
+			fprintf(stderr, "dbg2       beamwidth_tx:    %f\n", *beamwidth_tx);
+			fprintf(stderr, "dbg2       beamwidth_rx:    %f\n", *beamwidth_rx);
+		}
+		fprintf(stderr, "dbg2       error:           %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:          %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
 int mbsys_gsf_extract_altitude(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *transducer_depth,
                                double *altitude, int *error) {
 	if (verbose >= 2) {

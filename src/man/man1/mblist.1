@@ -1,4 +1,4 @@
-.TH mblist 1 "7 September 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mblist 1 "20 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmblist\fP \- List data in swath data files.
 
@@ -581,7 +581,7 @@ from the "NN"th column of a secondary data table file specified using \fB-Y\fP.
 .IP
 \fB .A\fP  Amplitude (backscatter) in dB (formats 56 & 57 \- Simrad multibeam only)
 .IP
-\fB .a\fP  Mean absorption coefficient in dB/km (formats 56 & 57 \- Simrad multibeam some versions only; format 89 \- Reson 7k3)
+\fB .a\fP  Mean absorption coefficient in dB/km (formats 56 & 57 \- Simrad multibeam some versions only; format 89 \- Reson 7k3; format 121 \- GSF, R2Sonic pings only)
 .IP
 \fB .B\fP  Normal incidence backscatter in dB (formats 56 & 57 \- Simrad multibeam only)
 .IP
@@ -598,11 +598,13 @@ from the "NN"th column of a secondary data table file specified using \fB-Y\fP.
 .IP
 \fB .f\fP  File format
 .IP
+\fB .h\fP  Sonar frequency in Hz (format 89 \- Reson 7k3; format 121 \- GSF, R2Sonic pings only)
+.IP
 \fB .G\fP  Start of TVG ramp in samples (formats 56 & 57 \- Simrad multibeam only)
 .IP
 \fB .g\fP  Stop of TVG ramp in samples (formats 56 & 57 \- Simrad multibeam only)
 .IP
-\fB .L\fP  Transmit pulse length (usec) (formats 56 & 57 \- Simrad multibeam only; format 89 \- Reson 7k3)
+\fB .L\fP  Transmit pulse length (usec) (formats 56 & 57 \- Simrad multibeam only; format 89 \- Reson 7k3; format 121 \- GSF, R2Sonic pings only)
 .IP
 \fB .l\fP  Transmit pulse length (sec)
 .IP
@@ -616,15 +618,23 @@ for example\fB .30p\fP will give the first 30 sidescan pixels of each beam.
 .IP
 \fB .R\fP  Range in samples (formats 56 & 57 \- Simrad multibeam only)
 .IP
-\fB .r\fP  Sampling rate in Hz (formats 56 & 57 \- Simrad multibeam only; format 89 \- Reson 7k3)
+\fB .r\fP  Sampling rate in Hz (formats 56 & 57 \- Simrad multibeam only; format 89 \- Reson 7k3; format 121 \- GSF, R2Sonic pings only)
 .IP
 \fB .S\fP  Number of raw sidescan pixels per ping (formats 56 & 57 \- Simrad multibeam only)
 .IP
 \fB .s\fP  Number of raw sidescan pixels per beam (formats 56 & 57 \- Simrad multibeam only)
 .IP
-\fB .T\fP  Transmit gain (dB)
+\fB .T\fP  Transmit gain (dB); for format 121 (GSF, R2Sonic pings only) the
+transmit power in dB re 1 uPa at 1 m as the sonar logged it
 .IP
-\fB .t\fP  Receive gain (dB)
+\fB .t\fP  Receive gain (dB); for format 121 (GSF, R2Sonic pings only) the
+receiver gain setting as the sonar logged it
+.IP
+In format 121 the values of \fB.a\fP, \fB.h\fP, \fB.L\fP, \fB.l\fP,
+\fB.r\fP, \fB.T\fP and \fB.t\fP come from the R2Sonic sensor specific
+subrecord of each ping; pings of other sonars are listed with NaN (\fB.a\fP,
+\fB.h\fP, \fB.l\fP, \fB.T\fP, \fB.t\fP) or 0 (\fB.L\fP, \fB.r\fP) for
+these values.
 
 .br
 Default \fIoutput_format\fP = \fBTXYHSLZ\fP (time string, longitude, latitude,
