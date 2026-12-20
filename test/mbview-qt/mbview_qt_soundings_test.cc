@@ -1200,11 +1200,16 @@ int test_null() {
         return image.pixel(static_cast<int>(std::lround(0.5 * image.width() + dx * r)),
                            static_cast<int>(std::lround(0.5 * image.height() + dy * r)));
       };
-      const QRgb x_pixel = pixel(28.0, 0.0), z_pixel = pixel(0.0, -28.0);
-      check(qAlpha(x_pixel) > 200 && qRed(x_pixel) > qGreen(x_pixel) + 40 && qRed(x_pixel) > qBlue(x_pixel) + 40 &&
-                qAlpha(z_pixel) > 200 && qBlue(z_pixel) > qRed(z_pixel) + 40 && qBlue(z_pixel) > qGreen(z_pixel) + 40,
-            "the view draws X red to the right and Z blue upwards in its lower left corner, as long as each other "
-            "though the view stretches the soundings");
+      /* X and Z lie across the screen: a step of one arrow (36 logical
+         pixels) along each, stretched as the view stretches the soundings */
+      const double x_length = 36.0 * axes.across, z_length = 36.0 * axes.upward;
+      const auto red = [](QRgb p) { return qAlpha(p) > 200 && qRed(p) > qGreen(p) + 40 && qRed(p) > qBlue(p) + 40; };
+      const auto blue = [](QRgb p) { return qAlpha(p) > 200 && qBlue(p) > qRed(p) + 40 && qBlue(p) > qGreen(p) + 40; };
+      check(red(pixel(0.75 * x_length, 0.0)) && !red(pixel(x_length + 3.0, 0.0)) &&
+                blue(pixel(0.0, -0.75 * z_length)) && !blue(pixel(0.0, -(z_length + 3.0))),
+            "the view draws X red to the right and Z blue upwards in its lower left corner, each as long as a step "
+            "along its axis in the view, which stretches the soundings: X " +
+                std::to_string(x_length) + ", Z " + std::to_string(z_length) + " logical pixels");
     }
     if (item != nullptr)
       item->trigger();
