@@ -1573,6 +1573,17 @@ int main(int argc, char **argv) {
   if (bathy_in_feet && (datatype == MBGRID_DATA_TOPOGRAPHY || datatype == MBGRID_DATA_BATHYMETRY))
     topofactor = topofactor / 0.3048;
 
+  /* check the grid dimensions: at least two cells in each direction, and no more
+     cells in the working grid than an int index can address */
+  if (xdim < 2 || ydim < 2 || (double)gxdim * (double)gydim > (double)std::numeric_limits<int>::max()) {
+    fprintf(outfp, "\nGrid dimensions not usable: %d x %d (working grid %d x %d)\n", xdim, ydim, gxdim, gydim);
+    fprintf(outfp, "A grid needs at least 2 x 2 cells and at most %d cells\n", std::numeric_limits<int>::max());
+    if (set_spacing)
+      fprintf(outfp, "Grid spacing: %g/%g %s (-E values without units are in meters)\n", dx_set, dy_set, units);
+    fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_PARAMETER);
+  }
+
   /* check that dx == dy for Arc ascii grid output */
   if (gridkind == MBGRID_ARCASCII && fabs(dx - dy) > MBGRID_TINY) {
     fprintf(outfp, "\nArc Ascii grid output (-G4) requires square cells, but grid intervals dx:%f dy:%f differ...\n", dx, dy);
@@ -2411,8 +2422,9 @@ int main(int argc, char **argv) {
     int sclip = std::max(gxdim, gydim);
 
     /* allocate memory for additional arrays */
-    /* status &= */ mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
-    /* status &= */ mb_mallocd(verbose, __FILE__, __LINE__, sxdim * sydim * sizeof(double), (void **)&gridsmall, &error);
+    status = mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
+    if (status == MB_SUCCESS)
+      status = mb_mallocd(verbose, __FILE__, __LINE__, sxdim * sydim * sizeof(double), (void **)&gridsmall, &error);
 
     /* if error initializing memory then quit */
     if (error != MB_ERROR_NO_ERROR) {
@@ -3235,6 +3247,16 @@ int main(int argc, char **argv) {
 
     /* allocate memory for additional arrays */
     status = mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
+
+    /* if error initializing memory then quit */
+    if (error != MB_ERROR_NO_ERROR) {
+      char *message = nullptr;
+      mb_error(verbose, error, &message);
+      fprintf(outfp, "\nMBIO Error allocating data arrays:\n%s\n", message);
+      fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+      mb_memory_clear(verbose, &memclear_error);
+      exit(error);
+    }
 
     /* initialize arrays */
     for (int i = 0; i < gxdim; i++)
