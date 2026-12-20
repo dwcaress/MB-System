@@ -718,6 +718,23 @@ TEST(PathTest, BasenameAndSuffix) {
   EXPECT_STREQ("", mbsvp_suffix("/x/.hidden"));
 }
 
+TEST(PathTest, Absolute) {
+  EXPECT_TRUE(mbsvp_is_absolute("/x/a.all"));
+  EXPECT_FALSE(mbsvp_is_absolute("x/a.all"));
+  EXPECT_FALSE(mbsvp_is_absolute("a.all"));
+#ifdef _WIN32
+  EXPECT_TRUE(mbsvp_is_absolute("C:\\x\\a.all"));
+  EXPECT_TRUE(mbsvp_is_absolute("c:/x/a.all"));
+  EXPECT_TRUE(mbsvp_is_absolute("\\\\server\\x\\a.all"));
+  EXPECT_FALSE(mbsvp_is_absolute("x\\a.all"));
+  char out[1024];
+  int error = 0;
+  ASSERT_EQ(MB_SUCCESS, mbsvp_absolute_path(0, "x\\a.all", out, sizeof(out), &error));
+  EXPECT_TRUE(mbsvp_is_absolute(out));
+  EXPECT_STREQ("a.all", mbsvp_basename(out));
+#endif
+}
+
 TEST(QuoteTest, Quotes) {
   char out[64];
   EXPECT_STREQ("'a b'", mbsvp_quote("a b", out, sizeof(out)));

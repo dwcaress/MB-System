@@ -94,6 +94,7 @@ bool mbsvp_is_dir(const char *path);
 const char *mbsvp_basename(const char *path);
 const char *mbsvp_suffix(const char *path);
 bool mbsvp_join(char *out, size_t size, const char *dir, const char *name);
+bool mbsvp_is_absolute(const char *path);
 int mbsvp_absolute_path(int verbose, const char *path, char *out, size_t size, int *error);
 int mbsvp_make_dirs(int verbose, const char *path, int *error);
 int mbsvp_make_unique_dir(int verbose, const char *parent, const char *prefix, char *out, size_t size, int *error);
