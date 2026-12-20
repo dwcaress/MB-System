@@ -2908,13 +2908,13 @@ int main(int argc, char **argv) {
 						    mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sslat, &error);
 					if (datatype != MBMOSAIC_DATA_SIDESCAN) {
 						if (error == MB_ERROR_NO_ERROR)
-							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double),
+							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double),
 							                           (void **)&gangles, &error);
 						if (error == MB_ERROR_NO_ERROR)
-							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double), (void **)&slopes,
+							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&slopes,
 							                           &error);
 						if (error == MB_ERROR_NO_ERROR)
-							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double),
+							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double),
 							                           (void **)&priorities, &error);
 						if (error == MB_ERROR_NO_ERROR)
 							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(struct footprint),
@@ -3478,10 +3478,13 @@ int main(int argc, char **argv) {
 						    mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&sslat, &error);
 					if (datatype != MBMOSAIC_DATA_SIDESCAN) {
 						if (error == MB_ERROR_NO_ERROR)
-							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double),
+							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double),
 							                           (void **)&gangles, &error);
 						if (error == MB_ERROR_NO_ERROR)
-							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double),
+							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&slopes,
+							                           &error);
+						if (error == MB_ERROR_NO_ERROR)
+							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double),
 							                           (void **)&priorities, &error);
 						if (error == MB_ERROR_NO_ERROR)
 							status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(struct footprint),

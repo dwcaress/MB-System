@@ -17,6 +17,11 @@ class MbmosaicTest(unittest.TestCase):
 
   def setUp(self):
     self.cmd = '../../src/utilities/mbmosaic'
+    # mbmosaic runs mbinfo and mblist by name (mb_check_info.c): use the built
+    # programs, not an installed MB-System
+    path = os.environ.get('PATH', '')
+    self.addCleanup(os.environ.__setitem__, 'PATH', path)
+    os.environ['PATH'] = os.path.abspath('../../src/utilities') + os.pathsep + path
 
   def testNoArgs(self):
     cmd = [self.cmd]
@@ -116,6 +121,45 @@ class MbmosaicTest(unittest.TestCase):
       self.assertIn('AMPCORRREFERENCE 20/60', text)
       self.assertIn('table averaging: table not found', text)
       self.assertIn('processing level: unknown, angle table applied', text)
+
+  def testBathymetryOnlyFile(self):
+    # the beam angle, slope and priority arrays hold one value per bathymetry
+    # beam, also for a file without amplitudes (format 71 from mbcube_synthetic)
+    synthetic = os.path.abspath('mbcube_synthetic')
+    if not os.path.exists(synthetic):
+      self.skipTest('mbcube_synthetic not built')
+    with tempfile.TemporaryDirectory() as tmpdir:
+      subprocess.check_output([synthetic, os.path.join(tmpdir, 'flat.mb71'), 'flat', '100', '0'])
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write('flat.mb71 71\n')
+      for datatype in ('3', '5', '6', '7'):
+        for average in ([], ['--priority-range=1']):
+          cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=' + datatype,
+                 '--grid-spacing=5/5/meters!', '--grid-format=4', '--output=flat'] + average
+          result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmpdir)
+          self.assertEqual(0, result.returncode, ' '.join(cmd[1:]))
+
+  def testSlopeAverage(self):
+    # grazing angle and slope mosaics with a priority range compute the
+    # bathymetry slopes again in the second (averaging) pass
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      for datatype in ('6', '7'):
+        root = 'slope' + datatype
+        cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=' + datatype, '--priority-range=1',
+               '--grid-spacing=5/5/meters!', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+               '--grid-format=4', '--output=' + root]
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmpdir)
+        self.assertEqual(0, result.returncode, datatype)
+        with open(os.path.join(tmpdir, root + '.asc')) as asc:
+          lines = asc.read().split('\n')
+        nodata = float([line.split()[1] for line in lines[:6] if line.lower().startswith('nodata_value')][0])
+        values = [float(v) for line in lines[6:] for v in line.split()]
+        self.assertGreater(len([v for v in values if v != nodata]), 20, datatype)
 
 
 if __name__ == '__main__':
