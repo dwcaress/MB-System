@@ -79,6 +79,41 @@ class MbGridTest(unittest.TestCase):
     self.assertIn('lonflip', output)
     self.assertIn('minormax_weighted_mean_threshold:', output)
 
+  def testGridDimensions(self):
+    # a grid needs at least 2 x 2 cells and at most as many cells as an int can
+    # index; other grids are refused with status 12 (MB_ERROR_BAD_PARAMETER)
+    # before the grid arrays are allocated
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+           '--output-format=1']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      # a cell size in degrees given without units is in meters: 6e-05 m cells,
+      # about 1.9 million x 3 million of them; counts like this or 65536 x 65537
+      # overflowed an int, and mbgrid crashed or could not allocate its arrays;
+      # 1 x 1 cells made a grid with an infinite cell size
+      for option in ('--spacing=0.00006/0.00006', '--dimensions=65536/65537', '--dimensions=1/1'):
+        result = subprocess.run(cmd + [option, '--output=refused'], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, cwd=tmp)
+        output = result.stdout.decode()
+        self.assertEqual(result.returncode, 12, option)
+        self.assertIn('Grid dimensions not usable', output)
+        if option.startswith('--spacing'):
+          self.assertIn('-E values without units are in meters', output)
+      self.assertFalse(os.path.exists(os.path.join(tmp, 'refused.asc')))
+
+      # with its units the same cell size makes a 23 x 28 grid from the data
+      subprocess.check_output(cmd + ['--spacing=0.00006/0.00006/degrees', '--output=degrees'],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      values = read_ascii_grid(os.path.join(tmp, 'degrees.asc'))
+      self.assertEqual(len(values), 23 * 28)
+      self.assertGreater(sum(1 for v in values if v < 99990.0), 20)
+
   def testCubeInvalidOption(self):
     cmd = [self.cmd, '-F9', '--cube-order=4']
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
