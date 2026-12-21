@@ -24,8 +24,11 @@
 
 #include "wcd_view_rhi.h"
 
+#include <cstdio>
 #include <vector>
 
+#include <QCoreApplication>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
@@ -63,6 +66,28 @@ QRhiWidget::Api widget_api(mbvq::RhiApi api) {
 #endif
 }
 
+/* the view's API in the failure's texts, named as mbview-qt's QRhi views name it (mbvq_backend_rhi.cc) */
+const char *api_name(QRhiWidget::Api api) {
+  switch (api) {
+  case QRhiWidget::Api::Null:
+    return "Null";
+  case QRhiWidget::Api::OpenGL:
+    return "OpenGL";
+  case QRhiWidget::Api::Metal:
+    return "Metal";
+  case QRhiWidget::Api::Vulkan:
+    return "Vulkan";
+  case QRhiWidget::Api::Direct3D11:
+    return "Direct3D 11";
+  case QRhiWidget::Api::Direct3D12:
+    return "Direct3D 12";
+  }
+  return "QRhi";
+}
+
+/* the failure line is written once per process */
+bool failure_written = false;
+
 /* the axes, colour bar, soundings and bottom line, drawn with QPainter over the swath */
 class Overlay : public QWidget {
  public:
@@ -86,6 +111,21 @@ RhiSwathView::RhiSwathView(WcdPlot &plot, QWidget *parent)
     : QRhiWidget(parent), plot_(plot), overlay_(new Overlay(plot, this)) {
   /* before the view is in a window: the API of the renderer's choice and check */
   setApi(widget_api(rhi_api()));
+  /* renderFailed: the view's window has no QRhi for it (it comes inside the
+     paint, at every paint, or from a grab), so this connection is made once,
+     here. Where the program set a failure parent, the first such failure
+     after set_failure_parent() (wcd_plot.h) also brings the program's
+     message, queued after this paint or grab; the call captures no view,
+     which may go before it runs. */
+  connect(this, &QRhiWidget::renderFailed, this, [this] {
+    swath_.reset();
+    showFailure();
+    if (claim_failure_message()) {
+      const QString name = QString::fromLatin1(api_name(api()));
+      QMetaObject::invokeMethod(QCoreApplication::instance(), [name] { show_failure_message(name); },
+                                Qt::QueuedConnection);
+    }
+  });
 }
 
 RhiSwathView::~RhiSwathView() {
@@ -126,15 +166,32 @@ void RhiSwathView::initialize(QRhiCommandBuffer *) {
       });
     }
   }
-  if (swath_ == nullptr && rhi_ != nullptr) {
+  /* Qt makes the render target before it calls initialize(), unless told
+     not to (setAutoRenderTarget()); without one render() shows the failure */
+  if (swath_ == nullptr && rhi_ != nullptr && renderTarget() != nullptr) {
     swath_ = std::make_unique<SwathRhi>(rhi_);
-    if (!swath_->init(renderTarget()->renderPassDescriptor(), renderTarget()->sampleCount()))
+    if (!swath_->init(renderTarget()->renderPassDescriptor(), renderTarget()->sampleCount())) {
+      /* its pipeline cannot be made here: tried again at the next initialize() */
       swath_.reset();
+      showFailure();
+    }
     plot_.requestMesh();
   }
+  /* a working swath again (after a failure, a dock or a lost device) */
+  if (swath_ != nullptr)
+    hideFailure();
 }
 
 void RhiSwathView::render(QRhiCommandBuffer *cb) {
+  /* After a paint that could not make the render target or its depth-stencil
+     buffer, QRhiWidget calls render() without one: nothing to draw into. The
+     swath goes too: its pipeline was made for the render pass that went with
+     that target, and the next initialize() makes it for the new one. */
+  if (renderTarget() == nullptr) {
+    swath_.reset();
+    showFailure();
+    return;
+  }
   QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
   if (swath_ != nullptr) {
     if (plot_.meshChanged()) {
@@ -161,6 +218,40 @@ void RhiSwathView::mousePressEvent(QMouseEvent *event) {
 void RhiSwathView::resizeEvent(QResizeEvent *event) {
   QRhiWidget::resizeEvent(event);
   overlay_->setGeometry(rect());
+  if (failure_ != nullptr)
+    failure_->setGeometry(rect());
+}
+
+void RhiSwathView::showFailure() {
+  /* --renderer=legacy-gl is named only where this build has the legacy
+     OpenGL drawing, as in the start-up check's line */
+#ifdef MBWCD_HAVE_GL
+  const QString advice = QStringLiteral("--renderer=legacy-gl draws it with OpenGL");
+#else
+  const QString advice = QStringLiteral("this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)");
+#endif
+  const QString text = QStringLiteral("mbwcdview: the swath could not be drawn with QRhi (%1); %2")
+                           .arg(QString::fromLatin1(api_name(api())), advice);
+  if (!failure_written) {
+    std::fprintf(stderr, "%s\n", qPrintable(text));
+    failure_written = true;
+  }
+  if (failure_ == nullptr) {
+    failure_ = new QLabel(this);
+    failure_->setAlignment(Qt::AlignCenter);
+    failure_->setWordWrap(true);
+    failure_->setAutoFillBackground(true);
+    failure_->setMargin(12);
+  }
+  failure_->setText(text);
+  failure_->setGeometry(rect());
+  failure_->show();
+  failure_->raise();
+}
+
+void RhiSwathView::hideFailure() {
+  if (failure_ != nullptr)
+    failure_->hide();
 }
 
 }  // namespace wcd

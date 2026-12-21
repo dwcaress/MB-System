@@ -64,6 +64,7 @@
 #include "wcd_window.h"
 
 #ifdef MBWCD_HAVE_RHI
+#include <QMessageBox>
 #include <QRhiWidget>
 
 #include "mbvq_choice.h"
@@ -178,6 +179,25 @@ mbvq::CheckHooks hooks_for(mbvq::Platform platform, bool opengl_works) {
 /* a line that the check writes on stderr, printed on stdout too: mbwcdview_test.py counts it on stderr, where it
    must come once */
 void expect_stderr(const std::string &line) { printf("stderr line: %s\n", line.c_str()); }
+
+/* the name of a view's API in the texts of a swath that cannot be drawn (wcd_view_rhi.cc) */
+QString api_name(QRhiWidget::Api api) {
+  switch (api) {
+  case QRhiWidget::Api::Null:
+    return "Null";
+  case QRhiWidget::Api::OpenGL:
+    return "OpenGL";
+  case QRhiWidget::Api::Metal:
+    return "Metal";
+  case QRhiWidget::Api::Vulkan:
+    return "Vulkan";
+  case QRhiWidget::Api::Direct3D11:
+    return "Direct3D 11";
+  case QRhiWidget::Api::Direct3D12:
+    return "Direct3D 12";
+  }
+  return "QRhi";
+}
 
 /* mbwcdview's start-up check (wcd_plot.h) with the test hooks, before the first widget: once a top-level widget
    exists, the check checks nothing */
@@ -1097,6 +1117,75 @@ int main(int argc, char **argv) {
       dialog->close();
     }
   }
+
+#ifdef MBWCD_HAVE_RHI
+  /* a swath view that cannot be drawn with QRhi: renderFailed (its window has no QRhi for it; on the offscreen
+     platform it comes at every paint, and here it is sent by hand, as this window is never shown) shows a label over
+     the view and writes one line on stderr, once per process; the program's message box comes only where a failure
+     parent is set, once per process */
+  if (view->usesRhi()) {
+    auto *drawing = qobject_cast<QRhiWidget *>(view->drawingWidget());
+    CHECK(drawing != nullptr);
+    if (drawing != nullptr) {
+      const QString name = api_name(drawing->api());
+#ifdef MBWCD_HAVE_GL
+      const QString advice = "--renderer=legacy-gl draws it with OpenGL";
+      const QString what = "Quit and start the program again with --renderer=legacy-gl to draw it with OpenGL.";
+#else
+      const QString advice = "this build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON)";
+      const QString what = "This build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON).";
+#endif
+      const QString line = "mbwcdview: the swath could not be drawn with QRhi (" + name + "); " + advice;
+      /* the message boxes among the windows */
+      auto messages = [] {
+        QList<QMessageBox *> list;
+        for (QWidget *top : QApplication::topLevelWidgets())
+          if (auto *message = qobject_cast<QMessageBox *>(top))
+            list.append(message);
+        return list;
+      };
+
+      /* without a failure parent (hosts and tests): the label with the line's text, and no box */
+      emit drawing->renderFailed();
+      wait(50);
+      QLabel *label = nullptr;
+      for (QLabel *l : drawing->findChildren<QLabel *>())
+        if (l->text() == line)
+          label = l;
+      CHECK(label != nullptr && !label->isHidden() && label->geometry() == drawing->rect());
+      CHECK(messages().isEmpty());
+      expect_stderr(line.toStdString());
+
+      /* a parent deleted before the queued call: no box, and a later failure can still bring it */
+      auto *gone = new QWidget;
+      wcd::set_failure_parent(gone);
+      emit drawing->renderFailed();
+      delete gone;
+      wait(50);
+      CHECK(messages().isEmpty());
+
+      /* the program's window as the parent: one non-modal box over it, queued after the failure; a second failure
+         brings no other */
+      wcd::set_failure_parent(&window);
+      emit drawing->renderFailed();
+      CHECK(messages().isEmpty());
+      wait(50);
+      emit drawing->renderFailed();
+      wait(50);
+      const QList<QMessageBox *> boxes = messages();
+      CHECK(boxes.size() == 1);
+      if (boxes.size() == 1) {
+        QMessageBox *message = boxes.front();
+        CHECK(message->text() == "mbwcdview: the swath could not be drawn with QRhi (" + name + "). " + what);
+        CHECK(message->parentWidget() == &window && message->windowModality() == Qt::NonModal &&
+              !message->isHidden());
+        message->close();
+      }
+      wcd::set_failure_parent(nullptr);
+      CHECK(label != nullptr && !label->isHidden());
+    }
+  }
+#endif
 
   printf("%d checks, %d failed\n", checks, failures);
   return failures != 0;
