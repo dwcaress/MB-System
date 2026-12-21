@@ -56,6 +56,12 @@
 #include "mb_process.h"
 #include "mb_status.h"
 
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
+
 /* gridding algorithms */
 typedef enum {
     MBMOSAIC_SINGLE_BEST = 1,
@@ -3314,6 +3320,8 @@ int main(int argc, char **argv) {
 	double clipvalue = NO_DATA_FLAG;
 	char ofile[2*MB_PATH_MAXLINE+100] = "";
 	char plot_cmd[4*MB_COMMENT_MAXLINE] = "";
+	char qpath[4 * MB_PATH_MAXLINE] = "";
+	char grdarg[3 * MB_PATH_MAXLINE + 100] = "";
 	int plot_status;
 
 
@@ -4554,11 +4562,13 @@ int main(int argc, char **argv) {
 		strcpy(ofile, fileroot);
 		strcat(ofile, ".grd");
 		if (datatype == MBMOSAIC_DATA_AMPLITUDE) {
-			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title,
+			snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title,
 			        zlabel);
 		}
 		else {
-			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title,
+			snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title,
 			        zlabel);
 		}
 		if (verbose) {
@@ -4573,7 +4583,8 @@ int main(int argc, char **argv) {
 		/* execute mbm_grdplot */
 		strcpy(ofile, fileroot);
 		strcat(ofile, "_num.grd");
-		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, nlabel);
+		snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, nlabel);
 		if (verbose) {
 			fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
 		}
@@ -4585,7 +4596,8 @@ int main(int argc, char **argv) {
 		/* execute mbm_grdplot */
 		strcpy(ofile, fileroot);
 		strcat(ofile, "_sd.grd");
-		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, sdlabel);
+		snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, sdlabel);
 		if (verbose) {
 			fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
 		}

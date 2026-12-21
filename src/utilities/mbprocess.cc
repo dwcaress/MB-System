@@ -67,6 +67,12 @@
 #include "mb_format.h"
 #include "mb_process.h"
 #include "mb_status.h"
+
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
 #include "mb_swap.h"
 #include "mbsys_atlas.h"
 #include "mbsys_ldeoih.h"
@@ -6273,8 +6279,9 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   // use mbinfo to generate the inf file - specify the mask bounds so that
   // only one read pass is necessary
   mb_command command;
+  char qfile[2 * MB_PATH_MAXLINE + 2];
   snprintf(command, sizeof(command), "mbinfo -F %d -I %s -G -N -O -M10/10/%.9f/%.9f/%.9f/%.9f",
-          process->mbp_format, process->mbp_ofile,
+          process->mbp_format, shell_word(process->mbp_ofile, qfile, sizeof(qfile)),
           mask_bounds[0], mask_bounds[1], mask_bounds[2], mask_bounds[3]);
   system(command);
 

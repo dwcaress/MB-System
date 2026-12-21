@@ -54,6 +54,12 @@
 #include "mb_format.h"
 #include "mb_io.h"
 #include "mb_status.h"
+
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
 #include "mbsys_simrad2.h"
 #include "mbsys_simrad3.h"
 
@@ -6038,12 +6044,17 @@ if (error == MB_ERROR_NO_ERROR)
 
     /* convert cdl to netcdf */
     if (!netcdf_cdl) {
-      snprintf(output_file_temp, sizeof(output_file_temp), "ncgen -o %s %s.cdl", output_file, output_file);
-      const int shellstatus = system(output_file_temp);
+      char qout[2 * MB_PATH_MAXLINE + 2];
+      char qcdl[2 * MB_PATH_MAXLINE + 2];
+      char command[5 * MB_PATH_MAXLINE] = "";
+      snprintf(output_file_temp, sizeof(output_file_temp), "%s.cdl", output_file);
+      const char *cdlword = shell_word(output_file_temp, qcdl, sizeof(qcdl));
+      snprintf(command, sizeof(command), "ncgen -o %s %s", shell_word(output_file, qout, sizeof(qout)), cdlword);
+      const int shellstatus = system(command);
       if (shellstatus == 0) {
-        snprintf(output_file_temp, sizeof(output_file_temp), "rm %s.cdl", output_file);
+        snprintf(command, sizeof(command), "rm %s", cdlword);
         // TODO(schwehr): Check return of system.
-        /* shellstatus = */ system(output_file_temp);
+        /* shellstatus = */ system(command);
       }
     }
   } else {

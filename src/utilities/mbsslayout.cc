@@ -47,6 +47,12 @@
 #include "mb_format.h"
 #include "mb_io.h"
 #include "mb_status.h"
+
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
 #include "mbsys_ldeoih.h"
 
 constexpr int MBSSLAYOUT_ALLOC_CHUNK = 1024;
@@ -2761,8 +2767,9 @@ int main(int argc, char **argv) {
 
 	/* close plotting script file */
 	fclose(sfp);
+	char qpath[2 * MB_PATH_MAXLINE + 2];
 	char command[2*MB_PATH_MAXLINE+50] = "";
-	snprintf(command, sizeof(command), "chmod +x %s", scriptfile);
+	snprintf(command, sizeof(command), "chmod +x %s", shell_word(scriptfile, qpath, sizeof(qpath)));
 	/* int shellstatus = */ system(command);
 
 	/* output data counts */
