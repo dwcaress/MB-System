@@ -693,7 +693,7 @@ if (!$root)
 # get format if needed
 if (!$format)
 	{
-	$line = `mbformat -I $file_data -L`;
+	$line = `mbformat -I @{[shell_quote($file_data)]} -L`;
 	($format) = $line =~ /(\S+)/;
 	if ($format == 0)
 		{
@@ -922,7 +922,7 @@ else
 	# we used to use this perl function
 	# 	MBparsedatalist($file_data);
 	# but now we use the program mbdatalist
-	@mbdatalist = `mbdatalist -F-1 -I$file_data $bounds_info`;
+	@mbdatalist = `mbdatalist -F-1 -I@{[shell_quote($file_data)]} $bounds_info`;
 	while (@mbdatalist)
 		{
 		$line = shift @mbdatalist;
@@ -1020,7 +1020,7 @@ foreach $file_mb (@files_data)
 			{
 			$time_info = $time_info . " -E$mb_etime";
 			}
-		@mbinfo = `mbinfo -F$formats[$cnt] -I$file_mb $time_info $bounds_info -G`;
+		@mbinfo = `mbinfo -F$formats[$cnt] -I@{[shell_quote($file_mb)]} $time_info $bounds_info -G`;
 		}
 
 	# now parse the mbinfo input
@@ -1864,22 +1864,25 @@ if ($length_scale && $length_scale =~ /\S+center\S+/)
 # come up with the filenames
 $cmdfile = "$root.cmd";
 $psfile = "$root.ps";
+# a datalist (format -1) or a single swath file, given to mbswath and
+# mbcontour directly with its format (a datalist entry cannot hold a blank)
+$file_list = "\"\$INPUT_FILE\"";
 if ($format == -1)
 	{
-	$file_list = "\$INPUT_FILE";
+	$file_list_format = "-1";
 	}
 else
 	{
-	$file_list = "datalist\$\$";
+	$file_list_format = "\$INPUT_FORMAT";
 	}
 $cptfile = "$root.cpt";
 $cptshadefile = "$root.shade.cpt";
 
 # set some gmtisms
 $first_gmt = 1;
-$first = "-X\$X_OFFSET -Y\$Y_OFFSET -K -V >| \$PS_FILE";
-$middle = "-K -O -V >> \$PS_FILE";
-$end = "-O -V >> \$PS_FILE";
+$first = "-X\$X_OFFSET -Y\$Y_OFFSET -K -V >| \"\$PS_FILE\"";
+$middle = "-K -O -V >> \"\$PS_FILE\"";
+$end = "-O -V >> \"\$PS_FILE\"";
 
 # set macro gmt default settings
 $gmt_def = "PROJ_LENGTH_UNIT/inch";
@@ -2040,14 +2043,14 @@ print FCMD "#   $program_name $command_line\n";
 
 # Define shell variables
 print FCMD "#\n# Define shell variables used in this script:\n";
-print FCMD "PS_FILE=$psfile\n";
-print FCMD "CPT_FILE=$cptfile\n";
+print FCMD "PS_FILE=" . shell_quote($psfile) . "\n";
+print FCMD "CPT_FILE=" . shell_quote($cptfile) . "\n";
 print FCMD "MAP_PROJECTION=$projection\n";
 print FCMD "MAP_SCALE=$projection_pars\n";
 print FCMD "MAP_REGION=$bounds_plot\n";
 printf FCMD "X_OFFSET=%1.5g\n", $xoffset;
 printf FCMD "Y_OFFSET=%1.5g\n", $yoffset;
-print FCMD "INPUT_FILE=$file_data\n";
+print FCMD "INPUT_FILE=" . shell_quote($file_data) . "\n";
 print FCMD "INPUT_FORMAT=$format\n";
 
 # Set temporary GMT defaults
@@ -2074,13 +2077,6 @@ if (@gmt_defs)
 		}
 	}
 
-# generate datalist file if needed
-if ($format != -1)
-	{
-	print FCMD "#\n# Make datalist file \n";
-	print FCMD "echo Making datalist file...\n";
-	print FCMD "echo \$INPUT_FILE \$INPUT_FORMAT >| $file_list\n";
-	}
 
 # generate color palette table file if needed
 if ($color_mode && $file_cpt)
@@ -2109,7 +2105,7 @@ elsif ($color_mode)
 			{
 			$data_type = 0;
 			}
-		@mbhistogram = `mbhistogram -F$format -I$file_data -A$data_type -D$dmin/$dmax -M$ncolors -N1000`;
+		@mbhistogram = `mbhistogram -F$format -I@{[shell_quote($file_data)]} -A$data_type -D$dmin/$dmax -M$ncolors -N1000`;
 		}
 
 	# generate cpt file for primary data
@@ -2146,7 +2142,7 @@ elsif ($color_mode)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -2173,7 +2169,7 @@ elsif ($color_mode)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -2200,7 +2196,7 @@ elsif ($color_mode)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -2227,7 +2223,7 @@ elsif ($color_mode)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -2243,7 +2239,7 @@ if ($color_mode == 3 && $stretch_shade)
 		print "Running mbhistogram...\n";
 		}
 	$data_type = 1;
-	@mbhistogram = `mbhistogram -F$format -I$file_data -A$data_type -D$amin_data/$amax_data -M$ncpt -N1000 -G`;
+	@mbhistogram = `mbhistogram -F$format -I@{[shell_quote($file_data)]} -A$data_type -D$amin_data/$amax_data -M$ncpt -N1000 -G`;
 
 	print FCMD "#\n# Make shading control table file\n";
 	print FCMD "echo Making shading control table file...\n";
@@ -2264,7 +2260,7 @@ if ($color_mode == 3 && $stretch_shade)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " $cptshadefile\n";
+			print FCMD " " . shell_quote($cptshadefile) . "\n";
 			$d1 = $d2
 			}
 		}
@@ -2284,7 +2280,7 @@ if ($color_mode == 3 && $stretch_shade)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " $cptshadefile\n";
+			print FCMD " " . shell_quote($cptshadefile) . "\n";
 			$d1 = $d2
 			}
 		}
@@ -2295,10 +2291,10 @@ if ($color_mode)
 	{
 	print FCMD "#\n# Run mbswath\n";
 	print FCMD "echo Running mbswath...\n";
-	printf FCMD "gmt mbswath -F-1 -I$file_list \\\n\t";
+	printf FCMD "gmt mbswath -F$file_list_format -I$file_list \\\n\t";
 	printf FCMD "-J\$MAP_PROJECTION\$MAP_SCALE \\\n\t";
 	printf FCMD "-R\$MAP_REGION \\\n\t";
-	printf FCMD "-C\$CPT_FILE \\\n\t";
+	printf FCMD "-C\"\$CPT_FILE\" \\\n\t";
 	if ($use_filtered_data)
 		{
 		print FCMD "-Z$color_mode"."F \\\n\t";
@@ -2321,7 +2317,7 @@ if ($color_mode)
 		}
 	if ($color_mode == 3 && $stretch_shade)
 		{
-		print FCMD "-N$cptshadefile \\\n\t";
+		print FCMD "-N" . shell_quote($cptshadefile) . " \\\n\t";
 		}
 	if ($dpi)
 		{
@@ -2367,7 +2363,7 @@ if ($contour_mode || $navigation_mode)
 	{
 	print FCMD "#\n# Run mbcontour\n";
 	print FCMD "echo Running mbcontour...\n";
-	printf FCMD "gmt mbcontour -F-1 -I$file_list \\\n\t";
+	printf FCMD "gmt mbcontour -F$file_list_format -I$file_list \\\n\t";
 	printf FCMD "-J\$MAP_PROJECTION\$MAP_SCALE \\\n\t";
 	printf FCMD "-R\$MAP_REGION \\\n\t";
 	if ($contour_mode && $contour_algorithm)
@@ -2491,7 +2487,7 @@ for ($i = 0; $i < scalar(@xyfiles); $i++)
 	{
 	printf FCMD "#\n# Make xy data plot\n";
 	printf FCMD "echo Running psxy...\n";
-	printf FCMD "gmt psxy $xyfiles[$i] \\\n\t";
+	printf FCMD "gmt psxy " . shell_quote($xyfiles[$i]) . " \\\n\t";
 	printf FCMD "-J\$MAP_PROJECTION\$MAP_SCALE \\\n\t";
 	printf FCMD "-R\$MAP_REGION \\\n\t";
 	if ($xyfills[$i] ne "N")
@@ -2530,7 +2526,7 @@ if ($color_mode && $color_palette < 5)
 	{
 	printf FCMD "#\n# Make color scale\n";
 	printf FCMD "echo Running psscale...\n";
-	printf FCMD "gmt psscale -C\$CPT_FILE \\\n\t";
+	printf FCMD "gmt psscale -C\"\$CPT_FILE\" \\\n\t";
 	printf FCMD "-D%.4f/%.4f/%.4f/%.4f%s \\\n\t",
 		$colorscale_offx,$colorscale_offy,
 		$colorscale_length,$colorscale_thick,
@@ -2593,11 +2589,7 @@ printf FCMD "$end\n";
 print FCMD "#\n# Delete surplus files\n";
 print FCMD "echo Deleting surplus files...\n";
 print FCMD "/bin/rm -f gmt.conf\n";
-print FCMD "/bin/rm -f \$CPT_FILE\n";
-if ($format > -1)
-	{
-	print FCMD "/bin/rm -f $file_list\n";
-	}
+print FCMD "/bin/rm -f \"\$CPT_FILE\"\n";
 
 # check mbdefaults and environment variables for a user defined postscript viewer
 # - otherwise attempt to use the system default postscript display program
@@ -2618,9 +2610,9 @@ print FCMD "$hash"; print FCMD "  if [[ \$ps_viewer == \"Default\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    ps_viewer=\"\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "  if [[ -x \"\$(command -v \$ps_viewer)\" ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$PS_FILE using user specified program \$ps_viewer...\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$PS_FILE\" using user specified program \$ps_viewer...\n";
 print FCMD "$hash"; print FCMD "    if [[ \$ps_viewer == \"evince\" ]]; then\n";
-print FCMD "$hash"; print FCMD "      evince \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      evince \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"gv\" ]]; then\n";
 if ($portrait) {
 	$pagescale = min((11.0 / $page_height_in{$pagesize}), 1.0);
@@ -2629,53 +2621,53 @@ if ($portrait) {
 	$pagescale = min((11.0 / $page_width_in{$pagesize}), 1.0);
 	$view_pageflag = "--orientation=landscape --media=BBox -scale=$pagescale";
 }
-print FCMD "$hash"; print FCMD "      gv $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      gv $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"ggv\" ]]; then\n";
 if ($portrait) {
 	$view_pageflag = "--geometry=portrait";
 } else {
 	$view_pageflag = "--geometry=landscape";
 }
-print FCMD "$hash"; print FCMD "      ggv $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      ggv $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"ghostview\" ]]; then\n";
 if ($portrait) {
 		$view_pageflag = "-portrait -media BBox";
 } else {
 		$view_pageflag = "-landscape -media BBox";
 }
-print FCMD "$hash"; print FCMD "      ghostview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      ghostview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"xpsview\" ]]; then\n";
 if ($portrait) {
 	$view_pageflag = "-ps $pagesize -maxp $xpsview_mem{$pagesize}";
 } else {
 	$view_pageflag = "-ps $pagesize -or landscape -maxp $xpsview_mem{$pagesize}";
 }
-print FCMD "$hash"; print FCMD "      xpsview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      xpsview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"pageview\" ]]; then\n";
 if ($portrait) {
 	$view_pageflag = "-w $page_width_in{$pagesize} -h $page_height_in{$pagesize}";
 } else {
 	$view_pageflag = "-w $page_height_in{$pagesize} -h $page_width_in{$pagesize}";
 }
-print FCMD "$hash"; print FCMD "      pageview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      pageview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    else\n";
-print FCMD "$hash"; print FCMD "      \$ps_viewer \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      \$ps_viewer \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    fi\n";
 print FCMD "$hash"; print FCMD "  elif [[ ( -x \"\$(command -v open)\" ) && ( \$os_name == \"Darwin\" ) ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v gio)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through  gio open...\n";
-print FCMD "$hash"; print FCMD "    gio open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    gio open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v xdg-open)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through xdg-open...\n";
-print FCMD "$hash"; print FCMD "    xdg-open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    xdg-open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v cygstart)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through cygstart...\n";
-print FCMD "$hash"; print FCMD "    cygstart \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    cygstart \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v open)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "fi\n";
 print FCMD "$hash"; print FCMD "#\n";
@@ -2688,7 +2680,7 @@ if ($image_render) {
 }
 print FCMD "$hash"; print FCMD "# Render Postscript file into an image\n";
 print FCMD "$hash"; print FCMD "echo Using gmt psconvert to render the Postscript plot to an image...\n";
-print FCMD "$hash"; print FCMD "gmt psconvert \$PS_FILE -T$image_type -E$image_resolution -A -P\n";
+print FCMD "$hash"; print FCMD "gmt psconvert \"\$PS_FILE\" -T$image_type -E$image_resolution -A -P\n";
 
 # claim it's all over
 print FCMD "#\n# All done!\n";
@@ -3070,11 +3062,20 @@ if ($execute)
 		{
 		print "Executing shellscript $cmdfile...\n";
 		}
-	system "$cmdfile &";
+	system shell_quote($cmdfile) . " &";
 	}
 exit 0;
 
 #-----------------------------------------------------------------------
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
+
 sub min {
 
 	# make local variables

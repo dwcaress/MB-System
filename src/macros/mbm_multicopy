@@ -100,7 +100,7 @@ if ($verbose)
 	{
 	print "Getting file list using mbdatalist...\n";
 	}
-@mbdatalist = `mbdatalist -F-1 -I$datalist`;
+@mbdatalist = `mbdatalist -F-1 -I@{[shell_quote($datalist)]}`;
 while (@mbdatalist)
 	{
 	$line = shift @mbdatalist;
@@ -129,7 +129,7 @@ foreach $file_mb (@files_data)
 	my $pid = $pm->start and next;
 
 	# get file root
-	$line = `mbformat -K -I$file_mb`;
+	$line = `mbformat -K -I@{[shell_quote($file_mb)]}`;
 	($root,$format_mb) = $line =~ /(\S+)\s+(\S+)/;
 	$iformat = $formats[$cnt];
 	if ($oformat)
@@ -150,7 +150,7 @@ foreach $file_mb (@files_data)
 	# copy to output format using mbcopy
 	if (!$check || !(-e $ofile_mb))
 		{
-		$mbcopy = "mbcopy -F$iformat/$outformat -I$file_mb -O$root.mb$outformat";
+		$mbcopy = "mbcopy -F$iformat/$outformat -I@{[shell_quote($file_mb)]} -O@{[shell_quote($root . '.mb' . $outformat)]}";
 		if (!$test)
 			{
 			print "Running: $mbcopy\n";
@@ -183,6 +183,15 @@ exit 0;
 #      do Getopts('a:b+c'); # -a takes arg, -b concatenates args,
 #			    # -c does not take arg. Sets opt_* as a
 #                           # side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub MBGetopts {
     local($argumentative) = @_;

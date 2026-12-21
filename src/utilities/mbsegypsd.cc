@@ -49,6 +49,12 @@
 #include "mb_segy.h"
 #include "mb_status.h"
 
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
+
 typedef enum {
     MBSEGYPSD_USESHOT = 0,
     MBSEGYPSD_USECMP = 1,
@@ -120,8 +126,9 @@ int get_segy_limits(int verbose, char *segyfile, tracemode_t *tracemode,
 	if (datmodtime > 0 && datmodtime > sinfmodtime) {
 		if (verbose >= 1)
 			fprintf(stderr, "\nGenerating sinf file for %s\n", segyfile);
-		char command[MB_PATH_MAXLINE] = "";
-		snprintf(command, sizeof(command), "mbsegyinfo -I %s -O", segyfile);
+		char qpath[2 * MB_PATH_MAXLINE + 2];
+		char command[2 * MB_PATH_MAXLINE + 100] = "";
+		snprintf(command, sizeof(command), "mbsegyinfo -I %s -O", shell_word(segyfile, qpath, sizeof(qpath)));
 		/* int shellstatus = */ system(command);
 	}
 
@@ -273,13 +280,13 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%d", &nfft);
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", segyfile);
+					snprintf(segyfile, sizeof(segyfile), "%s", optarg);
 				}
 				else if (strcmp("log-scale", options[option_index].name) == 0) {
 					logscale = true;
 				}
 				else if (strcmp("output", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", fileroot);
+					snprintf(fileroot, sizeof(fileroot), "%s", optarg);
 				}
 				else if (strcmp("shot-scale", options[option_index].name) == 0) {
 					const int n = sscanf(optarg, "%lf/%lf", &shotscale, &frequencyscale);
@@ -335,7 +342,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", segyfile);
+				snprintf(segyfile, sizeof(segyfile), "%s", optarg);
 				break;
 			case 'L':
 			case 'l':
@@ -348,7 +355,7 @@ int main(int argc, char **argv) {
 			case 'G':
 			case 'O':
 			case 'o':
-				sscanf(optarg, "%1023s", fileroot);
+				snprintf(fileroot, sizeof(fileroot), "%s", optarg);
 				break;
 			case 'S':
 			case 's':
@@ -872,7 +879,9 @@ int main(int argc, char **argv) {
 	double xwidth = std::min(0.01 * ngridx, 55.0);
 	double ywidth = std::min(0.01 * ngridy, 28.0);
 	char plot_cmd[(5*MB_PATH_MAXLINE)+100] = "";
-	snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -JX%f/%f -G1 -S -V -L\"File %s - %s:%s\"", gridfile, xwidth, ywidth, gridfile, title,
+	char qgrid[2 * MB_PATH_MAXLINE + 2];
+	snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -JX%f/%f -G1 -S -V -L\"File %s - %s:%s\"",
+	         shell_word(gridfile, qgrid, sizeof(qgrid)), xwidth, ywidth, gridfile, title,
 	        zlabel);
 	if (verbose) {
 		fprintf(outfp, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
@@ -885,7 +894,8 @@ int main(int argc, char **argv) {
 	/* run mbm_xyplot */
 	xwidth = 9.0;
 	ywidth = 7.0;
-	snprintf(plot_cmd, sizeof(plot_cmd), "mbm_xyplot -I%s -JX%f/%f -V -L\"File %s - %s:%s\"", psdfile, xwidth, ywidth, psdfile, title, zlabel);
+	snprintf(plot_cmd, sizeof(plot_cmd), "mbm_xyplot -I%s -JX%f/%f -V -L\"File %s - %s:%s\"",
+	         shell_word(psdfile, qgrid, sizeof(qgrid)), xwidth, ywidth, psdfile, title, zlabel);
 	if (verbose) {
 		fprintf(outfp, "\nexecuting mbm_xyplot...\n%s\n", plot_cmd);
 	}

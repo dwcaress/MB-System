@@ -131,7 +131,7 @@ $line = `gmt gmtdefaults | grep FORMAT_FLOAT_OUT`;
 `gmtset FORMAT_FLOAT_OUT %.15lg`;
 
 # get limits of files using grdinfo
-@grdinfo = `gmt grdinfo $ifile 2>&1`;
+@grdinfo = `gmt grdinfo @{[shell_quote($ifile)]} 2>&1`;
 while (@grdinfo)
 	{
 	$line = shift @grdinfo;
@@ -229,7 +229,7 @@ if ($verbose)
 	}
 
 # run grdcut
-$cmd = "gmt grdcut $ifile -G$ofile -R$xminout/$xmaxout/$yminout/$ymaxout -V";
+$cmd = "gmt grdcut @{[shell_quote($ifile)]} -G@{[shell_quote($ofile)]} -R$xminout/$xmaxout/$yminout/$ymaxout -V";
 if ($verbose)
 	{
 	print "\tCommand: $cmd\n";
@@ -250,6 +250,15 @@ if ($verbose)
 exit 0;
 
 #-----------------------------------------------------------------------
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
+
 sub GetDecimalDegrees {
 
 	# make local variables

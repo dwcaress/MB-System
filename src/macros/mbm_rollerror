@@ -53,7 +53,7 @@ $filterwidth = ($opt_W || $opt_w);
 # get format if needed
 if (!$format)
 	{
-	$line = `mbformat -I $file -L`;
+	$line = `mbformat -I @{[shell_quote($file)]} -L`;
 	($format) = $line =~ /(\S+)/;
 	if ($format == 0)
 		{
@@ -79,7 +79,7 @@ $corfile = "$file.cor";
 # Get going.
 print "Macro mbm_rollerror running...\n\n";
 print "Running mblist...\n";
-`mblist -F$format -I$file -OMA > $datfile`;
+`mblist -F$format -I@{[shell_quote($file)]} -OMA > $datfile`;
 
 # Filter the seafloor slope data.
 print "Running filter1d...\n";
@@ -119,6 +119,15 @@ exit 0;
 ;# Usage:
 ;#      do Getopts('a:bc');  # -a takes arg. -b & -c not. Sets opt_* as a
 ;#                           #  side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub Getopts {
     local($argumentative) = @_;

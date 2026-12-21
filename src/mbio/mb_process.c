@@ -163,6 +163,27 @@ static char *mb_pr_lastslash(const char *path) {
 		lastslash = lastbackslash;
 #endif
 	return lastslash;
+/*--------------------------------------------------------------------*/
+/* Copy the value of a "KEYWORD value" parameter line: everything after
+ * the keyword and the blanks that follow it, without trailing blanks or
+ * line ends, so that file paths containing blanks are read whole.
+ * The value is left unchanged if the line holds no value. */
+static void mb_pr_read_path(const char *buffer, char *value, size_t size) {
+	const char *start = buffer;
+	while (*start != '\0' && *start != ' ' && *start != '\t')
+		start++;
+	while (*start == ' ' || *start == '\t')
+		start++;
+	size_t len = strlen(start);
+	while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t'
+	                   || start[len - 1] == '\r' || start[len - 1] == '\n'))
+		len--;
+	if (len == 0 || value == NULL || size == 0)
+		return;
+	if (len > size - 1)
+		len = size - 1;
+	memmove(value, start, len);
+	value[len] = '\0';
 }
 /*--------------------------------------------------------------------*/
 int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_struct *process, int *error) {
@@ -386,11 +407,11 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					explicit = true;
 				}
 				else if (strncmp(buffer, "INFILE", 6) == 0 && !process->mbp_ifile_specified) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_ifile);
+					mb_pr_read_path(buffer, process->mbp_ifile, sizeof(process->mbp_ifile));
 					process->mbp_ifile_specified = true;
 				}
 				else if (strncmp(buffer, "OUTFILE", 7) == 0 && !process->mbp_ofile_specified) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_ofile);
+					mb_pr_read_path(buffer, process->mbp_ofile, sizeof(process->mbp_ofile));
 					process->mbp_ofile_specified = true;
 				}
 				else if (strncmp(buffer, "FORMAT", 6) == 0 && !process->mbp_format_specified) {
@@ -403,7 +424,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_nav_mode);
 				}
 				else if (strncmp(buffer, "NAVFILE", 7) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_navfile);
+					mb_pr_read_path(buffer, process->mbp_navfile, sizeof(process->mbp_navfile));
 					if (!explicit) {
 						process->mbp_nav_mode = MBP_NAV_ON;
 						process->mbp_nav_heading = MBP_NAV_ON;
@@ -465,7 +486,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_navadj_mode);
 				}
 				else if (strncmp(buffer, "NAVADJFILE", 10) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_navadjfile);
+					mb_pr_read_path(buffer, process->mbp_navadjfile, sizeof(process->mbp_navadjfile));
 					if (!explicit) {
 						process->mbp_navadj_mode = MBP_NAVADJ_LLZ;
 					}
@@ -479,7 +500,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_attitude_mode);
 				}
 				else if (strncmp(buffer, "ATTITUDEFILE", 12) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_attitudefile);
+					mb_pr_read_path(buffer, process->mbp_attitudefile, sizeof(process->mbp_attitudefile));
 					if (!explicit) {
 						process->mbp_attitude_mode = MBP_ATTITUDE_ON;
 					}
@@ -493,7 +514,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_sensordepth_mode);
 				}
 				else if (strncmp(buffer, "sensordepthFILE", 15) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_sensordepthfile);
+					mb_pr_read_path(buffer, process->mbp_sensordepthfile, sizeof(process->mbp_sensordepthfile));
 					if (!explicit) {
 						process->mbp_sensordepth_mode = MBP_SENSORDEPTH_ON;
 					}
@@ -602,7 +623,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_edit_mode);
 				}
 				else if (strncmp(buffer, "EDITSAVEFILE", 12) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_editfile);
+					mb_pr_read_path(buffer, process->mbp_editfile, sizeof(process->mbp_editfile));
 					if (!explicit) {
 						process->mbp_edit_mode = MBP_EDIT_ON;
 					}
@@ -616,13 +637,13 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_svp_mode);
 				}
 				else if (strncmp(buffer, "SVPFILE", 7) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_svpfile);
+					mb_pr_read_path(buffer, process->mbp_svpfile, sizeof(process->mbp_svpfile));
 					if (!explicit) {
 						process->mbp_svp_mode = MBP_SVP_ON;
 					}
 				}
 				else if (strncmp(buffer, "SVP", 3) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_svpfile);
+					mb_pr_read_path(buffer, process->mbp_svpfile, sizeof(process->mbp_svpfile));
 					if (!explicit) {
 						process->mbp_svp_mode = MBP_SVP_ON;
 					}
@@ -654,7 +675,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_static_mode);
 				}
 				else if (strncmp(buffer, "STATICFILE", 10) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_staticfile);
+					mb_pr_read_path(buffer, process->mbp_staticfile, sizeof(process->mbp_staticfile));
 					if (!explicit) {
 						process->mbp_static_mode = MBP_SVP_ON;
 					}
@@ -743,7 +764,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_tide_mode);
 				}
 				else if (strncmp(buffer, "TIDEFILE", 8) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_tidefile);
+					mb_pr_read_path(buffer, process->mbp_tidefile, sizeof(process->mbp_tidefile));
 					if (!explicit) {
 						process->mbp_tide_mode = MBP_TIDE_ON;
 					}
@@ -757,7 +778,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_ampcorr_mode);
 				}
 				else if (strncmp(buffer, "AMPCORRFILE", 11) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_ampcorrfile);
+					mb_pr_read_path(buffer, process->mbp_ampcorrfile, sizeof(process->mbp_ampcorrfile));
 					if (!explicit) {
 						process->mbp_ampcorr_mode = MBP_AMPCORR_ON;
 					}
@@ -786,7 +807,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_sscorr_mode);
 				}
 				else if (strncmp(buffer, "SSCORRFILE", 10) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_sscorrfile);
+					mb_pr_read_path(buffer, process->mbp_sscorrfile, sizeof(process->mbp_sscorrfile));
 					if (!explicit) {
 						process->mbp_sscorr_mode = MBP_SSCORR_ON;
 					}
@@ -812,7 +833,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 
 				/* amplitude/sidescan topography correction */
 				else if (strncmp(buffer, "AMPSSCORRTOPOFILE", 17) == 0) {
-					sscanf(buffer, "%s %s", dummy, process->mbp_ampsscorr_topofile);
+					mb_pr_read_path(buffer, process->mbp_ampsscorr_topofile, sizeof(process->mbp_ampsscorr_topofile));
 				}
 
 				/* backscatter level reduction */
@@ -827,7 +848,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 				}
 				/* BSLEVELABSORPTIONFILE before BSLEVELABSORPTION, which is its prefix */
 				else if (strncmp(buffer, "BSLEVELABSORPTIONFILE", 21) == 0) {
-					sscanf(buffer, "%s %1023s", dummy, process->mbp_bslevel_absorptionfile);
+					mb_pr_read_path(buffer, process->mbp_bslevel_absorptionfile, sizeof(process->mbp_bslevel_absorptionfile));
 				}
 				else if (strncmp(buffer, "BSLEVELABSORPTION", 17) == 0) {
 					sscanf(buffer, "%s %d", dummy, &process->mbp_bslevel_absorption);
@@ -836,7 +857,7 @@ int mb_pr_readpar(int verbose, char *file, int lookforfiles, struct mb_process_s
 					sscanf(buffer, "%s %d", dummy, &process->mbp_bspattern_mode);
 				}
 				else if (strncmp(buffer, "BSPATTERNFILE", 13) == 0) {
-					sscanf(buffer, "%s %1023s", dummy, process->mbp_bspattern_file);
+					mb_pr_read_path(buffer, process->mbp_bspattern_file, sizeof(process->mbp_bspattern_file));
 				}
 				else if (strncmp(buffer, "BSLEVELBEAMWIDTH", 16) == 0) {
 					sscanf(buffer, "%s %lf/%lf", dummy, &process->mbp_bslevel_beamwidth_along,
@@ -3572,11 +3593,10 @@ int mb_pr_get_ofile(int verbose, char *file, int *mbp_ofile_specified, char *mbp
 	FILE *fp = fopen(parfile, "r");
 	if (fp != NULL) {
 		char buffer[MBP_FILENAMESIZE];
-		char dummy[MBP_FILENAMESIZE];
 		char *result;
 		while ((result = fgets(buffer, MBP_FILENAMESIZE, fp)) == buffer && !*mbp_ofile_specified) {
 			if (strncmp(buffer, "OUTFILE", 7) == 0) {
-				sscanf(buffer, "%s %s", dummy, mbp_ofile);
+				mb_pr_read_path(buffer, mbp_ofile, MBP_FILENAMESIZE);
 				*mbp_ofile_specified = true;
 			}
 		}

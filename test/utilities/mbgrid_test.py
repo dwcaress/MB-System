@@ -249,6 +249,24 @@ class MbGridTest(unittest.TestCase):
       self.assertEqual(0, result.returncode)
       self.assertIn('Predicted surface set at', result.stdout.decode())
 
+  def testFootprintGriddingOutputInSubfolder(self):
+    # the second pass of -F5, -F7 and -F8 must read the input datalist, not
+    # the output datalist, whose relative entries do not resolve from its folder
+    if not os.path.exists(self.synthetic):
+      self.skipTest('mbcube_synthetic not built')
+    with tempfile.TemporaryDirectory() as tmp:
+      subprocess.check_output([self.synthetic, os.path.join(tmp, 'flat.mb71'), 'flat', '100', '0'])
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as f:
+        f.write('flat.mb71 71\n')
+      os.mkdir(os.path.join(tmp, 'grids'))
+      for algorithm in ('5', '7', '8'):
+        cmd = [os.path.abspath(self.cmd), '-Idatalist.mb-1', '-Ogrids/flat' + algorithm, '-A1', '-G1',
+               '-F' + algorithm, '-E4/4/meters']
+        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmp).decode()
+        self.assertNotIn('\n0 total data points processed', output, algorithm)
+        values = read_ascii_grid(os.path.join(tmp, 'grids', 'flat' + algorithm + '.asc'))
+        self.assertGreater(len([v for v in values if v < 99990.0]), 0.5 * len(values), algorithm)
+
 
 if __name__ == '__main__':
   unittest.main()

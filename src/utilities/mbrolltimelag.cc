@@ -47,6 +47,12 @@
 #include "mb_format.h"
 #include "mb_status.h"
 
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
+
 constexpr int MBRTL_ALLOC_CHUNK = 1000;
 
 constexpr char program_name[] = "MBrolltimelag";
@@ -119,7 +125,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%d", &format);
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", swathdata);
+					snprintf(swathdata, sizeof(swathdata), "%s", optarg);
 				}
 				else if (strcmp("lag-range", options[option_index].name) == 0) {
 					sscanf(optarg, "%d/%lf/%lf", &nlag, &lagstart, &lagend);
@@ -133,7 +139,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%d", &npings);
 				}
 				else if (strcmp("output", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", outroot);
+					snprintf(outroot, sizeof(outroot), "%s", optarg);
 					outroot_defined = true;
 				}
 				else if (strcmp("roll-source", options[option_index].name) == 0) {
@@ -158,7 +164,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", swathdata);
+				snprintf(swathdata, sizeof(swathdata), "%s", optarg);
 				break;
 			case 'K':
 			case 'k':
@@ -170,7 +176,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'O':
 			case 'o':
-				sscanf(optarg, "%1023s", outroot);
+				snprintf(outroot, sizeof(outroot), "%s", optarg);
 				outroot_defined = true;
 				break;
 			case 'S':
@@ -267,11 +273,13 @@ int main(int argc, char **argv) {
 	}
 
 	/* first get roll data from the entire swathdata (which can be a datalist ) */
-	char cmdfile[5*MB_PATH_MAXLINE+200];
+	char cmdfile[10*MB_PATH_MAXLINE];
+	char qa[2 * MB_PATH_MAXLINE + 2];
+	char qb[2 * MB_PATH_MAXLINE + 2];
 	if (kind > MB_DATA_NONE)
-		snprintf(cmdfile, sizeof(cmdfile), "mbnavlist -I%s -F%d -K%d -OMR", swathdata, format, kind);
+		snprintf(cmdfile, sizeof(cmdfile), "mbnavlist -I%s -F%d -K%d -OMR", shell_word(swathdata, qa, sizeof(qa)), format, kind);
 	else
-		snprintf(cmdfile, sizeof(cmdfile), "mbnavlist -I%s -F%d -N%d -OMR", swathdata, format, navchannel);
+		snprintf(cmdfile, sizeof(cmdfile), "mbnavlist -I%s -F%d -N%d -OMR", shell_word(swathdata, qa, sizeof(qa)), format, navchannel);
 	fprintf(stderr, "\nRunning %s...\n", cmdfile);
 
 	int nroll = 0;
@@ -405,7 +413,7 @@ int main(int argc, char **argv) {
 		nestimate = 0;
 		int nslope = 0;
 		double time_d_avg = 0.0;
-		snprintf(cmdfile, sizeof(cmdfile), "mblist -I%s -F%d -OMAR -Q", swathfile, format);
+		snprintf(cmdfile, sizeof(cmdfile), "mblist -I%s -F%d -OMAR -Q", shell_word(swathfile, qa, sizeof(qa)), format);
 		fprintf(stderr, "\nRunning %s...\n", cmdfile);
 		fp = popen(cmdfile, "r");
 		while ((nscan = fscanf(fp, "%lf %lf %lf", &time_d, &slope, &roll)) == 3) {
@@ -596,12 +604,13 @@ int main(int argc, char **argv) {
 		fclose(fpf);
 
 		/* generate plot shellscript for cross correlation file */
-		snprintf(cmdfile, sizeof(cmdfile), "mbm_xyplot -I%s -N", xcorfile);
+		snprintf(cmdfile, sizeof(cmdfile), "mbm_xyplot -I%s -N", shell_word(xcorfile, qa, sizeof(qa)));
 		fprintf(stderr, "Running: %s...\n", cmdfile);
 		/* int shellstatus = */ system(cmdfile);
 
 		/* generate plot shellscript for time lag histogram */
-		snprintf(cmdfile, sizeof(cmdfile), "mbm_histplot -I%s -C%g -L\"Frequency Histogram of %s:Time Lag (sec):Frequency:\"", fhistfile, lagstep,
+		snprintf(cmdfile, sizeof(cmdfile), "mbm_histplot -I%s -C%g -L\"Frequency Histogram of %s:Time Lag (sec):Frequency:\"",
+		        shell_word(fhistfile, qa, sizeof(qa)), lagstep,
 		        swathfile);
 		fprintf(stderr, "Running: %s...\n", cmdfile);
 		/* int shellstatus = */ system(cmdfile);
@@ -654,13 +663,14 @@ int main(int argc, char **argv) {
 	/* generate plot shellscript for cross correlation file */
 	if (read_datalist) {
 		snprintf(cmdfile, sizeof(cmdfile), "mbm_xyplot -I%s -N -L\"Roll Correlation With Acrosstrack Slope:Time Lag (sec):Correlation:\"",
-		        xcorfiletot);
+		        shell_word(xcorfiletot, qa, sizeof(qa)));
 		fprintf(stderr, "Running: %s...\n", cmdfile);
 		/* int shellstatus = */ system(cmdfile);
 	}
 
 	/* generate plot shellscript for time lag histogram */
-	snprintf(cmdfile, sizeof(cmdfile), "mbm_histplot -I%s -C%g -L\"Frequency Histogram of %s:Time Lag (sec):Frequency:\"", histfile, lagstep,
+	snprintf(cmdfile, sizeof(cmdfile), "mbm_histplot -I%s -C%g -L\"Frequency Histogram of %s:Time Lag (sec):Frequency:\"",
+	        shell_word(histfile, qa, sizeof(qa)), lagstep,
 	        swathdata);
 	fprintf(stderr, "Running: %s...\n", cmdfile);
 	/* int shellstatus = */ system(cmdfile);
@@ -670,8 +680,9 @@ int main(int argc, char **argv) {
 		// const double mmm = (nestimate * sum_xy - sum_x * sum_y) / (nestimate * sum_x2 - sum_x * sum_x);
 		// const double bbb = (sum_y - mmm * sum_x) / nestimate; */
 
+		const char *qmodel = shell_word(modelfile, qa, sizeof(qa));
 		snprintf(cmdfile, sizeof(cmdfile), "mbm_xyplot -I%s -ISc0.05:%s -I%s -ISc0.1:%s -L\"Time lag model of %s:Time (sec):Time Lag (sec):\"",
-		        modelfile, estimatefile, modelfile, modelfile, swathdata);
+		        qmodel, shell_word(estimatefile, qb, sizeof(qb)), qmodel, qmodel, swathdata);
 		fprintf(stderr, "Running: %s...\n", cmdfile);
 		/* shellstatus = */ system(cmdfile);
 	}
