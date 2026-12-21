@@ -402,6 +402,23 @@ int mbr_kemkmall_indextable_compare(const void *a, const void *b) {
     }
   }
 
+  /* deal with two header datagrams of the same type (IIP, IOP, SVP, FCF, XMB):
+      order by timestamp, then by order in the file - the rules below would
+      put each one first, which is not a consistent order for qsort() */
+  else if (aa->emdgm_type == bb->emdgm_type
+      && (aa->emdgm_type == IIP || aa->emdgm_type == IOP || aa->emdgm_type == SVP
+          || aa->emdgm_type == FCF || aa->emdgm_type == XMB)) {
+    if (aa->time_d < bb->time_d) {
+      result = -1;
+    }
+    else if (aa->time_d > bb->time_d) {
+      result = 1;
+    }
+    else {
+      result = 0;
+    }
+  }
+
   /* deal with IIP datagram */
   else if (aa->emdgm_type == IIP) {
     result = -1;
@@ -505,6 +522,17 @@ int mbr_kemkmall_indextable_compare(const void *a, const void *b) {
   }
   else {
     result = 0;
+  }
+
+  /* qsort() is not stable and orders equal entries differently on different
+      platforms - keep equal entries in file order */
+  if (result == 0) {
+    if (aa->index_org < bb->index_org) {
+      result = -1;
+    }
+    else if (aa->index_org > bb->index_org) {
+      result = 1;
+    }
   }
 
   return(result);

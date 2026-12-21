@@ -26,6 +26,7 @@
  * sound velocity profile tools.
  */
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -151,6 +152,18 @@ const char *mbsvp_suffix(const char *path) {
 bool mbsvp_join(char *out, size_t size, const char *dir, const char *name) {
   const int len = snprintf(out, size, "%s/%s", dir, name);
   return len > 0 && (size_t)len < size;
+}
+/*--------------------------------------------------------------------*/
+bool mbsvp_is_absolute(const char *path) {
+  if (path[0] == '/')
+    return true;
+#ifdef _WIN32
+  if (path[0] == '\\')
+    return true;
+  if (isalpha((unsigned char)path[0]) && path[1] == ':' && (path[2] == '/' || path[2] == '\\'))
+    return true;
+#endif
+  return false;
 }
 /*--------------------------------------------------------------------*/
 int mbsvp_absolute_path(int verbose, const char *path, char *out, size_t size, int *error) {

@@ -191,7 +191,7 @@ if (!$inverse)
 		{
 		print "Doing forward projection using gmt mapproject...\n";
 		}
-	`gmt mapproject $filetmpa -J$projection -R$bounds > $filetmpb`;
+	`gmt mapproject @{[shell_quote($filetmpa)]} -J$projection -R$bounds > @{[shell_quote($filetmpb)]}`;
 
 	# open temporary file
 	if (!open(INP2,"<$filetmpb"))
@@ -328,7 +328,7 @@ else
 		{
 		print "Doing inverse projection using gmt mapproject...\n";
 		}
-	`gmt mapproject $filetmpa -J$projection -I -R$bounds > $filetmpb`;
+	`gmt mapproject @{[shell_quote($filetmpa)]} -J$projection -I -R$bounds > @{[shell_quote($filetmpb)]}`;
 
 	# open temporary file
 	if (!open(INP2,"<$filetmpb"))
@@ -433,6 +433,15 @@ exit 0;
 #      do Getopts('a:b+c'); # -a takes arg, -b concatenates args,
 #			    # -c does not take arg. Sets opt_* as a
 #                           # side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub MBGetopts {
     local($argumentative) = @_;

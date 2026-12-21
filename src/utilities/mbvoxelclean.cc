@@ -223,7 +223,7 @@ int main(int argc, char **argv) {
           help = true;
         }
         else if (strcmp("input", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", read_file);
+          snprintf(read_file, sizeof(read_file), "%s", optarg);
         }
         else if (strcmp("format", options[option_index].name) == 0) {
           sscanf(optarg, "%d", &format);

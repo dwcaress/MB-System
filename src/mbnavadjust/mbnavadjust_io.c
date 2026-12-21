@@ -360,6 +360,62 @@ int mbnavadjust_apply_settings(int verbose, struct mbna_project *project, unsign
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Read a "REFERENCEGRID name [west east south north]" line of a project
+ * file: the bounds are the last four numbers, if present, and the name is
+ * everything between the label and them, so a grid name may contain
+ * blanks. Returns 6 with the bounds, 2 with the name alone, else 0 or 1,
+ * like the sscanf(buffer, "%s %s %lf %lf %lf %lf", ...) it replaces. */
+static int mbnavadjust_read_refgrid_line(const char *buffer, char *name, size_t size, double bounds[4]) {
+  const char *start = buffer;
+  while (*start != '\0' && *start != ' ' && *start != '\t')
+    start++;
+  if (start == buffer)
+    return (0);
+  while (*start == ' ' || *start == '\t')
+    start++;
+  size_t len = strlen(start);
+  while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t' || start[len - 1] == '\r' || start[len - 1] == '\n'))
+    len--;
+  if (len == 0 || size == 0)
+    return (1);
+
+  /* the last four blank-separated words, if all are numbers */
+  size_t name_len = len;
+  double values[4];
+  int nvalues = 0;
+  for (int i = 3; i >= 0; i--) {
+    const size_t end = name_len;
+    size_t begin = end;
+    while (begin > 0 && start[begin - 1] != ' ' && start[begin - 1] != '\t')
+      begin--;
+    if (begin == 0 || begin == end || end - begin >= 64)
+      break;
+    char word[64];
+    memcpy(word, &start[begin], end - begin);
+    word[end - begin] = '\0';
+    char *stop = NULL;
+    values[i] = strtod(word, &stop);
+    if (stop == word || *stop != '\0')
+      break;
+    nvalues++;
+    name_len = begin;
+    while (name_len > 0 && (start[name_len - 1] == ' ' || start[name_len - 1] == '\t'))
+      name_len--;
+  }
+  if (nvalues < 4 || name_len == 0)
+    name_len = len;
+  const bool with_bounds = name_len < len;
+  if (name_len > size - 1)
+    name_len = size - 1;
+  memcpy(name, start, name_len);
+  name[name_len] = '\0';
+  if (!with_bounds)
+    return (2);
+  for (int i = 0; i < 4; i++)
+    bounds[i] = values[i];
+  return (6);
+}
+/*--------------------------------------------------------------------*/
 int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project *project, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -578,12 +634,13 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
               if ((result = fgets(buffer, sizeof(buffer), hfp)) == buffer
                   && strncmp("REFERENCEGRID", buffer, 13) == 0) {
                 if (irefgrid < MBNA_REFGRID_NUM_MAX) {
-                  nscan = sscanf(buffer, "%1023s %1023s %lf %lf %lf %lf",
-                                  label, project->refgrid_names[irefgrid],
-                                  &project->refgrid_bounds[0][irefgrid],
-                                  &project->refgrid_bounds[1][irefgrid],
-                                  &project->refgrid_bounds[2][irefgrid],
-                                  &project->refgrid_bounds[3][irefgrid]);
+                  double refgrid_bounds[4];
+                  nscan = mbnavadjust_read_refgrid_line(buffer, project->refgrid_names[irefgrid],
+                                  sizeof(project->refgrid_names[irefgrid]), refgrid_bounds);
+                  if (nscan == 6) {
+                    for (int i = 0; i < 4; i++)
+                      project->refgrid_bounds[i][irefgrid] = refgrid_bounds[i];
+                  }
                   if (nscan == 6) {
                   }
                   else if (nscan >= 2) {
@@ -623,7 +680,9 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           project->num_refgrids = 0;
           if ((result = fgets(buffer, sizeof(buffer), hfp)) == buffer
               && strncmp("REFERENCEGRID", buffer, 13) == 0) {
-            nscan = sscanf(buffer, "%1023s %1023s", label, project->refgrid_names[0]);
+            double refgrid_bounds[4];
+            nscan = mbnavadjust_read_refgrid_line(buffer, project->refgrid_names[0], sizeof(project->refgrid_names[0]),
+                                                  refgrid_bounds);
             if (nscan == 2 && strncmp(project->refgrid_names[0], "NONE", 4) != 0) {
               struct mbna_grid refgrid;
               memset(&refgrid, 0, sizeof(refgrid));
@@ -882,7 +941,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           if (version_id >= 316) {
             if (status == MB_SUCCESS &&
                 ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                 (nscan = sscanf(buffer, "FILE %d %d %d %d %d %d %lf %lf %lf %lf %lf %lf %lf %d %d %1023s", &idummy,
+                 (nscan = sscanf(buffer, "FILE %d %d %d %d %d %d %lf %lf %lf %lf %lf %lf %lf %d %d %1023[^\r\n]", &idummy,
                      &(file->status), &(file->id), &(file->format), &(file->survey), &(file->block),
                      &(file->block_offset_x), &(file->block_offset_y), &(file->block_offset_z),
                      &(file->heading_bias_import), &(file->roll_bias_import), &(file->heading_bias),
@@ -896,7 +955,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           else if (version_id >= 306) {
             if (status == MB_SUCCESS &&
                 ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                 (nscan = sscanf(buffer, "FILE %d %d %d %d %d %lf %lf %lf %lf %lf %lf %lf %d %d %1023s", &idummy,
+                 (nscan = sscanf(buffer, "FILE %d %d %d %d %d %lf %lf %lf %lf %lf %lf %lf %d %d %1023[^\r\n]", &idummy,
                      &(file->status), &(file->id), &(file->format), &(file->block),
                      &(file->block_offset_x), &(file->block_offset_y), &(file->block_offset_z),
                      &(file->heading_bias_import), &(file->roll_bias_import), &(file->heading_bias),
@@ -907,7 +966,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           else {
             if (status == MB_SUCCESS &&
                 ((result = fgets(buffer, sizeof(buffer), hfp)) != buffer ||
-                 (nscan = sscanf(buffer, "FILE %d %d %d %d %lf %lf %lf %lf %d %d %1023s", &idummy, &(file->status),
+                 (nscan = sscanf(buffer, "FILE %d %d %d %d %lf %lf %lf %lf %d %d %1023[^\r\n]", &idummy, &(file->status),
                      &(file->id), &(file->format), &(file->heading_bias_import),
                      &(file->roll_bias_import), &(file->heading_bias), &(file->roll_bias),
                      &(file->num_sections), &(file->output_id), file->file)) != 11))

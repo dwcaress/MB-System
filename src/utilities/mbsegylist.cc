@@ -261,7 +261,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%1023s", delimiter);
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", file);
+					snprintf(file, sizeof(file), "%s", optarg);
 				}
 				else if (strcmp("longitude-domain", options[option_index].name) == 0) {
 					sscanf(optarg, "%d", &lonflip);
@@ -307,7 +307,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", file);
+				snprintf(file, sizeof(file), "%s", optarg);
 				break;
 			case 'L':
 			case 'l':

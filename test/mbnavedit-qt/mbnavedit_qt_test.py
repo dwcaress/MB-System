@@ -56,7 +56,7 @@ class MbnaveditQtTest(unittest.TestCase):
     return result.stdout
 
   def opened(self, previous=0, mode="edit"):
-    return "open %s 261 %d %s" % (self.kmall, previous, mode)
+    return "open \"%s\" 261 %d %s" % (self.kmall, previous, mode)
 
   def files(self):
     return sorted(n for n in os.listdir(self.tmp.name) if n != "script.txt" and not n.endswith(".kmwcd"))
@@ -280,7 +280,7 @@ class MbnaveditQtTest(unittest.TestCase):
 
   def test_failed_open_leaves_no_lock(self):
     missing = os.path.join(self.tmp.name, "missing.kmall")
-    out = self.out("open %s 261 0 edit" % missing)
+    out = self.out("open \"%s\" 261 0 edit" % missing)
     self.assertRegex(out, r"open -> status 0")
     self.assertFalse(os.path.exists(missing + ".lck"))
     self.assertFalse(os.path.exists(missing + ".nve.new"))
