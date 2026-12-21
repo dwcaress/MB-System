@@ -114,6 +114,89 @@ class MbGridTest(unittest.TestCase):
       self.assertEqual(len(values), 23 * 28)
       self.assertGreater(sum(1 for v in values if v < 99990.0), 20)
 
+  def testBackgroundGridSize(self):
+    # with a background (-K) the background points are held in arrays first allocated
+    # for twice as many points as grid cells, which must not be more points than the
+    # spline interpolation takes; larger grids are refused with status 12 before the
+    # background is read (with 19000 x 19000 cells mbgrid could not allocate the arrays,
+    # and above about 716 million cells their size wrapped around)
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      subprocess.check_output(cmd + ['--dimensions=20/20', '--output=background'], stderr=subprocess.STDOUT,
+                              cwd=tmp)
+      self.assertTrue(os.path.exists(os.path.join(tmp, 'background.grd')))
+
+      result = subprocess.run(cmd + ['--dimensions=19000/19000', '--background-data=background.grd',
+                                     '--output-format=1', '--output=refused'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmp)
+      output = result.stdout.decode()
+      self.assertEqual(result.returncode, 12)
+      self.assertIn('Grid dimensions too large for a background (-K)', output)
+      self.assertIn('at most 357913940 cells', output)
+      self.assertNotIn('Extracting background', output)
+      self.assertFalse(os.path.exists(os.path.join(tmp, 'refused.asc')))
+
+  @unittest.skipIf(shutil.which('gmt') is None, 'needs the gmt program')
+  def testBackground(self):
+    # a background (-K), resampled by gmt, fills every empty cell by spline
+    # interpolation and leaves the cells set from the data as they are
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      subprocess.check_output(cmd + ['--dimensions=20/20', '--output=background'], stderr=subprocess.STDOUT,
+                              cwd=tmp)
+      grid = cmd + ['--spacing=0.00006/0.00006/degrees', '--output-format=1']
+      subprocess.check_output(grid + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmp)
+      output = subprocess.check_output(grid + ['--background-data=background.grd', '--output=filled'],
+                                       stderr=subprocess.STDOUT, cwd=tmp).decode()
+      self.assertIn('background points', output)
+      plain = read_ascii_grid(os.path.join(tmp, 'plain.asc'))
+      filled = read_ascii_grid(os.path.join(tmp, 'filled.asc'))
+      self.assertEqual(len(filled), 23 * 28)
+      self.assertEqual(sum(1 for v in filled if v < 99990.0), len(filled))
+      data = [(p, f) for p, f in zip(plain, filled) if p < 99990.0]
+      self.assertGreater(len(data), 20)
+      for p, f in data:
+        self.assertEqual(p, f)
+
+  def testSplineInterpolation(self):
+    # spline interpolation (-C) takes every cell set from the data as a point, fills
+    # empty cells within clip cells of the data (mode 2) and leaves the cells set
+    # from the data as they are
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+           '--spacing=0.00006/0.00006/degrees', '--output-format=1']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      subprocess.check_output(cmd + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmp)
+      output = subprocess.check_output(cmd + ['--clip=3/2', '--output=clip'], stderr=subprocess.STDOUT,
+                                       cwd=tmp).decode()
+      plain = read_ascii_grid(os.path.join(tmp, 'plain.asc'))
+      clip = read_ascii_grid(os.path.join(tmp, 'clip.asc'))
+      nset = sum(1 for v in plain if v < 99990.0)
+      self.assertGreater(nset, 20)
+      self.assertIn('spline interpolation with %d data points' % nset, output)
+      self.assertEqual(len(clip), len(plain))
+      self.assertGreater(sum(1 for v in clip if v < 99990.0), 2 * nset)
+      for p, c in zip(plain, clip):
+        if p < 99990.0:
+          self.assertEqual(p, c)
+
   def testCubeInvalidOption(self):
     cmd = [self.cmd, '-F9', '--cube-order=4']
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

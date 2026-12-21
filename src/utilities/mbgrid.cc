@@ -100,6 +100,10 @@ constexpr int NO_DATA_FLAG = 99999;
 /* number of data to be allocated at a time */
 constexpr int REALLOC_STEP_SIZE = 25;
 
+/* most data points the spline interpolation takes: mb_zgrid() holds three
+   floats per point in one array indexed with int */
+constexpr int MBGRID_ZGRID_POINTS_MAX = (std::numeric_limits<int>::max() - 3) / 3;
+
 /* usage of footprint based weight */
 typedef enum {
     MBGRID_USE_NO = 0,
@@ -1584,6 +1588,18 @@ int main(int argc, char **argv) {
     exit(MB_ERROR_BAD_PARAMETER);
   }
 
+  /* with a background (-K) the background points are held in arrays first
+     allocated for twice as many points as working grid cells, which must not
+     be more points than the spline interpolation takes */
+  if (grdrasterid != 0 && (double)gxdim * (double)gydim > (double)(MBGRID_ZGRID_POINTS_MAX / 2)) {
+    fprintf(outfp, "\nGrid dimensions too large for a background (-K): %d x %d (working grid %d x %d)\n", xdim, ydim,
+            gxdim, gydim);
+    fprintf(outfp, "With -K a grid can have at most %d cells; use larger cells or leave out -K\n",
+            MBGRID_ZGRID_POINTS_MAX / 2);
+    fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_PARAMETER);
+  }
+
   /* check that dx == dy for Arc ascii grid output */
   if (gridkind == MBGRID_ARCASCII && fabs(dx - dy) > MBGRID_TINY) {
     fprintf(outfp, "\nArc Ascii grid output (-G4) requires square cells, but grid intervals dx:%f dy:%f differ...\n", dx, dy);
@@ -2295,6 +2311,15 @@ int main(int argc, char **argv) {
             tlon += 360.0;
           if (use_projection)
             mb_proj_forward(verbose, pjptr, tlon, tlat, &tlon, &tlat, &error);
+        }
+        /* the background arrays grow by 10000 points at a time, up to the
+           most points the spline interpolation takes */
+        if (nbackground >= nbackground_alloc && nbackground_alloc > MBGRID_ZGRID_POINTS_MAX - 10000) {
+          fprintf(outfp, "\nThe background has too many points for the interpolation (-K): it takes at most %d\n",
+                  MBGRID_ZGRID_POINTS_MAX);
+          fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+          mb_memory_clear(verbose, &memclear_error);
+          exit(MB_ERROR_BAD_PARAMETER);
         }
 #ifdef USESURFACE
         if (nbackground >= nbackground_alloc) {
@@ -6384,17 +6409,23 @@ int main(int argc, char **argv) {
 
   /* if clip set do smooth interpolation */
   if (clipmode != MBGRID_INTERP_NONE && clip > 0 && nbinset > 0) {
-    /* set up data vector */
-    if (setborder)
-      ndata = 2 * gxdim + 2 * gydim - 2;
-    else
-      ndata = 8;
+    /* set up data vector, counting in long long as the count may not fit in an int */
+    long long npoints = setborder ? 2LL * gxdim + 2LL * gydim - 2 : 8;
     for (int i = 0; i < gxdim; i++)
       for (int j = 0; j < gydim; j++) {
         kgrid = i * gydim + j;
         if (grid[kgrid] < clipvalue)
-          ndata++;
+          npoints++;
       }
+    if (npoints > MBGRID_ZGRID_POINTS_MAX) {
+      fprintf(outfp, "\nToo many points for the spline interpolation (-C): %lld\n", npoints);
+      fprintf(outfp, "The spline interpolation takes at most %d points (filled cells and border points);\n"
+                     "use larger cells or leave out -C\n", MBGRID_ZGRID_POINTS_MAX);
+      fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+      mb_memory_clear(verbose, &memclear_error);
+      exit(MB_ERROR_BAD_PARAMETER);
+    }
+    ndata = (int)npoints;
 
 #ifdef USESURFACE
     /* allocate and initialize sgrid */
