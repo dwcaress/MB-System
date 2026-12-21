@@ -442,6 +442,58 @@ int mbmosaic_get_footprint(int verbose, int mode, double beamwidth_xtrack, doubl
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* A sample contributes to the cells whose centres lie inside its footprint. If no
+   cell centre in the candidate range ix1-ix2, iy1-iy2 lies inside the footprint (a
+   footprint smaller than a cell), ifall and jfall return the cell that contains the
+   sample position xpos, ypos, otherwise (or if that cell is outside the grid) -1. */
+int mbmosaic_get_footprint_fallback(int verbose, struct footprint *footprint, double xpos, double ypos, int ix1, int ix2,
+                                    int iy1, int iy2, const double *wbnd, double dx, double dy, int gxdim, int gydim,
+                                    int *ifall, int *jfall, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBmosaic function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
+		for (int i = 0; i < 4; i++)
+			fprintf(stderr, "dbg2       footprint: x[%d]:%f y[%d]:%f\n", i, footprint->x[i], i, footprint->y[i]);
+		fprintf(stderr, "dbg2       xpos:            %f\n", xpos);
+		fprintf(stderr, "dbg2       ypos:            %f\n", ypos);
+		fprintf(stderr, "dbg2       ix1 ix2:         %d %d\n", ix1, ix2);
+		fprintf(stderr, "dbg2       iy1 iy2:         %d %d\n", iy1, iy2);
+		fprintf(stderr, "dbg2       gxdim gydim:     %d %d\n", gxdim, gydim);
+	}
+
+	bool centre_inside = false;
+	for (int ii = ix1; ii <= ix2 && !centre_inside; ii++)
+		for (int jj = iy1; jj <= iy2 && !centre_inside; jj++)
+			if (mb_pr_point_in_quad(verbose, dx * ii + wbnd[0], dy * jj + wbnd[2], footprint->x, footprint->y, error))
+				centre_inside = true;
+
+	*ifall = -1;
+	*jfall = -1;
+	if (!centre_inside) {
+		const int ii = (int)floor((xpos - wbnd[0] + 0.5 * dx) / dx);
+		const int jj = (int)floor((ypos - wbnd[2] + 0.5 * dy) / dy);
+		if (ii >= 0 && ii < gxdim && jj >= 0 && jj < gydim) {
+			*ifall = ii;
+			*jfall = jj;
+		}
+	}
+
+	const int status = MB_SUCCESS;
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBmosaic function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       ifall:           %d\n", *ifall);
+		fprintf(stderr, "dbg2       jfall:           %d\n", *jfall);
+		fprintf(stderr, "dbg2       error:           %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:          %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
 int mbmosaic_get_beamangles(int verbose, double sensordepth, int beams_bath, char *beamflag, double *bath, double *bathacrosstrack,
                             double *bathalongtrack, double *gangles, int *error) {
 	if (verbose >= 2) {
@@ -3089,6 +3141,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], bathlon[ib], bathlat[ib], ix1,
+										                                ix2, iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3097,7 +3162,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > maxpriority[kgrid]) {
 													if (datatype == MBMOSAIC_DATA_AMPLITUDE)
 														grid[kgrid] = amp[ib];
@@ -3271,6 +3336,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], sslon[ib], sslat[ib], ix1, ix2,
+										                                iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3279,7 +3357,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > maxpriority[kgrid]) {
 													grid[kgrid] = ss[ib];
 													cnt[kgrid] = 1;
@@ -3658,6 +3736,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], bathlon[ib], bathlat[ib], ix1,
+										                                ix2, iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3666,7 +3757,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > 0.0 &&
 												    priorities[ib] >= maxpriority[kgrid] - priority_range) {
 													xx = wbnd[0] + ii * dx - bathlon[ib];
@@ -3853,6 +3944,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], sslon[ib], sslat[ib], ix1, ix2,
+										                                iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3861,7 +3965,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > 0.0 &&
 												    priorities[ib] >= maxpriority[kgrid] - priority_range) {
 													xx = wbnd[0] + ii * dx - sslon[ib];

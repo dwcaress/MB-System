@@ -203,6 +203,13 @@ together. Of course, the priority associated with a criteria
 that is not used because it has not been specified will be
 simply 1.0.
 
+A sample is counted in each bin whose center lies inside the
+sample's footprint on the seafloor, calculated from the sonar
+beam widths (for sidescan normally from the pixel spacing across
+track and the beam width along track). A sample whose footprint
+contains no bin center, because the footprint is smaller than a
+bin, is counted in the bin that contains the sample.
+
 The default behavior is to set each bin to the value of the highest
 priority sample found in that bin. If more than one sample has
 the same highest priority, the first such sample is used.
