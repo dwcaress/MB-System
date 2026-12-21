@@ -55,6 +55,28 @@ using mbne::Session;
 
 namespace {
 
+/* A file path argument of a replay script line: one word, or text in
+   double quotes, which may contain blanks. Returns the rest of the line. */
+const char *path_arg(const char *rest, char *path, size_t size) {
+  rest += strspn(rest, " \t");
+  size_t n;
+  const char *next;
+  if (*rest == '"') {
+    rest++;
+    n = strcspn(rest, "\"\r\n");
+    next = rest[n] == '"' ? rest + n + 1 : rest + n;
+  }
+  else {
+    n = strcspn(rest, " \t\r\n");
+    next = rest + n;
+  }
+  if (n > size - 1)
+    n = size - 1;
+  memcpy(path, rest, n);
+  path[n] = '\0';
+  return next;
+}
+
 constexpr char program_name[] = "MBNAVEDIT-QT";
 constexpr char help_message[] =
     "MBnavedit-qt is an interactive navigation editor for swath sonar data.\n"
@@ -155,7 +177,10 @@ int run_line(Session &s, const char *line) {
     x = y = 0;
     if (type < 0 || type >= mbne::EDITABLE_PLOTS)
       return;
-    const Record &r = s.records()[s.current() + i];
+    const long k = (long)s.current() + i;
+    if (k < 0 || k >= (long)s.records().size())
+      return;
+    const Record &r = s.records()[k];
     x = r.pixel[2 * type];
     y = r.pixel[2 * type + 1];
   };
@@ -168,7 +193,7 @@ int run_line(Session &s, const char *line) {
     sscanf(rest, "%d %d", &s.buffer_size, &s.hold_size);
   }
   else if (strcmp(c, "open") == 0) {
-    sscanf(rest, "%1099s %d %d %63s", a, &i0, &i1, b);
+    sscanf(path_arg(rest, a, sizeof(a)), "%d %d %63s", &i0, &i1, b);
     status = s.open(a, i0, i1 != 0, strcmp(b, "browse") == 0 ? mbne::OUTPUT_BROWSE : mbne::OUTPUT_EDIT);
     if (status == MB_SUCCESS)
       printf("sources: nav %d sensordepth %d heading %d attitude %d\n", s.navSource(), s.sensordepthSource(), s.headingSource(), s.attitudeSource());
