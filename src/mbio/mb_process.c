@@ -163,6 +163,7 @@ static char *mb_pr_lastslash(const char *path) {
 		lastslash = lastbackslash;
 #endif
 	return lastslash;
+}
 /*--------------------------------------------------------------------*/
 /* Copy the value of a "KEYWORD value" parameter line: everything after
  * the keyword and the blanks that follow it, without trailing blanks or
