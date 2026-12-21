@@ -30,6 +30,7 @@
  */
 
 #include <assert.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -47,6 +48,26 @@
 #include "mbsys_simrad.h"
 #include "mbsys_simrad2.h"
 #include "mbsys_simrad3.h"
+
+/*--------------------------------------------------------------------*/
+/* Path helpers for the datalist and imagelist readers: on Windows a path
+   may also use backslashes and start with a drive letter. */
+static char *mb_path_separator(const char *path) {
+  char *separator = strrchr(path, '/');
+#ifdef _WIN32
+  char *backslash = strrchr(path, '\\');
+  if (backslash != NULL && (separator == NULL || backslash > separator))
+    separator = backslash;
+#endif
+  return separator;
+}
+static bool mb_path_absolute(const char *path) {
+#ifdef _WIN32
+  if (path[0] == '\\' || (path[0] != '\0' && path[1] == ':'))
+    return true;
+#endif
+  return path[0] == '/';
+}
 
 /* Alias table for old (pre-version 4.0) format id's */
 const int format_alias_table[] = {
@@ -3498,8 +3519,8 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
 
             /* get path */
             file_ok = false;
-            if (nscan >= 1 && path[0] != '/' && strrchr(datalist->path, '/') != NULL &&
-                (len = strrchr(datalist->path, '/') - datalist->path + 1) > 1) {
+            if (nscan >= 1 && !mb_path_absolute(path) && mb_path_separator(datalist->path) != NULL &&
+                (len = mb_path_separator(datalist->path) - datalist->path + 1) > 1) {
               /* skip an entry whose full path does not fit */
               if (len + strlen(path) >= MB_PATH_MAXLINE) {
                 nscan = 0;
@@ -3545,8 +3566,8 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
             pfile[0] = '\0';
             if (file_ok) {
               mb_pr_get_ofile(verbose, path, &pfile_specified, pfile, error);
-              if (strlen(pfile) > 0 && pfile[0] != '/' && strrchr(path, '/') != NULL &&
-                  (len = strrchr(path, '/') - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
+              if (strlen(pfile) > 0 && !mb_path_absolute(pfile) && mb_path_separator(path) != NULL &&
+                  (len = mb_path_separator(path) - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
                 strcpy(tmpstr, pfile);
                 strncpy(pfile, path, len);
                 pfile[len] = '\0';
@@ -3799,8 +3820,8 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
 
             /* get path */
             file_ok = false;
-            if (nscan >= 1 && path[0] != '/' && strrchr(datalist->path, '/') != NULL &&
-                (len = strrchr(datalist->path, '/') - datalist->path + 1) > 1) {
+            if (nscan >= 1 && !mb_path_absolute(path) && mb_path_separator(datalist->path) != NULL &&
+                (len = mb_path_separator(datalist->path) - datalist->path + 1) > 1) {
               /* skip an entry whose full path does not fit */
               if (len + strlen(path) >= MB_PATH_MAXLINE) {
                 nscan = 0;
@@ -3846,8 +3867,8 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
             pfile[0] = '\0';
             if (file_ok) {
               mb_pr_get_ofile(verbose, path, &pfile_specified, pfile, error);
-              if (strlen(pfile) > 0 && pfile[0] != '/' && strrchr(path, '/') != NULL &&
-                  (len = strrchr(path, '/') - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
+              if (strlen(pfile) > 0 && !mb_path_absolute(pfile) && mb_path_separator(path) != NULL &&
+                  (len = mb_path_separator(path) - path + 1) > 1 && len + strlen(pfile) < MB_PATH_MAXLINE) {
                 strcpy(tmpstr, pfile);
                 strncpy(pfile, path, len);
                 pfile[len] = '\0';
@@ -4224,7 +4245,7 @@ int mb_imagelist_read(int verbose, void *imagelist_ptr,
                   int n = sscanf(buffer, "%s %s", tmp, path0);
                   if (n == 2) {
                   	  strcpy(path1, imagelist->path);
-                  	  char *slash = strrchr(path1, '/');
+                  	  char *slash = mb_path_separator(path1);
                   	  if (slash != NULL)
                   	  	slash[0] = 0;
                   	  else
@@ -4255,8 +4276,8 @@ int mb_imagelist_read(int verbose, void *imagelist_ptr,
                   /* if relative path make it global */
                   if (strcmp(path0, "NULL") != 0) {
                       int len;
-                      if (path0[0] != '/' && strrchr(imagelist->path, '/') != NULL &&
-                          (len = strrchr(imagelist->path, '/') - imagelist->path + 1) > 1) {
+                      if (!mb_path_absolute(path0) && mb_path_separator(imagelist->path) != NULL &&
+                          (len = mb_path_separator(imagelist->path) - imagelist->path + 1) > 1) {
                           char tmpstr[MB_PATH_MAXLINE];
                           strcpy(tmpstr, path0);
                           strncpy(path0, imagelist->path, len);
@@ -4282,8 +4303,8 @@ int mb_imagelist_read(int verbose, void *imagelist_ptr,
                   /* if relative path make it global */
                   if (strcmp(path1, "NULL") != 0) {
                       int len;
-                      if (path1[0] != '/' && strrchr(imagelist->path, '/') != NULL &&
-                          (len = strrchr(imagelist->path, '/') - imagelist->path + 1) > 1) {
+                      if (!mb_path_absolute(path1) && mb_path_separator(imagelist->path) != NULL &&
+                          (len = mb_path_separator(imagelist->path) - imagelist->path + 1) > 1) {
                           char tmpstr[MB_PATH_MAXLINE];
                           strcpy(tmpstr, path1);
                           strncpy(path1, imagelist->path, len);
@@ -4319,8 +4340,8 @@ int mb_imagelist_read(int verbose, void *imagelist_ptr,
 
                       /* if relative path make it global */
                       int len;
-                      if (path0[0] != '/' && strrchr(imagelist->path, '/') != NULL &&
-                          (len = strrchr(imagelist->path, '/') - imagelist->path + 1) > 1) {
+                      if (!mb_path_absolute(path0) && mb_path_separator(imagelist->path) != NULL &&
+                          (len = mb_path_separator(imagelist->path) - imagelist->path + 1) > 1) {
                           char tmpstr[MB_PATH_MAXLINE];
                           strcpy(tmpstr, path0);
                           strncpy(path0, imagelist->path, len);
@@ -4361,8 +4382,8 @@ int mb_imagelist_read(int verbose, void *imagelist_ptr,
 
                       /* if relative path make it global */
                       int len;
-                      if (path0[0] != '/' && strrchr(imagelist->path, '/') != NULL &&
-                          (len = strrchr(imagelist->path, '/') - imagelist->path + 1) > 1) {
+                      if (!mb_path_absolute(path0) && mb_path_separator(imagelist->path) != NULL &&
+                          (len = mb_path_separator(imagelist->path) - imagelist->path + 1) > 1) {
                           char tmpstr[MB_PATH_MAXLINE];
                           strcpy(tmpstr, path0);
                           strncpy(path0, imagelist->path, len);
@@ -4584,6 +4605,10 @@ int mb_get_relative_path(int verbose, char *path, char *ipwd, int *error) {
   int pwdlen = strlen(ipwd);
 
 #ifdef WIN32
+  /* a path on another drive than pwd cannot be made relative: keep it */
+  if (pathlen > 1 && pwdlen > 1 && path[1] == ':' && ipwd[1] == ':' && toupper((unsigned char)path[0]) != toupper((unsigned char)ipwd[0]))
+    return (MB_SUCCESS);
+
   /* The approximation here is to try to make a Windows path like a unix one and expect that
      the same algorithm still applies. Off course, there probably many ways this can go wrong
      because we trim the first 2 chars in strings like C:\blabla and don't put it back. But
@@ -4591,6 +4616,8 @@ int mb_get_relative_path(int verbose, char *path, char *ipwd, int *error) {
   */
   mb_cvt_to_nix_path(path);
   mb_cvt_to_nix_path(ipwd);
+  pathlen = strlen(path);
+  pwdlen = strlen(ipwd);
 #endif
 
   int status = MB_SUCCESS;
