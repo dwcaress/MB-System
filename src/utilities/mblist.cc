@@ -47,6 +47,10 @@
 #include <getopt.h>
 #include <unistd.h>
 #include <limits>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include <algorithm>
 
@@ -1631,10 +1635,16 @@ int main(int argc, char **argv) {
 
   FILE *outfile;
   if (!netcdf) {
-    if (0 == strncmp("-", output_file, 2))
+    /* binary output (-A) must not get carriage returns added on Windows */
+    if (0 == strncmp("-", output_file, 2)) {
       outfile = stdout;
+#ifdef _WIN32
+      if (!ascii)
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    }
     else
-      outfile = fopen(output_file, "w");
+      outfile = fopen(output_file, ascii ? "w" : "wb");
     if (nullptr == outfile) {
       fprintf(stderr, "Could not open file: %s\n", output_file);
       exit(1);
