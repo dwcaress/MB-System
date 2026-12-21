@@ -1655,14 +1655,19 @@ void EditorWidget::runMbclean() {
   }
   QSettings("MB-System", "mbedit-qt").setValue("mbclean_options", mbclean_args_->text());
 
-  /* a link to the swath file, so that its lock and edit save file are not touched */
+  /* a link to the swath file, so that its lock and edit save file are not touched; where
+     no symbolic link can be made (on Windows it needs administrator rights or Developer
+     Mode), a copy takes its place */
   mbclean_dir_ = std::make_unique<QTemporaryDir>();
   const QString source = QFileInfo(QString::fromStdString(session_.file())).absoluteFilePath();
   const QString name = QFileInfo(source).fileName();
   const QString link = mbclean_dir_->filePath(name);
   std::error_code code;
   std::filesystem::create_symlink(source.toStdString(), link.toStdString(), code);
+  if (code)
+    std::filesystem::copy_file(source.toStdString(), link.toStdString(), code);
   if (code || !mbclean_dir_->isValid() || !session_.writeCurrentEdits((link + ".esf").toStdString())) {
+    mbclean_dir_.reset();
     mbclean_status_->setText("Unable to prepare a scratch folder.");
     return;
   }
@@ -1691,15 +1696,17 @@ void EditorWidget::mbcleanFinished() {
   const QString output = QString::fromLocal8Bit(process->readAll());
   const bool ok = process->exitStatus() == QProcess::NormalExit && process->exitCode() == 0 && process->error() != QProcess::FailedToStart;
   process->deleteLater();
+  auto preview = std::make_shared<mbe::FlagPreview>();
+  std::string message;
+  const bool read = ok && session_.isOpen() && session_.previewEditFile(mbclean_output_.toStdString(), *preview, message);
+  mbclean_dir_.reset();  // the scratch folder is not needed any more, and it may hold a copy of the swath file
   if (!ok) {
     mbclean_status_->setText("mbclean failed:\n" + output.right(400));
     return;
   }
   if (!session_.isOpen())
     return;
-  auto preview = std::make_shared<mbe::FlagPreview>();
-  std::string message;
-  if (!session_.previewEditFile(mbclean_output_.toStdString(), *preview, message)) {
+  if (!read) {
     mbclean_status_->setText(QString::fromStdString(message));
     return;
   }
