@@ -49,6 +49,9 @@
  *   failure parent (set_failure_parent(), mbvq.h), the first renderFailed
  *   after that (a view whose window has no QRhi) also brings one message
  *   over that parent, queued after the paint or grab.
+ * - On macOS the OpenGL API asks for the 4.1 core profile before the
+ *   QApplication exists (configure()): the legacy 2.1 context that macOS
+ *   makes without a profile has no instancing.
  * - While a map mouse button is down the terrain is planned within the drag
  *   budget; after the last release the view asks for a frame without it.
  *   The views share their buttons (rhi::set_map_buttons): while a button is
@@ -82,6 +85,7 @@
 #include <QResizeEvent>
 #include <QRhiWidget>
 #include <QSet>
+#include <QSurfaceFormat>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1072,6 +1076,23 @@ bool defer_draw(int view, size_t instance, int rez) {
 }
 
 }  // namespace
+
+void configure(RhiApi api) {
+#if defined(__APPLE__)
+  /* without a profile, macOS makes the legacy 2.1 context, in which every
+     view would refuse the QRhi; 4.1 core is the newest there. Qt needs a
+     core profile set before the QApplication, so that its own contexts
+     have it too and can share */
+  if (api == RhiApi::OpenGL) {
+    QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setVersion(4, 1);
+    format.setProfile(QSurfaceFormat::CoreProfile);
+    QSurfaceFormat::setDefaultFormat(format);
+  }
+#else
+  (void)api;
+#endif
+}
 
 void install() {
   /* no contexts to manage; terrain picks and 3D view bounds on the CPU */
