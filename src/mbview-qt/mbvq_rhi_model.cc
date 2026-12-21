@@ -258,6 +258,46 @@ bool gpu_wait_counts(WaitApi api, bool fake) {
   return fake || api == WaitApi::Metal || api == WaitApi::Vulkan || api == WaitApi::Direct3D12;
 }
 
+GpuMeasure gpu_measure(WaitApi api, bool fake, bool present) {
+  if (present)
+    return GpuMeasure::Present;
+  if (gpu_wait_counts(api, fake))
+    return GpuMeasure::Wait;
+  return api == WaitApi::OpenGL || api == WaitApi::Direct3D11 ? GpuMeasure::Present : GpuMeasure::None;
+}
+
+/* the refresh period in ms, 60 Hz's for a rate outside 10 to 1000 Hz, none
+   or NaN */
+static double refresh_period_ms(double refresh_hz) {
+  return 1000.0 / (refresh_hz >= 10.0 && refresh_hz <= 1000.0 ? refresh_hz : 60.0);
+}
+
+double present_mark_ms(double refresh_hz) {
+  const double period = refresh_period_ms(refresh_hz);
+  return std::max(kDragFrameMs, period) + 0.5 * period;
+}
+
+GpuInput gpu_input(GpuMeasure measure, double paint_wait_ms, double after_ms, double total_ms, double fake_wait_ms,
+                   double fake_total_ms, double refresh_hz) {
+  GpuInput input;
+  const bool present = measure == GpuMeasure::Present;
+  input.wait_ms = present ? after_ms : paint_wait_ms;
+  input.total_ms = total_ms;
+  /* a fake wait takes the measured one's place, also in the total */
+  if (fake_wait_ms >= 0.0) {
+    input.total_ms = total_ms - input.wait_ms + fake_wait_ms;
+    input.wait_ms = fake_wait_ms;
+  }
+  if (fake_total_ms >= 0.0)
+    input.total_ms = fake_total_ms;
+  if (present) {
+    input.mark_ms = present_mark_ms(refresh_hz);
+    input.least_wait_ms = std::max(kDragFrameMs, refresh_period_ms(refresh_hz));
+    input.lag = kGpuPresentLag;
+  }
+  return input;
+}
+
 ChunkUse chunk_use(WaitApi api, bool compute, int threads_per_group, int thread_group_x) {
   /* a limit of 0 is one the backend does not report (Null) */
   const auto enough = [](int limit) { return limit == 0 || limit >= kSplatGroup; };
@@ -331,34 +371,61 @@ SplatBlock splat_block(const SplatFrame &frame, SplatPass pass, int first, int p
   return b;
 }
 
-bool GpuFallback::slow(double wait_ms, double total_ms) {
-  const double mark = kDragFrameMs - kDragMarginMs;
-  return total_ms > mark && wait_ms >= kGpuMinimumMs && total_ms - wait_ms < mark;
+bool GpuFallback::slow(double wait_ms, double total_ms, double mark_ms, double least_wait_ms) {
+  return total_ms > mark_ms && wait_ms >= least_wait_ms && total_ms - wait_ms < mark_ms;
+}
+
+bool GpuFallback::slow(const GpuInput &input) {
+  return slow(input.wait_ms, input.total_ms, input.mark_ms, input.least_wait_ms);
 }
 
 void GpuFallback::start() {
   for (Zoom &z : zooms_)
     z = Zoom();
+  last_level_ = -1;
+  last_zoom_ = -1;
+  settle_ = 0;
 }
 
 int GpuFallback::zoom_index(int zoom) { return std::min(std::max(zoom, 0), kLevels - 1); }
 
 void GpuFallback::frame(int level, double wait_ms, double total_ms, bool skipped, int zoom) {
+  GpuInput input;
+  input.wait_ms = wait_ms;
+  input.total_ms = total_ms;
+  frame(level, input, skipped, zoom);
+}
+
+void GpuFallback::frame(int level, const GpuInput &input, bool skipped, int zoom) {
+  /* where the wait can hold the work of earlier frames (a lag), the frames
+     after a change of the level or zoom drawn, or after a skipped frame,
+     neither count nor reset; the press's first frame counts (no frame of
+     the press came before it) */
+  const bool changed = last_level_ >= 0 && (level != last_level_ || zoom_index(zoom) != last_zoom_);
+  last_level_ = level;
+  last_zoom_ = zoom_index(zoom);
+  if (changed || skipped)
+    settle_ = input.lag;
   /* the coarsest level is never marked, but a step into it is judged
      (below) */
   if (skipped || level < 0 || level > coarsest_)
     return;
+  if (settle_ > 0) {
+    settle_--;
+    return;
+  }
   Zoom &z = zooms_[zoom_index(zoom)];
   /* a stopped zoom marks nothing more, nor is a marked level counted again */
   if (z.stuck || (z.marks >> level & 1u) != 0)
     return;
   /* GPU-slow frames count in a row at one level of this zoom: any other
      frame at it starts the count again */
-  if (level != z.count_level || !slow(wait_ms, total_ms)) {
+  const double wait_ms = input.wait_ms;
+  if (level != z.count_level || !slow(input)) {
     z.count_level = level;
     z.count = 0;
     z.count_wait = 0.0;
-    if (!slow(wait_ms, total_ms))
+    if (!slow(input))
       return;
   }
   /* after a mark at this zoom, a step to a coarser level must cut the wait
