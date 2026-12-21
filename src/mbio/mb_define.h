@@ -481,6 +481,7 @@ void mb_cvt_to_nix_path(char *path);
 int mb_check_info(int verbose, char *file, int lonflip, double bounds[4], bool *file_in_bounds, int *error);
 bool mb_should_make_fbt(int verbose, int format);
 bool mb_should_make_fnv(int verbose, int format);
+char *mb_shell_quote(const char *text, char *out, size_t size);
 int mb_make_info(int verbose, bool force, char *file, int format, int *error);
 int mb_make_info_datalist(int verbose, bool force, char *read_file, int *format, int *error);
 int mb_get_fbt(int verbose, char *file, int *format, int *error);

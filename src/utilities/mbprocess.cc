@@ -67,6 +67,12 @@
 #include "mb_format.h"
 #include "mb_process.h"
 #include "mb_status.h"
+
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
 #include "mb_swap.h"
 #include "mbsys_atlas.h"
 #include "mbsys_ldeoih.h"
@@ -572,9 +578,9 @@ int mbprocess_read_theme(int verbose, const char *file, const char *data, struct
         theme->nthemes = 0;
     }
     else if (strncmp(line, "# theme grid:", 13) == 0)
-      sscanf(line + 13, "%1023s", theme_grid);
+      sscanf(line + 13, " %1023[^\r\n]", theme_grid);
     else if (strncmp(line, "# confidence grid:", 18) == 0)
-      sscanf(line + 18, "%1023s", confidence_grid);
+      sscanf(line + 18, " %1023[^\r\n]", confidence_grid);
     else if (strncmp(line, "# grid check:", 13) == 0) {
       char *end = nullptr;
       grid_check = strtoull(line + 13, &end, 16);
@@ -6273,8 +6279,9 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   // use mbinfo to generate the inf file - specify the mask bounds so that
   // only one read pass is necessary
   mb_command command;
+  char qfile[2 * MB_PATH_MAXLINE + 2];
   snprintf(command, sizeof(command), "mbinfo -F %d -I %s -G -N -O -M10/10/%.9f/%.9f/%.9f/%.9f",
-          process->mbp_format, process->mbp_ofile,
+          process->mbp_format, shell_word(process->mbp_ofile, qfile, sizeof(qfile)),
           mask_bounds[0], mask_bounds[1], mask_bounds[2], mask_bounds[3]);
   system(command);
 
@@ -6519,14 +6526,14 @@ int main(int argc, char **argv) {
         }
         else if (strcmp("input", options[option_index].name) == 0) {
           mbp_ifile_specified = true;
-          sscanf(optarg, "%1023s", read_file);
+          snprintf(read_file, sizeof(read_file), "%s", optarg);
         }
         else if (strcmp("strip-comments", options[option_index].name) == 0) {
           strip_comments = true;
         }
         else if (strcmp("output", options[option_index].name) == 0) {
           mbp_ofile_specified = true;
-          sscanf(optarg, "%1023s", mbp_ofile);
+          snprintf(mbp_ofile, sizeof(mbp_ofile), "%s", optarg);
         }
         else if (strcmp("force", options[option_index].name) == 0) {
           checkuptodate = false;
@@ -6558,7 +6565,7 @@ int main(int argc, char **argv) {
       case 'I':
       case 'i':
         mbp_ifile_specified = true;
-        sscanf(optarg, "%1023s", read_file);
+        snprintf(read_file, sizeof(read_file), "%s", optarg);
         break;
       case 'N':
       case 'n':
@@ -6567,7 +6574,7 @@ int main(int argc, char **argv) {
       case 'O':
       case 'o':
         mbp_ofile_specified = true;
-        sscanf(optarg, "%1023s", mbp_ofile);
+        snprintf(mbp_ofile, sizeof(mbp_ofile), "%s", optarg);
         break;
       case 'P':
       case 'p':

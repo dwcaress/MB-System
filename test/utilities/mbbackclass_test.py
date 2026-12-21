@@ -52,9 +52,16 @@ class MbbackclassTest(unittest.TestCase):
     return grid
 
   def grid_value(self, grid, lon, lat):
-    out = subprocess.run(['gmt', 'grdtrack', '-G' + grid, '-nn'], input='%.6f %.6f\n' % (lon, lat),
-                         check=True, capture_output=True, text=True).stdout.split()
-    return float(out[2])
+    # value of the grid node nearest to lon, lat (as gmt grdtrack -nn); read with gmt grd2xyz
+    # because grdtrack cuts its -G grid name at a blank, which a temporary folder may contain
+    out = subprocess.run(['gmt', 'grd2xyz', grid], check=True, capture_output=True, text=True).stdout
+    nearest = None
+    for line in out.splitlines():
+      x, y, z = (float(v) for v in line.split()[:3])
+      d = (x - lon) ** 2 + (y - lat) ** 2
+      if nearest is None or d < nearest[0]:
+        nearest = (d, z)
+    return nearest[1]
 
   def write_samples(self, rows, header='id,lon,lat,label'):
     path = self.path('samples.csv')

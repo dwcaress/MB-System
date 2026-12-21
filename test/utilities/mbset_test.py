@@ -76,6 +76,31 @@ class MbsetTest(unittest.TestCase):
       self.assertIn('BSLEVELLAMBERT 1\n', text)
       self.assertIn('AMPCORRANGLE 45.000000', text)
 
+  def testPathsWithBlanks(self):
+    # File paths given with -P keep their blanks, in the parameter file and when
+    # mbset reads that file again to change another value.
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    cmd = os.path.abspath(self.cmd)
+    with tempfile.TemporaryDirectory() as tmp:
+      folder = os.path.join(tmp, 'survey data')
+      os.mkdir(folder)
+      swath = os.path.join(folder, os.path.basename(src))
+      shutil.copy(src, swath)
+      nav = os.path.join(folder, 'nav file.txt')
+      svp = os.path.join(folder, 'sound speed.svp')
+      for name in (nav, svp):
+        open(name, 'w').close()
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PNAVFILE:' + nav, '-PSVPFILE:' + svp],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      subprocess.check_output([cmd, '-I' + swath, '-F58', '-PAMPCORRANGLE:45'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(swath + '.par') as par:
+        values = dict(line.rstrip('\n').split(' ', 1) for line in par
+                      if line.startswith(('NAVFILE ', 'SVPFILE ')))
+      self.assertTrue(values['NAVFILE'].endswith('nav file.txt'), values)
+      self.assertTrue(values['SVPFILE'].endswith('sound speed.svp'), values)
+      self.assertEqual(nav, os.path.normpath(os.path.join(folder, values['NAVFILE'])))
+
   def testBackscatterPatternKeywords(self):
     # The BSPATTERN keywords go into the parameter file only when set; the file name
     # (made a full path where it cannot be written relative to the data) turns the

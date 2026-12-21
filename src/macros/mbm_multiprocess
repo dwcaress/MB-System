@@ -86,7 +86,7 @@ if (! -f $datalist)
 	}
 
 # loop over all files referenced in datalist
-@mbdatalist = `mbdatalist -F-1 -I$datalist`;
+@mbdatalist = `mbdatalist -F-1 -I@{[shell_quote($datalist)]}`;
 while (@mbdatalist)
 	{
 	$line = shift @mbdatalist;
@@ -106,7 +106,7 @@ my $pm=new Parallel::ForkManager($cpu);
 foreach $file_mb (@files_data)
 	{
 	my $pid = $pm->start and next;
-	system "mbprocess -I$file_mb";
+	system "mbprocess -I@{[shell_quote($file_mb)]}";
 	$pm->finish;
 	}
 
@@ -125,6 +125,15 @@ exit 0;
 ;# Usage:
 ;#      do Getopts('a:bc');  # -a takes arg. -b & -c not. Sets opt_* as a
 ;#                           #  side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub Getopts {
     local($argumentative) = @_;

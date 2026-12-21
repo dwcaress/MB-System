@@ -48,6 +48,12 @@
 #include "mb_io.h"
 #include "mb_process.h"
 #include "mb_status.h"
+
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
 #include "mbsys_kmbes.h"
 #include "mbsys_ldeoih.h"
 #include "mbsys_simrad2.h"
@@ -437,18 +443,18 @@ int main(int argc, char **argv) {
           /* n = */ sscanf(optarg, "%d", &format);
         }
         else if (strcmp("output-directory", options[option_index].name) == 0) {
-          const int n = sscanf(optarg, "%1023s", output_directory);
-          if (n == 1 && strlen(output_directory) > 0)
+          snprintf(output_directory, sizeof(output_directory), "%s", optarg);
+          if (strlen(output_directory) > 0)
             output_directory_set = true;
         }
         else if (strcmp("output-datalist", options[option_index].name) == 0) {
-          const int n = sscanf(optarg, "%1023s", output_datalist);
-          if (n == 1 && strlen(output_datalist) > 0)
+          snprintf(output_datalist, sizeof(output_datalist), "%s", optarg);
+          if (strlen(output_datalist) > 0)
             output_datalist_set = true;
         }
         else if (strcmp("platform-file", options[option_index].name) == 0) {
-          const int n = sscanf(optarg, "%1023s", platform_file);
-          if (n == 1 && strlen(platform_file) > 0)
+          snprintf(platform_file, sizeof(platform_file), "%s", optarg);
+          if (strlen(platform_file) > 0)
             use_platform_file = true;
         }
         else if (strcmp("platform-target-sensor", options[option_index].name) == 0) {
@@ -3768,10 +3774,11 @@ int main(int argc, char **argv) {
 
       // use mbinfo to generate the inf file - specify the mask bounds so that
       // only one read pass is necessary
-      char command[MB_PATH_MAXLINE+100];
+      char qfile[2 * MB_PATH_MAXLINE + 2];
+      char command[2 * MB_PATH_MAXLINE + 200];
       // TODO(schwehr): Is is possible to have mask_bounds[0] not set.
       snprintf(command, sizeof(command), "mbinfo -F %d -I %s -G -N -O -M10/10/%.9f/%.9f/%.9f/%.9f",
-              oformat, ofile,
+              oformat, shell_word(ofile, qfile, sizeof(qfile)),
               mask_bounds[0], mask_bounds[1], mask_bounds[2], mask_bounds[3]);
       system(command);
 

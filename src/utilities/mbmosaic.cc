@@ -56,6 +56,12 @@
 #include "mb_process.h"
 #include "mb_status.h"
 
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
+
 /* gridding algorithms */
 typedef enum {
     MBMOSAIC_SINGLE_BEST = 1,
@@ -1475,7 +1481,7 @@ int main(int argc, char **argv) {
 					}
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", filelist);
+					snprintf(filelist, sizeof(filelist), "%s", optarg);
 				}
 				else if (strcmp("projection", options[option_index].name) == 0) {
 					sscanf(optarg, "%1023s", projection_pars);
@@ -1491,7 +1497,7 @@ int main(int argc, char **argv) {
 					use_NaN = true;
 				}
 				else if (strcmp("output", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", fileroot);
+					snprintf(fileroot, sizeof(fileroot), "%s", optarg);
 				}
 				else if (strcmp("pings", options[option_index].name) == 0) {
 					sscanf(optarg, "%d", &pings);
@@ -1511,7 +1517,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%lf", &speedmin);
 				}
 				else if (strcmp("topography-grid", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", topogridfile);
+					snprintf(topogridfile, sizeof(topogridfile), "%s", optarg);
 					usetopogrid = true;
 				}
 				else if (strcmp("directional-priority", options[option_index].name) == 0) {
@@ -1565,7 +1571,7 @@ int main(int argc, char **argv) {
 						}
 					}
 					if (priority_source == MBMOSAIC_PRIORITYTABLE_FILE) {
-						sscanf(optarg, "%1023s", pfile);
+						snprintf(pfile, sizeof(pfile), "%s", optarg);
 					}
 					else if (priority_source == MBMOSAIC_PRIORITYTABLE_60DEGREESUP) {
 						n_priority_angle = n_priority_angle_60degreesup;
@@ -1723,7 +1729,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", filelist);
+				snprintf(filelist, sizeof(filelist), "%s", optarg);
 				break;
 			case 'J':
 			case 'j':
@@ -1755,7 +1761,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'O':
 			case 'o':
-				sscanf(optarg, "%1023s", fileroot);
+				snprintf(fileroot, sizeof(fileroot), "%s", optarg);
 				break;
 			case 'P':
 			case 'p':
@@ -1779,7 +1785,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'T':
 			case 't':
-				sscanf(optarg, "%1023s", topogridfile);
+				snprintf(topogridfile, sizeof(topogridfile), "%s", optarg);
 				usetopogrid = true;
 				break;
 			case 'U':
@@ -1844,7 +1850,7 @@ int main(int argc, char **argv) {
           }
         }
 				if (priority_source == MBMOSAIC_PRIORITYTABLE_FILE) {
-					sscanf(optarg, "%1023s", pfile);
+					snprintf(pfile, sizeof(pfile), "%s", optarg);
 				}
 				else if (priority_source == MBMOSAIC_PRIORITYTABLE_60DEGREESUP) {
 					n_priority_angle = n_priority_angle_60degreesup;
@@ -3314,6 +3320,8 @@ int main(int argc, char **argv) {
 	double clipvalue = NO_DATA_FLAG;
 	char ofile[2*MB_PATH_MAXLINE+100] = "";
 	char plot_cmd[4*MB_COMMENT_MAXLINE] = "";
+	char qpath[4 * MB_PATH_MAXLINE] = "";
+	char grdarg[3 * MB_PATH_MAXLINE + 100] = "";
 	int plot_status;
 
 
@@ -4554,11 +4562,13 @@ int main(int argc, char **argv) {
 		strcpy(ofile, fileroot);
 		strcat(ofile, ".grd");
 		if (datatype == MBMOSAIC_DATA_AMPLITUDE) {
-			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title,
+			snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title,
 			        zlabel);
 		}
 		else {
-			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title,
+			snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title,
 			        zlabel);
 		}
 		if (verbose) {
@@ -4573,7 +4583,8 @@ int main(int argc, char **argv) {
 		/* execute mbm_grdplot */
 		strcpy(ofile, fileroot);
 		strcat(ofile, "_num.grd");
-		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, nlabel);
+		snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, nlabel);
 		if (verbose) {
 			fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
 		}
@@ -4585,7 +4596,8 @@ int main(int argc, char **argv) {
 		/* execute mbm_grdplot */
 		strcpy(ofile, fileroot);
 		strcat(ofile, "_sd.grd");
-		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, sdlabel);
+		snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, sdlabel);
 		if (verbose) {
 			fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
 		}

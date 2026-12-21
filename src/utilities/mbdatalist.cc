@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%d", &format);
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", read_file);
+					snprintf(read_file, sizeof(read_file), "%s", optarg);
 				}
 				else if (strcmp("make-ancilliary", options[option_index].name) == 0) {
 					force_update = true;
@@ -179,7 +179,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", read_file);
+				snprintf(read_file, sizeof(read_file), "%s", optarg);
 				break;
 			case 'N':
 			case 'n':
@@ -482,8 +482,13 @@ int main(int argc, char **argv) {
 				/* copy file if no bounds checking or in bounds */
 				if (!look_bounds || file_in_bounds) {
 					fprintf(output, "Copying %s %d %f\n", file, format, file_weight);
-					snprintf(command, sizeof(command), "cp %s* .", file);
-					/* shellstatus = */ system(command);
+					/* the path quoted for the shell, with the wildcard outside the quotes */
+					char qfile[2 * MB_PATH_MAXLINE];
+					const char *qword = mb_shell_quote(file, qfile, sizeof(qfile)) != nullptr ? qfile : file;
+					const int ncommand = snprintf(command, sizeof(command), "cp %s* .", qword);
+					const int shellstatus = (ncommand > 0 && ncommand < (int)sizeof(command)) ? system(command) : -1;
+					if (shellstatus != 0)
+						fprintf(stderr, "Warning: unable to copy %s\n", file);
 					char *filename = strrchr(file, '/');
 					if (filename != nullptr)
 						filename++;
@@ -491,8 +496,13 @@ int main(int argc, char **argv) {
 						filename = file;
 					if (nfile == 1)
 						/* shellstatus = */ remove("datalist.mb-1");
-					snprintf(command, sizeof(command), "echo %s %d %f >> datalist.mb-1", filename, format, file_weight);
-					/* shellstatus = */ system(command);
+					FILE *dfp = fopen("datalist.mb-1", "a");
+					if (dfp != nullptr) {
+						fprintf(dfp, "%s %d %f\n", filename, format, file_weight);
+						fclose(dfp);
+					}
+					else
+						fprintf(stderr, "Warning: unable to write datalist.mb-1\n");
 				}
 			}
 

@@ -112,17 +112,17 @@ if ($verbose)
 	}
 if (!$format)
     {
-    $mbformat = `mbformat -K -I$inputfile`;
+    $mbformat = `mbformat -K -I@{[shell_quote($inputfile)]}`;
     ($format) = $mbformat =~ /\S+\s+(\S+)/;
     }
 
 if ($mode = 0)
 	{
-    @soundspeedlist = `mbctdlist -F$format -I$inputfile  -O^cs`;
+    @soundspeedlist = `mbctdlist -F$format -I@{[shell_quote($inputfile)]}  -O^cs`;
 	}
 else
 	{
-    @soundspeedlist = `mbsvplist -F$format -I$inputfile  -S`;
+    @soundspeedlist = `mbsvplist -F$format -I@{[shell_quote($inputfile)]}  -S`;
 	}
 
 
@@ -256,6 +256,15 @@ exit 0;
 #      do Getopts('a:b+c'); # -a takes arg, -b concatenates args,
 #			    # -c does not take arg. Sets opt_* as a
 #                           # side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub MBGetopts {
     local($argumentative) = @_;
