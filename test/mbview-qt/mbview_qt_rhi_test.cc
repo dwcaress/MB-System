@@ -11087,6 +11087,298 @@ void splat_native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
   mb3dsoundings_end(0, &error);
 }
 
+/* With a Null or Metal QRhi: buffers and textures outside the splat path
+   that Qt reports made without their native objects, as Metal's device can
+   leave them (QMetalBuffer::create() and QMetalTexture::create() keep what
+   the device returned unchecked): RenderOptions::fail_native, a real
+   create() and then no native objects reported; each such object made
+   again small and destroyed, or with fail_native_small kept for the
+   process's life (RenderStats::native_kept). (1) A renderer made with the
+   switch (its uniform ring) is not made and holds nothing, and the next one
+   is; (2) switched on for the tiles of a map of another size (whose tiles
+   are laid out again; a map of the same size would reuse the tile buffers),
+   the frame fails as with fail_buffers, the pipelines kept, and the next
+   frame draws that map as a renderer of its own does; (3) a uniform ring
+   that must grow (two batches
+   of 200 vertices, 50 and 100 draws drawn strip by strip, more than the
+   ring's first 64 slots): the frame fails, the ring not made again while
+   the switch is on, and the next frame draws every draw; (4) the 3D
+   soundings' index lists of another size (a flag edit in the Good mode):
+   the frame fails, holding no GPU bytes, and the next one draws every
+   sounding; (4b) a map's profile whose batch grows: the frame fails,
+   holding no batch buffers, and the next one draws the profile; (5) the
+   axes' corner texture at a new size: the frame is drawn
+   without it, that size not tried again, another size drawn. (1), (2), (3)
+   and (5) also with fail_native_small: the objects kept, the renderers and
+   their QRhi deleted after them without a crash. On Metal the pictures of
+   (2), (4), (4b) and (5) are compared. */
+void native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
+  const bool metal = api == mbvq::OffscreenRenderer::Api::Metal;
+  const std::string label = std::string("native failures ") + name + ": ";
+  const auto flag = [](bool on) { return std::string(on ? "yes" : "no"); };
+  int error = MB_ERROR_NO_ERROR;
+  Grid grid, larger;
+  larger.columns = 301;
+  larger.rows = 221;
+  size_t first = MBV_NO_WINDOW, second = MBV_NO_WINDOW;
+  check(open_grid(grid, nullptr, &first) && open_grid(larger, nullptr, &second),
+        label + "maps of a 241 x 181 and a 301 x 221 grid open");
+
+  /* (1): the renderer's uniform ring */
+  for (const bool small : {false, true}) {
+    mbvq::OffscreenRenderer renderer(api);
+    mbvq::RenderOptions options;
+    options.fail_native = true;
+    options.fail_native_small = small;
+    const bool refused = !renderer.render_map(first, 200, 150, options, nullptr);
+    const mbvq::RenderStats failed = renderer.stats();
+    options.fail_native = false;
+    options.fail_native_small = false;
+    const bool drawn = renderer.render_map(first, 200, 150, options, nullptr);
+    const mbvq::RenderStats made = renderer.stats();
+    check(refused && failed.failed && failed.held_after_failure == 0 && failed.resources == 0 &&
+              failed.native_failures == 1 && failed.native_kept == (small ? 1 : 0) && drawn && !made.failed &&
+              made.native_failures == 0 && made.tiles_drawn > 0,
+          label + "a renderer whose uniform ring Qt reports made without its native buffers" +
+              (small ? ", the small one too," : "") + " is not made (refused " + flag(refused) + ", " +
+              std::to_string(failed.held_after_failure) + " resources held after it, " +
+              std::to_string(failed.native_failures) + " native failure, " + std::to_string(failed.native_kept) +
+              " kept); the next one is made and draws " + std::to_string(made.tiles_drawn) + " tiles");
+  }
+
+  /* (2): the tiles of a map of another size */
+  QImage expected;
+  {
+    mbvq::OffscreenRenderer reference(api);
+    check(reference.render_map(second, 200, 150, mbvq::RenderOptions(), metal ? &expected : nullptr),
+          label + "the second map drawn by a renderer of its own");
+  }
+  for (const bool small : {false, true}) {
+    mbvq::OffscreenRenderer renderer(api);
+    mbvq::RenderOptions options;
+    bool ok = renderer.render_map(first, 200, 150, options, nullptr);
+    const mbvq::RenderStats before = renderer.stats();
+    options.fail_native = true;
+    options.fail_native_small = small;
+    const bool refused = !renderer.render_map(second, 200, 150, options, nullptr);
+    const mbvq::RenderStats failed = renderer.stats();
+    options.fail_native = false;
+    options.fail_native_small = false;
+    QImage image;
+    ok = renderer.render_map(second, 200, 150, options, metal ? &image : nullptr) && ok;
+    const mbvq::RenderStats after = renderer.stats();
+    check(ok && refused && failed.failed && failed.resources == failed.fixed_resources &&
+              failed.fixed_resources == before.fixed_resources && failed.batch_resources == 0 &&
+              failed.tiles_drawn == 0 && failed.native_failures >= 1 &&
+              failed.native_kept == (small ? failed.native_failures : 0) && !after.failed &&
+              after.tiles_drawn > before.tiles_drawn && after.native_failures == failed.native_failures &&
+              (!metal || image == expected),
+          label + "buffers of the tiles of a map of another size reported without their native buffers" +
+              (small ? ", the small ones too," : "") + " fail the frame (refused " + flag(refused) + ", " +
+              std::to_string(failed.native_failures) + " native failures, " + std::to_string(failed.native_kept) +
+              " kept, " + std::to_string(failed.resources) + " resources held, the " +
+              std::to_string(before.fixed_resources) + " fixed ones kept, " + std::to_string(failed.batch_resources) +
+              " batch buffers); the next frame draws its " + std::to_string(after.tiles_drawn) + " tiles (" +
+              std::to_string(before.tiles_drawn) + " of the first map)" +
+              (metal ? std::string(", the picture as a renderer of its own draws it: ") + flag(image == expected)
+                     : std::string()));
+  }
+
+  /* (3): the uniform ring that must grow */
+  {
+    TestBatch few, many;
+    for (int k = 0; k < 50; k++) {
+      const float y = -0.9f + 0.035f * static_cast<float>(k);
+      few.primitive(MBV_DRAW_LINE_STRIP, {{-0.9f, y, 0}, {-0.3f, y, 0}, {0.3f, y, 0}, {0.9f, y, 0}}, 1, 0, 0);
+    }
+    for (int k = 0; k < 100; k++) {
+      const float y = -0.9f + 0.0175f * static_cast<float>(k);
+      many.primitive(MBV_DRAW_LINE_STRIP, {{-0.9f, y, 0}, {0.9f, y, 0}}, 0, 0, 1);
+    }
+    for (const bool small : {false, true}) {
+      mbvq::OffscreenRenderer renderer(api);
+      mbvq::RenderOptions options;
+      options.unmerged_draws = true;
+      bool ok = renderer.render_batch(&few.b, kIdentity, kIdentity, 200, 200, options, nullptr);
+      const mbvq::RenderStats before = renderer.stats();
+      options.fail_native = true;
+      options.fail_native_small = small;
+      const bool refused = !renderer.render_batch(&many.b, kIdentity, kIdentity, 200, 200, options, nullptr);
+      const mbvq::RenderStats failed = renderer.stats();
+      options.fail_native = false;
+      options.fail_native_small = false;
+      ok = renderer.render_batch(&many.b, kIdentity, kIdentity, 200, 200, options, nullptr) && ok;
+      const mbvq::RenderStats after = renderer.stats();
+      check(ok && before.draws == 50 && before.uniform_slots == 50 && refused && failed.failed &&
+                failed.native_failures == (small ? 1 : 2) && failed.native_kept == (small ? 1 : 0) &&
+                !after.failed && after.draws == 100 && after.uniform_slots == 100,
+            label + "a uniform ring that must grow, reported without its native buffers" +
+                (small ? ", the small one too (kept: not made again at its old size)," : " (and again at its old size)") +
+                " fails the frame (refused " + flag(refused) + ", " + std::to_string(failed.native_failures) +
+                " native failures, " + std::to_string(failed.native_kept) + " kept); the next frame draws " +
+                std::to_string(after.draws) + " draws in " + std::to_string(after.uniform_slots) + " slots (" +
+                std::to_string(before.draws) + " in " + std::to_string(before.uniform_slots) + " before)");
+    }
+  }
+
+  /* (4): the 3D soundings' index lists of another size */
+  {
+    make_sdg(40, 25, 7);
+    const bool handed = open_sdg();
+    sdg_camera(90.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+    sdg_view(MBS_VIEW_COLOR_FLAG, true, MBS_VIEW_PROFILES_ALL, true);
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
+    mbvq::OffscreenRenderer renderer(api);
+    mbvq::RenderOptions options;
+    options.soundings_chunk = 300;
+    bool ok = renderer.render_soundings(200, 150, options, nullptr);
+    sdg_storage[12].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+    mb3dsoundings_colors_changed(0, &error);
+    options.fail_native = true;
+    const bool refused = !renderer.render_soundings(200, 150, options, nullptr);
+    const mbvq::RenderStats failed = renderer.stats();
+    options.fail_native = false;
+    QImage image, expected_soundings;
+    ok = renderer.render_soundings(200, 150, options, metal ? &image : nullptr) && ok;
+    const mbvq::RenderStats after = renderer.stats();
+    {
+      mbvq::OffscreenRenderer reference(api);
+      ok = reference.render_soundings(200, 150, options, metal ? &expected_soundings : nullptr) && ok;
+    }
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_ALL);
+    mb3dsoundings_end(0, &error);
+    check(handed && ok && refused && failed.failed && failed.sounding_held_bytes == 0 &&
+              failed.batch_held_bytes == 0 && failed.native_failures >= 1 && failed.native_kept == 0 &&
+              !after.failed && after.soundings_drawn == 1000 && (!metal || image == expected_soundings),
+          label + "the 3D soundings' index lists of another size reported without their native buffers fail the "
+                  "frame (refused " +
+              flag(refused) + ", " + std::to_string(failed.native_failures) + " native failures, " +
+              std::to_string(failed.sounding_held_bytes) + " sounding and " +
+              std::to_string(failed.batch_held_bytes) + " batch bytes held); the next frame draws " +
+              std::to_string(after.soundings_drawn) + " soundings" +
+              (metal ? std::string(", the picture as a renderer of its own draws it: ") +
+                           flag(image == expected_soundings)
+                     : std::string()));
+  }
+
+  /* (4b): a map's profile whose batch grows from the frame alone to a
+     profile of seven points (as null_failures() with fail_buffers), on a map
+     of its own */
+  {
+    size_t instance = MBV_NO_WINDOW;
+    const bool opened = open_grid(grid, nullptr, &instance);
+    struct mbview_struct *data = opened ? data_of(instance) : nullptr;
+    bool ok = opened && data != nullptr;
+    QImage image, expected_profile;
+    mbvq::RenderStats framed, failed, after;
+    bool refused = false;
+    const int n = 7;
+    if (ok) {
+      mbvq_c_profile_show(instance, true);
+      mbvq::OffscreenRenderer renderer(api);
+      mbvq::RenderOptions options;
+      ok = renderer.render_profile(instance, 600, 200, options, nullptr);
+      framed = renderer.stats();
+      if (data->profile.npoints_alloc < n &&
+          mbview_allocprofilepoints(0, n, &data->profile.points, &error) == MB_SUCCESS)
+        data->profile.npoints_alloc = n;
+      ok = ok && data->profile.npoints_alloc >= n;
+      if (ok) {
+        const double z[n] = {-1000.0, -985.0, -1012.0, -995.0, -1003.0, -990.0, -1008.0};
+        data->profile.npoints = n;
+        data->profile.length = 600.0;
+        data->profile.zmin = -1012.0;
+        data->profile.zmax = -985.0;
+        for (int i = 0; i < n; i++) {
+          struct mbview_profilepoint_struct &p = data->profile.points[i];
+          p.boundary = i == 0 || i == 3 || i == n - 1;
+          p.distance = 100.0 * i;
+          p.zdata = z[i];
+          p.slope = i % 2 == 0 ? 0.1 : 0.9;
+        }
+        data->profile_slopethreshold = 0.5;
+        data->profile_exaggeration = 1.0;
+      }
+      options.fail_native = true;
+      refused = !renderer.render_profile(instance, 600, 200, options, nullptr);
+      failed = renderer.stats();
+      options.fail_native = false;
+      ok = renderer.render_profile(instance, 600, 200, options, metal ? &image : nullptr) && ok;
+      after = renderer.stats();
+      mbvq::OffscreenRenderer reference(api);
+      ok = reference.render_profile(instance, 600, 200, options, metal ? &expected_profile : nullptr) && ok;
+      mbvq_c_profile_show(instance, false);
+      close_instance(instance);
+    }
+    check(ok && !framed.failed && refused && failed.failed && failed.batch_resources == 0 &&
+              failed.batch_held_bytes == 0 && failed.resources == failed.fixed_resources &&
+              failed.native_failures >= 1 && failed.native_kept == 0 && !after.failed &&
+              after.draws > framed.draws && (!metal || image == expected_profile),
+          label + "a profile of " + std::to_string(n) +
+              " points whose batch buffers are reported without their native buffers fails the frame (refused " +
+              flag(refused) + ", " + std::to_string(failed.native_failures) + " native failures, " +
+              std::to_string(failed.batch_resources) + " batch buffers left); the next frame draws the profile (" +
+              std::to_string(after.draws) + " draws, against " + std::to_string(framed.draws) +
+              " for the frame alone)" +
+              (metal ? std::string(", the picture as a renderer of its own draws it: ") +
+                           flag(image == expected_profile)
+                     : std::string()));
+  }
+
+  /* (5): the axes' corner texture */
+  {
+    const auto picture = [](int width, int height) {
+      QImage made(width, height, QImage::Format_RGBA8888_Premultiplied);
+      made.fill(Qt::red);
+      return made;
+    };
+    QImage plain, with_corner, without_corner;
+    mbvq::OffscreenRenderer reference(api), renderer(api);
+    mbvq::RenderOptions options;
+    bool ok = reference.render_map(first, 200, 150, options, metal ? &plain : nullptr);
+    renderer.set_corner(picture(32, 24), QRect(10, 10, 32, 24));
+    ok = renderer.render_map(first, 200, 150, options, metal ? &with_corner : nullptr) && ok;
+    const bool drawn = renderer.corner_drawn();
+    renderer.set_corner(picture(40, 30), QRect(10, 10, 40, 30));
+    options.fail_native = true;
+    ok = renderer.render_map(first, 200, 150, options, metal ? &without_corner : nullptr) && ok;
+    const bool left_out = !renderer.corner_drawn();
+    const mbvq::RenderStats failed = renderer.stats();
+    options.fail_native = false;
+    ok = renderer.render_map(first, 200, 150, options, nullptr) && ok;
+    const bool not_again = !renderer.corner_drawn();
+    renderer.set_corner(picture(48, 36), QRect(10, 10, 48, 36));
+    ok = renderer.render_map(first, 200, 150, options, nullptr) && ok;
+    const bool other = renderer.corner_drawn();
+    renderer.set_corner(picture(56, 42), QRect(10, 10, 56, 42));
+    options.fail_native = true;
+    options.fail_native_small = true;
+    ok = renderer.render_map(first, 200, 150, options, nullptr) && ok;
+    const bool kept_out = !renderer.corner_drawn();
+    const mbvq::RenderStats kept = renderer.stats();
+    const QRgb inside = metal ? with_corner.pixel(20, 20) : 0;
+    const bool red = qRed(inside) == 255 && qGreen(inside) == 0 && qBlue(inside) == 0;
+    check(ok && drawn && left_out && !failed.failed && failed.native_failures == 1 && failed.native_kept == 0 &&
+              not_again && other && kept_out && !kept.failed && kept.native_failures == 2 && kept.native_kept == 1 &&
+              (!metal || (red && without_corner == plain)),
+          label + "the axes' corner texture at 40 x 30 reported without its native texture: the frame is drawn "
+                  "(failed " +
+              flag(failed.failed) + ") without it (" + flag(left_out) + ", " +
+              std::to_string(failed.native_failures) + " native failure), not tried again at that size (" +
+              flag(not_again) + "), drawn at 32 x 24 before (" + flag(drawn) + ") and at 48 x 36 after (" +
+              flag(other) + "); at 56 x 42 with the small one too: left out (" + flag(kept_out) + "), " +
+              std::to_string(kept.native_kept) + " kept" +
+              (metal ? std::string("; the picture red inside the corner (") + flag(red) +
+                           ") and, without it, as a renderer of its own draws the map (" +
+                           flag(without_corner == plain) + ")"
+                     : std::string()));
+    /* the QRhi goes while the kept objects are registered with it */
+    renderer.destroy_rhi();
+  }
+  close_instance(second);
+  close_instance(first);
+}
+
 /* 7d2 (7d-13) with a Null QRhi: the Point size box across the gate and
    back on one renderer, splatting On: points and splats switch in the next
    frame without a chunk written, read or made again, the per-pixel buffers
@@ -11729,6 +12021,8 @@ int test_render_null() {
   null_splat_resources();
   null_splat_failures();
   splat_native_failures(mbvq::OffscreenRenderer::Api::Null, "Null");
+  /* the other buffers and textures reported without their native objects */
+  native_failures(mbvq::OffscreenRenderer::Api::Null, "Null");
   null_splat_gate();
   /* grids of one column or one row */
   null_thin_grids();
@@ -14894,6 +15188,9 @@ int test_render_metal(const char *save) {
      (7d-5 to 7d-9, 7d-11), a resize while splatting and a release (7d-3),
      buffers reported without native buffers (7d-4) */
   metal_splat();
+  /* the other buffers and textures reported without their native objects,
+     as the Null mode runs it */
+  native_failures(mbvq::OffscreenRenderer::Api::Metal, "Metal");
   metal_profile();
   return result();
 }
