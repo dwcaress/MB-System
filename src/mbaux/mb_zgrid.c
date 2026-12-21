@@ -288,6 +288,18 @@ int mb_zgrid(float *z, int *nx, int *ny, float *x1, float *y1, float *dx, float 
 	int ii, jj, kkk;
 
 	// set pointer array knxt
+	// the last point found at each grid node is kept in the int array khead:
+	// read back from the float grid z, point numbers above 2^23 can come
+	// back wrong and link points of different grid nodes
+
+	const int verbose = 0;
+	int error = MB_ERROR_NO_ERROR;
+	int *khead = NULL;
+	const size_t khead_size = (size_t)(*nx) * (size_t)(*ny) * sizeof(int);
+	if (mb_mallocd(verbose, __FILE__, __LINE__, khead_size, (void **)&khead, &error) == MB_SUCCESS)
+		memset((void *)khead, 0, khead_size);
+	else
+		fprintf(stderr, "Zgrid unable to allocate node index array, results may be inexact for more than 8388608 data points\n");
 
 	i__1 = *n;
 	int kk;
@@ -295,12 +307,12 @@ int mb_zgrid(float *z, int *nx, int *ny, float *x1, float *y1, float *dx, float 
 		const int k = *n + 1 - kk;
 		knxt[k - 1] = 0;
 		const int i = (xyz[k * 3 + 1] - *x1) / *dx + 1.5f;
-		if (i * (*nx + 1 - i) <= 0) {
+		if (i < 1 || i > *nx) {
 			continue;
 		}
 
 		j = (xyz[k * 3 + 2] - *y1) / *dy + 1.5f;
-		if (j * (*ny + 1 - j) <= 0) {
+		if (j < 1 || j > *ny) {
 			continue;
 		}
 
@@ -308,13 +320,21 @@ int mb_zgrid(float *z, int *nx, int *ny, float *x1, float *y1, float *dx, float 
 			continue;
 		}
 		knxt[k - 1] = *n + 1;
-		if (z[i + j * z_dim1] <= 0.0f) {
+		if (khead != NULL) {
+			const size_t kh = (size_t)(i - 1) + (size_t)(j - 1) * (size_t)z_dim1;
+			if (khead[kh] > 0) {
+				knxt[k - 1] = khead[kh];
+			}
+			khead[kh] = k;
+		} else if (z[i + j * z_dim1] <= 0.0f) {
 		} else {
 			knxt[k - 1] = z[i + j * z_dim1] + 0.5f;
 		}
 
 		z[i + j * z_dim1] = (float)k;
 	}
+	if (khead != NULL)
+		mb_freed(verbose, __FILE__, __LINE__, (void **)&khead, &error);
 
 	// affix each data point zp to its nearby grid point.  take avg zp if
 	// more than one zp nearby the grid point. add zbase and complement.

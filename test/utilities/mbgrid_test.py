@@ -41,6 +41,32 @@ class MbGridTest(unittest.TestCase):
     self.addCleanup(os.environ.__setitem__, 'PATH', path)
     os.environ['PATH'] = os.path.abspath('../../src/utilities') + os.pathsep + path
 
+  def testClipWideGrid(self):
+    # mb_zgrid tested whether a sounding lies inside the grid with an int product that
+    # overflows on grids more than 92680 cells wide or tall: on this 100000 x 5 cell grid
+    # it dropped the soundings in columns 31224 to 68777, and -C interpolated no cell
+    # near them
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+           '--dimensions=100000/5', '--output-format=1']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      subprocess.check_output(cmd + ['--output=data'], stderr=subprocess.STDOUT, cwd=tmp)
+      subprocess.check_output(cmd + ['--clip=200/2', '--output=clip'], stderr=subprocess.STDOUT, cwd=tmp)
+      data = read_ascii_grid(os.path.join(tmp, 'data.asc'))
+      clip = read_ascii_grid(os.path.join(tmp, 'clip.asc'))
+
+    # the grids are stored column by column, 5 cells per column: columns 32000 to 67999
+    middle = range(32000 * 5, 68000 * 5)
+    ndata = sum(1 for m in middle if data[m] < 99990.0)
+    nset = sum(1 for m in middle if clip[m] < 99990.0)
+    self.assertGreater(ndata, 10)
+    self.assertGreater(nset, 100 * ndata)
+
   def testNoArgs(self):
     cmd = [self.cmd]
     output = subprocess.check_output(cmd, stderr=subprocess.STDOUT).decode()
