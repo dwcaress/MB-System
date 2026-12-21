@@ -153,6 +153,7 @@ $gmt_version = `gmt --version`;
 
 # Get the current working directory.
 $current_working_dir = `pwd`;
+chomp $current_working_dir;
 
 # Deal with command line arguments
 $command_line = "@ARGV";
@@ -501,9 +502,10 @@ $i=0;
 foreach $xyfile(@xyfiles){
     $INFILE="<$xyfile";
 
-    $OUTFILE=">$xyfile$i.$$";
-    # Strip off the leading path and substitute the current working directory.
-    $OUTFILE =~ s/^\>\//.*\/\>$current_working_dir/g;
+    # Write the temporary file in the current working directory,
+    # using the file name without its leading path.
+    ($xyname = $xyfile) =~ s/.*\///;
+    $OUTFILE=">$current_working_dir/$xyname$i.$$";
 
 
     open INFILE or die "Cannot open $xyfile: $'";
@@ -1101,9 +1103,9 @@ $psfile = "$root.ps";
 
 # set some gmtisms
 $first_gmt = 1;
-$first = "-X\$X_OFFSET -Y\$Y_OFFSET -K -V >| \$PS_FILE";
-$middle = "-K -O -V >> \$PS_FILE";
-$end = "-O -V >> \$PS_FILE";
+$first = "-X\$X_OFFSET -Y\$Y_OFFSET -K -V >| \"\$PS_FILE\"";
+$middle = "-K -O -V >> \"\$PS_FILE\"";
+$end = "-O -V >> \"\$PS_FILE\"";
 
 # set macro gmt default settings
 $gmt_def = "PROJ_LENGTH_UNIT/inch";
@@ -1154,8 +1156,8 @@ print FCMD "#   $program_name $command_line\n";
 
 # Define shell variables
 print FCMD "#\n# Define shell variables used in this script:\n";
-print FCMD "PS_FILE=$psfile\n";
-print FCMD "CPT_FILE=$cptfile\n";
+print FCMD "PS_FILE=" . shell_quote($psfile) . "\n";
+print FCMD "CPT_FILE=" . shell_quote($cptfile) . "\n";
 print FCMD "MAP_PROJECTION=$projection\n";
 print FCMD "MAP_SCALE=$projection_pars\n";
 print FCMD "MAP_REGION=$bounds_plot\n";
@@ -1258,7 +1260,7 @@ for ($i = 0; $i < scalar(@xyfiles); $i++)
 	{
 	printf FCMD "#\n# Make xy data plot\n";
 	printf FCMD "echo Running gmt psxy...\n";
-	printf FCMD "gmt psxy $xyfiles[$i] \\\n\t";
+	printf FCMD "gmt psxy " . shell_quote($xyfiles[$i]) . " \\\n\t";
 	printf FCMD "-J\$MAP_PROJECTION\$MAP_SCALE \\\n\t";
 	printf FCMD "-R\$MAP_REGION \\\n\t";
 	if ($xysymbols[$i] ne "N")
@@ -1391,7 +1393,7 @@ print FCMD "echo Deleting surplus files...\n";
 print FCMD "/bin/rm -f gmt.conf\n";
 if (!$file_cpt)
 	{
-	print FCMD "/bin/rm -f \$CPT_FILE\n";
+	print FCMD "/bin/rm -f \"\$CPT_FILE\"\n";
 	}
 if ($data_scale)
 	{
@@ -1400,7 +1402,7 @@ if ($data_scale)
 
 if ($delete_temp_files) {
     foreach $file (@xyfiles) {
-	printf FCMD "/bin/rm -f $file \n";
+	printf FCMD "/bin/rm -f " . shell_quote($file) . "\n";
     }
 }
 
@@ -1423,9 +1425,9 @@ print FCMD "$hash"; print FCMD "  if [[ \$ps_viewer == \"Default\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    ps_viewer=\"\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "  if [[ -x \"\$(command -v \$ps_viewer)\" ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$PS_FILE using user specified program \$ps_viewer...\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$PS_FILE\" using user specified program \$ps_viewer...\n";
 print FCMD "$hash"; print FCMD "    if [[ \$ps_viewer == \"evince\" ]]; then\n";
-print FCMD "$hash"; print FCMD "      evince \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      evince \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"gv\" ]]; then\n";
 if ($portrait) {
 	$pagescale = min((11.0 / $page_height_in{$pagesize}), 1.0);
@@ -1434,53 +1436,53 @@ if ($portrait) {
 	$pagescale = min((11.0 / $page_width_in{$pagesize}), 1.0);
 	$view_pageflag = "--orientation=landscape --media=BBox -scale=$pagescale";
 }
-print FCMD "$hash"; print FCMD "      gv $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      gv $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"ggv\" ]]; then\n";
 if ($portrait) {
 	$view_pageflag = "--geometry=portrait";
 } else {
 	$view_pageflag = "--geometry=landscape";
 }
-print FCMD "$hash"; print FCMD "      ggv $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      ggv $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"ghostview\" ]]; then\n";
 if ($portrait) {
 		$view_pageflag = "-portrait -media BBox";
 } else {
 		$view_pageflag = "-landscape -media BBox";
 }
-print FCMD "$hash"; print FCMD "      ghostview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      ghostview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"xpsview\" ]]; then\n";
 if ($portrait) {
 	$view_pageflag = "-ps $pagesize -maxp $xpsview_mem{$pagesize}";
 } else {
 	$view_pageflag = "-ps $pagesize -or landscape -maxp $xpsview_mem{$pagesize}";
 }
-print FCMD "$hash"; print FCMD "      xpsview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      xpsview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"pageview\" ]]; then\n";
 if ($portrait) {
 	$view_pageflag = "-w $page_width_in{$pagesize} -h $page_height_in{$pagesize}";
 } else {
 	$view_pageflag = "-w $page_height_in{$pagesize} -h $page_width_in{$pagesize}";
 }
-print FCMD "$hash"; print FCMD "      pageview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      pageview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    else\n";
-print FCMD "$hash"; print FCMD "      \$ps_viewer \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      \$ps_viewer \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    fi\n";
 print FCMD "$hash"; print FCMD "  elif [[ ( -x \"\$(command -v open)\" ) && ( \$os_name == \"Darwin\" ) ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v gio)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through  gio open...\n";
-print FCMD "$hash"; print FCMD "    gio open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    gio open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v xdg-open)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through xdg-open...\n";
-print FCMD "$hash"; print FCMD "    xdg-open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    xdg-open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v cygstart)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through cygstart...\n";
-print FCMD "$hash"; print FCMD "    cygstart \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    cygstart \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v open)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "fi\n";
 print FCMD "$hash"; print FCMD "#\n";
@@ -1493,7 +1495,7 @@ if ($image_render) {
 }
 print FCMD "$hash"; print FCMD "# Render Postscript file into an image\n";
 print FCMD "$hash"; print FCMD "echo Using gmt psconvert to render the Postscript plot to an image...\n";
-print FCMD "$hash"; print FCMD "gmt psconvert \$PS_FILE -T$image_type -E$image_resolution -A -P\n";
+print FCMD "$hash"; print FCMD "gmt psconvert \"\$PS_FILE\" -T$image_type -E$image_resolution -A -P\n";
 
 # claim it's all over
 print FCMD "#\n# All done!\n";
@@ -1664,12 +1666,21 @@ if ($execute)
 		{
 		print "Executing shellscript $cmdfile...\n";
 		}
-	system "$cmdfile &";
+	system shell_quote($cmdfile) . " &";
 	}
 
 exit 0;
 
 #-----------------------------------------------------------------------
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
+
 sub min {
 
 	# make local variables

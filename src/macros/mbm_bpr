@@ -401,7 +401,7 @@ if ($location && $count > 10) {
     $start = "$years[0]/$months[0]/$days[0]/$hours[0]/$minutes[0]/$seconds[0]";
     $end = "$years[$count-1]/$months[$count-1]/$days[$count-1]/$hours[$count-1]/$minutes[$count-1]/$seconds[$count-1]";
     $modelfile = $ifile . "_tidemodel.txt";
-    $cmd = "mbotps -A1 -D$interval -R$location -B$start -E$end -O$modelfile";
+    $cmd = "mbotps -A1 -D$interval -R$location -B$start -E$end -O@{[shell_quote($modelfile)]}";
     if ($verbose) {
       print "  Executing: $cmd\n";
     }
@@ -487,10 +487,10 @@ if ($tmode == 0) {
   }
   $tidemax *= 1.1;
   if ($ntide > 0) {
-    $cmd = "mbm_xyplot -R$time_ds[0]/$time_ds[$count-1]/-$tidemax/$tidemax -IWred:$modelfile -IWblack:$ofile -O$plotfile -L\"Tide Data from BPR <$ofile> (black) & Tide Model (red):Seconds:Tide (meters)\" -V";
+    $cmd = "mbm_xyplot -R$time_ds[0]/$time_ds[$count-1]/-$tidemax/$tidemax -IWred:@{[shell_quote($modelfile)]} -IWblack:@{[shell_quote($ofile)]} -O@{[shell_quote($plotfile)]} -L\"Tide Data from BPR <$ofile> (black) & Tide Model (red):Seconds:Tide (meters)\" -V";
   }
   else {
-    $cmd = "mbm_xyplot -R$time_ds[0]/$time_ds[$count-1]/-$tidemax/$tidemax -IWblack:$ofile -O$plotfile -L\"Tide Data from BPR <$ofile>:Seconds:Tide (meters)\" -V";
+    $cmd = "mbm_xyplot -R$time_ds[0]/$time_ds[$count-1]/-$tidemax/$tidemax -IWblack:@{[shell_quote($ofile)]} -O@{[shell_quote($plotfile)]} -L\"Tide Data from BPR <$ofile>:Seconds:Tide (meters)\" -V";
   }
   print "  Executing $cmd\n\n";
   $line = `$cmd`;
@@ -498,3 +498,13 @@ if ($tmode == 0) {
 }
 
 #-----------------------------------------------------------------------
+
+#-----------------------------------------------------------------------
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}

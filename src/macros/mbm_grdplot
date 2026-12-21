@@ -922,7 +922,7 @@ else
   }
 
 # see if data file is a grd file or a list of grdfiles
-@grdinfo = `gmt grdinfo $file_data 2>&1`;
+@grdinfo = `gmt grdinfo @{[shell_quote($file_data)]} 2>&1`;
 if ($? != 0)
   {
   print "ERROR: 'gmt grdinfo $file_data' failed.\n$program_name aborted\n";
@@ -956,7 +956,7 @@ else
 # see if intensity file is a grd file or a list of grdfiles
 if ($file_intensity)
   {
-  @grdinfo = `gmt grdinfo $file_intensity 2>&1`;
+  @grdinfo = `gmt grdinfo @{[shell_quote($file_intensity)]} 2>&1`;
   while (@grdinfo)
     {
     $line = shift @grdinfo;
@@ -1016,16 +1016,16 @@ if (!$bounds || !$zbounds || $zmode == 1)
       }
     if ($verbose > 0)
       {
-      @grdinfo = `mbm_grdinfo -I$file_grd -R$bounds -V`;
+      @grdinfo = `mbm_grdinfo -I@{[shell_quote($file_grd)]} -R$bounds -V`;
       }
     else
       {
-      @grdinfo = `mbm_grdinfo -I$file_grd -R$bounds`;
+      @grdinfo = `mbm_grdinfo -I@{[shell_quote($file_grd)]} -R$bounds`;
       }
     }
   else
     {
-    @grdinfo = `gmt grdinfo $file_grd 2>&1`;
+    @grdinfo = `gmt grdinfo @{[shell_quote($file_grd)]} 2>&1`;
     if ($verbose > 0)
       {
       print "\tgmt grdinfo -$file_grd\n";
@@ -1871,11 +1871,11 @@ if ($contour_file)
   {
   if ($bounds)
     {
-    @grdinfo = `mbm_grdinfo -I$contour_file -R$bounds 2>&1`;
+    @grdinfo = `mbm_grdinfo -I@{[shell_quote($contour_file)]} -R$bounds 2>&1`;
     }
   else
     {
-    @grdinfo = `gmt grdinfo $contour_file 2>&1`;
+    @grdinfo = `gmt grdinfo @{[shell_quote($contour_file)]} 2>&1`;
     }
   while (@grdinfo)
     {
@@ -2061,9 +2061,9 @@ elsif ($color_mode && $color_mode < 6)
 
 # set some gmtisms
 $first_gmt = 1;
-$first = "-X\$X_OFFSET -Y\$Y_OFFSET -K -V >| \$PS_FILE";
-$middle = "-K -O -V >> \$PS_FILE";
-$end = "-O -V >> \$PS_FILE";
+$first = "-X\$X_OFFSET -Y\$Y_OFFSET -K -V >| \"\$PS_FILE\"";
+$middle = "-K -O -V >> \"\$PS_FILE\"";
+$end = "-O -V >> \"\$PS_FILE\"";
 
 # set macro gmt default settings
 $gmt_def = "PROJ_LENGTH_UNIT/inch";
@@ -2124,9 +2124,9 @@ print FCMD "#   $program_name $command_line\n";
 
 # Define shell variables
 print FCMD "#\n# Define shell variables used in this script:\n";
-print FCMD "PS_FILE=$psfile\n";
+print FCMD "PS_FILE=" . shell_quote($psfile) . "\n";
 if ($cptfile) {
-    print FCMD "CPT_FILE=$cptfile\n";
+    print FCMD "CPT_FILE=" . shell_quote($cptfile) . "\n";
 }
 print FCMD "MAP_PROJECTION=$projection\n";
 print FCMD "MAP_SCALE=$projection_pars\n";
@@ -2191,7 +2191,7 @@ if ($color_mode && $color_mode < 6 && !$file_cpt)
       print "Running gmt module grdhisteq:\n";
       print "\tgmt grdhisteq $files_data[0] -C$ncolors -D\n";
       }
-    @grdhisteq = `gmt grdhisteq $files_data[0] -C$ncolors -D`;
+    @grdhisteq = `gmt grdhisteq @{[shell_quote($files_data[0])]} -C$ncolors -D`;
     $dlast = 0.0;
     $histfirst = 1;
     foreach $d (@grdhisteq) {
@@ -2307,7 +2307,7 @@ if ($color_mode && $color_mode < 6 && !$file_cpt)
         {
         print FCMD " >>";
         }
-      print FCMD " \$CPT_FILE\n";
+      print FCMD " \"\$CPT_FILE\"\n";
       $d1 = $d2
       }
     }
@@ -2352,7 +2352,7 @@ if ($color_mode && $color_mode < 6 && !$file_cpt)
         {
         print FCMD " >>";
         }
-      print FCMD " \$CPT_FILE\n";
+      print FCMD " \"\$CPT_FILE\"\n";
       $d1 = $d2
       }
     }
@@ -2398,7 +2398,7 @@ print "COLOR STYLE 2 WITH FLIP: $i $d1 $d2\n";
         {
         print FCMD " >>";
         }
-      print FCMD " \$CPT_FILE\n";
+      print FCMD " \"\$CPT_FILE\"\n";
       $d1 = $d2
       }
     }
@@ -2444,7 +2444,7 @@ print "COLOR STYLE 2 WITHOUT FLIP: $i $d1 $d2\n";
         {
         print FCMD " >>";
         }
-      print FCMD " \$CPT_FILE\n";
+      print FCMD " \"\$CPT_FILE\"\n";
       $d1 = $d2
       }
     }
@@ -2461,18 +2461,18 @@ if (@files_intensity)
 
 # Define shell variables
 print FCMD "#\n# Define data files to be plotted:\n";
-print FCMD "DATA_FILE=$file_grd\n";
-print FCMD "INTENSITY_FILE=$file_int\n";
+print FCMD "DATA_FILE=" . shell_quote($file_grd) . "\n";
+print FCMD "INTENSITY_FILE=" . shell_quote($file_int) . "\n";
 
 # scale data if needed
-$file_use = "\$DATA_FILE";
+$file_use = "\"\$DATA_FILE\"";
 if ($data_scale)
   {
   printf FCMD "#\n# Rescale data\n";
   printf FCMD "echo Rescaling data by $data_scale...\n";
   printf FCMD "echo Running gmt module grdmath...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE $data_scale x = \$DATA_FILE.scale\n";
-  $file_use = "\$DATA_FILE.scale";
+  printf FCMD "gmt grdmath \"\$DATA_FILE\" $data_scale x = \"\$DATA_FILE.scale\"\n";
+  $file_use = "\"\$DATA_FILE.scale\"";
   }
 
 # get shading by illumination if needed
@@ -2506,14 +2506,14 @@ if ($color_mode == 2)
   printf FCMD "#\n# Get shading array\n";
   printf FCMD "echo Getting shading array...\n";
   printf FCMD "echo Running gmt module grdgradient to get x component of the gradient...\n";
-  printf FCMD "gmt grdgradient $file_use -A90 -G\$DATA_FILE.drvx";
+  printf FCMD "gmt grdgradient $file_use -A90 -G\"\$DATA_FILE.drvx\"";
   if ($gridprojected == 0)
     {
     printf FCMD " -fg";
     }
   printf FCMD "\n";
   printf FCMD "echo Running gmt module grdgradient to get y component of the gradient...\n";
-  printf FCMD "gmt grdgradient $file_use -A0 -G\$DATA_FILE.drvy";
+  printf FCMD "gmt grdgradient $file_use -A0 -G\"\$DATA_FILE.drvy\"";
   if ($gridprojected == 0)
     {
     printf FCMD " -fg";
@@ -2521,32 +2521,32 @@ if ($color_mode == 2)
   printf FCMD "\n";
 
   printf FCMD "echo Running gmt module grdmath to get adjusted x gradient...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE.drvx $magnitude MUL 10 MUL = \$DATA_FILE.magx\n";
+  printf FCMD "gmt grdmath \"\$DATA_FILE.drvx\" $magnitude MUL 10 MUL = \"\$DATA_FILE.magx\"\n";
   printf FCMD "echo Running gmt module grdmath to get adjusted y gradient...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE.drvy $magnitude MUL 10 MUL = \$DATA_FILE.magy\n";
+  printf FCMD "gmt grdmath \"\$DATA_FILE.drvy\" $magnitude MUL 10 MUL = \"\$DATA_FILE.magy\"\n";
 
   printf FCMD "echo Running gmt module grdmath to get normalization factor...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE.magx 2.0 POW \\\n";
-  printf FCMD "\t\$DATA_FILE.magy 2.0 POW ADD \\\n";
-  printf FCMD "\t1.0 ADD SQRT = \$DATA_FILE.denom\n";
+  printf FCMD "gmt grdmath \"\$DATA_FILE.magx\" 2.0 POW \\\n";
+  printf FCMD "\t\"\$DATA_FILE.magy\" 2.0 POW ADD \\\n";
+  printf FCMD "\t1.0 ADD SQRT = \"\$DATA_FILE.denom\"\n";
 
   printf FCMD "echo Running gmt module grdmath to get normalized x gradient...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE.magx \$DATA_FILE.denom DIV = \$DATA_FILE.normx\n";
+  printf FCMD "gmt grdmath \"\$DATA_FILE.magx\" \"\$DATA_FILE.denom\" DIV = \"\$DATA_FILE.normx\"\n";
   printf FCMD "echo Running gmt module grdmath to get normalized y gradient...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE.magy \$DATA_FILE.denom DIV = \$DATA_FILE.normy\n";
+  printf FCMD "gmt grdmath \"\$DATA_FILE.magy\" \"\$DATA_FILE.denom\" DIV = \"\$DATA_FILE.normy\"\n";
   printf FCMD "echo Running gmt module grdmath to get normalized z gradient...\n";
-  printf FCMD "gmt grdmath 1.0 \$DATA_FILE.denom DIV = \$DATA_FILE.normz\n";
+  printf FCMD "gmt grdmath 1.0 \"\$DATA_FILE.denom\" DIV = \"\$DATA_FILE.normz\"\n";
 
   printf FCMD "echo Running gmt module grdmath to apply lighting vector to normalized gradient...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE.normx $light_x MUL \\\n";
-  printf FCMD "\t\$DATA_FILE.normy $light_y MUL ADD \\\n";
-  printf FCMD "\t\$DATA_FILE.normz $light_z MUL ADD -0.5 ADD = \$DATA_FILE.int\n";
+  printf FCMD "gmt grdmath \"\$DATA_FILE.normx\" $light_x MUL \\\n";
+  printf FCMD "\t\"\$DATA_FILE.normy\" $light_y MUL ADD \\\n";
+  printf FCMD "\t\"\$DATA_FILE.normz\" $light_z MUL ADD -0.5 ADD = \"\$DATA_FILE.int\"\n";
 
-  printf FCMD "/bin/rm -f \$DATA_FILE.drvx \$DATA_FILE.drvy \\\n";
-  printf FCMD "\t\$DATA_FILE.magx \$DATA_FILE.magy \\\n";
-  printf FCMD "\t\$DATA_FILE.denom \$DATA_FILE.normx \\\n";
-  printf FCMD "\t\$DATA_FILE.normy \$DATA_FILE.normz\n";
-  $file_shade = "\$DATA_FILE.int";
+  printf FCMD "/bin/rm -f \"\$DATA_FILE.drvx\" \"\$DATA_FILE.drvy\" \\\n";
+  printf FCMD "\t\"\$DATA_FILE.magx\" \"\$DATA_FILE.magy\" \\\n";
+  printf FCMD "\t\"\$DATA_FILE.denom\" \"\$DATA_FILE.normx\" \\\n";
+  printf FCMD "\t\"\$DATA_FILE.normy\" \"\$DATA_FILE.normz\"\n";
+  $file_shade = "\"\$DATA_FILE.int\"";
   }
 
 # get equalized shading by intensity file if needed
@@ -2555,17 +2555,17 @@ elsif ($color_mode == 3 && $file_int && $stretch_shade)
   printf FCMD "#\n# Get shading array\n";
   printf FCMD "echo Getting shading array...\n";
   printf FCMD "echo Running gmt module grdhisteq...\n";
-  printf FCMD "gmt grdhisteq \$INTENSITY_FILE -G\$INTENSITY_FILE.eq -N\n";
+  printf FCMD "gmt grdhisteq \"\$INTENSITY_FILE\" -G\"\$INTENSITY_FILE.eq\" -N\n";
   printf FCMD "echo Running gmt module grdmath...\n";
-  printf FCMD "gmt grdmath \$INTENSITY_FILE.eq $magnitude MUL = \$INTENSITY_FILE.int\n";
-  printf FCMD "/bin/rm -f \$INTENSITY_FILE.eq\n";
-  $file_shade = "\$INTENSITY_FILE.int";
+  printf FCMD "gmt grdmath \"\$INTENSITY_FILE.eq\" $magnitude MUL = \"\$INTENSITY_FILE.int\"\n";
+  printf FCMD "/bin/rm -f \"\$INTENSITY_FILE.eq\"\n";
+  $file_shade = "\"\$INTENSITY_FILE.int\"";
   }
 
 # get shading by unaltered intensity file
 elsif ($color_mode == 3 && $file_int)
   {
-  $file_shade = "\$INTENSITY_FILE";
+  $file_shade = "\"\$INTENSITY_FILE\"";
   }
 
 # get color by slope magnitude if needed
@@ -2574,14 +2574,14 @@ elsif ($color_mode == 4 || $color_mode == 5)
   printf FCMD "#\n# Get slope array\n";
   printf FCMD "echo Getting slope array...\n";
   printf FCMD "echo Running gmt module grdgradient to get x component of the gradient...\n";
-  printf FCMD "gmt grdgradient $file_use -A90 -G\$DATA_FILE.drvx";
+  printf FCMD "gmt grdgradient $file_use -A90 -G\"\$DATA_FILE.drvx\"";
   if ($gridprojected == 0)
     {
     printf FCMD " -fg";
     }
   printf FCMD "\n";
   printf FCMD "echo Running gmt module grdgradient to get y component of the gradient...\n";
-  printf FCMD "gmt grdgradient $file_use -A0 -G\$DATA_FILE.drvy";
+  printf FCMD "gmt grdgradient $file_use -A0 -G\"\$DATA_FILE.drvy\"";
   if ($gridprojected == 0)
     {
     printf FCMD " -fg";
@@ -2589,16 +2589,16 @@ elsif ($color_mode == 4 || $color_mode == 5)
   printf FCMD "\n";
 
   printf FCMD "echo Running gmt module grdmath to get slope magnitude...\n";
-  printf FCMD "gmt grdmath \$DATA_FILE.drvx 2.0 POW \\\n";
-  printf FCMD "\t\$DATA_FILE.drvy 2.0 POW ADD SQRT \\\n";
+  printf FCMD "gmt grdmath \"\$DATA_FILE.drvx\" 2.0 POW \\\n";
+  printf FCMD "\t\"\$DATA_FILE.drvy\" 2.0 POW ADD SQRT \\\n";
   if ($color_mode == 5)
     {
     printf FCMD "\t$magnitude MUL \\\n";
     }
-  printf FCMD "\t= \$DATA_FILE.slope\n";
+  printf FCMD "\t= \"\$DATA_FILE.slope\"\n";
 
-  printf FCMD "/bin/rm -f \$DATA_FILE.drvx \$DATA_FILE.drvy \n";
-  $file_slope = "\$DATA_FILE.slope";
+  printf FCMD "/bin/rm -f \"\$DATA_FILE.drvx\" \"\$DATA_FILE.drvy\" \n";
+  $file_slope = "\"\$DATA_FILE.slope\"";
   }
 
 # do grdimage plot
@@ -2617,7 +2617,7 @@ if ($color_mode)
     printf FCMD "-R\$MAP_REGION \\\n\t";
     if ($color_mode < 6)
         {
-        printf FCMD "-C\$CPT_FILE \\\n\t";
+        printf FCMD "-C\"\$CPT_FILE\" \\\n\t";
         }
     elsif ($color_mode == 6)
         {
@@ -2665,6 +2665,10 @@ if ($contour_mode)
   if (!$contour_file)
     {
     $contour_file = $file_use
+    }
+  else
+    {
+    $contour_file = shell_quote($contour_file);
     }
   printf FCMD "#\n# Make contour plot\n";
   printf FCMD "echo Running gmt module grdcontour...\n";
@@ -2856,7 +2860,7 @@ for ($i = 0; $i < scalar(@xyfiles); $i++)
   {
   printf FCMD "#\n# Make xy data plot\n";
   printf FCMD "echo Running gmt module psxy...\n";
-  printf FCMD "gmt psxy $xyfiles[$i] \\\n\t";
+  printf FCMD "gmt psxy " . shell_quote($xyfiles[$i]) . " \\\n\t";
   printf FCMD "-J\$MAP_PROJECTION\$MAP_SCALE \\\n\t";
   printf FCMD "-R\$MAP_REGION \\\n\t";
   if ($xyfills[$i] ne "N")
@@ -2902,7 +2906,7 @@ if ($swathnavdatalist)
   {
   if (!$swathformat)
     {
-    $swathformatline = `mbformat -I $swathnavdatalist -L`;
+    $swathformatline = `mbformat -I @{[shell_quote($swathnavdatalist)]} -L`;
     ($swathformat) = $swathformatline =~ /(\S+)/;
     if ($swathformat == 0)
       {
@@ -2912,7 +2916,7 @@ if ($swathnavdatalist)
 
   printf FCMD "#\n# Make swath nav plot\n";
   printf FCMD "echo Running gmt module mbcontour...\n";
-  printf FCMD "gmt mbcontour -F$swathformat -I$swathnavdatalist \\\n\t";
+  printf FCMD "gmt mbcontour -F$swathformat -I" . shell_quote($swathnavdatalist) . " \\\n\t";
   printf FCMD "-J\$MAP_PROJECTION\$MAP_SCALE \\\n\t";
   printf FCMD "-R\$MAP_REGION \\\n\t";
   if ($navigation_mode)
@@ -2958,7 +2962,7 @@ if ($color_mode  && $color_mode < 6
   {
   printf FCMD "#\n# Make color scale\n";
   printf FCMD "echo Running gmt module psscale...\n";
-  printf FCMD "gmt psscale -C\$CPT_FILE \\\n\t";
+  printf FCMD "gmt psscale -C\"\$CPT_FILE\" \\\n\t";
   if ($colorscale_vh eq "+v")
     {
     printf FCMD "-Dx%.4f/0+v+w%.4f/%.4f \\\n\t",
@@ -3030,7 +3034,7 @@ print FCMD "echo Deleting surplus files...\n";
 print FCMD "/bin/rm -f gmt.conf\n";
 if ($cptfile && !$file_cpt)
   {
-  print FCMD "/bin/rm -f \$CPT_FILE\n";
+  print FCMD "/bin/rm -f \"\$CPT_FILE\"\n";
   }
 if ($data_scale)
   {
@@ -3060,9 +3064,9 @@ print FCMD "$hash"; print FCMD "  if [[ \$ps_viewer == \"Default\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    ps_viewer=\"\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "  if [[ -x \"\$(command -v \$ps_viewer)\" ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$PS_FILE using user specified program \$ps_viewer...\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$PS_FILE\" using user specified program \$ps_viewer...\n";
 print FCMD "$hash"; print FCMD "    if [[ \$ps_viewer == \"evince\" ]]; then\n";
-print FCMD "$hash"; print FCMD "      evince \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      evince \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"gv\" ]]; then\n";
 if ($portrait) {
   $pagescale = min((11.0 / $page_height_in{$pagesize}), 1.0);
@@ -3071,53 +3075,53 @@ if ($portrait) {
   $pagescale = min((11.0 / $page_width_in{$pagesize}), 1.0);
   $view_pageflag = "--orientation=landscape --media=BBox -scale=$pagescale";
 }
-print FCMD "$hash"; print FCMD "      gv $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      gv $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"ggv\" ]]; then\n";
 if ($portrait) {
   $view_pageflag = "--geometry=portrait";
 } else {
   $view_pageflag = "--geometry=landscape";
 }
-print FCMD "$hash"; print FCMD "      ggv $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      ggv $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"ghostview\" ]]; then\n";
 if ($portrait) {
     $view_pageflag = "-portrait -media BBox";
 } else {
     $view_pageflag = "-landscape -media BBox";
 }
-print FCMD "$hash"; print FCMD "      ghostview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      ghostview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"xpsview\" ]]; then\n";
 if ($portrait) {
   $view_pageflag = "-ps $pagesize -maxp $xpsview_mem{$pagesize}";
 } else {
   $view_pageflag = "-ps $pagesize -or landscape -maxp $xpsview_mem{$pagesize}";
 }
-print FCMD "$hash"; print FCMD "      xpsview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      xpsview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    elif [[ \$ps_viewer == \"pageview\" ]]; then\n";
 if ($portrait) {
   $view_pageflag = "-w $page_width_in{$pagesize} -h $page_height_in{$pagesize}";
 } else {
   $view_pageflag = "-w $page_height_in{$pagesize} -h $page_width_in{$pagesize}";
 }
-print FCMD "$hash"; print FCMD "      pageview $view_pageflag \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      pageview $view_pageflag \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    else\n";
-print FCMD "$hash"; print FCMD "      \$ps_viewer \$PS_FILE &\n";
+print FCMD "$hash"; print FCMD "      \$ps_viewer \"\$PS_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    fi\n";
 print FCMD "$hash"; print FCMD "  elif [[ ( -x \"\$(command -v open)\" ) && ( \$os_name == \"Darwin\" ) ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v gio)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through  gio open...\n";
-print FCMD "$hash"; print FCMD "    gio open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    gio open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v xdg-open)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through xdg-open...\n";
-print FCMD "$hash"; print FCMD "    xdg-open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    xdg-open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v cygstart)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through cygstart...\n";
-print FCMD "$hash"; print FCMD "    cygstart \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    cygstart \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v open)\" ]]; then\n";
 print FCMD "$hash"; print FCMD "    echo Displaying $PS_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$PS_FILE\n";
+print FCMD "$hash"; print FCMD "    open \"\$PS_FILE\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "fi\n";
 print FCMD "$hash"; print FCMD "#\n";
@@ -3130,7 +3134,7 @@ if ($image_render) {
 }
 print FCMD "$hash"; print FCMD "# Render Postscript file into an image\n";
 print FCMD "$hash"; print FCMD "echo Using gmt psconvert to render the Postscript plot to an image...\n";
-print FCMD "$hash"; print FCMD "gmt psconvert \$PS_FILE -T$image_type -E$image_resolution -A -P\n";
+print FCMD "$hash"; print FCMD "gmt psconvert \"\$PS_FILE\" -T$image_type -E$image_resolution -A -P\n";
 
 # claim it's all over
 print FCMD "#\n# All done!\n";
@@ -3493,12 +3497,21 @@ if ($execute)
     {
     print "Executing shellscript $cmdfile...\n";
     }
-  system "$cmdfile &";
+  system shell_quote($cmdfile) . " &";
   }
 
 exit 0;
 
 #-----------------------------------------------------------------------
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
+
 sub min {
 
   # make local variables
