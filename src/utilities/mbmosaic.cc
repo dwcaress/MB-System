@@ -138,6 +138,10 @@ constexpr int MBMOSAIC_INTERP_GAP = 1;
 constexpr int MBMOSAIC_INTERP_NEAR = 2;
 constexpr int MBMOSAIC_INTERP_ALL = 3;
 
+/* most data points the spline interpolation takes: mb_zgrid() holds three
+   floats per point in one array indexed with int */
+constexpr int MBMOSAIC_ZGRID_POINTS_MAX = (std::numeric_limits<int>::max() - 3) / 3;
+
 constexpr int MBMOSAIC_FOOTPRINT_REAL = 0;
 constexpr int MBMOSAIC_FOOTPRINT_SPACING = 1;
 
@@ -158,7 +162,7 @@ constexpr char help_message[] =
 constexpr char usage_message_old[] =
     "mbmosaic -Ifilelist -Oroot\n"
     "    [-Rwest/east/south/north -Rfactor -Adatatype\n"
-    "    -Bborder -Cclip/mode/tension -Dxdim/ydim -Edx/dy/units\n"
+    "    -Bborder -Cclip/mode/tension -Dxdim/ydim -Edx/dy/units[!]\n"
     "    -Fpriority_range -Ggridkind -H -Jprojection -Llonflip -M -N -Ppings\n"
     "    -Sspeed -Ttopogrid -Ubearing/factor[/mode] -V -Wscale -Xextend\n"
     "    -Ypriority_source -Zbathdef]";
@@ -175,7 +179,7 @@ constexpr char usage_message[] =
     "\t--extra-grids {-M}\n"
     "\t--grid-dimensions=xdim/ydim {-Dxdim/ydim}\n"
     "\t--grid-format=gridkind {-Ggridkind}\n"
-    "\t--grid-spacing=dx/dy/units {-Edx/dy/units}\n"
+    "\t--grid-spacing=dx/dy/units[!] {-Edx/dy/units[!]}\n"
     "\t--help {-H}\n"
     "\t--input=filelist {-Ifilelist}\n"
     "\t--longitude-domain=lonflip {-Llonflip}\n"
@@ -3969,16 +3973,23 @@ int main(int argc, char **argv) {
 
 	/* if clip set do smooth interpolation */
 	if (clipmode != MBMOSAIC_INTERP_NONE && clip > 0 && nbinset > 0) {
-		/* set up data vector */
-		int ndata = 0;
-		if (border > 0.0)
-			ndata = 2 * gxdim + 2 * gydim - 2;
+		/* set up data vector, counting in long long as the count may not fit in an int */
+		long long npoints = border > 0.0 ? 2LL * gxdim + 2LL * gydim - 2 : 0;
 		for (int i = 0; i < gxdim; i++)
 			for (int j = 0; j < gydim; j++) {
 				const int kgrid = i * gydim + j;
 				if (grid[kgrid] < clipvalue)
-					ndata++;
+					npoints++;
 			}
+		if (npoints > MBMOSAIC_ZGRID_POINTS_MAX) {
+			fprintf(outfp, "\nToo many points for the spline interpolation (-C): %lld\n", npoints);
+			fprintf(outfp, "The spline interpolation takes at most %d points (filled cells and border points);\n"
+			               "use larger cells or leave out -C\n", MBMOSAIC_ZGRID_POINTS_MAX);
+			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+			mb_memory_clear(verbose, &error);
+			exit(MB_ERROR_BAD_PARAMETER);
+		}
+		int ndata = (int)npoints;
 
 		/* allocate and initialize sgrid */
 		status = mb_mallocd(verbose, __FILE__, __LINE__, 3 * ndata * sizeof(float), (void **)&sdata, &error);

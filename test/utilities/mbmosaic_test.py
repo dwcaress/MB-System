@@ -160,6 +160,40 @@ class MbmosaicTest(unittest.TestCase):
       self.assertEqual(len(cells), 23 * 28)
       self.assertGreater(sum(1 for v in cells if v != nodata), 20)
 
+  def testSplineInterpolation(self):
+    # spline interpolation (-C) takes every cell set from the data as a point, fills
+    # empty cells within clip cells of the data (mode 2) and leaves the cells set
+    # from the data as they are
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--priority-range=1',
+           '--bounds=-120.0121/-120.0108/39.2139/39.2155', '--grid-spacing=0.00006/0.00006/degrees',
+           '--grid-format=4']
+
+    def cells(tmpdir, root):
+      with open(os.path.join(tmpdir, root + '.asc')) as asc:
+        lines = asc.read().split('\n')
+      header = {line.split()[0].lower(): line.split()[1] for line in lines[:6]}
+      return [float(v) for line in lines[6:] for v in line.split()], float(header['nodata_value'])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      subprocess.check_output(cmd + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmpdir)
+      output = subprocess.check_output(cmd + ['--spline-interpolation=3/2', '--verbose', '--output=clip'],
+                                       stderr=subprocess.STDOUT, cwd=tmpdir).decode()
+      plain, nodata = cells(tmpdir, 'plain')
+      clip, _ = cells(tmpdir, 'clip')
+      nset = sum(1 for v in plain if v != nodata)
+      self.assertGreater(nset, 20)
+      self.assertIn('spline interpolation with %d data points' % nset, output)
+      self.assertEqual(len(clip), len(plain))
+      self.assertGreater(sum(1 for v in clip if v != nodata), 2 * nset)
+      for p, c in zip(plain, clip):
+        if p != nodata:
+          self.assertEqual(p, c)
+
 
 if __name__ == '__main__':
   unittest.main()
