@@ -1,4 +1,4 @@
-.TH mbwcdview 1 "7 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbwcdview 1 "21 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbwcdview\fP \- Display water column data, one swath at a time and as a curtain.
 
@@ -644,7 +644,7 @@ here, with one line on the stderr stream: \fBmbwcdview\fP has no null drawing.
 \fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On macOS it is
 only for tests: there QRhi's OpenGL has Apple's OpenGL 2.1 context, which the
 swath has not been tried with; where QRhi cannot draw the swath, its view
-stays empty, and the window shows no message about it.
+says so, as described below.
 .IP
 Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
 not listed above, the program draws with QRhi on every platform; a
@@ -674,6 +674,19 @@ the legacy OpenGL drawing is built, the line says that
 and wherever an OpenGL context can be made (on an Intel Mac too, not tested);
 otherwise it says why nothing can draw: the legacy OpenGL drawing is not
 built, or the OpenGL context that it needs cannot be made.
+.IP
+A swath view that still cannot draw in a window that has a QRhi (with a named
+graphics API, with \fBQT_WIDGETS_RHI\fP set, or after a failure in the
+shaders that the check cannot see) shows a message instead of the swath; a
+window that cannot make its QRhi at all (for example with
+\fB\-\-renderer=metal\fP without Metal, or after a failure of the window's
+own surface that the check cannot see) stays empty. In each case one line goes
+to the stderr stream, once per run. Where the window has no QRhi for the view
+(a window that stays empty, or a view whose graphics API differs with
+\fBQT_WIDGETS_RHI\fP set), the program also shows one message window over its
+main window, once per run: it suggests quitting and starting the program again
+with \fB\-\-renderer=legacy-gl\fP where the legacy OpenGL drawing is built,
+and otherwise says that this build has none.
 .IP
 The check and a named API are for the window only: \fB\-\-export\fP,
 \fB\-\-export-curtain\fP and \fB\-\-export-3d\fP make no check. \fB\-\-export\fP

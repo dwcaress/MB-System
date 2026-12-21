@@ -52,6 +52,8 @@ class QOpenGLShaderProgram;
 class QOpenGLTexture;
 #endif
 
+class QWidget;
+
 /* of the library mbrenderer (src/mbview-qt/mbvq.h, mbvq_choice.h), only declared here, so that a file that includes
    this header needs no include directory of it */
 namespace mbvq {
@@ -81,6 +83,17 @@ bool use_rhi();
 /* the API of the QRhi view: the one named or confirmed by the check, else Default (the platform's: Metal on macOS,
    Direct3D 11 on Windows, OpenGL elsewhere) */
 mbvq::RhiApi rhi_api();
+/* For the program, after its window is made, as mbview-qt's programs do (mbvq.h): with a parent, the first
+   renderFailed after the call (the window of a QRhi swath view has no QRhi for it) brings one non-modal message over
+   the parent, once per process and after the paint or grab, that says what to do instead (start again with
+   --renderer=legacy-gl where the legacy OpenGL drawing is built; otherwise that this build has none). The parent is
+   held weakly: nothing is shown once it is deleted, and nullptr clears it. Without one (the default: hosts and tests)
+   a view that cannot be drawn shows only its label and the one line on stderr. */
+void set_failure_parent(QWidget *parent);
+/* the QRhi swath view's side: whether this failure brings the message (a parent is set, and no message was queued or
+   shown), and the message itself, queued outside the paint; api names the view's graphics API */
+bool claim_failure_message();
+void show_failure_message(const QString &api);
 
 /* axis ticks: spacing 1, 2 or 5 x 10^n giving about n ticks over span, and their labels */
 double tick_step(double span, int n);

@@ -692,6 +692,8 @@ int main(int argc, char **argv) {
     return status;
 
   wcd::WaterColumnWindow window;
+  /* where the window has no QRhi for the swath view: one message over it, once */
+  wcd::set_failure_parent(&window);
   wcd::WaterColumnWidget *editor = window.editor();
   editor->setPalette(palette);
   editor->setCombineMax(combine_max);

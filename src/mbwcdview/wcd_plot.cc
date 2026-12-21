@@ -30,7 +30,9 @@
 #include <limits>
 #include <string>
 
+#include <QMessageBox>
 #include <QPainterPath>
+#include <QPointer>
 #include <QStringList>
 
 #include "mbvq_choice.h"
@@ -177,6 +179,54 @@ bool use_rhi() {
 }
 
 mbvq::RhiApi rhi_api() { return renderer_choice.api; }
+
+/* The program's failure message (set_failure_parent(), wcd_plot.h), as mbview-qt's (mbvq_dialogs.cc): one box over
+   the program's window when the window of the QRhi swath view has no QRhi for it. The view claims it and queues
+   show_failure_message(), outside the paint. */
+namespace {
+
+QPointer<QWidget> failure_parent;
+/* at most one message per process: none yet, one queued, or one shown */
+enum class FailureMessage { None, Queued, Shown };
+FailureMessage failure_message = FailureMessage::None;
+
+}  // namespace
+
+void set_failure_parent(QWidget *parent) { failure_parent = parent; }
+
+bool claim_failure_message() {
+  if (failure_message != FailureMessage::None || failure_parent.isNull())
+    return false;
+  failure_message = FailureMessage::Queued;
+  return true;
+}
+
+void show_failure_message(const QString &api) {
+  /* the parent went before this queued call: no message, and a later failure may claim it again */
+  if (failure_parent.isNull()) {
+    failure_message = FailureMessage::None;
+    return;
+  }
+  failure_message = FailureMessage::Shown;
+  /* macOS shows no window title: the text names the program; it names --renderer=legacy-gl only where this build
+     has the legacy OpenGL drawing */
+#ifdef MBWCD_HAVE_GL
+  const QString advice =
+      QStringLiteral("Quit and start the program again with --renderer=legacy-gl to draw it with OpenGL.");
+#else
+  const QString advice = QStringLiteral("This build has no legacy OpenGL drawing (it needs -DbuildQt6LegacyGL=ON).");
+#endif
+  const QString text = QStringLiteral("mbwcdview: the swath could not be drawn with QRhi (%1). %2").arg(api, advice);
+  auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("mbwcdview"), text, QMessageBox::Close,
+                              failure_parent.data());
+  box->setTextFormat(Qt::PlainText);
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  /* a box is application-modal unless this comes before show(), and would then block the window; setModal(false)
+     keeps the box's window flags, which QMessageBox::setWindowModality() resets to those of a plain dialog (without
+     the fixed-size frame on Windows) */
+  box->setModal(false);
+  box->show();
+}
 
 /*--------------------------------------------------------------------*/
 #ifdef MBWCD_HAVE_GL
