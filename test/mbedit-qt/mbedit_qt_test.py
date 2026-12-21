@@ -322,7 +322,7 @@ class MbeditQtTest(unittest.TestCase):
     env = {key: value for key, value in os.environ.items() if key != "MB_HISTORY"}
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     files = [os.path.join(d, name) for name in ("line.kmall", "second.kmall", "third.kmall")]
-    result = subprocess.run([os.environ["MBEDIT_QT_EMBED_TEST"], "261"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace")
+    result = subprocess.run([os.environ["MBEDIT_QT_EMBED_TEST"], "261"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace", timeout=180)
     self.assertEqual(result.returncode, 0, result.stdout)
 
   def grid(self, folder, swath, name, kind):
