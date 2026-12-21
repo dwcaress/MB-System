@@ -990,7 +990,7 @@ int main(int argc, char **argv) {
           help = true;
         }
         else if (strcmp("input", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", read_file);
+          snprintf(read_file, sizeof(read_file), "%s", optarg);
         }
         else if (strcmp("longitude-domain", options[option_index].name) == 0) {
           sscanf(optarg, "%d", &lonflip);
@@ -1002,7 +1002,7 @@ int main(int argc, char **argv) {
           check_values = MBLIST_CHECK_OFF_RAW;
         }
         else if (strcmp("output-file", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", output_file);
+          snprintf(output_file, sizeof(output_file), "%s", optarg);
         }
         else if (strcmp("output-format", options[option_index].name) == 0) {
           if (strcmp(optarg, "%fnv") == 0 || strcmp(optarg, "%FNV") == 0) {
@@ -1039,7 +1039,7 @@ int main(int argc, char **argv) {
           use_projection = true;
         }
         else if (strcmp("secondary-file", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", secondary_file);
+          snprintf(secondary_file, sizeof(secondary_file), "%s", optarg);
           secondary_file_set = true;
         }
         else if (strcmp("segment", options[option_index].name) == 0) {
@@ -1123,7 +1123,7 @@ int main(int argc, char **argv) {
         break;
       case 'I':
       case 'i':
-        sscanf(optarg, "%1023s", read_file);
+        snprintf(read_file, sizeof(read_file), "%s", optarg);
         break;
       case 'J':
       case 'j':
@@ -1227,11 +1227,11 @@ int main(int argc, char **argv) {
         break;
       case 'X':
       case 'x':
-        sscanf(optarg, "%1023s", output_file);
+        snprintf(output_file, sizeof(output_file), "%s", optarg);
         break;
       case 'Y':
       case 'y':
-        sscanf(optarg, "%1023s", secondary_file);
+        snprintf(secondary_file, sizeof(secondary_file), "%s", optarg);
         secondary_file_set = true;
         break;
       case 'Z':

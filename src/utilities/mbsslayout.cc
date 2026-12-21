@@ -333,8 +333,8 @@ int main(int argc, char **argv) {
 					/* n = */ sscanf(optarg, "%d", &format);
 				}
 				else if (strcmp("platform-file", options[option_index].name) == 0) {
-					const int n = sscanf(optarg, "%1023s", platform_file);
-					if (n == 1)
+					snprintf(platform_file, sizeof(platform_file), "%s", optarg);
+					if (strlen(platform_file) > 0)
 						use_platform_file = true;
 				}
 				else if (strcmp("platform-target-sensor", options[option_index].name) == 0) {

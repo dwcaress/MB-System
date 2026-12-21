@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
           help = true;
         }
         else if (strcmp("input", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", read_file);
+          snprintf(read_file, sizeof(read_file), "%s", optarg);
         }
         else if (strcmp("output", options[option_index].name) == 0) {
           mb_path tmpstr;
@@ -199,7 +199,7 @@ int main(int argc, char **argv) {
           sscanf(optarg, "%lf", &rangethreshold);
         }
         else if (strcmp("route", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", route_file);
+          snprintf(route_file, sizeof(route_file), "%s", optarg);
           route_file_set = true;
         }
         else if (strcmp("sample-format", options[option_index].name) == 0) {
@@ -209,7 +209,7 @@ int main(int argc, char **argv) {
           sscanf(optarg, "%d/%1023s", &startline, lineroot);
         }
         else if (strcmp("time-list", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", timelist_file);
+          snprintf(timelist_file, sizeof(timelist_file), "%s", optarg);
           timelist_file_set = true;
         }
         else if (strcmp("time-shift", options[option_index].name) == 0) {
@@ -243,7 +243,7 @@ int main(int argc, char **argv) {
         break;
       case 'I':
       case 'i':
-        sscanf(optarg, "%1023s", read_file);
+        snprintf(read_file, sizeof(read_file), "%s", optarg);
         break;
       case 'J':
       case 'j':
@@ -272,12 +272,12 @@ int main(int argc, char **argv) {
         break;
       case 'Q':
       case 'q':
-        sscanf(optarg, "%1023s", timelist_file);
+        snprintf(timelist_file, sizeof(timelist_file), "%s", optarg);
         timelist_file_set = true;
         break;
       case 'R':
       case 'r':
-        sscanf(optarg, "%1023s", route_file);
+        snprintf(route_file, sizeof(route_file), "%s", optarg);
         route_file_set = true;
         break;
       case 'S':
