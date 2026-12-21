@@ -46,6 +46,7 @@
  */
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -210,7 +211,7 @@ constexpr char usage_message[] =
     "\t--pings=pings {-Ppings}\n"
     "\t--projection=projection {-Jprojection}\n"
     "\t--shift=shiftx/shifty[/mode] {-Yshiftx/shifty[/mode]}\n"
-    "\t--spacing=dx/dy/units[!] {-Edx/dy/units[!]}\n"
+    "\t--spacing=dx[/dy][/units][!] {-Edx[/dy][/units][!]}\n"
     "\t--speed-minimum=speed {-Sspeed}\n"
     "\t--tension=tension {-Ttension}\n"
     "\t--time-difference=time {-Utime}\n"
@@ -496,6 +497,101 @@ int mbgrid_weight(int verbose, double foot_a, double foot_b, double pcx, double 
 }
 
 /*--------------------------------------------------------------------*/
+/*
+ * function mbgrid_read_spacing reads the argument dx[/dy][/units] of -E
+ * (without a trailing !): a single value sets both dx and dy, and the
+ * units, meters if none are given, may follow either value, after a slash
+ * or right after the value; returns false if the argument cannot be read,
+ * also with units on both values (10m/20m), where the second would be lost
+ */
+static bool mbgrid_read_spacing(const char *arg, double *dx, double *dy, char *units, size_t units_size) {
+  char *end = nullptr;
+  const double x = strtod(arg, &end);
+  if (end == arg)
+    return false;
+  double y = x;
+  const char *rest = end;
+  if (rest[0] == '/') {
+    const double y_read = strtod(rest + 1, &end);
+    if (end != rest + 1) {
+      y = y_read;
+      rest = end;
+    }
+  }
+  if (rest[0] == '/')
+    rest++;
+  const char *slash = strchr(rest, '/');
+  if ((rest[0] != '\0' && !isalpha((unsigned char)rest[0])) || (slash != nullptr && slash[1] != '\0'))
+    return false;
+  *dx = x;
+  *dy = y;
+  snprintf(units, units_size, "%s", rest[0] != '\0' ? rest : "meters");
+  return true;
+}
+
+/*--------------------------------------------------------------------*/
+/*
+ * function mbgrid_spacing_units sets the units of the grid spacing (-E)
+ * to "meters", "km", "feet", "degrees", "arcmin" or "arcsec", converting
+ * spacings in miles, nautical miles, centimeters and millimeters to meters;
+ * the unit names are matched in any case, and any other word is read as
+ * before, by its first letter (m meters, k km, f feet) or as degrees,
+ * with a warning
+ */
+static void mbgrid_spacing_units(char *units, size_t units_size, double *dx, double *dy) {
+  /* the unit names, matched in any case, the units they are read as, and the
+     factors that convert miles, nautical miles, cm and mm to meters */
+  static const struct {
+    const char *name;
+    const char *units;
+    double factor;
+  } unit_names[] = {{"m", "meters", 1.0}, {"meter", "meters", 1.0}, {"meters", "meters", 1.0},
+                    {"metre", "meters", 1.0}, {"metres", "meters", 1.0},
+                    {"km", "km", 1.0}, {"kilometer", "km", 1.0}, {"kilometers", "km", 1.0},
+                    {"kilometre", "km", 1.0}, {"kilometres", "km", 1.0},
+                    {"ft", "feet", 1.0}, {"foot", "feet", 1.0}, {"feet", "feet", 1.0},
+                    {"mi", "meters", 1609.344}, {"mile", "meters", 1609.344}, {"miles", "meters", 1609.344},
+                    {"nmi", "meters", 1852.0}, {"cm", "meters", 0.01}, {"mm", "meters", 0.001},
+                    {"deg", "degrees", 1.0}, {"degree", "degrees", 1.0}, {"degrees", "degrees", 1.0},
+                    {"arcmin", "arcmin", 1.0}, {"arcminute", "arcmin", 1.0}, {"arcminutes", "arcmin", 1.0},
+                    {"min", "arcmin", 1.0}, {"minute", "arcmin", 1.0}, {"minutes", "arcmin", 1.0},
+                    {"arcsec", "arcsec", 1.0}, {"arcsecond", "arcsec", 1.0}, {"arcseconds", "arcsec", 1.0},
+                    {"sec", "arcsec", 1.0}, {"second", "arcsec", 1.0}, {"seconds", "arcsec", 1.0}};
+
+  /* the word in lower case, cut short if longer than any unit name */
+  char word[16];
+  size_t n = 0;
+  for (; n < sizeof(word) - 1 && units[n] != '\0'; n++)
+    word[n] = (char)tolower((unsigned char)units[n]);
+  word[n] = '\0';
+
+  if (units[n] == '\0') {
+    for (const auto &unit_name : unit_names) {
+      if (strcmp(word, unit_name.name) == 0) {
+        *dx *= unit_name.factor;
+        *dy *= unit_name.factor;
+        snprintf(units, units_size, "%s", unit_name.units);
+        return;
+      }
+    }
+  }
+
+  const char *read_as = "degrees";
+  if (word[0] == 'm')
+    read_as = "meters";
+  else if (word[0] == 'k')
+    read_as = "km";
+  else if (word[0] == 'f')
+    read_as = "feet";
+  else if (strncmp(word, "arcmin", 6) == 0)
+    read_as = "arcmin";
+  else if (strncmp(word, "arcsec", 6) == 0)
+    read_as = "arcsec";
+  fprintf(outfp, "\nWarning: the grid spacing units \"%s\" (-E) are not known; read as %s\n", units, read_as);
+  snprintf(units, units_size, "%s", read_as);
+}
+
+/*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
   int verbose = 0;
@@ -661,11 +757,13 @@ int main(int argc, char **argv) {
             spacing_priority = true;
             optarg[strlen(optarg) - 1] = '\0';
           }
-          const int n = sscanf(optarg, "%lf/%lf/%1023s", &dx_set, &dy_set, units);
-          if (n > 1)
+          if (mbgrid_read_spacing(optarg, &dx_set, &dy_set, units, sizeof(units))) {
             set_spacing = true;
-          if (n < 3)
-            strcpy(units, "meters");
+          }
+          else {
+            fprintf(stdout, "Invalid grid spacing option: --spacing=%s\n\n", optarg);
+            errflg = true;
+          }
         }
         else if (strcmp("algorithm", options[option_index].name) == 0) {
           int tmp;
@@ -843,11 +941,13 @@ int main(int argc, char **argv) {
           spacing_priority = true;
           optarg[strlen(optarg) - 1] = '\0';
         }
-        const int n = sscanf(optarg, "%lf/%lf/%1023s", &dx_set, &dy_set, units);
-        if (n > 1)
+        if (mbgrid_read_spacing(optarg, &dx_set, &dy_set, units, sizeof(units))) {
           set_spacing = true;
-        if (n < 3)
-          strcpy(units, "meters");
+        }
+        else {
+          fprintf(stdout, "Invalid grid spacing option: -E%s\n\n", optarg);
+          errflg = true;
+        }
         break;
       }
       case 'F':
@@ -1308,6 +1408,10 @@ int main(int argc, char **argv) {
 
   bool use_projection = false;
 
+  /* read the units of the grid spacing */
+  if (set_spacing)
+    mbgrid_spacing_units(units, sizeof(units), &dx_set, &dy_set);
+
   /* deal with projected gridding */
   if (projection_pars_f) {
   
@@ -1453,8 +1557,31 @@ int main(int argc, char **argv) {
     	shift_lat = shift_y * mtodeglat;
     }
 
-    /* calculate grid properties */
+    /* calculate grid properties: projected coordinates are in meters, so the
+       spacing is converted to meters, angles with the lengths of a degree of
+       longitude and of latitude at the central latitude of the grid */
     if (set_spacing) {
+      if (strcmp(units, "km") == 0) {
+        dx_set = 1000.0 * dx_set;
+        dy_set = 1000.0 * dy_set;
+      }
+      else if (strcmp(units, "feet") == 0) {
+        dx_set = 0.3048 * dx_set;
+        dy_set = 0.3048 * dy_set;
+      }
+      else if (strcmp(units, "meters") != 0) {
+        if (strcmp(units, "arcmin") == 0) {
+          dx_set = dx_set / 60.0;
+          dy_set = dy_set / 60.0;
+        }
+        else if (strcmp(units, "arcsec") == 0) {
+          dx_set = dx_set / 3600.0;
+          dy_set = dy_set / 3600.0;
+        }
+        dx_set = dx_set / mtodeglon;
+        dy_set = dy_set / mtodeglat;
+      }
+      strcpy(units, "meters");
       xdim = lrint((gbnd[1] - gbnd[0]) / dx_set + 1);
       if (dy_set <= 0.0)
         dy_set = dx_set;
@@ -1463,24 +1590,6 @@ int main(int argc, char **argv) {
         gbnd[1] = gbnd[0] + dx_set * (xdim - 1);
         gbnd[3] = gbnd[2] + dy_set * (ydim - 1);
       }
-      if (units[0] == 'M' || units[0] == 'm')
-        strcpy(units, "meters");
-      else if (units[0] == 'K' || units[0] == 'k')
-        strcpy(units, "km");
-      else if (units[0] == 'F' || units[0] == 'f')
-        strcpy(units, "feet");
-      else if (strncmp(units, "arcmin", 6) == 0) {
-        dx_set = dx_set / 60.0;
-        dy_set = dy_set / 60.0;
-        strcpy(units, "degrees");
-      }
-      else if (strncmp(units, "arcsec", 6) == 0) {
-        dx_set = dx_set / 3600.0;
-        dy_set = dy_set / 3600.0;
-        strcpy(units, "degrees");
-      }
-      else
-        strcpy(units, "unknown");
     }
   }
 

@@ -197,6 +197,68 @@ class MbGridTest(unittest.TestCase):
         if p < 99990.0:
           self.assertEqual(p, c)
 
+  def testSpacingUnits(self):
+    # -E takes one value for both directions, the units after either value (also
+    # without a slash) and the unit names in any case; a projected grid (-J)
+    # converts every unit to meters. mbgrid used to ignore -E with one value,
+    # read the units by their first letter ("minutes" as meters, "ARCSEC" as
+    # degrees) and use the values of a projected grid as meters whatever their
+    # units
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+           '--output-format=1']
+
+    def grid(tmp, options):
+      # the grid without the two header lines that name the user and the time
+      output = subprocess.check_output(cmd + options + ['--output=grid'], stderr=subprocess.STDOUT,
+                                       cwd=tmp).decode()
+      with open(os.path.join(tmp, 'grid.asc')) as f:
+        return f.read().split('\n')[2:], output
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      # geographic grids
+      meters, _ = grid(tmp, ['--spacing=10/10/meters'])
+      self.assertEqual(meters[0].split(), ['12', '19'])
+      for option in ('--spacing=10', '--spacing=10/m', '--spacing=10m', '--spacing=10/10m', '--spacing=0.01/0.01/KM',
+                     '--spacing=0.01/0.01km', '--spacing=10/10/Metres'):
+        self.assertEqual(grid(tmp, [option])[0], meters, option)
+      arcsec, _ = grid(tmp, ['--spacing=0.3/0.3/arcsec'])
+      self.assertNotEqual(arcsec[0], meters[0])
+      for option in ('--spacing=0.3/arcsec', '--spacing=0.3/0.3/ARCSEC', '--spacing=0.3/0.3/sec',
+                     '--spacing=0.005/0.005/minutes'):
+        self.assertEqual(grid(tmp, [option])[0], arcsec, option)
+
+      # an unknown word is read as before, by its first letter, with a warning
+      unknown, output = grid(tmp, ['--spacing=10/10/metric'])
+      self.assertEqual(unknown, meters)
+      self.assertIn('units "metric" (-E) are not known; read as meters', output)
+
+      # projected grids: every unit is converted to meters, angles at the central
+      # latitude; 0.36 arcsec are about 8.6 m east-west and 11.1 m north-south
+      projected = ['--projection=UTM10N']
+      meters, _ = grid(tmp, projected + ['--spacing=10/10/meters'])
+      for option in ('--spacing=10', '--spacing=0.01/0.01/km', '--spacing=0.01/km', '--spacing=0.01/0.01km',
+                     '--spacing=32.808398950131235/32.808398950131235/feet'):
+        self.assertEqual(grid(tmp, projected + [option])[0], meters, option)
+      _, output = grid(tmp, projected + ['--spacing=0.36/0.36/arcsec'])
+      lines = output.split('\n')
+      spacing = [line.split() for line in lines if line.startswith('Specified E') or line.startswith('Specified N')]
+      self.assertEqual([s[-1] for s in spacing], ['meters', 'meters'])
+      self.assertAlmostEqual(float(spacing[0][-2]), 8.6, delta=0.1)
+      self.assertAlmostEqual(float(spacing[1][-2]), 11.1, delta=0.1)
+
+      # an argument that cannot be read stops mbgrid (it used to be ignored)
+      for option in ('--spacing=abc', '--spacing=10m/20m'):
+        result = subprocess.run(cmd + [option, '--output=refused'], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, cwd=tmp)
+        self.assertEqual(result.returncode, 9, option)
+        self.assertIn('Invalid grid spacing option: ' + option, result.stdout.decode())
+
   def testCubeInvalidOption(self):
     cmd = [self.cmd, '-F9', '--cube-order=4']
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
