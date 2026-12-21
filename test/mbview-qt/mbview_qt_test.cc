@@ -277,6 +277,12 @@ void click(QWidget *view, QPointF position) {
   QApplication::sendEvent(view, &release);
 }
 
+/* a mouse event of the button, reporting these buttons down */
+void mouse(QWidget *view, QEvent::Type type, QPointF position, Qt::MouseButton button, Qt::MouseButtons buttons) {
+  QMouseEvent event(type, position, view->mapToGlobal(position), button, buttons, Qt::NoModifier);
+  QApplication::sendEvent(view, &event);
+}
+
 /* The axes and north arrow over the map view (mbvq_axes.h): the View menu
    item, off by default in the library (the programs turn the axes on), the
    directions the core gives them for known camera angles and, in a UTM
@@ -876,6 +882,25 @@ int test_null() {
   check(found == 9, std::to_string(found) + " of 9 clicks in the 3D display picked a point without drawing");
   check(close == found && found > 0,
         "picked depths agree with the surface (largest difference " + std::to_string(max_error) + " m)");
+
+  /* a click, then a quick second press at the same place, which Qt sends as a
+     double click in place of the press: the core takes it as a press, as it
+     takes every press from X, so its drag to another place makes a two-point
+     pick, as the drag of a slower press does */
+  {
+    const QPointF a(view->width() * 0.4, view->height() * 0.5), b(view->width() * 0.6, view->height() * 0.55);
+    data->pick_type = MBV_PICK_NONE;
+    click(view, a);
+    spin(50);
+    const int first = data->pick_type;
+    mouse(view, QEvent::MouseButtonDblClick, a, Qt::LeftButton, Qt::LeftButton);
+    mouse(view, QEvent::MouseMove, b, Qt::NoButton, Qt::LeftButton);
+    mouse(view, QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+    spin(50);
+    check(first == MBV_PICK_ONEPOINT && data->pick_type == MBV_PICK_TWOPOINT,
+          "a click, then a double click at the same place dragged elsewhere: the click picks a point (pick type " +
+              std::to_string(first) + ") and the drag two points (" + std::to_string(data->pick_type) + ")");
+  }
 
   /* the change marks tell a user of the node arrays what became invalid
      (src/mbview/mbv_marks.h): a local edit raises the version of its own nodes

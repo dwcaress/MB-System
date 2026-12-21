@@ -69,6 +69,7 @@ bool translate_event(const QEvent *qevent, double device_pixel_ratio, struct mbv
   *event = mbv_input_event{MBV_INPUT_OTHER, 0, 0, 0, 0};
   switch (qevent->type()) {
   case QEvent::MouseButtonPress:
+  case QEvent::MouseButtonDblClick:
   case QEvent::MouseButtonRelease:
   case QEvent::MouseMove: {
     const auto *mouse = static_cast<const QMouseEvent *>(qevent);
@@ -82,19 +83,13 @@ bool translate_event(const QEvent *qevent, double device_pixel_ratio, struct mbv
       event->button = button_number(mouse);
       if (event->button == 0)
         return false;
-      event->type = qevent->type() == QEvent::MouseButtonPress ? MBV_INPUT_PRESS : MBV_INPUT_RELEASE;
+      /* a quick second press at the same place comes as a double click, in
+         place of the press: a press for the core, as every press from X */
+      event->type = qevent->type() == QEvent::MouseButtonRelease ? MBV_INPUT_RELEASE : MBV_INPUT_PRESS;
     }
     event->x = static_cast<int>(std::lround(mouse->position().x() * device_pixel_ratio));
     event->y = static_cast<int>(std::lround(mouse->position().y() * device_pixel_ratio));
     return true;
-  }
-  case QEvent::MouseButtonDblClick: {
-    /* not passed on, but the release that follows is: the button it stands
-       for is chosen here as at a press */
-    const auto *mouse = static_cast<const QMouseEvent *>(qevent);
-    if (left_press(mouse))
-      left_button = left_button_for(mouse->modifiers());
-    return false;
   }
   case QEvent::KeyPress:
   case QEvent::KeyRelease: {
