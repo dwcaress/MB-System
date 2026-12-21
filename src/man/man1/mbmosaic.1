@@ -21,7 +21,7 @@ Version 5.0
 .br
 --grid-dimensions=xdim/ydim {-Dxdim/ydim}
 .br
---grid-spacing=dx/dy/units[!] {-Edx/dy/units[!]}
+--grid-spacing=dx[/dy][/units][!] {-Edx[/dy][/units][!]}
 .br
 --priority-range=priority_range[/weight] {-Fpriority_range[/weight]}
 .br
@@ -362,22 +362,40 @@ Sets the dimensions of the output grid.  This option is superceded
 if the user specifies the grid spacing with the \fB\-E\fP option.
 Default:  \fIxdim\fP = \fIydim\fP = 101.
 .TP
-.B \-\-grid\-spacing=dx/dy/units[!] \-Edx/dy/units[!]
+.B \-\-grid\-spacing=dx[/dy][/units][!] \-Edx[/dy][/units][!]
 Sets the grid cell spacing to \fIdx\fP in longitude and \fIdy\fP
 in latitude, or in easting and northing for a projected grid (\fB\-J\fP).
-Give both \fIdx\fP and \fIdy\fP. If \fIdy\fP = 0.0, then the latitude cell
+If only \fIdx\fP is given (\fB\-E\fP\fIdx\fP or \fB\-E\fP\fIdx/units\fP),
+\fIdy\fP is set to the same value in the same units.
+The units are given once, for both values; they may also follow the last
+value without a slash (\fB\-E\fP\fI10/10km\fP).
+If \fIdy\fP = 0.0, then the latitude cell
 spacing will be set equal to the longitude cell spacing (after conversion
 to degrees, if necessary); the cells of a geographic grid are then square
 in degrees, not in meters.
 If \fIunits\fP is not specified, the \fIdx\fP
 and \fIdy\fP values are assumed to be in meters, also for a geographic
 grid: \fB\-E\fP\fI0.001/0.001\fP asks for cells of 1 mm, and
-\fB\-E\fP\fI0.001/0.001/degrees\fP for cells of roughly 100 m. Valid values
-for \fIunits\fP are "meters", "km", "feet", "degrees", "arcmin", and "arcsec".
+\fB\-E\fP\fI0.001/0.001/degrees\fP for cells of roughly 100 m.
+Valid values for \fIunits\fP, in upper or lower case, are
+"meters" (or "m", "meter", "metre", "metres"),
+"km" ("kilometer", "kilometers", "kilometre", "kilometres"),
+"feet" ("ft", "foot"), "mi" (statute miles; "mile", "miles"),
+"nmi" (nautical miles), "cm", "mm",
+"degrees" ("deg", "degree"),
+"arcmin" ("arcminute", "arcminutes", "min", "minute", "minutes"), and
+"arcsec" ("arcsecond", "arcseconds", "sec", "second", "seconds").
+Any other word is read as before by its first letter, as meters (m),
+km (k) or feet (f), as arcmin or arcsec if it begins with one of these
+names, and otherwise as degrees, and \fBmbmosaic\fP prints a warning.
 For a geographic grid, spacing values not in degrees are converted to
 degrees using the lengths of a degree of longitude and of a degree of
 latitude at the central latitude of the grid. For a projected grid,
-give \fIdx\fP and \fIdy\fP in meters.
+spacing values are converted to meters, angles with the same lengths of
+a degree. \fBmbmosaic\fP takes projected coordinates to be in meters, as
+they are in UTM. For a projection with coordinates in feet (some US State
+Plane systems, for example), give the spacing without units, in feet; it
+is then used as it is (the axis names of the grid still say meters).
 By default, the grid spacing is calculated from
 the grid bounds and the grid dimensions. When the user
 uses the \fB\-E\fP option to set the cell spacings, the

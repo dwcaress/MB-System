@@ -230,6 +230,69 @@ class MbmosaicTest(unittest.TestCase):
       clip, _ = cells(tmpdir, 'clip')
       self.assertEqual(clip, plain)
 
+  def testGridSpacingUnits(self):
+    # -E takes one value for both directions, the units after either value (also
+    # without a slash) and the unit names in any case; a projected grid (-J)
+    # converts every unit to meters. mbmosaic used to ignore -E with one value,
+    # read the units by their first letter ("minutes" as meters, "ARCSEC" as
+    # degrees) and use the values of a projected grid as meters whatever their
+    # units
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--priority-range=1',
+           '--bounds=-120.0121/-120.0108/39.2139/39.2155', '--grid-format=1']
+
+    def grid(tmpdir, options):
+      # the grid without the two header lines that name the user and the time
+      output = subprocess.check_output(cmd + options + ['--output=grid'], stderr=subprocess.STDOUT,
+                                       cwd=tmpdir).decode()
+      with open(os.path.join(tmpdir, 'grid.asc')) as asc:
+        return asc.read().split('\n')[2:], output
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      # geographic grids
+      meters, _ = grid(tmpdir, ['--grid-spacing=10/10/meters'])
+      self.assertEqual(meters[0].split(), ['12', '19'])
+      for option in ('--grid-spacing=10', '--grid-spacing=10/m', '--grid-spacing=10m', '--grid-spacing=10/10m',
+                     '--grid-spacing=0.01/0.01/KM', '--grid-spacing=0.01/0.01km', '--grid-spacing=10/10/Metres'):
+        self.assertEqual(grid(tmpdir, [option])[0], meters, option)
+      arcsec, _ = grid(tmpdir, ['--grid-spacing=0.3/0.3/arcsec'])
+      self.assertNotEqual(arcsec[0], meters[0])
+      for option in ('--grid-spacing=0.3/arcsec', '--grid-spacing=0.3/0.3/ARCSEC', '--grid-spacing=0.3/0.3/sec',
+                     '--grid-spacing=0.005/0.005/minutes'):
+        self.assertEqual(grid(tmpdir, [option])[0], arcsec, option)
+
+      # an unknown word is read as before, by its first letter, with a warning
+      unknown, output = grid(tmpdir, ['--grid-spacing=10/10/metric'])
+      self.assertEqual(unknown, meters)
+      self.assertIn('units "metric" (-E) are not known; read as meters', output)
+
+      # projected grids: every unit is converted to meters, angles at the central
+      # latitude; 0.36 arcsec are about 8.6 m east-west and 11.1 m north-south
+      projected = ['--projection=UTM10N']
+      meters, _ = grid(tmpdir, projected + ['--grid-spacing=10/10/meters'])
+      for option in ('--grid-spacing=10', '--grid-spacing=0.01/0.01/km', '--grid-spacing=0.01/km',
+                     '--grid-spacing=0.01/0.01km',
+                     '--grid-spacing=32.808398950131235/32.808398950131235/feet'):
+        self.assertEqual(grid(tmpdir, projected + [option])[0], meters, option)
+      _, output = grid(tmpdir, projected + ['--grid-spacing=0.36/0.36/arcsec'])
+      lines = output.split('\n')
+      spacing = [line.split() for line in lines if line.startswith('Specified E') or line.startswith('Specified N')]
+      self.assertEqual([s[-1] for s in spacing], ['meters', 'meters'])
+      self.assertAlmostEqual(float(spacing[0][-2]), 8.6, delta=0.1)
+      self.assertAlmostEqual(float(spacing[1][-2]), 11.1, delta=0.1)
+
+      # an argument that cannot be read stops mbmosaic (it used to be ignored)
+      for option in ('--grid-spacing=abc', '--grid-spacing=10m/20m'):
+        result = subprocess.run(cmd + [option, '--output=refused'], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, cwd=tmpdir)
+        self.assertEqual(result.returncode, 9, option)
+        self.assertIn('Invalid grid spacing option: ' + option, result.stdout.decode())
+
 
 if __name__ == '__main__':
   unittest.main()
