@@ -148,10 +148,15 @@ void set_backend(Backend backend, RhiApi api) {
   current_backend = backend;
   current_api = api;
   backend_installed = false;
-  /* only the OpenGL backend sets OpenGL attributes: QRhi sets none */
+  /* the OpenGL backend sets its OpenGL attributes; QRhi sets none, except
+     the profile its OpenGL needs on macOS */
 #ifdef MBVQ_HAVE_GL
   if (backend == Backend::LegacyGL)
     gl_backend::configure();
+#endif
+#ifdef MBVQ_HAVE_RHI
+  if (backend == Backend::Rhi)
+    rhi_backend::configure(api);
 #endif
   install_backend();
 }

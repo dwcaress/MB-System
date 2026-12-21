@@ -345,7 +345,7 @@ class MbeditQtTest(unittest.TestCase):
     for grid in (depth, topography):
       script = os.path.join(d, "script.txt")
       with open(script, "w") as f:
-        f.write("open line.kmall 261 0 browse\nreference %s\n" % grid)
+        f.write("open line.kmall 261 0 browse\nreference \"%s\"\n" % grid)
         f.writelines("residual %d %d\n" % (i, j) for i in (5, 20, 35) for j in (S.NBEAMS // 4, S.NBEAMS // 2, 3 * S.NBEAMS // 4))
         f.write("quit\n")
       result = subprocess.run([self.program, "--replay=" + script], cwd=d, capture_output=True, text=True, errors="replace")

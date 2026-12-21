@@ -1,4 +1,4 @@
-.TH mbeditviz-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbeditviz-qt 1 "20 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbeditviz-qt\fP \- Bathymetry editor and patch test tool (Qt6 version).
 
@@ -110,9 +110,9 @@ API (Metal on macOS, Direct3D 11 on Windows, OpenGL on Linux); \fBmetal\fP,
 and that API where the platform has it, else with the platform's API;
 \fBlegacy-gl\fP draws with the legacy OpenGL drawing; \fBnull\fP draws
 nothing (for tests). \fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL
-drawing. On macOS QRhi cannot draw with OpenGL, whose context there lacks
-instancing: the views show the message described below, so there
-\fBopengl\fP is only for tests.
+drawing. On macOS it draws in an OpenGL 4.1 core profile context, since the
+legacy one lacks the instancing that QRhi's drawing needs; it is meant for
+tests there, Metal being the platform's API.
 .IP
 Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
 not listed above, the program draws with QRhi on every platform; a
@@ -238,7 +238,11 @@ picks, draws profiles, scales with flagged soundings, and colours the
 soundings by flag state, topography, sounding colour or amplitude. Its item
 Show Axes (not in the Motif mbeditviz), checked at the start, shows three
 arrows in the lower left corner of the view, pointing east (X, red), north
-(Y, green) and up (Z, blue); they turn with the soundings. East and north
+(Y, green) and up (Z, blue); they turn with the soundings, and each is as
+long as a step along its axis looks in the view, as the edges of the
+bounding box are: shorter where it is tilted towards or away from the
+viewer, and where it lies along the shorter side of a window that is not
+square (the soundings are stretched to the window's shape). East and north
 are those of the UTM grid that the soundings are shown in: away from the
 zone's central meridian, grid north differs from the true north of the map's
 arrows by the grid convergence. The Action
@@ -252,12 +256,12 @@ mode buttons sets their size, from 0.5 to 8 logical pixels in steps of 0.5
 (3 by default), times the screen's pixel ratio, for the whole program; it is
 not saved.
 
-Where the soundings are drawn with QRhi on Metal, Vulkan or Direct3D 12 and
-the 3D view is rotated, moved, zoomed or exaggerated with the mouse, a share
-of them (every second, fourth, eighth or sixteenth) is drawn while drawing
-all of them would be too slow for 60 frames a second; all are drawn again
-when the button is released. Editing with the left button always draws all
-of them, and so does an exaggeration on Vulkan and Direct3D 12, which writes
+Where the soundings are drawn with QRhi and the 3D view is rotated, moved,
+zoomed or exaggerated with the mouse, a share of them (every second, fourth,
+eighth or sixteenth) is drawn while drawing all of them would be too slow;
+all are drawn again when the button is released.
+Editing with the left button always draws all of them, and so does an
+exaggeration on OpenGL, Vulkan, Direct3D 11 and Direct3D 12, which writes
 their positions again at every step.
 
 .SH MOUSE BUTTONS ON LAPTOPS

@@ -127,28 +127,85 @@ double drag_budget_ms(double outside_ms);
 /* The GPU-time fallback. During a view's press (the map: a map mouse button
    down; the 3D soundings: a camera press, the middle or right button down
    and the left up) a frame is GPU-slow when its total (paint start to the
-   window's frameSubmitted) exceeds a frame of 60 Hz less the drag margin,
-   the paint's wait after render() is at least kGpuMinimumMs, and the total
-   without that wait stays under the same mark (else the CPU or the
-   composition fills the frame, which no level shortens). Each zoom's level
-   (the map's stride of the zoom; the soundings have one) has a rule of its
-   own (GpuFallback): kGpuSlowFrames GPU-slow frames in a row at a level of
-   that zoom mark the level there for the rest of the press, and its next
-   frames draw a coarser level; a step to a level coarser than the one last
-   marked there must cut the wait of the frames that marked it by
+   window's frameSubmitted) exceeds a mark, the frame's wait is at least a
+   least wait, and the total without that wait stays under the same mark
+   (else the CPU fills the frame, which no level shortens). Where the
+   paint's wait after render() holds the GPU's work (Metal, Vulkan,
+   Direct3D 12) that is the wait, the mark a frame of 60 Hz less the drag
+   margin (kGpuMarkMs) and the least wait kGpuMinimumMs; on OpenGL and
+   Direct3D 11 the input of GpuMeasure::Present (gpu_input()). Each zoom's
+   level (the map's stride of the zoom; the soundings have one) has a rule
+   of its own (GpuFallback): kGpuSlowFrames GPU-slow frames in a row at a
+   level of that zoom mark the level there for the rest of the press, and
+   its next frames draw a coarser level; a step to a level coarser than the
+   one last marked there must cut the wait of the frames that marked it by
    kGpuGainShare or more, or that zoom keeps its level. */
+constexpr double kGpuMarkMs = kDragFrameMs - kDragMarginMs;
 constexpr double kGpuMinimumMs = 4.0;
 constexpr int kGpuSlowFrames = 2;
 constexpr double kGpuGainShare = 0.1;
+/* where the present is measured, the frames whose wait may still hold the
+   work of frames drawn before them (GpuInput::lag) */
+constexpr int kGpuPresentLag = 2;
 
 /* The QRhi backends as plain values, for the rules that depend on them (the
    GPU-time fallback here; the soundings' chunks, chunk_use). The APIs whose
    offscreen frames wait for the GPU in endOffscreenFrame(): Metal, Vulkan
-   and Direct3D 12. On OpenGL and Direct3D 11 that wait is the driver's CPU
-   work for the frame, which no coarser level shortens, so the fallback acts
-   there only with a test's fake times (fake). */
+   and Direct3D 12, and every API with a test's fake times (fake). */
 enum class WaitApi { Null, OpenGL, Direct3D11, Direct3D12, Metal, Vulkan };
 bool gpu_wait_counts(WaitApi api, bool fake);
+
+/* How the GPU-time fallback measures a frame. Wait: the paint's wait after
+   render() is the frame's GPU work (gpu_wait_counts). Present: OpenGL and
+   Direct3D 11 end an offscreen frame without waiting for the GPU. The
+   driver's work for the frame (all of it with a software rasterizer such
+   as llvmpipe or WARP, where a coarser level shortens it) falls in that
+   end, in the paint, and in the window's composition and present after the
+   paint, which samples the view's texture; there the wait is the time from
+   the end of render() to the window's frameSubmitted. That wait also holds
+   the composition of the window's other widgets, which no level shortens
+   (a step that cuts no wait stops the zoom: the gain check), and on a GPU
+   that works behind the CPU, the work of frames before it (the lag). None:
+   no frame counts (Null without fake times). A test's switch (present)
+   measures as on OpenGL and Direct3D 11 on any API; otherwise fake times
+   measure as where the paint waits. */
+enum class GpuMeasure { None, Wait, Present };
+GpuMeasure gpu_measure(WaitApi api, bool fake, bool present);
+/* the mark of a GPU-slow frame's total where the present is measured, for a
+   display that refreshes refresh_hz times a second (60 outside 10 to 1000):
+   the longer of a frame of 60 Hz and the refresh period, plus half a period.
+   A frame that waits for the refresh takes whole periods, so past the mark
+   it has missed one: 25 ms at 60 Hz, 20.8 ms at 120 Hz, 50 ms at 30 Hz. */
+double present_mark_ms(double refresh_hz);
+
+/* A measured frame's input to the GPU-time fallback: its wait and total
+   (ms), the mark the total must exceed, the least wait of a GPU-slow frame,
+   and the frames after a change of level or zoom, or after a frame whose
+   wait held uploads, whose wait may still hold the work of frames drawn
+   before them, which neither count nor reset (lag). */
+struct GpuInput {
+  double wait_ms = 0.0;
+  double total_ms = 0.0;
+  double mark_ms = kGpuMarkMs;
+  double least_wait_ms = kGpuMinimumMs;
+  int lag = 0;
+};
+/* The input of a frame measured as measure says: paint_wait_ms the paint's
+   wait after render(), after_ms the time from the end of render() to the
+   frame's end (the window's submission, or endOffscreenFrame() offscreen),
+   total_ms from the frame's start to that end; a test's fake wait and total
+   (< 0: none) replace the measured ones, a fake wait also inside the total;
+   refresh_hz the refresh rate of the view's screen (0 offscreen). Wait: the
+   paint's wait, kGpuMarkMs, kGpuMinimumMs, no lag. Present: after_ms, the
+   mark of present_mark_ms(), as least wait the longer of a frame of 60 Hz
+   and the refresh period (the present's own wait for the refresh lasts up
+   to a period, so a shorter wait may hold no GPU work at all: a frame whose
+   CPU part ends past a refresh waits for the next one, and no level
+   shortens that; nor is a wait under a frame of 60 Hz taken as what made
+   the frame miss 60 Hz), and kGpuPresentLag frames of lag (a present can
+   wait for the frames before it, so its wait can hold their work). */
+GpuInput gpu_input(GpuMeasure measure, double paint_wait_ms, double after_ms, double total_ms, double fake_wait_ms,
+                   double fake_total_ms, double refresh_hz);
 
 /* the compute group size of the soundings' splat passes
    (shaders/mbvq_splat_*.comp, local_size_x): a backend whose limits are
@@ -241,16 +298,22 @@ SplatBlock splat_block(const SplatFrame &frame, SplatPass pass, int first = 0, i
    test), as long as they admit no finer level again in the press: a finer
    level they admit after two GPU-slow frames at a coarser one is marked
    too, without a judged step, so budgets that relax in such steps can take
-   the zoom further, up to the coarsest level. The caller feeds the frames
+   the zoom further, up to the coarsest level. Where the input has a lag,
+   that many frames after a change of the level or zoom drawn, or after a
+   skipped frame, neither count nor reset, so that a wait that still holds
+   the work of earlier frames judges no level. The caller feeds the frames
    of a press only, and calls start() at each press. */
 class GpuFallback {
  public:
   explicit GpuFallback(int coarsest) : coarsest_(coarsest) { start(); }
   /* a press starts: no level marked, nothing counted, at every zoom */
   void start();
-  /* a frame of the press drawn at level, its paint's wait and its total
-     (ms), at the zoom's level (0 to kLevels - 1, others clamped); skipped:
-     its wait holds uploads (GPU copies), so it neither counts nor resets */
+  /* a frame of the press drawn at level, with its input (gpu_input()), at
+     the zoom's level (0 to kLevels - 1, others clamped); skipped: its wait
+     holds uploads (GPU copies), so it neither counts nor resets */
+  void frame(int level, const GpuInput &input, bool skipped = false, int zoom = 0);
+  /* the same with a wait and total judged as where the paint waits (no
+     lag) */
   void frame(int level, double wait_ms, double total_ms, bool skipped = false, int zoom = 0);
   /* the levels marked at a zoom, bit l for level l */
   unsigned marks(int zoom = 0) const;
@@ -259,8 +322,10 @@ class GpuFallback {
   /* a step at a zoom did not cut the wait: no more marks there in this
      press */
   bool stuck(int zoom = 0) const;
-  /* a GPU-slow frame, by its wait and total */
-  static bool slow(double wait_ms, double total_ms);
+  /* a GPU-slow frame, by its wait, total, mark and least wait */
+  static bool slow(double wait_ms, double total_ms, double mark_ms = kGpuMarkMs,
+                   double least_wait_ms = kGpuMinimumMs);
+  static bool slow(const GpuInput &input);
 
  private:
   /* the rule at one zoom's level */
@@ -277,6 +342,11 @@ class GpuFallback {
 
   int coarsest_;
   Zoom zooms_[kLevels];
+  /* the level and zoom of the press's last frame (-1: none yet), and the
+     frames still to pass over after a change or a skipped frame */
+  int last_level_ = -1;
+  int last_zoom_ = -1;
+  int settle_ = 0;
 };
 
 /* The stride of the zoom: 1 where a stride-1 cell covers kCellPixels

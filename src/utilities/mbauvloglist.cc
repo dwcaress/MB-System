@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
 					help = true;
 				}
 				else if (strcmp("altitude-file", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", altitude_file);
+					snprintf(altitude_file, sizeof(altitude_file), "%s", optarg);
 					altitude_merge = true;
 				}
 				else if (strcmp("angles-degrees", options[option_index].name) == 0) {
@@ -323,13 +323,13 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%d", &decimate);
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", file);
+					snprintf(file, sizeof(file), "%s", optarg);
 				}
 				else if (strcmp("lonflip", options[option_index].name) == 0) {
 					sscanf(optarg, "%d", &lonflip);
 				}
 				else if (strcmp("nav-file", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", nav_file);
+					snprintf(nav_file, sizeof(nav_file), "%s", optarg);
 					nav_merge = true;
 				}
 				else if (strcmp("output-field", options[option_index].name) == 0) {
@@ -398,7 +398,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'A':
 			case 'a':
-				sscanf(optarg, "%1023s", altitude_file);
+				snprintf(altitude_file, sizeof(altitude_file), "%s", optarg);
 				altitude_merge = true;
 				break;
 			case 'C':
@@ -415,7 +415,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", file);
+				snprintf(file, sizeof(file), "%s", optarg);
 				break;
 			case 'L':
 			case 'l':
@@ -431,7 +431,7 @@ int main(int argc, char **argv) {
 			}
 			case 'N':
 			case 'n':
-				sscanf(optarg, "%1023s", nav_file);
+				snprintf(nav_file, sizeof(nav_file), "%s", optarg);
 				nav_merge = true;
 				break;
 			case 'O':

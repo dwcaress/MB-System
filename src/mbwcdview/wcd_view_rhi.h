@@ -33,13 +33,19 @@
 #include "WcdView.h"
 #include "wcd_plot.h"
 
+class QLabel;
+
 namespace wcd {
 
 class SwathRhi;
 
 /* the swath drawn with QRhi, with the API of the renderer's choice and
    start-up check (rhi_api(), wcd_plot.h), and the axes with QPainter in a
-   transparent widget on top */
+   transparent widget on top. A swath that cannot be drawn (no QRhi for the
+   view's window, a pipeline that cannot be made, a frame without a render
+   target) shows a label saying so and writes one line per process to
+   stderr; where the program set a failure parent (set_failure_parent(),
+   wcd_plot.h), the first renderFailed also brings one message over it. */
 class RhiSwathView : public QRhiWidget, public SwathDrawing {
   Q_OBJECT
 
@@ -59,8 +65,14 @@ class RhiSwathView : public QRhiWidget, public SwathDrawing {
   void resizeEvent(QResizeEvent *event) override;
 
  private:
+  /* the label over the view and the line on stderr; a working swath hides it */
+  void showFailure();
+  void hideFailure();
+
   WcdPlot &plot_;
   QWidget *overlay_;
+  /* over the view, made at the first failure */
+  QLabel *failure_ = nullptr;
   QRhi *rhi_ = nullptr;  // the QRhi of swath_
   QSet<QRhi *> seen_;    // every QRhi this view met that is still alive
   std::unique_ptr<SwathRhi> swath_;

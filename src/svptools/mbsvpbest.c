@@ -218,7 +218,9 @@ static int check_datalist(int verbose, const char *path, const char **active, in
       continue;
     mb_path full;
     bool fits = true;
-    if (child[0] == '/' || strrchr(resolved, '/') == NULL) {
+    /* the folder of the list ends at its last separator ('\\' too on Windows) */
+    const char *base = mbsvp_basename(resolved);
+    if (mbsvp_is_absolute(child) || base == resolved) {
       fits = strlen(child) < sizeof(full);
       if (fits)
         strcpy(full, child);
@@ -226,7 +228,7 @@ static int check_datalist(int verbose, const char *path, const char **active, in
     else {
       mb_path dir;
       strcpy(dir, resolved);
-      *strrchr(dir, '/') = '\0';
+      dir[base - resolved - 1] = '\0';
       fits = mbsvp_join(full, sizeof(full), dir, child);
     }
     if (!fits) {

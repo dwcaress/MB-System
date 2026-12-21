@@ -227,7 +227,7 @@ static bool mbba_read(const char *path, std::vector<struct mbba_window> &windows
 				window.data = value;
 		}
 		else if (strncmp(line, "# file:", 7) == 0) {
-			if (sscanf(line + 7, "%1023s", value) == 1)
+			if (sscanf(line + 7, " %1023[^\r\n]", value) == 1)
 				window.file = value;
 		}
 		else if (strncmp(line, "# time:", 7) == 0) {

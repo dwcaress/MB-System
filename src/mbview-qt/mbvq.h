@@ -52,10 +52,11 @@ class SoundingsWidget;
    call choose_backend() (after take_renderer_option()),
    set_backend_from_environment() or set_backend() in main() before creating
    the QApplication, because the OpenGL backend sets the default surface
-   format there. Then, after the QApplication and before the first widget,
-   check_renderer() confirms the QRhi API that can draw here or ends the
-   start, and after the QApplication's scope finish_renderer_check() makes a
-   restart it decided on. The check is optional: a host that skips it draws
+   format there, as QRhi does for its OpenGL on macOS. Then, after the
+   QApplication and before the first widget, check_renderer() confirms
+   the QRhi API that can draw here or ends the start, and after the
+   QApplication's scope finish_renderer_check() makes a restart it
+   decided on. The check is optional: a host that skips it draws
    as asked, and one that calls it without the argument copy of
    take_renderer_option() ends with status 14 where a restart would be due.
    Of the tests, only mbview_qt_choice_test calls it, with its hooks. The

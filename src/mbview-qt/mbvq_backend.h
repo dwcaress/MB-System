@@ -145,6 +145,10 @@ AxesPainter *view_axes(QWidget *view);
 
 #ifdef MBVQ_HAVE_RHI
 namespace rhi_backend {
+/* on macOS with the OpenGL API: set the default surface format to the 4.1
+   core profile, since the legacy 2.1 context there has no instancing;
+   nothing otherwise. Before QApplication exists */
+void configure(RhiApi api);
 void install();
 QWidget *create_map_view(size_t instance, QWidget *parent);
 QWidget *create_profile_view(size_t instance, QWidget *parent);

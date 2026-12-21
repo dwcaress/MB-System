@@ -4879,6 +4879,21 @@ associated fast navigation file (\fI.fnv\fP suffix; see
 
 \---------------------------------------------------------
 .br
+char *\fBmb_shell_quote\fP(
+ 		const char \fI*text\fP,
+ 		char \fI*out\fP,
+ 		size_t \fIsize\fP);
+
+The function \fBmb_shell_quote\fP copies \fItext\fP, typically a
+file path that may contain blanks, into the buffer \fIout\fP of
+\fIsize\fP bytes, quoted as one argument for the shell that
+\fBsystem\fP() runs: in single quotes for the POSIX shell (an
+embedded single quote is written as '\\'') and in double quotes for
+cmd.exe on Windows. It returns \fIout\fP, or NULL if the quoted
+text does not fit or, on Windows, \fItext\fP contains a double quote.
+
+\---------------------------------------------------------
+.br
 int \fBmb_make_info\fP(
  		int \fIverbose\fP,
  		bool \fIforce\fP,
@@ -4891,8 +4906,10 @@ the \fI.inf\fP, \fI.fbt\fP, and \fI.fnv\fP ancillary files
 associated with the swath data file \fIfile\fP against the
 modification time of \fIfile\fP itself, and regenerates any that
 are missing or out of date by invoking \fBmbinfo\fP (for the
-\fI.inf\fP file) and \fBmbcopy\fP (for the \fI.fbt\fP and
-\fI.fnv\fP files) as subprocesses. If \fIforce\fP is true, the
+\fI.inf\fP file), \fBmbcopy\fP (for the \fI.fbt\fP file) and
+\fBmblist\fP (for the \fI.fnv\fP file) as subprocesses, with the
+file paths quoted by \fBmb_shell_quote\fP so that they may contain
+blanks. If \fIforce\fP is true, the
 ancillary files are regenerated unconditionally.
 
 \---------------------------------------------------------

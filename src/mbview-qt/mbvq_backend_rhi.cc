@@ -49,6 +49,9 @@
  *   failure parent (set_failure_parent(), mbvq.h), the first renderFailed
  *   after that (a view whose window has no QRhi) also brings one message
  *   over that parent, queued after the paint or grab.
+ * - On macOS the OpenGL API asks for the 4.1 core profile before the
+ *   QApplication exists (configure()): the legacy 2.1 context that macOS
+ *   makes without a profile has no instancing.
  * - While a map mouse button is down the terrain is planned within the drag
  *   budget; after the last release the view asks for a frame without it.
  *   The views share their buttons (rhi::set_map_buttons): while a button is
@@ -81,7 +84,9 @@
 #include <QPaintEvent>
 #include <QResizeEvent>
 #include <QRhiWidget>
+#include <QScreen>
 #include <QSet>
+#include <QSurfaceFormat>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -326,7 +331,9 @@ void RhiView::resizeEvent(QResizeEvent *event) {
 void RhiView::paintEvent(QPaintEvent *event) {
   /* QRhiWidget ends the offscreen frame after render() and waits for it, so
      the time from the end of render() to the end of the paint is the
-     frame's GPU work where the API waits there. Only a paint that ran this
+     frame's GPU work where the API waits there (on OpenGL and Direct3D 11
+     the fallback measures up to the window's submission, against a mark
+     from the refresh rate of the view's screen). Only a paint that ran this
      view's render() counts: Qt's early returns, the view's own, and a grab
      (render() outside a paint) do not. The renderer may be another after
      the paint (a failure, a new QRhi). */
@@ -334,7 +341,7 @@ void RhiView::paintEvent(QPaintEvent *event) {
   QRhiWidget::paintEvent(event);
   const double end = rhi::milliseconds(rhi::Clock::now());
   if (renderer_ != nullptr && renderer_->stats().render_begin_ms >= start)
-    renderer_->frame_painted(start, end);
+    renderer_->frame_painted(start, end, screen() != nullptr ? screen()->refreshRate() : 0.0);
 }
 
 bool RhiView::lost_release(QEvent *qevent) {
@@ -1072,6 +1079,23 @@ bool defer_draw(int view, size_t instance, int rez) {
 }
 
 }  // namespace
+
+void configure(RhiApi api) {
+#if defined(__APPLE__)
+  /* without a profile, macOS makes the legacy 2.1 context, in which every
+     view would refuse the QRhi; 4.1 core is the newest there. Qt needs a
+     core profile set before the QApplication, so that its own contexts
+     have it too and can share */
+  if (api == RhiApi::OpenGL) {
+    QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setVersion(4, 1);
+    format.setProfile(QSurfaceFormat::CoreProfile);
+    QSurfaceFormat::setDefaultFormat(format);
+  }
+#else
+  (void)api;
+#endif
+}
 
 void install() {
   /* no contexts to manage; terrain picks and 3D view bounds on the CPU */

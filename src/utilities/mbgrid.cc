@@ -62,6 +62,12 @@
 #include "mb_io.h"
 #include "mb_status.h"
 
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
+
 /* gridding algorithms */
 
 typedef enum {
@@ -710,14 +716,14 @@ int main(int argc, char **argv) {
           help = true;
         }
         else if (strcmp("input", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", filelist);
+          snprintf(filelist, sizeof(filelist), "%s", optarg);
         }
         else if (strcmp("projection", options[option_index].name) == 0) {
           sscanf(optarg, "%1023s", projection_pars);
           projection_pars_f = true;
         }
         else if (strcmp("background-data", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", backgroundfile);
+          snprintf(backgroundfile, sizeof(backgroundfile), "%s", optarg);
           if ((grdrasterid = (int)strtol(backgroundfile, NULL, 10)) <= 0)
             grdrasterid = -1;
         }
@@ -731,7 +737,7 @@ int main(int argc, char **argv) {
           use_NaN = true;
         }
         else if (strcmp("output", options[option_index].name) == 0) {
-          sscanf(optarg, "%1023s", fileroot);
+          snprintf(fileroot, sizeof(fileroot), "%s", optarg);
         }
         else if (strcmp("pings", options[option_index].name) == 0) {
           sscanf(optarg, "%d", &pings);
@@ -899,7 +905,7 @@ int main(int argc, char **argv) {
         break;
       case 'I':
       case 'i':
-        sscanf(optarg, "%1023s", filelist);
+        snprintf(filelist, sizeof(filelist), "%s", optarg);
         break;
       case 'J':
       case 'j':
@@ -908,7 +914,7 @@ int main(int argc, char **argv) {
         break;
       case 'K':
       case 'k':
-        sscanf(optarg, "%1023s", backgroundfile);
+        snprintf(backgroundfile, sizeof(backgroundfile), "%s", optarg);
         if ((grdrasterid = (int)strtol(backgroundfile, NULL, 10)) <= 0)
           grdrasterid = -1;
         break;
@@ -926,7 +932,7 @@ int main(int argc, char **argv) {
         break;
       case 'O':
       case 'o':
-        sscanf(optarg, "%1023s", fileroot);
+        snprintf(fileroot, sizeof(fileroot), "%s", optarg);
         break;
       case 'P':
       case 'p':
@@ -1166,6 +1172,9 @@ int main(int argc, char **argv) {
   char ofile[2*MB_PATH_MAXLINE+100] = "";
   char dfile[MB_PATH_MAXLINE] = "";
   char plot_cmd[(8*1024)] = "";
+  char qpath[4 * MB_PATH_MAXLINE] = "";
+  char qpath2[4 * MB_PATH_MAXLINE] = "";
+  char grdarg[3 * MB_PATH_MAXLINE + 100] = "";
   int plot_status;
 
   /* mbio read values */
@@ -1572,6 +1581,17 @@ int main(int argc, char **argv) {
     topofactor = 1.0;
   if (bathy_in_feet && (datatype == MBGRID_DATA_TOPOGRAPHY || datatype == MBGRID_DATA_BATHYMETRY))
     topofactor = topofactor / 0.3048;
+
+  /* check the grid dimensions: at least two cells in each direction, and no more
+     cells in the working grid than an int index can address */
+  if (xdim < 2 || ydim < 2 || (double)gxdim * (double)gydim > (double)std::numeric_limits<int>::max()) {
+    fprintf(outfp, "\nGrid dimensions not usable: %d x %d (working grid %d x %d)\n", xdim, ydim, gxdim, gydim);
+    fprintf(outfp, "A grid needs at least 2 x 2 cells and at most %d cells\n", std::numeric_limits<int>::max());
+    if (set_spacing)
+      fprintf(outfp, "Grid spacing: %g/%g %s (-E values without units are in meters)\n", dx_set, dy_set, units);
+    fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_PARAMETER);
+  }
 
   /* check that dx == dy for Arc ascii grid output */
   if (gridkind == MBGRID_ARCASCII && fabs(dx - dy) > MBGRID_TINY) {
@@ -2070,7 +2090,7 @@ int main(int argc, char **argv) {
     double bg_bnd[4] = {0.0, 0.0, 0.0, 0.0};
     int bg_registration = -1;
     int bg_gtype = -1;
-    snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdinfo -C %s", backgroundfile);
+    snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdinfo -C %s", shell_word(backgroundfile, qpath, sizeof(qpath)));
     if ((rfp = popen(plot_cmd, "r")) != nullptr) {
       char plot_stdout[MB_COMMENT_MAXLINE] = "";
       if (fgets(plot_stdout, MB_COMMENT_MAXLINE, rfp) != nullptr) {
@@ -2095,7 +2115,7 @@ int main(int argc, char **argv) {
     bool bg_projected = false;
     bool bg_same_projection = false;
     if (bg_gtype == 0) {
-      snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdinfo %s", backgroundfile);
+      snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdinfo %s", shell_word(backgroundfile, qpath, sizeof(qpath)));
       if ((rfp = popen(plot_cmd, "r")) != nullptr) {
         char plot_stdout[MB_COMMENT_MAXLINE];
         while (fgets(plot_stdout, MB_COMMENT_MAXLINE, rfp) != nullptr) {
@@ -2148,7 +2168,8 @@ int main(int argc, char **argv) {
     if (bg_gtype >= 0) {
       if (bg_registration == 1) {
         snprintf(backgroundfileuse, sizeof(backgroundfileuse), "tmpgrdsampleT%d.grd", pid);
-        snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdsample %s -G%s -T", backgroundfile, backgroundfileuse);
+        snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdsample %s -G%s -T", shell_word(backgroundfile, qpath, sizeof(qpath)),
+                 shell_word(backgroundfileuse, qpath2, sizeof(qpath2)));
         fprintf(stderr, "Executing: %s\n", plot_cmd);
         const int fork_status = system(plot_cmd);
         if (fork_status != 0) {
@@ -2228,7 +2249,7 @@ int main(int argc, char **argv) {
 
     /* resample extracted grid to have similar resolution as working grid */
     snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdsample %s -Gtmpgrdsample%d.grd -R%.12f/%.12f/%.12f/%.12f -I%.12f/%.12f",
-             backgroundfileuse, pid, sample_bnd[0], sample_bnd[1], sample_bnd[2], sample_bnd[3], sample_dx, sample_dy);
+             shell_word(backgroundfileuse, qpath, sizeof(qpath)), pid, sample_bnd[0], sample_bnd[1], sample_bnd[2], sample_bnd[3], sample_dx, sample_dy);
     fprintf(stderr, "Executing: %s\n", plot_cmd);
     int fork_status = system(plot_cmd);
     if (fork_status != 0) {
@@ -2411,8 +2432,9 @@ int main(int argc, char **argv) {
     int sclip = std::max(gxdim, gydim);
 
     /* allocate memory for additional arrays */
-    /* status &= */ mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
-    /* status &= */ mb_mallocd(verbose, __FILE__, __LINE__, sxdim * sydim * sizeof(double), (void **)&gridsmall, &error);
+    status = mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
+    if (status == MB_SUCCESS)
+      status = mb_mallocd(verbose, __FILE__, __LINE__, sxdim * sydim * sizeof(double), (void **)&gridsmall, &error);
 
     /* if error initializing memory then quit */
     if (error != MB_ERROR_NO_ERROR) {
@@ -2788,7 +2810,7 @@ int main(int argc, char **argv) {
     /* read in data */
     fprintf(outfp, "\nDoing second pass to generate final grid...\n");
     ndata = 0;
-    if (mb_datalist_open(verbose, &datalist, dfile, look_processed, &error) != MB_SUCCESS) {
+    if (mb_datalist_open(verbose, &datalist, filelist, look_processed, &error) != MB_SUCCESS) {
       error = MB_ERROR_OPEN_FAIL;
       fprintf(outfp, "\nUnable to open data list file: %s\n", filelist);
       fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
@@ -3235,6 +3257,16 @@ int main(int argc, char **argv) {
 
     /* allocate memory for additional arrays */
     status = mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
+
+    /* if error initializing memory then quit */
+    if (error != MB_ERROR_NO_ERROR) {
+      char *message = nullptr;
+      mb_error(verbose, error, &message);
+      fprintf(outfp, "\nMBIO Error allocating data arrays:\n%s\n", message);
+      fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+      mb_memory_clear(verbose, &memclear_error);
+      exit(error);
+    }
 
     /* initialize arrays */
     for (int i = 0; i < gxdim; i++)
@@ -5899,7 +5931,7 @@ int main(int argc, char **argv) {
     /* read in data */
     fprintf(outfp, "\nDoing second pass to generate final grid...\n");
     ndata = 0;
-    if (mb_datalist_open(verbose, &datalist, dfile, look_processed, &error) != MB_SUCCESS) {
+    if (mb_datalist_open(verbose, &datalist, filelist, look_processed, &error) != MB_SUCCESS) {
       error = MB_ERROR_OPEN_FAIL;
       fprintf(outfp, "\nUnable to open data list file: %s\n", filelist);
       fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
@@ -7152,11 +7184,14 @@ int main(int argc, char **argv) {
     strcpy(ofile, fileroot);
     strcat(ofile, ".grd");
     if (datatype == MBGRID_DATA_BATHYMETRY) {
-      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -C -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, zlabel);
+      snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -C -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, zlabel);
     } else if (datatype == MBGRID_DATA_TOPOGRAPHY) {
-      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -C -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, zlabel);
+      snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -C -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, zlabel);
     } else { // if (datatype == MBGRID_DATA_AMPLITUDE || datatype == MBGRID_DATA_SIDESCAN) {
-      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, zlabel);
+      snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, zlabel);
     }
     if (verbose) {
       fprintf(outfp, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
@@ -7170,7 +7205,8 @@ int main(int argc, char **argv) {
     /* execute mbm_grdplot */
     strcpy(ofile, fileroot);
     strcat(ofile, "_num.grd");
-    snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, nlabel);
+    snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+    snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, nlabel);
     if (verbose) {
       fprintf(outfp, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
     }
@@ -7182,7 +7218,8 @@ int main(int argc, char **argv) {
     /* execute mbm_grdplot */
     strcpy(ofile, fileroot);
     strcat(ofile, "_sd.grd");
-    snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, sdlabel);
+    snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+    snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, sdlabel);
     if (verbose) {
       fprintf(outfp, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
     }
@@ -7193,8 +7230,9 @@ int main(int argc, char **argv) {
 
     /* execute mbm_grdplot for the CUBE hypothesis grids */
     if (grid_mode == MBGRID_CUBE) {
-      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s_nhyp.grd%s -G1 -W1/2 -V -L\"File %s_nhyp.grd - %s:%s\"",
-               fileroot, gridkindstring, fileroot, title, "Number of CUBE Hypotheses");
+      snprintf(grdarg, sizeof(grdarg), "%s_nhyp.grd%s", fileroot, gridkindstring);
+      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s_nhyp.grd - %s:%s\"",
+               shell_word(grdarg, qpath, sizeof(qpath)), fileroot, title, "Number of CUBE Hypotheses");
       if (verbose) {
         fprintf(outfp, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
       }
@@ -7202,8 +7240,9 @@ int main(int argc, char **argv) {
       if (plot_status == -1) {
         fprintf(outfp, "\nError executing mbm_grdplot on output file %s_nhyp.grd\n", fileroot);
       }
-      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s_strength.grd%s -G1 -W1/2 -V -L\"File %s_strength.grd - %s:%s\"",
-               fileroot, gridkindstring, fileroot, title, "CUBE Hypothesis Strength");
+      snprintf(grdarg, sizeof(grdarg), "%s_strength.grd%s", fileroot, gridkindstring);
+      snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s_strength.grd - %s:%s\"",
+               shell_word(grdarg, qpath, sizeof(qpath)), fileroot, title, "CUBE Hypothesis Strength");
       if (verbose) {
         fprintf(outfp, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
       }

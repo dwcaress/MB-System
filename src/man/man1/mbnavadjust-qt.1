@@ -1,4 +1,4 @@
-.TH mbnavadjust-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbnavadjust-qt 1 "21 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbnavadjust-qt\fP \- Interactive adjustment of the navigation of swath sonar surveys, using the bathymetry where the surveys overlap.
 
@@ -135,9 +135,9 @@ where the platform has it, else with the platform's API; \fBlegacy-gl\fP
 draws with the legacy OpenGL drawing, the original OpenGL drawing code of
 \fBmbview\fP in an OpenGL 2.1 compatibility context; \fBnull\fP draws nothing
 (for tests). \fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On
-macOS QRhi cannot draw with OpenGL, whose context there lacks instancing: the
-map shows the message described below, so there \fBopengl\fP is only for
-tests.
+macOS it draws in an OpenGL 4.1 core profile context, since the legacy one
+lacks the instancing that QRhi's drawing needs; it is meant for tests there,
+Metal being the platform's API.
 .IP
 Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
 not listed above, the program draws with QRhi on every platform; a

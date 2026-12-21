@@ -41,6 +41,32 @@ class MbGridTest(unittest.TestCase):
     self.addCleanup(os.environ.__setitem__, 'PATH', path)
     os.environ['PATH'] = os.path.abspath('../../src/utilities') + os.pathsep + path
 
+  def testClipWideGrid(self):
+    # mb_zgrid tested whether a sounding lies inside the grid with an int product that
+    # overflows on grids more than 92680 cells wide or tall: on this 100000 x 5 cell grid
+    # it dropped the soundings in columns 31224 to 68777, and -C interpolated no cell
+    # near them
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+           '--dimensions=100000/5', '--output-format=1']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      subprocess.check_output(cmd + ['--output=data'], stderr=subprocess.STDOUT, cwd=tmp)
+      subprocess.check_output(cmd + ['--clip=200/2', '--output=clip'], stderr=subprocess.STDOUT, cwd=tmp)
+      data = read_ascii_grid(os.path.join(tmp, 'data.asc'))
+      clip = read_ascii_grid(os.path.join(tmp, 'clip.asc'))
+
+    # the grids are stored column by column, 5 cells per column: columns 32000 to 67999
+    middle = range(32000 * 5, 68000 * 5)
+    ndata = sum(1 for m in middle if data[m] < 99990.0)
+    nset = sum(1 for m in middle if clip[m] < 99990.0)
+    self.assertGreater(ndata, 10)
+    self.assertGreater(nset, 100 * ndata)
+
   def testNoArgs(self):
     cmd = [self.cmd]
     output = subprocess.check_output(cmd, stderr=subprocess.STDOUT).decode()
@@ -78,6 +104,41 @@ class MbGridTest(unittest.TestCase):
     self.assertIn('dbg2', output)
     self.assertIn('lonflip', output)
     self.assertIn('minormax_weighted_mean_threshold:', output)
+
+  def testGridDimensions(self):
+    # a grid needs at least 2 x 2 cells and at most as many cells as an int can
+    # index; other grids are refused with status 12 (MB_ERROR_BAD_PARAMETER)
+    # before the grid arrays are allocated
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155',
+           '--output-format=1']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      # a cell size in degrees given without units is in meters: 6e-05 m cells,
+      # about 1.9 million x 3 million of them; counts like this or 65536 x 65537
+      # overflowed an int, and mbgrid crashed or could not allocate its arrays;
+      # 1 x 1 cells made a grid with an infinite cell size
+      for option in ('--spacing=0.00006/0.00006', '--dimensions=65536/65537', '--dimensions=1/1'):
+        result = subprocess.run(cmd + [option, '--output=refused'], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, cwd=tmp)
+        output = result.stdout.decode()
+        self.assertEqual(result.returncode, 12, option)
+        self.assertIn('Grid dimensions not usable', output)
+        if option.startswith('--spacing'):
+          self.assertIn('-E values without units are in meters', output)
+      self.assertFalse(os.path.exists(os.path.join(tmp, 'refused.asc')))
+
+      # with its units the same cell size makes a 23 x 28 grid from the data
+      subprocess.check_output(cmd + ['--spacing=0.00006/0.00006/degrees', '--output=degrees'],
+                              stderr=subprocess.STDOUT, cwd=tmp)
+      values = read_ascii_grid(os.path.join(tmp, 'degrees.asc'))
+      self.assertEqual(len(values), 23 * 28)
+      self.assertGreater(sum(1 for v in values if v < 99990.0), 20)
 
   def testCubeInvalidOption(self):
     cmd = [self.cmd, '-F9', '--cube-order=4']
@@ -248,6 +309,24 @@ class MbGridTest(unittest.TestCase):
                               stderr=subprocess.STDOUT, cwd=tmp)
       self.assertEqual(0, result.returncode)
       self.assertIn('Predicted surface set at', result.stdout.decode())
+
+  def testFootprintGriddingOutputInSubfolder(self):
+    # the second pass of -F5, -F7 and -F8 must read the input datalist, not
+    # the output datalist, whose relative entries do not resolve from its folder
+    if not os.path.exists(self.synthetic):
+      self.skipTest('mbcube_synthetic not built')
+    with tempfile.TemporaryDirectory() as tmp:
+      subprocess.check_output([self.synthetic, os.path.join(tmp, 'flat.mb71'), 'flat', '100', '0'])
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as f:
+        f.write('flat.mb71 71\n')
+      os.mkdir(os.path.join(tmp, 'grids'))
+      for algorithm in ('5', '7', '8'):
+        cmd = [os.path.abspath(self.cmd), '-Idatalist.mb-1', '-Ogrids/flat' + algorithm, '-A1', '-G1',
+               '-F' + algorithm, '-E4/4/meters']
+        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmp).decode()
+        self.assertNotIn('\n0 total data points processed', output, algorithm)
+        values = read_ascii_grid(os.path.join(tmp, 'grids', 'flat' + algorithm + '.asc'))
+        self.assertGreater(len([v for v in values if v < 99990.0]), 0.5 * len(values), algorithm)
 
 
 if __name__ == '__main__':

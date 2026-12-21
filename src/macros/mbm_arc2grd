@@ -117,7 +117,7 @@ if (!$ofile)
 # if $nodata not specified get existing value from input file
 if (! $nodata)
 	{
-	$nodatastring = `grep nodata_value $ifile`;
+	$nodatastring = `grep nodata_value @{[shell_quote($ifile)]}`;
 	$nodata = $nodatastring =~ /"nodata_value\s+(\S+)/;
 	}
 
@@ -149,7 +149,7 @@ else
 $controlstring = "\"$xname/$yname/$zname/1/0/$nodata/$title/$remark\"";
 
 # run gmt grdconvert
-$cmd = "gmt grdconvert $ifile=ef $ofile -V";
+$cmd = "gmt grdconvert @{[shell_quote($ifile . '=ef')]} @{[shell_quote($ofile)]} -V";
 if ($verbose)
 	{
 	print "\nRunning gmt grdconvert...\n$cmd\n";
@@ -157,7 +157,7 @@ if ($verbose)
 `$cmd`;
 
 # run gmt grdedit
-$cmd = "gmt grdedit $ofile -V -D$controlstring";
+$cmd = "gmt grdedit @{[shell_quote($ofile)]} -V -D$controlstring";
 if ($verbose)
 	{
 	print "\nRunning gmt grdedit on $ofile...\n$cmd\n";
@@ -175,6 +175,15 @@ exit 0;
 ;# Usage:
 ;#      do Getopts('a:bc');  # -a takes arg. -b & -c not. Sets opt_* as a
 ;#                           #  side effect.
+
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
 
 sub Getopts {
     local($argumentative) = @_;

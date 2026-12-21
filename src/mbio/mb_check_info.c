@@ -47,6 +47,9 @@
 #include "mb_format.h"
 #include "mb_status.h"
 
+/* room for a shell command with two quoted file paths */
+#define MB_SHELL_COMMAND_MAXLINE (5 * MB_PATH_MAXLINE)
+
 /*--------------------------------------------------------------------*/
 int mb_check_info(int verbose, char *file, int lonflip, double bounds[4], bool *file_in_bounds, int *error) {
 	if (verbose >= 2) {
@@ -601,6 +604,47 @@ bool mb_should_make_fnv(int verbose, int format) {
 	return (result);
 }
 /*--------------------------------------------------------------------*/
+/* Quote one argument, such as a file path that may contain blanks, for
+ * the shell that system() runs: single quotes for the POSIX shell (an
+ * embedded single quote becomes '\\''), double quotes for cmd.exe on
+ * Windows. Returns out, or NULL if the quoted text does not fit in size
+ * bytes or, on Windows, the text contains a double quote. */
+char *mb_shell_quote(const char *text, char *out, size_t size) {
+	if (text == NULL || out == NULL || size == 0)
+		return (NULL);
+#ifdef _WIN32
+	const char quote = '"';
+#else
+	const char quote = '\'';
+#endif
+	size_t k = 0;
+	if (k + 1 >= size)
+		return (NULL);
+	out[k++] = quote;
+	for (const char *c = text; *c != '\0'; c++) {
+#ifdef _WIN32
+		if (*c == '"')
+			return (NULL);
+#else
+		if (*c == '\'') {
+			if (k + 4 >= size)
+				return (NULL);
+			memcpy(&out[k], "'\\''", 4);
+			k += 4;
+			continue;
+		}
+#endif
+		if (k + 1 >= size)
+			return (NULL);
+		out[k++] = *c;
+	}
+	if (k + 2 > size)
+		return (NULL);
+	out[k++] = quote;
+	out[k] = '\0';
+	return (out);
+}
+/*--------------------------------------------------------------------*/
 
 int mb_make_info(int verbose, bool force, char *file, int format, int *error) {
 	if (verbose >= 2) {
@@ -641,43 +685,61 @@ int mb_make_info(int verbose, bool force, char *file, int format, int *error) {
 
 	int status = MB_SUCCESS;
 	int shellstatus = 0;
+	char qfile[2 * MB_PATH_MAXLINE];
+	char qout[2 * MB_PATH_MAXLINE];
 
 	/* make new inf file if not there or out of date */
 	if (force || (datmodtime > 0 && datmodtime > infmodtime)) {
 		if (verbose >= 1)
 			fprintf(stderr, "\nGenerating inf file for %s\n", file);
-		char command[MB_PATH_MAXLINE];
-		sprintf(command, "mbinfo -F %d -I %s -G -N -O -M10/10", format, file);
-		if (verbose >= 2)
-			fprintf(stderr, "\t%s\n", command);
-		if ((shellstatus = system(command)) != 0)
-      status = MB_FAILURE;
+		char command[MB_SHELL_COMMAND_MAXLINE];
+		if (mb_shell_quote(file, qfile, sizeof(qfile)) == NULL
+		    || snprintf(command, sizeof(command), "mbinfo -F %d -I %s -G -N -O -M10/10", format, qfile)
+		       >= (int)sizeof(command))
+			status = MB_FAILURE;
+		else {
+			if (verbose >= 2)
+				fprintf(stderr, "\t%s\n", command);
+			if ((shellstatus = system(command)) != 0)
+				status = MB_FAILURE;
+		}
 	}
 
 	/* make new fbt file if not there or out of date */
 	if ((force || (datmodtime > 0 && datmodtime > fbtmodtime)) && mb_should_make_fbt(verbose, format)) {
 		if (verbose >= 1)
 			fprintf(stderr, "Generating fbt file for %s\n", file);
-		  char command[MB_PATH_MAXLINE];
-		  sprintf(command, "mbcopy -F %d/71 -I %s -D -O %s.fbt", format, file, file);
-		  if ((shellstatus = system(command)) != 0)
-        status = MB_FAILURE;
+		char command[MB_SHELL_COMMAND_MAXLINE];
+		if (mb_shell_quote(file, qfile, sizeof(qfile)) == NULL
+		    || mb_shell_quote(fbtfile, qout, sizeof(qout)) == NULL
+		    || snprintf(command, sizeof(command), "mbcopy -F %d/71 -I %s -D -O %s", format, qfile, qout)
+		       >= (int)sizeof(command))
+			status = MB_FAILURE;
+		else if ((shellstatus = system(command)) != 0)
+			status = MB_FAILURE;
 	}
 
 	/* make new fnv file if not there or out of date */
 	if ((force || (datmodtime > 0 && datmodtime > fnvmodtime)) && mb_should_make_fnv(verbose, format)) {
 		if (verbose >= 1)
 			fprintf(stderr, "Generating fnv file for %s\n", file);
-	  char command[MB_PATH_MAXLINE];
-    sprintf(command,  "echo \"## <yyyy mm dd hh mm ss.ssssss> <epoch seconds> "
-                      "<longitude (deg)> <latitude (deg)> <heading (deg)> <speed (km/hr)> "
-                      "<draft (m)> <roll (deg)> <pitch (deg)> <heave (m)> <portlon (deg)> "
-                      "<portlat (deg)> <stbdlon (deg)> <stbdlat (deg)>\"  > %s.fnv", file);
-	  if ((shellstatus = system(command)) != 0)
-      status = MB_FAILURE;
-	  sprintf(command, "mblist -F %d -I %s -O tMXYHScRPr=X=Y+X+Y -UN >> %s.fnv", format, file, file);
-	  if ((shellstatus = system(command)) != 0)
-      status = MB_FAILURE;
+		char command[MB_SHELL_COMMAND_MAXLINE];
+		if (mb_shell_quote(file, qfile, sizeof(qfile)) == NULL
+		    || mb_shell_quote(fnvfile, qout, sizeof(qout)) == NULL)
+			status = MB_FAILURE;
+		else {
+			if (snprintf(command, sizeof(command), "echo \"## <yyyy mm dd hh mm ss.ssssss> <epoch seconds> "
+			                  "<longitude (deg)> <latitude (deg)> <heading (deg)> <speed (km/hr)> "
+			                  "<draft (m)> <roll (deg)> <pitch (deg)> <heave (m)> <portlon (deg)> "
+			                  "<portlat (deg)> <stbdlon (deg)> <stbdlat (deg)>\"  > %s", qout)
+			    >= (int)sizeof(command)
+			    || (shellstatus = system(command)) != 0)
+				status = MB_FAILURE;
+			if (snprintf(command, sizeof(command), "mblist -F %d -I %s -O tMXYHScRPr=X=Y+X+Y -UN >> %s",
+			             format, qfile, qout) >= (int)sizeof(command)
+			    || (shellstatus = system(command)) != 0)
+				status = MB_FAILURE;
+		}
 	}
 
 	if (verbose >= 2) {

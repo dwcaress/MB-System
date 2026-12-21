@@ -56,6 +56,12 @@
 #include "mb_process.h"
 #include "mb_status.h"
 
+/* One shell word for system() or popen(): the text quoted, or the text itself
+   if it cannot be quoted (as before quoting was added) */
+static const char *shell_word(const char *text, char *out, size_t size) {
+  return mb_shell_quote(text, out, size) != nullptr ? out : text;
+}
+
 /* gridding algorithms */
 typedef enum {
     MBMOSAIC_SINGLE_BEST = 1,
@@ -428,6 +434,58 @@ int mbmosaic_get_footprint(int verbose, int mode, double beamwidth_xtrack, doubl
 		fprintf(stderr, "dbg2  Return values:\n");
 		for (int i = 0; i < 4; i++)
 			fprintf(stderr, "dbg2       footprint: x[%d]:%f y[%d]:%f\n", i, footprint->x[i], i, footprint->y[i]);
+		fprintf(stderr, "dbg2       error:           %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:          %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* A sample contributes to the cells whose centres lie inside its footprint. If no
+   cell centre in the candidate range ix1-ix2, iy1-iy2 lies inside the footprint (a
+   footprint smaller than a cell), ifall and jfall return the cell that contains the
+   sample position xpos, ypos, otherwise (or if that cell is outside the grid) -1. */
+int mbmosaic_get_footprint_fallback(int verbose, struct footprint *footprint, double xpos, double ypos, int ix1, int ix2,
+                                    int iy1, int iy2, const double *wbnd, double dx, double dy, int gxdim, int gydim,
+                                    int *ifall, int *jfall, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBmosaic function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
+		for (int i = 0; i < 4; i++)
+			fprintf(stderr, "dbg2       footprint: x[%d]:%f y[%d]:%f\n", i, footprint->x[i], i, footprint->y[i]);
+		fprintf(stderr, "dbg2       xpos:            %f\n", xpos);
+		fprintf(stderr, "dbg2       ypos:            %f\n", ypos);
+		fprintf(stderr, "dbg2       ix1 ix2:         %d %d\n", ix1, ix2);
+		fprintf(stderr, "dbg2       iy1 iy2:         %d %d\n", iy1, iy2);
+		fprintf(stderr, "dbg2       gxdim gydim:     %d %d\n", gxdim, gydim);
+	}
+
+	bool centre_inside = false;
+	for (int ii = ix1; ii <= ix2 && !centre_inside; ii++)
+		for (int jj = iy1; jj <= iy2 && !centre_inside; jj++)
+			if (mb_pr_point_in_quad(verbose, dx * ii + wbnd[0], dy * jj + wbnd[2], footprint->x, footprint->y, error))
+				centre_inside = true;
+
+	*ifall = -1;
+	*jfall = -1;
+	if (!centre_inside) {
+		const int ii = (int)floor((xpos - wbnd[0] + 0.5 * dx) / dx);
+		const int jj = (int)floor((ypos - wbnd[2] + 0.5 * dy) / dy);
+		if (ii >= 0 && ii < gxdim && jj >= 0 && jj < gydim) {
+			*ifall = ii;
+			*jfall = jj;
+		}
+	}
+
+	const int status = MB_SUCCESS;
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBmosaic function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       ifall:           %d\n", *ifall);
+		fprintf(stderr, "dbg2       jfall:           %d\n", *jfall);
 		fprintf(stderr, "dbg2       error:           %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:          %d\n", status);
@@ -1475,7 +1533,7 @@ int main(int argc, char **argv) {
 					}
 				}
 				else if (strcmp("input", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", filelist);
+					snprintf(filelist, sizeof(filelist), "%s", optarg);
 				}
 				else if (strcmp("projection", options[option_index].name) == 0) {
 					sscanf(optarg, "%1023s", projection_pars);
@@ -1491,7 +1549,7 @@ int main(int argc, char **argv) {
 					use_NaN = true;
 				}
 				else if (strcmp("output", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", fileroot);
+					snprintf(fileroot, sizeof(fileroot), "%s", optarg);
 				}
 				else if (strcmp("pings", options[option_index].name) == 0) {
 					sscanf(optarg, "%d", &pings);
@@ -1511,7 +1569,7 @@ int main(int argc, char **argv) {
 					sscanf(optarg, "%lf", &speedmin);
 				}
 				else if (strcmp("topography-grid", options[option_index].name) == 0) {
-					sscanf(optarg, "%1023s", topogridfile);
+					snprintf(topogridfile, sizeof(topogridfile), "%s", optarg);
 					usetopogrid = true;
 				}
 				else if (strcmp("directional-priority", options[option_index].name) == 0) {
@@ -1565,7 +1623,7 @@ int main(int argc, char **argv) {
 						}
 					}
 					if (priority_source == MBMOSAIC_PRIORITYTABLE_FILE) {
-						sscanf(optarg, "%1023s", pfile);
+						snprintf(pfile, sizeof(pfile), "%s", optarg);
 					}
 					else if (priority_source == MBMOSAIC_PRIORITYTABLE_60DEGREESUP) {
 						n_priority_angle = n_priority_angle_60degreesup;
@@ -1723,7 +1781,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'I':
 			case 'i':
-				sscanf(optarg, "%1023s", filelist);
+				snprintf(filelist, sizeof(filelist), "%s", optarg);
 				break;
 			case 'J':
 			case 'j':
@@ -1755,7 +1813,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'O':
 			case 'o':
-				sscanf(optarg, "%1023s", fileroot);
+				snprintf(fileroot, sizeof(fileroot), "%s", optarg);
 				break;
 			case 'P':
 			case 'p':
@@ -1779,7 +1837,7 @@ int main(int argc, char **argv) {
 				break;
 			case 'T':
 			case 't':
-				sscanf(optarg, "%1023s", topogridfile);
+				snprintf(topogridfile, sizeof(topogridfile), "%s", optarg);
 				usetopogrid = true;
 				break;
 			case 'U':
@@ -1844,7 +1902,7 @@ int main(int argc, char **argv) {
           }
         }
 				if (priority_source == MBMOSAIC_PRIORITYTABLE_FILE) {
-					sscanf(optarg, "%1023s", pfile);
+					snprintf(pfile, sizeof(pfile), "%s", optarg);
 				}
 				else if (priority_source == MBMOSAIC_PRIORITYTABLE_60DEGREESUP) {
 					n_priority_angle = n_priority_angle_60degreesup;
@@ -2322,6 +2380,17 @@ int main(int argc, char **argv) {
 		gbnd[3] + offy * dy,
 	};
 
+	/* check the grid dimensions: at least two cells in each direction, and no more
+	   cells in the working grid than an int index can address */
+	if (xdim < 2 || ydim < 2 || (double)gxdim * (double)gydim > (double)std::numeric_limits<int>::max()) {
+		fprintf(outfp, "\nGrid dimensions not usable: %d x %d (working grid %d x %d)\n", xdim, ydim, gxdim, gydim);
+		fprintf(outfp, "A grid needs at least 2 x 2 cells and at most %d cells\n", std::numeric_limits<int>::max());
+		if (set_spacing)
+			fprintf(outfp, "Grid spacing: %g/%g %s (-E values without units are in meters)\n", dx_set, dy_set, units);
+		fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_PARAMETER);
+	}
+
 	/* get data input bounds in lon lat */
 	if (!use_projection) {
 		bounds[0] = wbnd[0];
@@ -2636,7 +2705,7 @@ int main(int argc, char **argv) {
 
 	/* allocate memory for arrays */
 	double *grid = nullptr;
-	status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&grid, &error);
+	status = mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&grid, &error);
 	double *norm = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
 	double *maxpriority = nullptr;
@@ -2658,14 +2727,16 @@ int main(int argc, char **argv) {
 	float *output = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, xdim * ydim * sizeof(float), (void **)&output, &error);
 
-	/* if error initializing memory then quit */
-	if (error != MB_ERROR_NO_ERROR) {
+	/* if error initializing memory then quit: each successful mb_mallocd() call
+	   resets error, so test the combined status of the allocations */
+	if (status != MB_SUCCESS) {
+		error = MB_ERROR_MEMORY_FAIL;
 		char *message = nullptr;
 		mb_error(verbose, error, &message);
 		fprintf(outfp, "\nMBIO Error allocating data arrays:\n%s\n", message);
 		fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
 		mb_memory_clear(verbose, &error);
-		exit(error);
+		exit(MB_ERROR_MEMORY_FAIL);
 	}
 
 	/* initialize arrays */
@@ -3070,6 +3141,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], bathlon[ib], bathlat[ib], ix1,
+										                                ix2, iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3078,7 +3162,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > maxpriority[kgrid]) {
 													if (datatype == MBMOSAIC_DATA_AMPLITUDE)
 														grid[kgrid] = amp[ib];
@@ -3252,6 +3336,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], sslon[ib], sslat[ib], ix1, ix2,
+										                                iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3260,7 +3357,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > maxpriority[kgrid]) {
 													grid[kgrid] = ss[ib];
 													cnt[kgrid] = 1;
@@ -3314,6 +3411,8 @@ int main(int argc, char **argv) {
 	double clipvalue = NO_DATA_FLAG;
 	char ofile[2*MB_PATH_MAXLINE+100] = "";
 	char plot_cmd[4*MB_COMMENT_MAXLINE] = "";
+	char qpath[4 * MB_PATH_MAXLINE] = "";
+	char grdarg[3 * MB_PATH_MAXLINE + 100] = "";
 	int plot_status;
 
 
@@ -3637,6 +3736,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], bathlon[ib], bathlat[ib], ix1,
+										                                ix2, iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3645,7 +3757,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > 0.0 &&
 												    priorities[ib] >= maxpriority[kgrid] - priority_range) {
 													xx = wbnd[0] + ii * dx - bathlon[ib];
@@ -3832,6 +3944,19 @@ int main(int argc, char **argv) {
 										iy1 = std::max(iy1, 0);
 										iy2 = std::min(iy2, gydim - 1);
 
+										/* footprint smaller than a cell: use the cell that contains the sample */
+										int ifall;
+										int jfall;
+										mbmosaic_get_footprint_fallback(verbose, &footprints[ib], sslon[ib], sslat[ib], ix1, ix2,
+										                                iy1, iy2, wbnd, dx, dy, gxdim, gydim, &ifall, &jfall,
+										                                &error);
+										if (ifall >= 0) {
+											ix1 = std::min(ix1, ifall);
+											ix2 = std::max(ix2, ifall);
+											iy1 = std::min(iy1, jfall);
+											iy2 = std::max(iy2, jfall);
+										}
+
 										/* process if in region of interest */
 										for (int ii = ix1; ii <= ix2; ii++)
 											for (int jj = iy1; jj <= iy2; jj++) {
@@ -3840,7 +3965,7 @@ int main(int argc, char **argv) {
 												xx = dx * ii + wbnd[0];
 												yy = dy * jj + wbnd[2];
 												const int inside = mb_pr_point_in_quad(verbose, xx, yy, footprints[ib].x, footprints[ib].y,
-												                             &error);
+												                             &error) || (ii == ifall && jj == jfall);
 												if (inside && priorities[ib] > 0.0 &&
 												    priorities[ib] >= maxpriority[kgrid] - priority_range) {
 													xx = wbnd[0] + ii * dx - sslon[ib];
@@ -4554,11 +4679,13 @@ int main(int argc, char **argv) {
 		strcpy(ofile, fileroot);
 		strcat(ofile, ".grd");
 		if (datatype == MBMOSAIC_DATA_AMPLITUDE) {
-			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title,
+			snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title,
 			        zlabel);
 		}
 		else {
-			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title,
+			snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+			snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/4 -S -D -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title,
 			        zlabel);
 		}
 		if (verbose) {
@@ -4573,7 +4700,8 @@ int main(int argc, char **argv) {
 		/* execute mbm_grdplot */
 		strcpy(ofile, fileroot);
 		strcat(ofile, "_num.grd");
-		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, nlabel);
+		snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, nlabel);
 		if (verbose) {
 			fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
 		}
@@ -4585,7 +4713,8 @@ int main(int argc, char **argv) {
 		/* execute mbm_grdplot */
 		strcpy(ofile, fileroot);
 		strcat(ofile, "_sd.grd");
-		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", ofile, gridkindstring, ofile, title, sdlabel);
+		snprintf(grdarg, sizeof(grdarg), "%s%s", ofile, gridkindstring);
+		snprintf(plot_cmd, sizeof(plot_cmd), "mbm_grdplot -I%s -G1 -W1/2 -V -L\"File %s - %s:%s\"", shell_word(grdarg, qpath, sizeof(qpath)), ofile, title, sdlabel);
 		if (verbose) {
 			fprintf(stderr, "\nexecuting mbm_grdplot...\n%s\n", plot_cmd);
 		}

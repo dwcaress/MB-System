@@ -59,12 +59,6 @@ constexpr double kShaftRadius = 0.055;
 constexpr double kConeRadius = 0.14;
 constexpr double kConeLength = 0.32;
 constexpr double kBallRadius = 0.1;
-/* An arrow tilted towards or away from the viewer is drawn as if tilted
-   less, tan(shown tilt) = kDepth tan(tilt), so that the three look about as
-   long as each other: at least 97 % of an arrow up to a tilt of 60 degrees,
-   87 % at 75; only an arrow pointing within a few degrees of the line of
-   sight is much shorter (half at 5 degrees), down to its tip seen end on. */
-constexpr double kDepth = 0.15;
 /* the distance of two letters side by side, centre to centre, logical
    pixels */
 constexpr double kLetterGap = 12.0;
@@ -107,13 +101,17 @@ Vector unit(const Vector &a) {
   return length > 0.0 ? (1.0 / length) * a : a;
 }
 
-/* An axis as the triad shows it, from v, its unit eye direction: pointing
-   where the view shows the axis on the screen (stretched across and up as
-   the view stretches the scene), its tilt towards or away from the viewer
-   shrunk by kDepth; a unit vector, drawn without the stretch (Screen), so
-   that a stretch shortens no arrow. */
+/* An axis as the triad shows it, from v, its unit eye direction: a step of
+   one arrow along the axis as the view draws the scene (as the 3D soundings
+   view draws the edges of its box), stretched across and up the screen as
+   the view stretches its picture, towards or away from the viewer as it is.
+   So an arrow is as much shorter than kLength on the screen as a step along
+   its axis is in the view: tilted towards or away from the viewer, down to
+   its tip seen end on, or along the direction in which the view squeezes
+   its picture. Not a unit vector: it is at least the smaller pixel scale
+   long, and the arrow's shaft and cone keep their width (draw_arrow()). */
 Vector shown(const struct mbvq_axes &axes, const double v[3]) {
-  return unit({axes.across * v[0], axes.upward * v[1], kDepth * v[2]});
+  return {axes.across * v[0], axes.upward * v[1], v[2]};
 }
 
 /* eye coordinates, one arrow long, in the overlay's pixels, y down */
@@ -327,12 +325,15 @@ struct Axis {
   const char *label;
 };
 
-/* one arrow: a shaft and a cone, drawn far to near */
+/* one arrow: a shaft and a cone, drawn far to near, as long as its
+   direction d (shown()), their circles square to d and as wide as in an
+   arrow of kLength */
 void draw_arrow(QPainter &painter, double ratio, const Screen &screen, const Axis &axis) {
   const Vector d = axis.direction;
-  const Vector reference = std::fabs(d.z) < 0.9 ? Vector{0.0, 0.0, 1.0} : Vector{1.0, 0.0, 0.0};
-  const Vector u = unit(cross(d, reference));
-  const Vector w = cross(d, u);
+  const Vector n = unit(d);
+  const Vector reference = std::fabs(n.z) < 0.9 ? Vector{0.0, 0.0, 1.0} : Vector{1.0, 0.0, 0.0};
+  const Vector u = unit(cross(n, reference));
+  const Vector w = cross(n, u);
   const double base = 1.0 - kConeLength;
   double fraction = 0.0;
   const QPointF along = screen.direction(d, &fraction);
@@ -509,21 +510,21 @@ QRect axes_rect(QSize pixels, double ratio) {
   return QRect(margin, pixels.height() - margin - side, side, side);
 }
 
-/* A change c of a unit vector's component, or of a pixel scale, moves the
-   tip of an arrow by up to about kLength c / m logical pixels, m being the
-   least length of a direction before it is made a unit vector: in 3D the
-   smallest of the pixel scales and kDepth (shown()), whatever the axes'
-   directions; in 2D the smaller of the pixel scales and the length of north
-   on the screen (draw_north()), which is short where north points mostly
-   towards or away from the viewer, as near the edge of a globe (taken as at
-   least 0.02, where its direction is barely defined). A letter beyond the
-   tip turns with the arrow, which is at least 0.3 kLength long where the
-   letter follows its direction, so it moves by up to about twice that. */
+/* A change c of a unit vector's component, or of a pixel scale, moves an
+   arrow by up to about kLength c / m logical pixels, m being the least
+   length of a direction before it is made a unit vector: in 3D the smaller
+   of the pixel scales, the least length of an arrow's direction (shown()),
+   round which its shaft and cone are drawn (draw_arrow()), whatever the
+   axes' directions; in 2D the smaller of the pixel scales and the length of
+   north on the screen (draw_north()), which is short where north points
+   mostly towards or away from the viewer, as near the edge of a globe
+   (taken as at least 0.02, where its direction is barely defined). A letter
+   beyond the tip turns with the arrow, which is at least 0.3 kLength long
+   where the letter follows its direction, so it moves by up to about twice
+   that. */
 double axes_still(const struct mbvq_axes &axes, double ratio) {
   double least = std::min(axes.across, axes.upward);
-  if (axes.display_3d)
-    least = std::min(least, kDepth);
-  else
+  if (!axes.display_3d)
     least = std::min(least, std::max(std::hypot(axes.across * axes.north[0], axes.upward * axes.north[1]), 0.02));
   return kVisibleMove * least / (kLength * ratio);
 }

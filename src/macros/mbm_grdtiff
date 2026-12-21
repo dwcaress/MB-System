@@ -422,7 +422,7 @@ if ($ENV{"MB_IMG_VIEWER"})
 	}
 
 # see if data file is a grd file or a list of grdfiles
-@grdinfo = `gmt grdinfo $file_data 2>&1`;
+@grdinfo = `gmt grdinfo @{[shell_quote($file_data)]} 2>&1`;
 while (@grdinfo)
 	{
 	$line = shift @grdinfo;
@@ -451,7 +451,7 @@ else
 # see if intensity file is a grd file or a list of grdfiles
 if ($file_intensity)
 	{
-	@grdinfo = `gmt grdinfo $file_intensity 2>&1`;
+	@grdinfo = `gmt grdinfo @{[shell_quote($file_intensity)]} 2>&1`;
 	while (@grdinfo)
 		{
 		$line = shift @grdinfo;
@@ -511,16 +511,16 @@ if (!$bounds || !$zbounds || $zmode == 1)
 			}
 		if ($verbose > 0)
 			{
-			@grdinfo = `mbm_grdinfo -I$file_grd -R$bounds -V`;
+			@grdinfo = `mbm_grdinfo -I@{[shell_quote($file_grd)]} -R$bounds -V`;
 			}
 		else
 			{
-			@grdinfo = `mbm_grdinfo -I$file_grd -R$bounds`;
+			@grdinfo = `mbm_grdinfo -I@{[shell_quote($file_grd)]} -R$bounds`;
 			}
 		}
 	else
 		{
-		@grdinfo = `gmt grdinfo $file_grd 2>&1`;
+		@grdinfo = `gmt grdinfo @{[shell_quote($file_grd)]} 2>&1`;
 		if ($verbose > 0)
 			{
 			print "\tgmt grdinfo $file_grd\n";
@@ -885,8 +885,8 @@ print FCMD "#   $program_name $command_line\n";
 
 # Define shell variables
 print FCMD "#\n# Define shell variables used in this script:\n";
-print FCMD "TIFF_FILE=$tiffile\n";
-print FCMD "CPT_FILE=$cptfile\n";
+print FCMD "TIFF_FILE=" . shell_quote($tiffile) . "\n";
+print FCMD "CPT_FILE=" . shell_quote($cptfile) . "\n";
 print FCMD "MAP_REGION=$bounds_plot\n";
 
 # Set temporary GMT defaults
@@ -924,7 +924,7 @@ if ($color_mode && !$file_cpt)
 			print "Running gmt module grdhisteq...\n";
       print "\tgmt grdhisteq $files_data[0] -C$ncolors_minus -D\n";
 			}
-		@grdhisteq = `gmt grdhisteq $files_data[0] -C$ncolors_minus -D`;
+		@grdhisteq = `gmt grdhisteq @{[shell_quote($files_data[0])]} -C$ncolors_minus -D`;
 		foreach $d (@grdhisteq) {
 			($d1, $d2) = $d =~ /(\S+)\s+(\S+).*/;
 			push(@hist, $d1);
@@ -1005,7 +1005,7 @@ if ($color_mode && !$file_cpt)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -1050,7 +1050,7 @@ if ($color_mode && !$file_cpt)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -1095,7 +1095,7 @@ if ($color_mode && !$file_cpt)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -1140,7 +1140,7 @@ if ($color_mode && !$file_cpt)
 				{
 				print FCMD " >>";
 				}
-			print FCMD " \$CPT_FILE\n";
+			print FCMD " \"\$CPT_FILE\"\n";
 			$d1 = $d2
 			}
 		}
@@ -1157,7 +1157,7 @@ if (@files_intensity)
 
 # Define shell variables
 print FCMD "#\n# Define data files to be plotted:\n";
-print FCMD "DATA_FILE=$file_grd\n";
+print FCMD "DATA_FILE=" . shell_quote($file_grd) . "\n";
 if (!$file_data_no_list)
   {
   # each grid in a list gets its own image, named after the grid
@@ -1166,18 +1166,18 @@ if (!$file_data_no_list)
   }
 if ($file_int)
   {
-  print FCMD "INTENSITY_FILE=$file_int\n";
+  print FCMD "INTENSITY_FILE=" . shell_quote($file_int) . "\n";
   }
 
 # scale data if needed
-$file_use = "\$DATA_FILE";
+$file_use = "\"\$DATA_FILE\"";
 if ($data_scale)
 	{
 	printf FCMD "#\n# Rescale data\n";
 	printf FCMD "echo Rescaling data by $data_scale...\n";
 	printf FCMD "echo Running gmt module grdmath...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE $data_scale MUL = \$DATA_FILE.scale\n";
-	$file_use = "\$DATA_FILE.scale";
+	printf FCMD "gmt grdmath \"\$DATA_FILE\" $data_scale MUL = \"\$DATA_FILE.scale\"\n";
+	$file_use = "\"\$DATA_FILE.scale\"";
 	}
 
 # get shading by illumination if needed
@@ -1191,14 +1191,14 @@ if ($color_mode == 2)
 	printf FCMD "#\n# Get shading array\n";
 	printf FCMD "echo Getting shading array...\n";
 	printf FCMD "echo Running gmt module grdgradient to get x component of the gradient...\n";
-	printf FCMD "gmt grdgradient $file_use -A90 -G\$DATA_FILE.drvx";
+	printf FCMD "gmt grdgradient $file_use -A90 -G\"\$DATA_FILE.drvx\"";
 	if (!$gridprojected)
 		{
 		printf FCMD " -fg";
 		}
 	printf FCMD "\n";
 	printf FCMD "echo Running gmt module grdgradient to get y component of the gradient...\n";
-	printf FCMD "gmt grdgradient $file_use -A0 -G\$DATA_FILE.drvy";
+	printf FCMD "gmt grdgradient $file_use -A0 -G\"\$DATA_FILE.drvy\"";
 	if (!$gridprojected)
 		{
 		printf FCMD " -fg";
@@ -1206,32 +1206,32 @@ if ($color_mode == 2)
 	printf FCMD "\n";
 
 	printf FCMD "echo Running gmt module grdmath to get adjusted x gradient...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE.drvx $magnitude MUL 10 MUL = \$DATA_FILE.magx\n";
+	printf FCMD "gmt grdmath \"\$DATA_FILE.drvx\" $magnitude MUL 10 MUL = \"\$DATA_FILE.magx\"\n";
 	printf FCMD "echo Running gmt module grdmath to get adjusted y gradient...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE.drvy $magnitude MUL 10 MUL = \$DATA_FILE.magy\n";
+	printf FCMD "gmt grdmath \"\$DATA_FILE.drvy\" $magnitude MUL 10 MUL = \"\$DATA_FILE.magy\"\n";
 
 	printf FCMD "echo Running gmt module grdmath to get normalization factor...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE.magx 2.0 POW \\\n";
-		printf FCMD "\t\$DATA_FILE.magy 2.0 POW ADD \\\n";
-		printf FCMD "\t1.0 ADD SQRT = \$DATA_FILE.denom\n";
+	printf FCMD "gmt grdmath \"\$DATA_FILE.magx\" 2.0 POW \\\n";
+		printf FCMD "\t\"\$DATA_FILE.magy\" 2.0 POW ADD \\\n";
+		printf FCMD "\t1.0 ADD SQRT = \"\$DATA_FILE.denom\"\n";
 
 	printf FCMD "echo Running gmt module grdmath to get normalized x gradient...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE.magx \$DATA_FILE.denom DIV = \$DATA_FILE.normx\n";
+	printf FCMD "gmt grdmath \"\$DATA_FILE.magx\" \"\$DATA_FILE.denom\" DIV = \"\$DATA_FILE.normx\"\n";
 	printf FCMD "echo Running gmt module grdmath to get normalized y gradient...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE.magy \$DATA_FILE.denom DIV = \$DATA_FILE.normy\n";
+	printf FCMD "gmt grdmath \"\$DATA_FILE.magy\" \"\$DATA_FILE.denom\" DIV = \"\$DATA_FILE.normy\"\n";
 	printf FCMD "echo Running gmt module grdmath to get normalized z gradient...\n";
-	printf FCMD "gmt grdmath 1.0 \$DATA_FILE.denom DIV = \$DATA_FILE.normz\n";
+	printf FCMD "gmt grdmath 1.0 \"\$DATA_FILE.denom\" DIV = \"\$DATA_FILE.normz\"\n";
 
 	printf FCMD "echo Running gmt module grdmath to apply lighting vector to normalized gradient...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE.normx $light_x MUL \\\n";
-		printf FCMD "\t\$DATA_FILE.normy $light_y MUL ADD \\\n";
-		printf FCMD "\t\$DATA_FILE.normz $light_z MUL ADD -0.5 ADD = \$DATA_FILE.int\n";
+	printf FCMD "gmt grdmath \"\$DATA_FILE.normx\" $light_x MUL \\\n";
+		printf FCMD "\t\"\$DATA_FILE.normy\" $light_y MUL ADD \\\n";
+		printf FCMD "\t\"\$DATA_FILE.normz\" $light_z MUL ADD -0.5 ADD = \"\$DATA_FILE.int\"\n";
 
-	printf FCMD "/bin/rm -f \$DATA_FILE.drvx \$DATA_FILE.drvy \\\n";
-	printf FCMD "\t\$DATA_FILE.magx \$DATA_FILE.magy \\\n";
-	printf FCMD "\t\$DATA_FILE.denom \$DATA_FILE.normx \\\n";
-	printf FCMD "\t\$DATA_FILE.normy \$DATA_FILE.normz\n";
-	$file_shade = "\$DATA_FILE.int";
+	printf FCMD "/bin/rm -f \"\$DATA_FILE.drvx\" \"\$DATA_FILE.drvy\" \\\n";
+	printf FCMD "\t\"\$DATA_FILE.magx\" \"\$DATA_FILE.magy\" \\\n";
+	printf FCMD "\t\"\$DATA_FILE.denom\" \"\$DATA_FILE.normx\" \\\n";
+	printf FCMD "\t\"\$DATA_FILE.normy\" \"\$DATA_FILE.normz\"\n";
+	$file_shade = "\"\$DATA_FILE.int\"";
 	}
 
 # get equalized shading by intensity file if needed
@@ -1240,17 +1240,17 @@ if ($color_mode == 3 && $file_int && $stretch_shade)
 	printf FCMD "#\n# Get shading array\n";
 	printf FCMD "echo Getting shading array...\n";
 	printf FCMD "echo Running gmt module grdhisteq...\n";
-	printf FCMD "gmt grdhisteq \$INTENSITY_FILE -G\$INTENSITY_FILE.eq -N\n";
+	printf FCMD "gmt grdhisteq \"\$INTENSITY_FILE\" -G\"\$INTENSITY_FILE.eq\" -N\n";
 	printf FCMD "echo Running gmt module grdmath...\n";
-	printf FCMD "gmt grdmath \$INTENSITY_FILE.eq $magnitude MUL = \$INTENSITY_FILE.int\n";
-	printf FCMD "/bin/rm -f \$INTENSITY_FILE.eq\n";
-	$file_shade = "\$INTENSITY_FILE.int";
+	printf FCMD "gmt grdmath \"\$INTENSITY_FILE.eq\" $magnitude MUL = \"\$INTENSITY_FILE.int\"\n";
+	printf FCMD "/bin/rm -f \"\$INTENSITY_FILE.eq\"\n";
+	$file_shade = "\"\$INTENSITY_FILE.int\"";
 	}
 
 # get shading by unaltered intensity file
 elsif ($color_mode == 3 && $file_int)
 	{
-	$file_shade = "\$INTENSITY_FILE";
+	$file_shade = "\"\$INTENSITY_FILE\"";
 	}
 
 # get color by slope magnitude if needed
@@ -1259,14 +1259,14 @@ elsif ($color_mode >= 4)
 	printf FCMD "#\n# Get slope array\n";
 	printf FCMD "echo Getting slope array...\n";
 	printf FCMD "echo Running gmt module grdgradient to get x component of the gradient...\n";
-	printf FCMD "gmt grdgradient $file_use -A90 -G\$DATA_FILE.drvx";
+	printf FCMD "gmt grdgradient $file_use -A90 -G\"\$DATA_FILE.drvx\"";
 	if (!$gridprojected)
 		{
 		printf FCMD " -fg";
 		}
 	printf FCMD "\n";
 	printf FCMD "echo Running gmt module grdgradient to get y component of the gradient...\n";
-	printf FCMD "gmt grdgradient $file_use -A0 -G\$DATA_FILE.drvy";
+	printf FCMD "gmt grdgradient $file_use -A0 -G\"\$DATA_FILE.drvy\"";
 	if (!$gridprojected)
 		{
 		printf FCMD " -fg";
@@ -1274,16 +1274,16 @@ elsif ($color_mode >= 4)
 	printf FCMD "\n";
 
 	printf FCMD "echo Running gmt module grdmath to get slope magnitude...\n";
-	printf FCMD "gmt grdmath \$DATA_FILE.drvx 2.0 POW \\\n";
-	printf FCMD "\t\$DATA_FILE.drvy 2.0 POW ADD SQRT \\\n";
+	printf FCMD "gmt grdmath \"\$DATA_FILE.drvx\" 2.0 POW \\\n";
+	printf FCMD "\t\"\$DATA_FILE.drvy\" 2.0 POW ADD SQRT \\\n";
 	if ($color_mode == 5)
 		{
 		printf FCMD "\t$magnitude MUL \\\n";
 		}
-	printf FCMD "\t= \$DATA_FILE.slope\n";
+	printf FCMD "\t= \"\$DATA_FILE.slope\"\n";
 
-	printf FCMD "/bin/rm -f \$DATA_FILE.drvx \$DATA_FILE.drvy \n";
-	$file_slope = "\$DATA_FILE.slope";
+	printf FCMD "/bin/rm -f \"\$DATA_FILE.drvx\" \"\$DATA_FILE.drvy\" \n";
+	$file_slope = "\"\$DATA_FILE.slope\"";
 	}
 
 # do grdtiff image
@@ -1299,13 +1299,13 @@ if ($color_mode)
 		{
 		printf FCMD "gmt mbgrdtiff -I$file_use \\\n\t";
 		}
-	printf FCMD "-O\$TIFF_FILE \\\n\t";
+	printf FCMD "-O\"\$TIFF_FILE\" \\\n\t";
 	printf FCMD "-R\$MAP_REGION -Jx1.0 \\\n\t";
 	if ($use_nudge)
 		{
 		printf FCMD "-N$nudge_x\/$nudge_y \\\n\t";
 		}
-	printf FCMD "-C\$CPT_FILE \\\n\t";
+	printf FCMD "-C\"\$CPT_FILE\" \\\n\t";
 	if ($color_mode == 2 || $color_mode == 3)
 		{
 		printf FCMD "-I$file_shade \\\n\t";
@@ -1324,7 +1324,7 @@ print FCMD "echo Deleting surplus files...\n";
 print FCMD "/bin/rm -f gmt.conf\n";
 if (!$file_cpt)
 	{
-	print FCMD "/bin/rm -f \$CPT_FILE\n";
+	print FCMD "/bin/rm -f \"\$CPT_FILE\"\n";
 	}
 if ($data_scale)
 	{
@@ -1354,27 +1354,27 @@ print FCMD "$hash"; print FCMD "  if [[ \$image_viewer == \"Default\" ]]; then\n
 print FCMD "$hash"; print FCMD "    image_viewer=\"\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "  if [ -x \"\$(command -v \$image_viewer)\" ]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$TIFF_FILE using user specified program \$image_viewer...\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$TIFF_FILE\" using user specified program \$image_viewer...\n";
 print FCMD "$hash"; print FCMD "    if [[ \$image_viewer == \"feh\" ]]; then\n";
-print FCMD "$hash"; print FCMD "      feh --scale-down \$TIFF_FILE &\n";
+print FCMD "$hash"; print FCMD "      feh --scale-down \"\$TIFF_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    else\n";
-print FCMD "$hash"; print FCMD "      \$image_viewer \$TIFF_FILE &\n";
+print FCMD "$hash"; print FCMD "      \$image_viewer \"\$TIFF_FILE\" &\n";
 print FCMD "$hash"; print FCMD "    fi\n";
 print FCMD "$hash"; print FCMD "  elif [[ ( -x \"\$(command -v open)\" ) && ( \$os_name == \"Darwin\" ) ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$TIFF_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$TIFF_FILE\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$TIFF_FILE\" using system default program through open...\n";
+print FCMD "$hash"; print FCMD "    open \"\$TIFF_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v gio)\" ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$TIFF_FILE using system default program through  gio open...\n";
-print FCMD "$hash"; print FCMD "    gio open \$TIFF_FILE\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$TIFF_FILE\" using system default program through  gio open...\n";
+print FCMD "$hash"; print FCMD "    gio open \"\$TIFF_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v xdg-open)\" ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$TIFF_FILE using system default program through xdg-open...\n";
-print FCMD "$hash"; print FCMD "    xdg-open \$TIFF_FILE\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$TIFF_FILE\" using system default program through xdg-open...\n";
+print FCMD "$hash"; print FCMD "    xdg-open \"\$TIFF_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v cygstart)\" ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$TIFF_FILE using system default program through cygstart...\n";
-print FCMD "$hash"; print FCMD "    cygstart \$TIFF_FILE\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$TIFF_FILE\" using system default program through cygstart...\n";
+print FCMD "$hash"; print FCMD "    cygstart \"\$TIFF_FILE\"\n";
 print FCMD "$hash"; print FCMD "  elif [[ -x \"\$(command -v open)\" ]]; then\n";
-print FCMD "$hash"; print FCMD "    echo Displaying \$TIFF_FILE using system default program through open...\n";
-print FCMD "$hash"; print FCMD "    open \$TIFF_FILE\n";
+print FCMD "$hash"; print FCMD "    echo Displaying \"\$TIFF_FILE\" using system default program through open...\n";
+print FCMD "$hash"; print FCMD "    open \"\$TIFF_FILE\"\n";
 print FCMD "$hash"; print FCMD "  fi\n";
 print FCMD "$hash"; print FCMD "fi\n";
 print FCMD "$hash"; print FCMD "#\n";
@@ -1538,12 +1538,21 @@ if ($execute)
 		{
 		print "Executing shellscript $cmdfile...\n";
 		}
-	system "$cmdfile &";
+	system shell_quote($cmdfile) . " &";
 	}
 
 exit 0;
 
 #-----------------------------------------------------------------------
+# Return the text as one word for sh or bash: in single quotes, with each
+# single quote written as '\''. Used for file paths in the commands this
+# macro runs and in the shellscript it writes.
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'\\''/g;
+    return "'$text'";
+}
+
 sub min {
 
 	# make local variables

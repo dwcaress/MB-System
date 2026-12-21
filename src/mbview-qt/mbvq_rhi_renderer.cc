@@ -1148,9 +1148,11 @@ void BatchRenderer::set_pass_times(double upload_ms, double record_ms, double re
   stats_.render_end_ms = end_ms;
 }
 
-void BatchRenderer::frame_painted(double paint_start_ms, double paint_end_ms) {
+void BatchRenderer::frame_painted(double paint_start_ms, double paint_end_ms, double refresh_hz) {
   paint_start_ms_ = paint_start_ms;
+  paint_render_end_ms_ = stats_.render_end_ms;
   paint_wait_ms_ = std::max(0.0, paint_end_ms - stats_.render_end_ms);
+  refresh_hz_ = refresh_hz;
   paint_due_ = true;
 }
 
@@ -1160,7 +1162,7 @@ void BatchRenderer::frame_submitted(double at_ms) {
   if (!paint_due_)
     return;
   paint_due_ = false;
-  measured(paint_wait_ms_, std::max(0.0, at_ms - paint_start_ms_));
+  measured(paint_wait_ms_, std::max(0.0, at_ms - paint_start_ms_), std::max(0.0, at_ms - paint_render_end_ms_));
 }
 
 void BatchRenderer::offscreen_ended(double start_ms, double end_ms) {
@@ -1171,23 +1173,22 @@ void BatchRenderer::offscreen_ended(double start_ms, double end_ms) {
   const bool waits = api == QRhi::Metal || api == QRhi::Vulkan || api == QRhi::D3D12;
   if (!waits && options_.gpu_wait_ms < 0.0 && options_.gpu_total_ms < 0.0)
     return;
-  measured(std::max(0.0, end_ms - stats_.render_end_ms), std::max(0.0, end_ms - start_ms));
+  /* no submission: the frame ends with endOffscreenFrame() */
+  const double after_ms = std::max(0.0, end_ms - stats_.render_end_ms);
+  measured(after_ms, std::max(0.0, end_ms - start_ms), after_ms);
 }
 
-void BatchRenderer::measured(double wait_ms, double total_ms) {
+void BatchRenderer::measured(double wait_ms, double total_ms, double after_ms) {
   stats_.wait_ms = wait_ms;
   stats_.frame_ms = total_ms;
   stats_.wait_frames++;
-  /* a fake wait takes the measured one's place, also in the total */
-  double wait = wait_ms;
-  double total = total_ms;
-  if (options_.gpu_wait_ms >= 0.0) {
-    total = total - wait_ms + options_.gpu_wait_ms;
-    wait = options_.gpu_wait_ms;
-  }
-  if (options_.gpu_total_ms >= 0.0)
-    total = options_.gpu_total_ms;
-  feed_gpu(wait, total);
+  const GpuInput input = gpu_input(measure_kind(), wait_ms, after_ms, total_ms, options_.gpu_wait_ms,
+                                   options_.gpu_total_ms, refresh_hz_);
+  stats_.rule_wait_ms = input.wait_ms;
+  stats_.rule_frame_ms = input.total_ms;
+  stats_.rule_mark_ms = input.mark_ms;
+  stats_.rule_least_wait_ms = input.least_wait_ms;
+  feed_gpu(input);
 }
 
 WaitApi BatchRenderer::wait_api() const {
@@ -1207,13 +1208,16 @@ WaitApi BatchRenderer::wait_api() const {
   }
 }
 
-bool BatchRenderer::gpu_rule() const {
-  return gpu_wait_counts(wait_api(), options_.gpu_wait_ms >= 0.0 || options_.gpu_total_ms >= 0.0);
+GpuMeasure BatchRenderer::measure_kind() const {
+  return gpu_measure(wait_api(), options_.gpu_wait_ms >= 0.0 || options_.gpu_total_ms >= 0.0, options_.gpu_present);
 }
+
+bool BatchRenderer::gpu_rule() const { return measure_kind() != GpuMeasure::None; }
 
 bool BatchRenderer::uploads_in_wait() const {
   const QRhi::Implementation api = rhi_->backend();
-  return (api == QRhi::Vulkan || api == QRhi::D3D12) && options_.gpu_wait_ms < 0.0;
+  return (api == QRhi::Vulkan || api == QRhi::D3D12 || api == QRhi::OpenGLES2 || api == QRhi::D3D11) &&
+         options_.gpu_wait_ms < 0.0;
 }
 
 /*--------------------------------------------------------------------*/
@@ -1601,11 +1605,11 @@ void MapRenderer::frame_submitted(double at_ms) {
   BatchRenderer::frame_submitted(at_ms);
 }
 
-void MapRenderer::feed_gpu(double wait_ms, double total_ms) {
+void MapRenderer::feed_gpu(const GpuInput &input) {
   /* during a drag, where the fallback acts, at the level the frame drew */
   if (!dragging_ || !stats_.gpu_rule || drawn_.empty())
     return;
-  gpu_.frame(drawn_.front().level, wait_ms, total_ms, gpu_skip_, gpu_zoom_);
+  gpu_.frame(drawn_.front().level, input, gpu_skip_, gpu_zoom_);
 }
 
 
@@ -2302,12 +2306,12 @@ Prepared SoundingsRenderer::frame(SoundingsFrame *frame, QRhiResourceUpdateBatch
                                                                                         : Prepared::Done;
 }
 
-void SoundingsRenderer::feed_gpu(double wait_ms, double total_ms) {
+void SoundingsRenderer::feed_gpu(const GpuInput &input) {
   /* during a camera press, where the fallback acts, at the level drawn (a
      forced level is the tests') */
   if (!pressed_ || !stats_.gpu_rule || options_.soundings_lod >= 0)
     return;
-  gpu_.frame(level_, wait_ms, total_ms, gpu_skip_);
+  gpu_.frame(level_, input, gpu_skip_);
 }
 
 bool SoundingsRenderer::behind(const SoundingsInput &input) const {

@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "15 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "21 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -96,9 +96,10 @@ Direct3D 11 on Windows, OpenGL on Linux); \fBmetal\fP, \fBd3d11\fP,
 \fBd3d12\fP, \fBvulkan\fP and \fBopengl\fP draw with QRhi and that API
 where the platform has it, else with the platform's API; \fBlegacy-gl\fP
 draws with the legacy OpenGL drawing; \fBnull\fP draws nothing (for tests).
-\fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On macOS QRhi
-cannot draw with OpenGL, whose context there lacks instancing: the views show
-the message described below, so there \fBopengl\fP is only for tests.
+\fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On macOS it
+draws in an OpenGL 4.1 core profile context, since the legacy one lacks the
+instancing that QRhi's drawing needs; it is meant for tests there, Metal
+being the platform's API.
 .IP
 Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
 not listed above, the program draws with QRhi on every platform; a
@@ -192,7 +193,9 @@ window the directions at the place seen at the centre of the window (at the
 nearest edge of the grid when that place lies beyond it). In the
 3D display three arrows point east (X, red), north (Y, green) and up (Z,
 blue), and turn with the map when it is rotated or seen from another
-direction. In the 2D display, which does not rotate, a north arrow points to
+direction; each is as long as a step along its axis looks at that place,
+shorter where it is tilted towards or away from the viewer. In the 2D
+display, which does not rotate, a north arrow points to
 true north: straight up in a geographic display, and in a projected display,
 such as UTM, leaning from the vertical by the convergence of the projection
 at that place, as Y does in the 3D display.
