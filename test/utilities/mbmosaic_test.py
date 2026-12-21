@@ -118,5 +118,48 @@ class MbmosaicTest(unittest.TestCase):
       self.assertIn('processing level: unknown, angle table applied', text)
 
 
+  def testGridDimensions(self):
+    # a grid needs at least 2 x 2 cells and at most as many cells as an int can
+    # index; other grids are refused with status 12 (MB_ERROR_BAD_PARAMETER)
+    # before the grid arrays are allocated
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--priority-range=1',
+           '--bounds=-120.0121/-120.0108/39.2139/39.2155', '--grid-format=4']
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      # a cell size in degrees given without units is in meters: 6e-05 m cells,
+      # about 1.9 million x 3 million of them; counts like this or 65536 x 65537
+      # overflowed an int, and mbmosaic crashed or ended with status 0 and no
+      # grid; 1 x 1 cells made a grid with an infinite cell size
+      for option in ('--grid-spacing=0.00006/0.00006', '--grid-dimensions=65536/65537',
+                     '--grid-dimensions=1/1'):
+        result = subprocess.run(cmd + [option, '--output=refused'], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, cwd=tmpdir)
+        output = result.stdout.decode()
+        self.assertEqual(result.returncode, 12, option)
+        self.assertIn('Grid dimensions not usable', output)
+        if option.startswith('--grid-spacing'):
+          self.assertIn('-E values without units are in meters', output)
+      self.assertFalse(os.path.exists(os.path.join(tmpdir, 'refused.asc')))
+
+      # with its units the same cell size makes a grid from the data
+      subprocess.check_output(cmd + ['--grid-spacing=0.00006/0.00006/degrees', '--output=degrees'],
+                              stderr=subprocess.STDOUT, cwd=tmpdir)
+      with open(os.path.join(tmpdir, 'degrees.asc')) as asc:
+        lines = asc.read().split('\n')
+      header = {line.split()[0].lower(): line.split()[1] for line in lines[:6]}
+      self.assertEqual(header['ncols'], '23')
+      self.assertEqual(header['nrows'], '28')
+      nodata = float(header['nodata_value'])
+      cells = [float(v) for line in lines[6:] for v in line.split()]
+      self.assertEqual(len(cells), 23 * 28)
+      self.assertGreater(sum(1 for v in cells if v != nodata), 20)
+
+
 if __name__ == '__main__':
   unittest.main()

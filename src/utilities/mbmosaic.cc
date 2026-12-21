@@ -2328,6 +2328,17 @@ int main(int argc, char **argv) {
 		gbnd[3] + offy * dy,
 	};
 
+	/* check the grid dimensions: at least two cells in each direction, and no more
+	   cells in the working grid than an int index can address */
+	if (xdim < 2 || ydim < 2 || (double)gxdim * (double)gydim > (double)std::numeric_limits<int>::max()) {
+		fprintf(outfp, "\nGrid dimensions not usable: %d x %d (working grid %d x %d)\n", xdim, ydim, gxdim, gydim);
+		fprintf(outfp, "A grid needs at least 2 x 2 cells and at most %d cells\n", std::numeric_limits<int>::max());
+		if (set_spacing)
+			fprintf(outfp, "Grid spacing: %g/%g %s (-E values without units are in meters)\n", dx_set, dy_set, units);
+		fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+		exit(MB_ERROR_BAD_PARAMETER);
+	}
+
 	/* get data input bounds in lon lat */
 	if (!use_projection) {
 		bounds[0] = wbnd[0];
@@ -2642,7 +2653,7 @@ int main(int argc, char **argv) {
 
 	/* allocate memory for arrays */
 	double *grid = nullptr;
-	status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&grid, &error);
+	status = mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&grid, &error);
 	double *norm = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, gxdim * gydim * sizeof(double), (void **)&norm, &error);
 	double *maxpriority = nullptr;
@@ -2664,14 +2675,16 @@ int main(int argc, char **argv) {
 	float *output = nullptr;
 	status &= mb_mallocd(verbose, __FILE__, __LINE__, xdim * ydim * sizeof(float), (void **)&output, &error);
 
-	/* if error initializing memory then quit */
-	if (error != MB_ERROR_NO_ERROR) {
+	/* if error initializing memory then quit: each successful mb_mallocd() call
+	   resets error, so test the combined status of the allocations */
+	if (status != MB_SUCCESS) {
+		error = MB_ERROR_MEMORY_FAIL;
 		char *message = nullptr;
 		mb_error(verbose, error, &message);
 		fprintf(outfp, "\nMBIO Error allocating data arrays:\n%s\n", message);
 		fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
 		mb_memory_clear(verbose, &error);
-		exit(error);
+		exit(MB_ERROR_MEMORY_FAIL);
 	}
 
 	/* initialize arrays */
