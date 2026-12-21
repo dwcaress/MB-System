@@ -17,6 +17,11 @@ class MbmosaicTest(unittest.TestCase):
 
   def setUp(self):
     self.cmd = '../../src/utilities/mbmosaic'
+    # mbmosaic runs mbinfo and mblist by name (mb_check_info.c): use the built
+    # programs, not an installed MB-System
+    path = os.environ.get('PATH', '')
+    self.addCleanup(os.environ.__setitem__, 'PATH', path)
+    os.environ['PATH'] = os.path.abspath('../../src/utilities') + os.pathsep + path
 
   def testNoArgs(self):
     cmd = [self.cmd]
@@ -193,6 +198,37 @@ class MbmosaicTest(unittest.TestCase):
       for p, c in zip(plain, clip):
         if p != nodata:
           self.assertEqual(p, c)
+
+  def testSplineInterpolationNoValues(self):
+    # spline interpolation (-C) uses only cells with values below 99999, the value
+    # that marks cells without data; MB-System reads the amplitudes of the format 42
+    # test file as infinite, so no cell has such a value: mbmosaic then skips the
+    # interpolation and writes the grid it writes without -C (it used to crash)
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb42')
+    swath = 'TN136HS.309.snipped.mb42'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--grid-format=4']
+
+    def cells(tmpdir, root):
+      with open(os.path.join(tmpdir, root + '.asc')) as asc:
+        lines = asc.read().split('\n')
+      header = {line.split()[0].lower(): line.split()[1] for line in lines[:6]}
+      return [float(v) for line in lines[6:] for v in line.split()], float(header['nodata_value'])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 42\n')
+      subprocess.check_output(cmd + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmpdir)
+      plain, nodata = cells(tmpdir, 'plain')
+      nset = sum(1 for v in plain if v != nodata)
+      if nset == 0 or any(v < nodata for v in plain):
+        self.skipTest('the format 42 test file no longer gives only cells without a value below 99999')
+      result = subprocess.run(cmd + ['--spline-interpolation=3', '--output=clip'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, cwd=tmpdir)
+      self.assertEqual(result.returncode, 0)
+      self.assertIn('Spline interpolation (-C) skipped: no cell has a value below 99999', result.stdout.decode())
+      clip, _ = cells(tmpdir, 'clip')
+      self.assertEqual(clip, plain)
 
 
 if __name__ == '__main__':

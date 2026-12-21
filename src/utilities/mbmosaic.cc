@@ -3971,16 +3971,27 @@ int main(int argc, char **argv) {
 			}
 	}
 
-	/* if clip set do smooth interpolation */
+	/* count the points for the spline interpolation: the cells with values below
+	   clipvalue, the value that marks cells without data, and the border points;
+	   counting in long long as the count may not fit in an int */
+	long long npoints = 0;
 	if (clipmode != MBMOSAIC_INTERP_NONE && clip > 0 && nbinset > 0) {
-		/* set up data vector, counting in long long as the count may not fit in an int */
-		long long npoints = border > 0.0 ? 2LL * gxdim + 2LL * gydim - 2 : 0;
 		for (int i = 0; i < gxdim; i++)
 			for (int j = 0; j < gydim; j++) {
 				const int kgrid = i * gydim + j;
 				if (grid[kgrid] < clipvalue)
 					npoints++;
 			}
+		if (npoints == 0)
+			fprintf(outfp, "\nSpline interpolation (-C) skipped: no cell has a value below %.0f,\n"
+			               "the value that marks cells without data\n", clipvalue);
+		else if (border > 0.0)
+			npoints += 2LL * gxdim + 2LL * gydim - 2;
+	}
+
+	/* if clip set do smooth interpolation */
+	if (npoints > 0) {
+		/* set up data vector */
 		if (npoints > MBMOSAIC_ZGRID_POINTS_MAX) {
 			fprintf(outfp, "\nToo many points for the spline interpolation (-C): %lld\n", npoints);
 			fprintf(outfp, "The spline interpolation takes at most %d points (filled cells and border points);\n"
