@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "19 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "21 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -96,9 +96,10 @@ Direct3D 11 on Windows, OpenGL on Linux); \fBmetal\fP, \fBd3d11\fP,
 \fBd3d12\fP, \fBvulkan\fP and \fBopengl\fP draw with QRhi and that API
 where the platform has it, else with the platform's API; \fBlegacy-gl\fP
 draws with the legacy OpenGL drawing; \fBnull\fP draws nothing (for tests).
-\fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On macOS QRhi
-cannot draw with OpenGL, whose context there lacks instancing: the views show
-the message described below, so there \fBopengl\fP is only for tests.
+\fBopengl\fP is QRhi's OpenGL, not the legacy OpenGL drawing. On macOS it
+draws in an OpenGL 4.1 core profile context, since the legacy one lacks the
+instancing that QRhi's drawing needs; it is meant for tests there, Metal
+being the platform's API.
 .IP
 Without \fB\-\-renderer\fP, and with \fBMB_RENDERER\fP unset or set to a value
 not listed above, the program draws with QRhi on every platform; a
