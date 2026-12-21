@@ -213,6 +213,15 @@ class MbnavadjustQtTest(unittest.TestCase):
         state = self.replay(path, "list truecrossings\nclick 1\nnext\nstate\n")[0]
         self.assertEqual(self.values(state, "window")[0], "mode 1 status 2 current -1 -1 -1 -1")
 
+    def test_log_file_opened_once(self):
+        # Opening a project opened its log file a second time and left the first stream open until the
+        # program ended, which then wrote that stream's lines after everything else.
+        path = self.project()
+        self.replay(path, "close\nopen %s\nclose\n" % path)
+        with open(os.path.join(os.path.dirname(path), "p.dir", "log.txt"), encoding="latin-1") as stream:
+            lines = [line.rstrip("\n") for line in stream if line.strip()]
+        self.assertRegex(lines[-1], r"^Log file .*/log\.txt closed$", "\n".join(lines[-14:]))
+
     def test_mouse_on_the_contour_plot(self):
         path = self.project()
         states = self.replay(path, "list crossings\nclick 2\nstate\ncontpress 1 300 300\ncontmove 340 280\n"

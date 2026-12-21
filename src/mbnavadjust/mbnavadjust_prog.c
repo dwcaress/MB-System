@@ -757,12 +757,14 @@ int mbnavadjust_file_open(char *projectname) {
     do_info_add(message, true);
   }
   else {
-    /* open log file */
-    snprintf(message, sizeof(message), "%s/log.txt", project.datadir);
-    project.logfp = fopen(message, "a");
+    /* open log file unless mbnavadjust_read_project() has already opened it */
+    if (project.logfp == NULL) {
+      snprintf(message, sizeof(message), "%s/log.txt", project.datadir);
+      project.logfp = fopen(message, "a");
+    }
 
     /* add info text */
-    snprintf(message, sizeof(message), 
+    snprintf(message, sizeof(message),
             "Project opened: %s\n > Project home: %s\n > Number of Files: %d\n > Number of Crossings Found: %d\n > Number of "
             "Crossings Analyzed: %d\n > Number of Navigation Ties: %d\n",
             project.name, project.home, project.num_files, project.num_crossings, project.num_crossings_analyzed,
