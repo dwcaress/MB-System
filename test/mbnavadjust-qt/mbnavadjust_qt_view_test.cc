@@ -22,8 +22,11 @@
  * The project must have an inversion and at least one crossing with a tie.
  */
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <thread>
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -42,6 +45,16 @@ static void check(bool ok, const char *what) {
   printf("%s %s\n", ok ? "ok  " : "FAIL", what);
   if (!ok)
     failures++;
+}
+
+/* the test ends after this even if it hangs; the lines printed so far come out first */
+static void startWatchdog(int seconds) {
+  std::thread([seconds] {
+    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+    fflush(stdout);
+    fprintf(stderr, "mbnavadjust_qt_view_test: watchdog, stopped after %d s\n", seconds);
+    std::_Exit(4);
+  }).detach();
 }
 
 static void mouse(QWidget &widget, QEvent::Type type, Qt::MouseButton button, int x, int y,
@@ -72,6 +85,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: %s project.nvh\n", argv[0]);
     return 2;
   }
+  startWatchdog(120);
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
     qputenv("QT_QPA_PLATFORM", "offscreen");
   QApplication app(argc, argv);

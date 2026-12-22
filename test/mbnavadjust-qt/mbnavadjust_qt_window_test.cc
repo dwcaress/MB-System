@@ -131,12 +131,14 @@ static void spin(int ms) {
   loop.exec();
 }
 
-/* the --map and --display=... modes end after this even if they hang */
+/* every mode ends after this even if it hangs; the lines printed so far come out first */
 static void startWatchdog(int seconds, const char *mode) {
   std::thread([seconds, mode] {
     std::this_thread::sleep_for(std::chrono::seconds(seconds));
-    fprintf(stderr, "mbnavadjust_qt_window_test %s: watchdog, stopped after %d s\n", mode, seconds);
     fflush(stdout);
+    fprintf(stderr, "mbnavadjust_qt_window_test %s: watchdog, stopped after %d s\n", mode, seconds);
+    /* in the default mode the output goes through the terminal capture, whose thread needs a moment */
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
     std::_Exit(4);
   }).detach();
 }
@@ -1022,6 +1024,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "       %s --display=check [--hooks | --expect=api] project.nvh\n", argv[0]);
     return 2;
   }
+  startWatchdog(120, "default");
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
     qputenv("QT_QPA_PLATFORM", "offscreen");
   QApplication app(argc, argv);
