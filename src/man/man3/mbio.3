@@ -3113,6 +3113,10 @@ pattern of a reference-area table subtracted, set by \fBmbprocess\fP; see
 \fBMB_RADIO_GAIN_MODEL\fP in \fI*amp_state\fP is no correction of the values: the
 gain in \fItvg\fP holds the manufacturer's angle model although the amplitudes
 have lost it in processing, while the sidescan is still to be reduced.
+\fBMB_RADIO_GAIN_RANGE\fP is no correction either: the gain in \fItvg\fP is
+the sonar's time varying gain plus its source level, with no insonified area,
+and \fBmbprocess\fP reduces such values as it does values carrying
+\fBMB_RADIO_RANGE_LOSS\fP and \fBMB_RADIO_AREA_FLAT\fP.
 Per ping, \fI*bs_normal\fP and \fI*bs_oblique\fP (dB),
 \fI*crossover_angle\fP (degrees from vertical) and \fI*range_normal\fP (m)
 describe the manufacturer's angular response model, and
@@ -3161,6 +3165,29 @@ and beam angle from the raw range and beam angle datagram. The beams and sectors
 of the second head of a dual head EM3002 follow those of the first. The level
 state is unknown, and no sectors and beam angles are returned, if a head lacks
 one of its datagrams.
+For R2Sonic pings in GSF files (format 121) the beam amplitude, once in dB
+(\fBmbcopy \-\-amplitude\-to\-db\fP), carries the sonar's time varying gain
+2 a R / 1000 + S log10(R) + 2 G (dB), with the absorption a (dB/km), spreading
+coefficient S and receiver gain step G the ping logs and R the range from the
+travel time and the logged sound speed, never more than 90 dB, and the source
+level (the logged transmit power); \fItvg[i]\fP returns their sum, and
+\fI*amp_state\fP is \fBMB_RADIO_GAIN_RANGE\fP. Amplitudes stored with the scale
+multiplier 1 are taken as linear magnitudes and their state is
+\fBMB_RADIO_UNKNOWN\fP, as are mean calibrated amplitudes. Amplitudes reduced by
+\fBmbprocess\fP have the state \fBMB_RADIO_SOURCE_LEVEL\fP,
+\fBMB_RADIO_RANGE_LOSS\fP and \fBMB_RADIO_AREA_TRUE\fP, with
+\fBMB_RADIO_BEAM_PATTERN\fP after a beam pattern table, recorded in MB-System's
+application flags of the ping flags (\fBMBSYS_GSF_PING_AMP_DB\fP,
+\fBMBSYS_GSF_PING_AMP_REDUCED\fP and \fBMBSYS_GSF_PING_AMP_PATTERN\fP,
+mbsys_gsf.h). The snippets (sidescan) have the same states, taken from
+MB-System's flags in their applied_corrections field
+(\fBMBSYS_GSF_INTENSITY_DB\fP for dB samples, stored as (dB + 300) x 100 with 0
+for no value, \fBMBSYS_GSF_INTENSITY_REDUCED\fP and
+\fBMBSYS_GSF_INTENSITY_PATTERN\fP); snippets in magnitudes have the state
+\fBMB_RADIO_UNKNOWN\fP. \fItvg[i]\fP is NAN when
+neither needs the gain. Receive sensitivity, the angular response model and the
+calibration offset are not recorded. Survey pings of other sonars return
+\fBMB_FAILURE\fP with \fI*error\fP set to \fBMB_ERROR_BAD_SYSTEM\fP.
 This function is not implemented for all data formats; it then returns
 \fBMB_FAILURE\fP with \fI*error\fP set to \fBMB_ERROR_BAD_SYSTEM\fP.
 
@@ -3179,8 +3206,8 @@ the level states (\fBMB_RADIO_*\fP bits) of the beam amplitude and sidescan
 after a program has changed the values, so that \fBmb_extract_radiometry\fP
 reports them when the written file is read again. A state of 0 means the values
 as recorded by the sonar. Implemented for Kongsberg kmall data (format 261),
-processed Kongsberg third generation data (format 59) and processed EM3002 data
-(format 57); other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
+processed Kongsberg third generation data (format 59), processed EM3002 data
+(format 57) and R2Sonic pings in GSF files (format 121); other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
 \fBMB_ERROR_BAD_SYSTEM\fP.
 
 \---------------------------------------------------------

@@ -19,11 +19,17 @@
 //   tx_beamwidth_vert (deg) 2.0     1.0     0.5
 // Beam 3 of every ping is flagged by hand (MB-System beam flag 0x05, as MBIO
 // keeps it in the GSF beam flags) and the amplitude of beam k is 10 * k + f,
-// where f is the frequency in units of 100 kHz.
+// where f is the frequency in units of 100 kHz, stored as a linear magnitude
+// (amplitude scale multiplier 1) as in R2Sonic files written by Qimera. Travel
+// times and beam angles follow the flat seafloor at a sound speed of 1480.5 m/s.
+// Each beam has a snippet of 5 16-bit samples, detection at sample 2, with the
+// linear magnitude 100 * (k + 1) + 10 * j + f for sample j of beam k, except
+// sample 4 of beam 0, which is 0 (no value).
 // With "mixed" the last ping carries no sensor specific subrecord.
 //
 // See README.md file for copying and redistribution conditions.
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +42,8 @@ namespace {
 const int kPings = 9;
 const int kBeams = 11;
 const double kDepth = 20.0;
+const double kPi = 3.14159265358979323846;
+const int kSamples = 5;
 
 void fail(const char *what) {
   fprintf(stderr, "r2sonic_gsf_synthetic: %s failed: %s\n", what, gsfStringError());
@@ -60,7 +68,21 @@ int main(int argc, char **argv) {
   double across[kBeams];
   double along[kBeams];
   double amplitude[kBeams];
+  double travel_time[kBeams];
+  double beam_angle[kBeams];
   unsigned char flags[kBeams];
+  unsigned int samples[kBeams][kSamples];
+  gsfTimeSeriesIntensity series[kBeams];
+  gsfBRBIntensity brb;
+  memset(series, 0, sizeof(series));
+  memset(&brb, 0, sizeof(brb));
+  brb.bits_per_sample = 16;
+  brb.time_series = series;
+  for (int k = 0; k < kBeams; k++) {
+    series[k].sample_count = kSamples;
+    series[k].detect_sample = 2;
+    series[k].samples = samples[k];
+  }
 
   gsfRecords record;
   memset(&record, 0, sizeof(record));
@@ -71,11 +93,16 @@ int main(int argc, char **argv) {
   ping->across_track = across;
   ping->along_track = along;
   ping->mr_amplitude = amplitude;
+  ping->travel_time = travel_time;
+  ping->beam_angle = beam_angle;
   ping->beam_flags = flags;
+  ping->brb_inten = &brb;
   if (gsfLoadScaleFactor(&ping->scaleFactors, GSF_SWATH_BATHY_SUBRECORD_DEPTH_ARRAY, GSF_FIELD_SIZE_DEFAULT, 0.01, 0) != 0 ||
       gsfLoadScaleFactor(&ping->scaleFactors, GSF_SWATH_BATHY_SUBRECORD_ACROSS_TRACK_ARRAY, GSF_FIELD_SIZE_DEFAULT, 0.01, 0) != 0 ||
       gsfLoadScaleFactor(&ping->scaleFactors, GSF_SWATH_BATHY_SUBRECORD_ALONG_TRACK_ARRAY, GSF_FIELD_SIZE_DEFAULT, 0.01, 0) != 0 ||
       gsfLoadScaleFactor(&ping->scaleFactors, GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY, GSF_FIELD_SIZE_DEFAULT, 1.0, 0) != 0 ||
+      gsfLoadScaleFactor(&ping->scaleFactors, GSF_SWATH_BATHY_SUBRECORD_TRAVEL_TIME_ARRAY, GSF_FIELD_SIZE_DEFAULT, 1.0e-6, 0) != 0 ||
+      gsfLoadScaleFactor(&ping->scaleFactors, GSF_SWATH_BATHY_SUBRECORD_BEAM_ANGLE_ARRAY, GSF_FIELD_SIZE_DEFAULT, 0.01, 0) != 0 ||
       gsfLoadScaleFactor(&ping->scaleFactors, GSF_SWATH_BATHY_SUBRECORD_BEAM_FLAGS_ARRAY, GSF_FIELD_SIZE_DEFAULT, 1.0, 0) != 0)
     fail("gsfLoadScaleFactor");
 
@@ -94,7 +121,11 @@ int main(int argc, char **argv) {
       across[k] = 2.0 * kDepth * (k - kBeams / 2) / (kBeams - 1);
       along[k] = 0.0;
       amplitude[k] = 10.0 * k + f;
+      travel_time[k] = 2.0 * sqrt(depth[k] * depth[k] + across[k] * across[k]) / 1480.5;
+      beam_angle[k] = atan2(across[k], depth[k]) * 180.0 / kPi;
       flags[k] = (k == 3) ? 0x05 : 0;  // MB-System flag: flagged by hand
+      for (int j = 0; j < kSamples; j++)
+        samples[k][j] = (k == 0 && j == 4) ? 0 : static_cast<unsigned int>(100 * (k + 1) + 10 * j + f);
     }
 
     memset(&ping->sensor_data, 0, sizeof(ping->sensor_data));

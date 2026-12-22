@@ -8,7 +8,9 @@ Version 5.0
 .SH SYNOPSIS
 \fBmbcopy\fP
 .br
-[--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}
+[--amplitude-to-db {-A}
+.br
+--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}
 .br
 --comment-file=commentfile {-Ccommentfile}
 .br
@@ -68,6 +70,31 @@ Christian do Santos Ferreira
   University of Bremen
 
 .SH OPTIONS
+.TP
+.B \-\-amplitude\-to\-db \-A
+Converts the beam amplitudes of the survey pings from linear magnitudes to
+dB (20 log10) while a GSF file (format 121) is copied to GSF. GSF asks
+for beam amplitudes in dB, but some programs write magnitudes, for example
+the R2Sonic GSF files of Qimera 1.5.4, recognisable by the amplitude scale
+factor multiplier of 1. The dB values are stored in steps of 0.01 dB where
+the field size of the file allows (two byte fields), in coarser steps
+otherwise. Amplitudes of 0 (no amplitude) become 0 dB, as GSF amplitudes
+have no value for no data. Converted pings carry MB-System's application
+flag 0x2000 in their ping flags.
+The snippets (the sidescan of GSF files) of the same pings are converted
+too, where their samples have at least 16 bits: GSF stores snippets as
+unsigned integers without a scale, so MB-System stores the dB values as
+(dB + 300) x 100, with 0 meaning no value, and marks the snippets with its
+own flag 0x80000000 in their applied_corrections field. Other GSF readers
+do not know these conventions and read the stored numbers as magnitudes.
+\fBmbcopy\fP stops with an error at the first ping whose amplitudes are
+not linear magnitudes: stored with a multiplier other than 1 (in dB
+already), converted before, reduced by \fBmbprocess\fP, or mean calibrated
+amplitudes. The option needs GSF input and output and cannot be combined
+with merging (\fB\-M\fP). Unless \fB\-N\fP is given, a comment saying so
+is written into the output file.
+Convert R2Sonic files before \fBmbprocess\fP reduces their backscatter
+(BSLEVELMODE in \fBmbprocess\fP(1)).
 .TP
 .B \-\-begin\-time=yr/mo/da/hr/mn/sc \-Byr/mo/da/hr/mn/sc
 This option sets the starting time for data allowed in the input data.

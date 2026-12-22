@@ -4,13 +4,20 @@
 
 mblist lists the settings each ping logs in its R2Sonic subrecord (.h, .T,
 .t, .L, .r, .a), and mbcopy --frequency-range (-K) splits a MultiMode file
-into the pings of one frequency. The input files are written by
+into the pings of one frequency. mbcopy --amplitude-to-db (-A) converts the
+beam amplitudes from magnitudes to dB, and mbprocess (BSLEVELMODE) reduces
+them with the gain the sonar logged, once only. The snippets follow the beam
+amplitudes, stored as dB in MB-System's encoding (MBSYS_GSF_INTENSITY_DB,
+mbsys_gsf.h), which read_snippets() decodes from the GSF records themselves.
+The input files are written by
 r2sonic_gsf_synthetic (r2sonic_gsf_synthetic.cc), whose header lists the
 settings of each frequency.
 """
 
 import math
 import os
+import re
+import struct
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +31,49 @@ SETTINGS = {
 }
 PINGS = 9
 BEAMS = 11
+SAMPLES = 5
+INTENSITY_DB = 0x80000000
+INTENSITY_REDUCED = 0x40000000
+
+
+def read_snippets(path):
+  """Return per survey ping (applied_corrections, [[samples of beam k]]) from the
+  snippet subrecord (21) of a GSF file of 16-bit samples, as GSF stores them."""
+  pings = []
+  with open(path, 'rb') as f:
+    while True:
+      head = f.read(8)
+      if len(head) < 8:
+        return pings
+      size, record_id = struct.unpack('>II', head)
+      body = f.read(size)
+      if (record_id & 0x3fffff) != 2:  # GSF_RECORD_SWATH_BATHYMETRY_PING
+        continue
+      beams = struct.unpack('>H', body[16:18])[0]
+      offset = 56  # ping header
+      while offset + 4 <= len(body):
+        subrecord = struct.unpack('>I', body[offset:offset + 4])[0]
+        sub_id, sub_size = subrecord >> 24, subrecord & 0xffffff
+        if sub_id == 21:
+          brb = body[offset + 4:offset + 4 + sub_size]
+          corrections = struct.unpack('>I', brb[1:5])[0]
+          # bits per sample, corrections, spare, R2Sonic imagery header
+          p = 1 + 4 + 16 + 168
+          series = []
+          for _ in range(beams):
+            count = struct.unpack('>H', brb[p:p + 2])[0]
+            p += 12
+            series.append(list(struct.unpack('>%dH' % count, brb[p:p + 2 * count])))
+            p += 2 * count
+          pings.append((corrections, series))
+        offset += 4 + sub_size
+
+
+def magnitude(ping, beam, sample):
+  """Snippet sample of the synthetic file (r2sonic_gsf_synthetic.cc)."""
+  if beam == 0 and sample == 4:
+    return 0
+  return 100 * (beam + 1) + 10 * sample + (1, 2, 4)[ping % 3]
 
 
 class R2SonicGsfTest(unittest.TestCase):
@@ -33,7 +83,9 @@ class R2SonicGsfTest(unittest.TestCase):
     self.mblist = os.path.abspath('../../src/utilities/mblist')
     self.mbcopy = os.path.abspath('../../src/utilities/mbcopy')
     self.mbinfo = os.path.abspath('../../src/utilities/mbinfo')
-    for program in (self.writer, self.mblist, self.mbcopy, self.mbinfo):
+    self.mbset = os.path.abspath('../../src/utilities/mbset')
+    self.mbprocess = os.path.abspath('../../src/utilities/mbprocess')
+    for program in (self.writer, self.mblist, self.mbcopy, self.mbinfo, self.mbset, self.mbprocess):
       if not os.path.exists(program):
         self.skipTest(os.path.basename(program) + ' not built')
     self.tmpdir = tempfile.mkdtemp()
@@ -148,6 +200,154 @@ class R2SonicGsfTest(unittest.TestCase):
     with self.assertRaises(subprocess.CalledProcessError) as context:
       subprocess.check_output(cmd, stderr=subprocess.STDOUT)
     self.assertIn(b'usage:', context.exception.output)
+
+
+  def to_db(self, path, name, *options):
+    out = os.path.join(self.tmpdir, name)
+    cmd = [self.mbcopy, '-F121/121', '-I', path, '-O', out] + list(options)
+    subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+    return out
+
+  def level_state(self, path, values):
+    info = subprocess.check_output([self.mbinfo, '-F121', '-I', path, '--backscatter'],
+                                   stderr=subprocess.DEVNULL).decode()
+    match = re.search(r'Applied to %s \(\d+ pings\):\s+(.*)\n' % values, info)
+    self.assertIsNotNone(match, info)
+    return match.group(1)
+
+  def amplitude_state(self, path):
+    return self.level_state(path, 'beam amplitude')
+
+  def sidescan_state(self, path):
+    return self.level_state(path, r'sidescan\s+')
+
+  def reduce(self, path, outname, *options):
+    out = os.path.join(self.tmpdir, outname)
+    subprocess.check_output([self.mbset, '-F121', '-I', path, '-PBSLEVELMODE:1',
+                             '-PBSLEVELBEAMWIDTH:1.0/2.0', '-POUTFILE:' + out],
+                            stderr=subprocess.STDOUT)
+    subprocess.check_output([self.mbprocess, '-F121', '-I', path] + list(options),
+                            stderr=subprocess.STDOUT)
+    return out
+
+  def testAmplitudeToDb(self):
+    path = self.write('multifreq.gsf')
+    out = self.to_db(path, 'db.gsf', '-A')
+    before = self.run_mblist(path, 'M#B', '-MA')
+    after = self.run_mblist(out, 'M#B', '-MA')
+    self.assertEqual(len(before), len(after))
+    for row_in, row_out in zip(before, after):
+      self.assertEqual(row_in[:2], row_out[:2])
+      # the one-byte field of the synthetic file keeps steps of 1/6 dB
+      self.assertAlmostEqual(20.0 * math.log10(float(row_in[2])), float(row_out[2]), delta=0.1)
+    comments = subprocess.check_output([self.mbinfo, '-F121', '-I', out, '-C']).decode()
+    self.assertIn('Beam amplitudes converted from magnitudes to dB', comments)
+
+    # a second conversion is refused
+    cmd = [self.mbcopy, '-F121/121', '-I', out, '-O', os.path.join(self.tmpdir, 'db2.gsf'),
+           '--amplitude-to-db']
+    with self.assertRaises(subprocess.CalledProcessError) as context:
+      subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+    self.assertIn(b'converted before', context.exception.output)
+
+  def testAmplitudeToDbNeedsGsfOutput(self):
+    path = self.write('multifreq.gsf')
+    cmd = [self.mbcopy, '-F121/71', '-I', path, '-O', os.path.join(self.tmpdir, 'out.mb71'), '-A']
+    with self.assertRaises(subprocess.CalledProcessError) as context:
+      subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+    self.assertIn(b'needs GSF (format 121) input and output', context.exception.output)
+
+  def testLevelStates(self):
+    path = self.write('multifreq.gsf')
+    self.assertEqual('unknown', self.amplitude_state(path))
+    out = self.to_db(path, 'db.gsf', '-A')
+    self.assertEqual('gain: range law and source level', self.amplitude_state(out))
+
+  def testReduction(self):
+    path = self.write('multifreq.gsf')
+    db = self.to_db(path, 'db.gsf', '-A')
+    reduced = self.reduce(db, 'dbp.gsf')
+    self.assertEqual('source level, range loss, true-seafloor area', self.amplitude_state(reduced))
+    before = self.run_mblist(db, 'M#B', '-MA')
+    after = self.run_mblist(reduced, 'M#B', '-MA')
+    self.assertEqual(len(before), len(after))
+    for row_in, row_out in zip(before, after):
+      # source level near 194 dB and range law well above 10 dB are removed
+      self.assertLess(float(row_out[2]), float(row_in[2]) - 150.0, row_out)
+
+    # a reduced file is not reduced again, also when mbprocess strips the comments
+    again = self.reduce(reduced, 'dbpp.gsf')
+    self.assertEqual(after, self.run_mblist(again, 'M#B', '-MA'))
+    stripped = self.reduce(db, 'dbn.gsf', '-N')
+    self.assertEqual(after, self.run_mblist(stripped, 'M#B', '-MA'))
+    self.assertEqual('source level, range loss, true-seafloor area', self.amplitude_state(stripped))
+
+  def testSnippetsToDb(self):
+    path = self.write('multifreq.gsf')
+    out = self.to_db(path, 'db.gsf', '-A')
+    pings = read_snippets(out)
+    self.assertEqual(PINGS, len(pings))
+    for i, (corrections, series) in enumerate(pings):
+      self.assertEqual(INTENSITY_DB, corrections)
+      for k in range(BEAMS):
+        for j in range(SAMPLES):
+          value = magnitude(i, k, j)
+          expected = 0 if value == 0 else round((20.0 * math.log10(value) + 300.0) * 100.0)
+          self.assertEqual(expected, series[k][j], (i, k, j))
+    self.assertEqual('gain: range law and source level', self.sidescan_state(out))
+
+  def testSnippetReduction(self):
+    path = self.write('multifreq.gsf')
+    db = self.to_db(path, 'db.gsf', '-A')
+    reduced = self.reduce(db, 'dbp.gsf')
+    self.assertEqual('source level, range loss, true-seafloor area', self.sidescan_state(reduced))
+    before = read_snippets(db)
+    after = read_snippets(reduced)
+    self.assertEqual(PINGS, len(after))
+    for (_, series_in), (corrections, series_out) in zip(before, after):
+      self.assertEqual(INTENSITY_DB | INTENSITY_REDUCED, corrections)
+      for k in range(BEAMS):
+        for sample_in, sample_out in zip(series_in[k], series_out[k]):
+          if sample_in == 0 or k == 3:
+            # no value stays so; the flagged beam, not reduced, becomes no value
+            self.assertEqual(0, sample_out)
+          else:
+            # source level near 194 dB and range law well above 10 dB are removed
+            self.assertLess(sample_out / 100.0 - 300.0, sample_in / 100.0 - 300.0 - 150.0)
+
+    # not reduced again, also after a copy without comments
+    again = self.reduce(reduced, 'dbpp.gsf')
+    self.assertEqual(after, read_snippets(again))
+    copy = os.path.join(self.tmpdir, 'copy.gsf')
+    subprocess.check_output([self.mbcopy, '-F121/121', '-I', reduced, '-O', copy, '-N'], stderr=subprocess.STDOUT)
+    self.assertEqual('source level, range loss, true-seafloor area', self.amplitude_state(copy))
+    self.assertEqual('source level, range loss, true-seafloor area', self.sidescan_state(copy))
+    amplitudes = self.run_mblist(reduced, 'M#B', '-MA')
+    again = self.reduce(copy, 'copyp.gsf')
+    self.assertEqual(amplitudes, self.run_mblist(again, 'M#B', '-MA'))
+    self.assertEqual(after, read_snippets(again))
+
+    # reduced values are not converted to dB again
+    cmd = [self.mbcopy, '-F121/121', '-I', reduced, '-O', os.path.join(self.tmpdir, 'db2.gsf'), '-A']
+    with self.assertRaises(subprocess.CalledProcessError) as context:
+      subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+    self.assertIn(b'converted before', context.exception.output)
+
+  def testLinearSnippetsUnchanged(self):
+    # mbprocess overwrote the snippets of flagged beams before
+    path = self.write('multifreq.gsf')
+    processed = self.reduce(path, 'p.gsf')
+    self.assertEqual(read_snippets(path), read_snippets(processed))
+    self.assertEqual('unknown', self.sidescan_state(processed))
+
+  def testLinearAmplitudesNotReduced(self):
+    path = self.write('multifreq.gsf')
+    reduced = self.reduce(path, 'p.gsf')
+    self.assertEqual(self.run_mblist(path, 'M#B', '-MA'), self.run_mblist(reduced, 'M#B', '-MA'))
+    # a processed file that was not reduced still reads as linear and can be converted
+    self.assertEqual('unknown', self.amplitude_state(reduced))
+    db = self.to_db(reduced, 'pdb.gsf', '-A')
+    self.assertEqual('gain: range law and source level', self.amplitude_state(db))
 
 
 if __name__ == '__main__':
