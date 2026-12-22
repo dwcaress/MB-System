@@ -56,6 +56,19 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   must pass:  cd build && ctest --output-on-failure   (or make test)
   Never delete or weaken a test to make it pass. If a test is stale because
   of an intended change (e.g. -H usage text), update the assertion and say so.
+- Run the whole suite before opening or updating a pull request and give
+  the result (platform; passed, failed, skipped) in the pull request text.
+- GUI tests must exit by themselves: a watchdog inside the test (it reports
+  what it has and quits after about 10 s without progress) and a ctest
+  TIMEOUT of a few minutes. Never leave a window for the developer to close.
+  ctest runs GUI tests headless (Qt6: QT_QPA_PLATFORM=offscreen and the null
+  backend; Motif: test/xvfb_helper.py).
+- Qt6 tools: a change to a Qt6 tool or to src/mbview-qt also runs that
+  tool's tests in the modes that draw in a window, which ctest leaves out
+  because they need a display (e.g. mbview_qt_test --gl and --rhi,
+  mbview_qt_soundings_test --show, mbview_qt_rhi_test --display; the
+  comments in test/<tool>/CMakeLists.txt list them), with every backend the
+  build has. Say which modes ran on which platform.
 - Windows portability check (when touching portable code or build files):
   MinGW-w64 cross-check, e.g. `x86_64-w64-mingw32-gcc/g++ -fsyntax-only` over
   compile_commands.json from a scratch build. State honestly what was and
@@ -200,6 +213,20 @@ MB-System_Claude_Code_Guide.md). Directory-level CLAUDE.md files may add rules.
   not revert, "clean up" or reformat changes you did not make.
 - Verify with real builds. After multi-agent or multi-worktree edits, do one
   full build at the end; agent self-reports are not proof.
+- Test with real data: validate a change on real data wherever possible.
+  A change that touches MBIO (src/mbio, a format driver) must be tested on
+  real files of the affected formats, to confirm the problem before the fix
+  and its absence after. Use the real files in test/utilities/testdata where
+  they cover the case, otherwise copies of real survey files. A regression
+  test committed to the repository runs the program on data, not only
+  argument checks; new test files are small cut-outs of real data that may
+  be redistributed, or synthetic files where no such data exist.
+- Proportionate fixes: a problem that only appears when a user does
+  something absurd (options or input no real survey would use) is better
+  addressed in the man page or other documentation than with guard code for
+  every imaginable case, above all when the guard adds complexity to the
+  source. Plausible input, including damaged or truncated data files, is
+  still handled in the code (see "Data read from files" in section C).
 - Report faithfully: state what was built and tested (platforms, ctest
   result, data files) and what was NOT tested. Never claim otherwise.
 - Work on scratch copies of data; stale .inf/.fbt/.fnv/.par/.esf files next
