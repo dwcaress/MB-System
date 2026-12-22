@@ -28,18 +28,17 @@
 #include <QApplication>
 #include <QDialog>
 #include <QFile>
-#include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QTimer>
-#include <QVBoxLayout>
 #include <algorithm>
 #include <cstring>
 
 #include "mbeditviz_qt_bridge.h"
 #include "mbeditviz_qt_dialogs.h"
 #include "mbvq.h"
+#include "mbvq_message.h"
 
 extern "C" {
 #include "mb_define.h"
@@ -93,7 +92,7 @@ SwathController::~SwathController() {
   qDeleteAll(menus_);
   /* the dialogs of a window are deleted with it */
   for (QDialog *dialog : {static_cast<QDialog *>(open_dialog_.data()), static_cast<QDialog *>(grid_dialog_.data()),
-                          message_.data()})
+                          static_cast<QDialog *>(message_.data())})
     if (dialog != nullptr && dialog->parent() == nullptr)
       delete dialog;
   if (the_controller == this)
@@ -265,25 +264,17 @@ void SwathController::listEnd() {
 }
 
 void SwathController::showMessage(const QString &message, bool on) {
-  if (message_ == nullptr) {
-    message_ = new QDialog(dialog_parent_);
-    message_->setWindowTitle(tr("Please Wait..."));
-    auto *layout = new QVBoxLayout(message_);
-    layout->addWidget(new QLabel(tr("Thank you for your patience...")));
-    message_text_ = new QLabel;
-    layout->addWidget(message_text_);
-  }
+  if (message_ == nullptr)
+    message_ = new mbvq::MessageDialog(tr("Please Wait..."), tr("Thank you for your patience..."), true, dialog_parent_);
   if (on) {
-    message_text_->setText(message);
-    message_->show();
-    message_->raise();
+    message_->show_text(message);
   }
   else {
     message_->hide();
+    /* the work may go on without the event loop: take the message off the
+       screen now, as the Motif XmUpdateDisplay, without taking user input */
+    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
   }
-  /* the work goes on without the event loop: draw the message now, as the
-     Motif XmUpdateDisplay, without taking user input */
-  QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 }
 
 void SwathController::showError(const QString &text) {

@@ -44,14 +44,16 @@
 #include <QStringList>
 
 class QAction;
-class QDialog;
-class QLabel;
 class QMainWindow;
 class QMenu;
 class QWidget;
 
 class OpenDialog;
 class GridDialog;
+
+namespace mbvq {
+class MessageDialog;
+}
 
 namespace mbevq {
 
@@ -145,8 +147,7 @@ class SwathController final : public QObject {
   QAction *update_grid_ = nullptr;
   QPointer<OpenDialog> open_dialog_;
   QPointer<GridDialog> grid_dialog_;
-  QPointer<QDialog> message_;
-  QLabel *message_text_ = nullptr;
+  QPointer<mbvq::MessageDialog> message_;
   QString status_;
   bool open_enabled_ = true;
   bool files_enabled_ = false;
