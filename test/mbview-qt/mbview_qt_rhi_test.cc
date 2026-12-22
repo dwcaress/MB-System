@@ -5839,6 +5839,57 @@ void metal_buffers() {
               text("%.1f", start) + " to " + text("%.1f", end) + " MB); the next frame on slot " +
               std::to_string(next));
   }
+
+  /* The run lists (7e2) with every frame on one frame slot: a run of 2,000
+     thin strips (its index list) and one of 2,000 strips 3 px wide (its
+     flags), of 20 and 30 vertices in turns. The lengths change places in
+     every frame, so each frame writes both lists, their sizes kept. The
+     lists are dynamic on Metal and leave Qt one pending write per slot: the
+     heap stays flat over the last 90 frames (0.0 MB more on an Apple M3 Max;
+     8 MB allowed). Static, each frame's writes would stay pending for the
+     other slot (18.4 MB more for either list, 36.8 MB for both), with the
+     same pictures and the same bytes held. */
+  {
+    mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Metal);
+    TestBatch t[2];
+    for (int b = 0; b < 2; b++)
+      for (const bool wide : {false, true}) {
+        mbv_draw_batch_group(&t[b].b, wide ? MBV_DRAW_GROUP_PICK : MBV_DRAW_GROUP_POLYLINE);
+        mbv_draw_batch_line_width(&t[b].b, wide ? 3.0f : 1.0f);
+        for (int k = 0; k < 2000; k++)
+          add_strips(&t[b], 1, (k + b) % 2 == 0 ? 20 : 30, 1, 0, 0);
+      }
+    mbvq::RenderOptions options;
+    bool drawn = true;
+    int on_slot[2] = {0, 0};
+    double heap_start = 0.0;
+    mbvq::RenderStats start;
+    for (int f = 0; f < 120 && drawn; f++) {
+      {
+        const FramePool pool;
+        drawn = renderer.render_batch(&t[f % 2].b, kIdentity, kIdentity, 256, 256, options, nullptr);
+        on_slot[renderer.stats().frame_slot == 0 ? 0 : 1]++;
+        drawn = drawn && renderer.empty_frame();
+      }
+      if (f + 1 == 30) {
+        start = renderer.stats();
+        heap_start = heap_in_use();
+      }
+    }
+    const double heap = heap_in_use() - heap_start;
+    const mbvq::RenderStats end = renderer.stats();
+    const int writes = end.run_writes - start.run_writes;
+    check(drawn && end.runs == 2 && end.run_parts == 4000 && writes == 180 &&
+              end.run_held_bytes == start.run_held_bytes && (on_slot[0] == 120 || on_slot[1] == 120) &&
+              heap_start > 0.0 && heap < 8.0,
+          "7e2 Metal: 90 frames that each write the lists of a thin and of a wide run (" +
+              std::to_string(end.run_parts) + " strips in " + std::to_string(end.runs) + " runs, " +
+              std::to_string(writes) + " writes, " +
+              text("%.1f", static_cast<double>(end.run_bytes - start.run_bytes) / 1048576.0) + " MB; " +
+              std::to_string(end.run_held_bytes) + " bytes held), all on one frame slot (" +
+              std::to_string(std::max(on_slot[0], on_slot[1])) + " of 120 frames), leave the malloc heap flat (" +
+              text("%+.1f", heap) + " MB, less than 8 MB)");
+  }
 }
 
 /*--------------------------------------------------------------------*/
@@ -8497,6 +8548,33 @@ void null_failures() {
               std::to_string(tries) + " failed in a row): the next frame draws the profile (" +
               std::to_string(after.draws) + " draws, against " + std::to_string(framed.draws) +
               " for the frame alone)");
+  }
+
+  /* So do the map renderer's failed frames, which hand theirs back in two
+     places of their own: the map with its tiles, and a batch alone. */
+  {
+    TestBatch line;
+    line.primitive(MBV_DRAW_LINE_STRIP, {{0, 0, 0}, {0.5f, 0, 0}}, 1, 0, 0);
+    for (const bool map : {true, false}) {
+      mbvq::OffscreenRenderer fresh(mbvq::OffscreenRenderer::Api::Null);
+      const auto render = [&] {
+        return map ? fresh.render_map(instance, 320, 240, options, nullptr, 1)
+                   : fresh.render_batch(&line.b, kIdentity, kIdentity, 200, 200, options, nullptr);
+      };
+      const int tries = 70;
+      options.fail_buffers = true;
+      int failures = 0;
+      for (int f = 0; f < tries; f++)
+        failures += !render() && fresh.stats().failed;
+      options.fail_buffers = false;
+      const bool redrawn = render();
+      const mbvq::RenderStats after = fresh.stats();
+      check(failures == tries && redrawn && !after.failed && (map ? after.tiles_drawn > 0 : after.draws == 1),
+            std::string("6c Null: failed frames of ") + (map ? "the map" : "a batch alone") +
+                " hand back their update batches (" + std::to_string(failures) + " of " + std::to_string(tries) +
+                " failed in a row): the next frame draws " +
+                (map ? std::to_string(after.tiles_drawn) + " tiles" : std::to_string(after.draws) + " strip"));
+    }
   }
   mbvq_c_profile_show(instance, false);
   close_instance(instance);
@@ -19078,7 +19156,11 @@ int bench_soundings(int count, int steps, double point_size, int files, bool til
     report_end("end erase_profiles", "after erase_profiles");
   int error = MB_ERROR_NO_ERROR;
   mb3dsoundings_end(0, &error);
-  spin(200);
+  /* as bench() ends: the closed window is deleted at aboutToQuit. Left to
+     the program's exit, its Vulkan surface goes before its swapchain, which
+     Vulkan's validation layer reports. */
+  QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+  QApplication::exec();
   return 0;
 }
 }  // namespace
