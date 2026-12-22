@@ -668,10 +668,10 @@ int main(int argc, char **argv) {
     const int s = (swath >= 0 && std::find(swaths.begin(), swaths.end(), swath) != swaths.end()) ? swath
                                                                                                     : swaths.front();
     scene.raytrace = scene.raytrace && line.svp(line.wc.pings[i].time_d) != nullptr;
-    wcd::RayModel model;
+    wcd::RayModels models;
     wcd::PlotData data;
     wcd::SceneInfo info;
-    wcd::build_scene(line, i, s, scene, model, data, info);
+    wcd::build_scene(line, i, s, scene, models, data, info);
     wcd::WcdPlot plot;
     plot.setPalette(palette);
     plot.setBeamRange(curtain.first_beam, curtain.last_beam);

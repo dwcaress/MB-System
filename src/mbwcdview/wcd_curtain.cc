@@ -70,7 +70,8 @@ class DepthTable {
     if (!model_.init(svp, message))
       return false;
     draft0_ = draft0;
-    v_source_ = model_.speed_at(draft0);
+    size_t node = 1;
+    v_source_ = model_.speed_at(draft0, node);
     nt_ = TIME_STEPS + 1;
     dt_ = std::max(t_max, 1.0e-3) / TIME_STEPS;
     na_ = (int)std::lround(90.0 / ANGLE_STEP) + 1;
@@ -88,7 +89,7 @@ class DepthTable {
       tplot[0] = 0.0;
       for (int k = 1; k < nplot; k++)
         tplot[k] = tplot[k - 1] + std::hypot(xplot[k] - xplot[k - 1], zplot[k] - zplot[k - 1]) /
-                                      model_.speed_at(0.5 * (zplot[k] + zplot[k - 1]));
+                                      model_.speed_at(0.5 * (zplot[k] + zplot[k - 1]), node);
       float *row = &z_[(size_t)a * nt_];
       int k1 = 1;
       for (int j = 0; j < nt_; j++) {
