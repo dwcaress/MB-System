@@ -191,6 +191,14 @@ def existing_subdirectories(options: TilesOptions) -> List[str]:
     return found
 
 
+def datalist_entry(line: str, directory: str) -> Optional[Tuple[str, int]]:
+    """The file and the format of a line of a datalist. A path may contain blanks: as MB-System reads it, the file ends at the first blank before a format that gives a file
+    that is there. If none does, it ends at the first blank before a format."""
+    name = line[2:] if line.startswith("P:") else line
+    entries = [(os.path.join(directory, name[:m.start()]), int(m.group(1))) for m in re.finditer(r"\s+(-?\d+)(?!\S)", name)]
+    return next((entry for entry in entries if os.path.isfile(entry[0])), entries[0] if entries else None)
+
+
 def datalist_files(datalist: str, seen: Optional[set] = None) -> List[str]:
     """The datalist and every file that it names, recursively, as MB-System reads it: a line is a file, a format and a weight, and a format of -1 says that the file
     is a datalist. A datalist that says $PROCESSED uses the processed version of each swath file, with a p before the extension, where there is one: both are
@@ -211,15 +219,10 @@ def datalist_files(datalist: str, seen: Optional[set] = None) -> List[str]:
         line = line.strip()
         if not line or line.startswith("#") or line.startswith("$"):
             continue
-        fields = line.split()
-        if len(fields) < 2:
+        entry = datalist_entry(line, directory)
+        if entry is None:
             continue
-        name = fields[0][2:] if fields[0].startswith("P:") else fields[0]
-        member = name if os.path.isabs(name) else os.path.join(directory, name)
-        try:
-            fmt = int(float(fields[1]))
-        except ValueError:
-            continue
+        member, fmt = entry
         if fmt == -1:
             found += datalist_files(member, seen)
         else:

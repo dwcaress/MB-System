@@ -113,7 +113,7 @@ if ($verbose)
 if (!$format)
     {
     $mbformat = `mbformat -K -I@{[shell_quote($inputfile)]}`;
-    ($format) = $mbformat =~ /\S+\s+(\S+)/;
+    ($format) = $mbformat =~ /\S.*\s+(\S+)/;
     }
 
 if ($mode = 0)
