@@ -118,6 +118,10 @@ struct RenderOptions {
      the left up (left-button edits keep every sounding). The GPU-time
      fallback acts only during the press. */
   bool drag = false;
+  /* the map: the first frame is one that only a motion of the camera asked
+     for, so it keeps the batch of the frame before where a view's frame
+     would (tests; a view takes this from its mouse events) */
+  bool camera_motion = false;
   /* the drag budget's time for preparing and gathering the nodes of a frame
      in ms; < 0: 1000/60 ms less the previous frame's other costs (during a
      drag those of the latest frame at the stride, if larger) and a margin,
@@ -224,7 +228,7 @@ struct RenderOptions {
    "last frame" is said */
 struct RenderStats {
   int frames = 0;            /* frames rendered */
-  int fills = 0;             /* frames that filled the batch (the others reused it) */
+  int fills = 0;             /* frames that filled the batch (the others reused or kept it) */
   int fill_rez = 0;          /* resolution of the last fill (MBVQ_REZ_*) */
   bool terrain_slot = false; /* the last batch has the terrain slot */
   bool depth_test = false;   /* ... drawn with the depth test */
@@ -296,7 +300,9 @@ struct RenderStats {
   /* The last frame's times in ms, for measurements only: disjoint parts of
      the frame on the CPU, taken with one steady clock, so that their sum is
      at most render_ms. */
-  double fill_ms = 0.0;    /* the core recorded the batch (0 when the frame reused it) */
+  /* the core recorded the batch (0 when the frame reused it), or the pick
+     marks alone where the frame kept the batch for a new camera */
+  double fill_ms = 0.0;
   double marks_ms = 0.0;   /* the change marks, the grid's version and the frame's input read */
   double prepare_ms = 0.0; /* the core prepared the nodes of the tiles planned (mbview_prepare_nodes) */
   /* the rest of the plan (the tiles' bounds and culling, the stride, the
@@ -342,7 +348,9 @@ struct RenderStats {
      batch is never split over frames), contour uploads and bytes, marker
      meshes made, second fills on the spheroid, fills at the requested
      resolution while a button was down in any map view (the 12 ms
-     fallback), and the 3D pick-mark sizings before a full-resolution fill. */
+     fallback), the 3D pick-mark sizings before a full-resolution fill, the
+     frames that kept the batch while only the camera moved, and those of
+     them that put other pick marks into it. */
   double pixel_ratio = 1.0;
   int draws = 0;
   int thin_draws = 0;
@@ -363,6 +371,8 @@ struct RenderStats {
   int refills = 0;
   int fallback_fills = 0;
   int pick_sizings = 0;
+  int kept = 0;
+  int pick_draws = 0;
   /* The bytes the batch's buffers (its vertices and instances, the closing
      segments of loops, the quads as triangles and the stipple pairs) and the
      contours hold after the last frame, every copy the QRhi keeps counted

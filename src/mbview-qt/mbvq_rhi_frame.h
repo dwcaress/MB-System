@@ -45,6 +45,18 @@
  * prepares those nodes and fills again. The frame names the finest contours
  * made, for the contour slot.
  *
+ * While the mouse only moves the camera (a pan, an orbit, a zoom:
+ * mbvq_c_camera_drag) the frames keep the batch: the core records its
+ * overlays in the display coordinates of the grid, the same for every
+ * camera. Two of them follow it all the same. The pick marks are drawn again
+ * in each of these frames and take the place of the old ones. The markers
+ * (sites, routes, GIS points, vectors) take their sizes from the nodes at the
+ * corners of the view bounds, found again every MBV_BOUNDSFREQUENCY motions
+ * as in a fill: a batch with markers is filled when those sizes change. The
+ * core has no change marks for its overlays, so every other drawing it asks
+ * for fills, and so do a frame nobody asked for (an exposure), a new size
+ * and the frame after a release.
+ *
  * The batch target is one for the whole process (mbv_draw.c): a fill sets it,
  * calls the core and sets it back to none. A fill asked for while another one
  * runs (a slot of the program drawing a view from inside a fill) is refused,
@@ -79,6 +91,7 @@ struct FrameInput {
   bool terrain_slot = false; /* the batch draws the terrain here */
   bool depth_test = false;   /* ... with the depth test (3D, or on the spheroid) */
   bool filled = false;       /* the batch was filled for this frame */
+  bool pick_drawn = false;   /* the batch was kept, with other pick marks in it */
   int rez = MBVQ_REZ_NONE;   /* the resolution of the batch */
   /* the view's press: a map mouse button down (the drag budget applies),
      or the 3D soundings' camera press, the middle or right button down and
@@ -126,9 +139,13 @@ class MapFrame {
   size_t instance() const { return instance_; }
 
   /* a drawing the core asked for (defer_draw): the highest resolution asked
-     for since the last fill is kept */
-  void request(int rez);
+     for since the last frame drawn is kept. camera: the core asked for it in
+     a motion that only moves the camera (mbvq_c_camera_drag); frames that
+     nothing else asked for keep the batch */
+  void request(int rez, bool camera = false);
   bool requested() const { return pending_ >= 0; }
+  /* the next frame fills, whatever asked for it */
+  void request_fill() { others_ = true; }
 
   /* whether a map mouse button is down in the next frames (the view's
      buttons): the terrain is planned within the drag budget then, and the
@@ -163,10 +180,11 @@ class MapFrame {
      offscreen renderer of the tests: the core's size (a window moved to a
      screen of another ratio changes the pixel size without a resize), then
      the batch, filled again unless this frame only continues uploads
-     (continued) and nothing changed since the last fill: no request, no risen
-     mark, no new size. Then the renderer's input, with the marks read once
-     in this frame. False if the fill was refused (another fill runs): the
-     frame draws the batch it has and asks for another frame. */
+     (continued) or was asked for by camera motions alone, and nothing else
+     changed since the last fill: no other request, no risen mark, no new
+     size. Then the renderer's input, with the marks read once in this frame.
+     False if the fill was refused (another fill runs): the frame draws the
+     batch it has and asks for another frame. */
   bool begin(bool continued, int width, int height, FrameInput *input);
 
   /* the renderer's input for this frame, from the batch filled last */
@@ -178,7 +196,8 @@ class MapFrame {
   /* a size was given to the core since the last fill */
   bool resized() const { return resized_; }
   /* the CPU times of the last begin() in ms, for measurements: the fill (0
-     when the batch was reused or the fill refused), the core's plot in it
+     when the batch was reused or the fill refused; the view bounds and the
+     pick marks where it was kept for a new camera), the core's plot in it
      (the fill without the sizing of the pick marks and the reading around
      the plot), and the marks and the renderer's input read (RenderStats) */
   double fill_ms() const { return fill_ms_; }
@@ -193,6 +212,10 @@ class MapFrame {
   int refills() const { return refills_; }
   int fallback_fills() const { return fallback_fills_; }
   int pick_sizings() const { return pick_sizings_; }
+  /* totals: frames that kept the batch for a new camera, and those of them
+     that put other pick marks into it */
+  int kept() const { return kept_; }
+  int pick_draws() const { return pick_draws_; }
   double last_full_ms() const { return last_full_ms_; }
   bool fell_back() const { return fell_back_; }
 
@@ -200,15 +223,28 @@ class MapFrame {
   void read_marks(uint64_t marks[5]) const;
   /* the spheroid's second fill after a fill that raised the position mark */
   void refill();
+  /* Where only the camera moved since the last fill: what a fill would
+     change in the batch, without one; false if the frame has to fill. */
+  bool keep();
+  /* the pick marks of pick_ in the place of those the batch has after its
+     command group, the group command of the pick marks; false if the memory
+     of the batch has no room for them */
+  bool replace_pick(int group);
   void make_input(FrameInput *input, bool filled, const uint64_t marks[5]) const;
 
   size_t instance_;
   int pending_ = -1;
+  /* something other than a motion of the camera asked for a drawing since
+     the last fill */
+  bool others_ = true;
   int width_ = 0;
   int height_ = 0;
   bool resized_ = false;
   bool drag_ = false;
   struct mbv_draw_batch batch_;
+  struct mbv_draw_batch pick_; /* the pick marks alone, drawn again by keep() */
+  bool pick_drawn_ = false;    /* ... and put into the batch in this frame */
+  double marker_scale_ = 0.0;  /* what the last fill took the markers' sizes from */
   int rez_ = MBVQ_REZ_NONE;
   int fills_ = 0;
   int refusals_ = 0;
@@ -224,6 +260,8 @@ class MapFrame {
   int refills_ = 0;
   int fallback_fills_ = 0;
   int pick_sizings_ = 0;
+  int kept_ = 0;
+  int pick_draws_ = 0;
   /* the position mark after the last fill whose spheroid marker nodes were
      prepared */
   uint64_t refill_position_ = 0;

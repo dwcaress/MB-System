@@ -50,7 +50,9 @@
  * run, with GLU's meshes (mbvq_rhi_glu.h). Line widths, point sizes and
  * stipple factors are scaled by the view's device pixel ratio (Style). The
  * batch's vertices and instances go up in the frame that filled them, whole:
- * a batch is drawn in the frame that filled it. They, what the plan made of
+ * a batch is drawn in the frame that filled it, and again, without an upload,
+ * in the frames that keep it for a new camera, where only other pick marks
+ * in it send it up again (mbvq_rhi_frame.h). They, what the plan made of
  * them and the contours are dynamic buffers of exactly the size of their
  * data, and the uniform ring one grown by doubling; each is always written
  * whole. The runs' lists, per group of the batch (its thin runs' index list,
