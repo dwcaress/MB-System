@@ -135,17 +135,21 @@ int main(int argc, char **argv) {
         "the middle button pressed and released during a left drag pressed with Control: the left button stays "
         "button 3 (" + text(a) + "; " + text(b) + "; " + text(c) + "; " + text(d) + ")");
 
-  /* a double click: Qt sends the second press as a double click, which the
-     core does not take, but the release that follows is the button it
-     chose */
+  /* a double click: Qt sends a quick second press at the same place as a
+     double click, in place of the press; the core takes it as that press,
+     of the button it chose, as it takes every press from X */
   a = mouse(press, Qt::LeftButton, Qt::LeftButton);
   b = mouse(release, Qt::LeftButton, Qt::NoButton);
   c = mouse(dblclick, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
   d = mouse(release, Qt::LeftButton, Qt::NoButton);
-  check(is(a, MBV_INPUT_PRESS, 1, 1) && is(b, MBV_INPUT_RELEASE, 1, 0) && is(c, MBV_INPUT_OTHER, 0, 2) &&
+  check(is(a, MBV_INPUT_PRESS, 1, 1) && is(b, MBV_INPUT_RELEASE, 1, 0) && is(c, MBV_INPUT_PRESS, 2, 2) &&
             is(d, MBV_INPUT_RELEASE, 2, 0),
-        "a double click whose second press has Shift: that press is not passed on and its release is button 2 (" +
-            text(a) + "; " + text(b) + "; " + text(c) + "; " + text(d) + ")");
+        "a double click whose second press has Shift: that press is a press of button 2, and its release is "
+        "button 2 (" + text(a) + "; " + text(b) + "; " + text(c) + "; " + text(d) + ")");
+  a = mouse(dblclick, Qt::MiddleButton, Qt::MiddleButton);
+  b = mouse(release, Qt::MiddleButton, Qt::NoButton);
+  check(is(a, MBV_INPUT_PRESS, 2, 2) && is(b, MBV_INPUT_RELEASE, 2, 0),
+        "a double click of the middle button is a press of button 2 (" + text(a) + "; " + text(b) + ")");
 
   /* positions become physical pixels */
   const QMouseEvent scaled(press, position, position, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);

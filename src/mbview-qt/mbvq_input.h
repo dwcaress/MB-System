@@ -39,7 +39,9 @@ namespace mbvq {
 /* Translate a mouse or key event of a view whose pixels are scaled by
    device_pixel_ratio. Positions become physical pixels from the top left,
    as the core expects. Returns false for events the core does not take:
-   other event types and buttons other than left, middle and right.
+   other event types and buttons other than left, middle and right. A
+   double click, which Qt sends in place of a quick second press at the same
+   place, is passed on as that press.
 
    For laptops and trackpads without middle and right buttons, the left
    button pressed with Shift is the middle button (2) and pressed with
