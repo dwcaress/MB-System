@@ -46,8 +46,11 @@ target_link_libraries(mbnavadjust_qt_embed_test PRIVATE mbnavadjust-qt-ui)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME mbnavadjust_qt_test COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/mbnavadjust_qt_test.py")
+  # The script runs many programs, each with a time limit of its own (300 s at most) that reports a
+  # program that hangs; this limit is for the script itself.
   set_tests_properties(
     mbnavadjust_qt_test
     PROPERTIES ENVIRONMENT
-               "MBNAVADJUST_QT=$<TARGET_FILE:mbnavadjust-qt>;MBNAVADJUST_QT_VIEW_TEST=$<TARGET_FILE:mbnavadjust_qt_view_test>;MBNAVADJUST_QT_WINDOW_TEST=$<TARGET_FILE:mbnavadjust_qt_window_test>;MBNAVADJUST_QT_EMBED_TEST=$<TARGET_FILE:mbnavadjust_qt_embed_test>;MBNAVADJUSTMERGE=$<TARGET_FILE:mbnavadjustmerge>;MBINFO=$<TARGET_FILE:mbinfo>;SYNTH_KMALL_DIR=${CMAKE_SOURCE_DIR}/test/python")
+               "MBNAVADJUST_QT=$<TARGET_FILE:mbnavadjust-qt>;MBNAVADJUST_QT_VIEW_TEST=$<TARGET_FILE:mbnavadjust_qt_view_test>;MBNAVADJUST_QT_WINDOW_TEST=$<TARGET_FILE:mbnavadjust_qt_window_test>;MBNAVADJUST_QT_EMBED_TEST=$<TARGET_FILE:mbnavadjust_qt_embed_test>;MBNAVADJUSTMERGE=$<TARGET_FILE:mbnavadjustmerge>;MBINFO=$<TARGET_FILE:mbinfo>;SYNTH_KMALL_DIR=${CMAKE_SOURCE_DIR}/test/python"
+               TIMEOUT 600)
 endif()

@@ -43,6 +43,7 @@
 #include <memory>
 
 class QImage;
+class QRect;
 class QWidget;
 struct mbv_draw_batch;
 
@@ -78,6 +79,18 @@ struct RenderOptions {
      lets go of its pipelines, bindings and ring and makes them again in its
      next frame */
   bool fail_slot_restore = false;
+  /* the buffers and textures the renderer makes (the splat path's:
+     fail_splat_native) are reported without their native objects after a
+     real create(), on every API, as where Metal's device gave none to an
+     object Qt reports made: such an object is not made (the frame fails as
+     with fail_buffers, a ring that cannot grow as with fail_slot_growth, the
+     axes are left out) and is made again small and destroyed, which lets go
+     of its registration with the QRhi; read in every frame */
+  bool fail_native = false;
+  /* ... and the small object made again is reported without its native
+     objects too: the object stays registered with the QRhi and is kept for
+     the process's life, never deleted (RenderStats::native_kept) */
+  bool fail_native_small = false;
   /* the 3D soundings' positions, colours and profile pairs cannot be read,
      as if the core no longer had the soundings the frame counted: the frame
      fails as when a buffer cannot be made */
@@ -239,6 +252,12 @@ struct RenderStats {
      its pipelines could not be made */
   bool failed = false;
   int held_after_failure = 0; /* resources a renderer held right after its create() failed */
+  /* buffers and textures Qt reported made without their native objects
+     (outside the splat path), and those of them that stayed registered with
+     the QRhi and are kept for the process's life (RenderOptions::fail_native,
+     fail_native_small); since the renderer was made */
+  int native_failures = 0;
+  int native_kept = 0;
   /* The terrain's levels in the last frame: the stride drawn (1, 2, 4 ... 128;
      0 if none), that of the zoom (1 where a cell covers a pixel or more), the
      one planned (another than the stride drawn while uploads are split over
@@ -552,6 +571,14 @@ class OffscreenRenderer {
   /* frames rendered by the last render_map(), render_batch(),
      render_profile() or render_soundings() */
   int last_frames() const;
+  /* a picture drawn over the frames of the render_*() calls after it, at
+     rect of the frame, as a view draws its axes there (premultiplied RGBA8,
+     of the rectangle's size; a null picture, as before the first call, draws
+     none); corner_drawn(): whether the last frame drew it (not where its
+     resources could not be made: the frame draws on without it, as a view's
+     does) */
+  void set_corner(const QImage &picture, const QRect &rect);
+  bool corner_drawn() const;
 
   const RenderStats &stats() const;
   /* drop the renderer and its GPU resources: the next frame makes them again

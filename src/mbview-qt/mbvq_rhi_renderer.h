@@ -345,8 +345,27 @@ class BatchRenderer : public ViewRenderer {
   bool make_fixed();
   void release_fixed();
   void drop_batch();
+  /* a buffer of a type and a size, made with its native buffers
+     (create_buffer); null if it cannot be made */
   std::unique_ptr<QRhiBuffer> make_buffer(QRhiBuffer::UsageFlags usage, quint32 size,
                                           QRhiBuffer::Type type = QRhiBuffer::Static);
+  /* a buffer or texture just made (create()) has its native objects: on
+     Metal one the device could not allocate is still reported made */
+  bool made_natively(QRhiBuffer *buffer) const;
+  bool made_natively(QRhiTexture *texture) const;
+  /* a buffer Qt reports made without its native buffers, made again small
+     (256 bytes) and destroyed, which lets go of its registration with the
+     QRhi; false if the small one has none either (or fail_small): then it
+     stays registered and must never be deleted */
+  bool drop_registration(QRhiBuffer *buffer, bool fail_small);
+  /* create() of *buffer at the size set, with its native buffers
+     (made_natively); false if it is not made: then it holds none and is no
+     longer registered with the QRhi, or, where it had to stay registered
+     (drop_registration), *buffer is null and the object is kept for the
+     process's life, never deleted */
+  bool create_buffer(std::unique_ptr<QRhiBuffer> *buffer);
+  /* the same for a texture (made again at 1 x 1 pixel) */
+  bool create_texture(std::unique_ptr<QRhiTexture> *texture);
   /* the batch's draws, their buffers and the contours */
   Prepared prepare_batch(QRhiResourceUpdateBatch *updates, const FrameInput &input, QSize pixels);
   /* the uniform ring of this frame; false if there is none, or if it had to
@@ -760,9 +779,6 @@ class SoundingsRenderer final : public BatchRenderer {
   /* every splat object, the chunks' splat bindings first */
   void release_splat();
   bool make_splat_sets(ChunkGpu *chunk, int positions_set, int colours_set);
-  /* a buffer just made (create()) has its native buffers: on Metal a buffer
-     the device could not allocate is still reported made */
-  bool made_natively(QRhiBuffer *buffer) const;
   /* create() of a splat buffer at the size set, with its native buffers
      (made_natively); false if it is not made, and then it holds none */
   bool create_splat_buffer(QRhiBuffer *buffer);

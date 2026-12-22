@@ -174,6 +174,26 @@ Program mbwcdview (src/mbwcdview): the QRhi swath view now shows a message when 
 cannot draw, instead of staying empty, and no longer crashes when Qt gives it no
 render target. Contributed by Christian Ferreira.
 
+Library mbview-qt and programs mbgrdviz-qt, mbeditviz-qt and mbnavadjust-qt
+(src/mbview-qt): the second press of a double click was ignored, so a drag begun by a
+quick second press did nothing and a double click in the Toggle mode of the 3D
+soundings changed a sounding only once; it now acts as a press, as in the Motif
+programs. On macOS the views now show a message instead of crashing when Metal cannot
+allocate a buffer. Contributed by Christian Ferreira.
+
+Programs mbnavadjust and mbnavadjust-qt (src/mbnavadjust/mbnavadjust\_prog.c): opening
+a project opened its log file twice, which left a file open until the program ended
+and put the project summary out of order at the end of log.txt. The log is now opened
+once. Contributed by Christian Ferreira.
+
+Tests (test/mbnavadjust-qt): every program run by the mbnavadjust-qt test now has a
+time limit, so a hang is reported instead of holding up ctest for 25 minutes.
+Contributed by Christian Ferreira.
+
+Claude Code instructions (CLAUDE.md): added rules for running the whole test suite
+before a pull request, for GUI tests, for testing with real data and for keeping fixes
+in proportion to the problem. Contributed by Christian Ferreira.
+
 The above work was done with the assistance of the AI coding assistant Claude Opus 5.5 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision and review.
 
 Build system (build-utils/FindGMT.cmake): when GMT was built with glib-2.0 threading

@@ -335,6 +335,17 @@ void click(QWidget *view, QPointF position, Qt::MouseButton button = Qt::LeftBut
   QApplication::sendEvent(view, &release);
 }
 
+/* the second click of a double click as Qt sends it: a double click in place
+   of the press, then the release */
+void double_click(QWidget *view, QPointF position) {
+  QMouseEvent press(QEvent::MouseButtonDblClick, position, view->mapToGlobal(position), Qt::LeftButton,
+                    Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(view, &press);
+  QMouseEvent release(QEvent::MouseButtonRelease, position, view->mapToGlobal(position), Qt::LeftButton, Qt::NoButton,
+                      Qt::NoModifier);
+  QApplication::sendEvent(view, &release);
+}
+
 /* the left button pressed, moved or released at a pixel of the core (y up) */
 void left_button(QWidget *view, QEvent::Type type, int x, int y) {
   const double dpr = view->devicePixelRatioF();
@@ -883,6 +894,18 @@ void test_undo(mbvq::SoundingsWindow *window) {
             !redo->isEnabled() && label_containing(window, "Redone:").endsWith(QStringLiteral("Redone: Toggle, 1 sounding")),
         "Redo makes the edit again, tells the program and says so");
   undo->trigger();
+
+  /* a double click in Toggle mode: its second press, which Qt sends as a
+     double click, is a press as from X, so it toggles the sounding back */
+  calls = edit_calls;
+  click(view, at(storage[a].winx, storage[a].winy));
+  double_click(view, at(storage[a].winx, storage[a].winy));
+  check(as_start() && edit_calls == calls + 2 && undo->text() == QStringLiteral("Undo Toggle"),
+        "a double click in Toggle mode flags the sounding and unflags it again, two edits (" +
+            std::to_string(edit_calls - calls) + ") and two steps");
+  undo->trigger();
+  undo->trigger();
+  check(as_start() && !undo->isEnabled(), "two Undos take both back");
 
   /* an Erase stroke */
   radio(window, "Erase")->click();
