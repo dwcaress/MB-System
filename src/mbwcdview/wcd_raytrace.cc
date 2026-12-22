@@ -40,15 +40,6 @@ namespace {
 constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double SVP_DEPTH_MAX = 12000.0;  // profile extended to this depth with its last speed
 
-/* the model of the profile last used, rebuilt only when the profile changes */
-RayModel &cached_model(const Svp *svp, bool &ok, std::string *message) {
-  static RayModel model;
-  ok = true;
-  if (!model.same_profile(*svp))
-    ok = model.init(*svp, message);
-  return model;
-}
-
 }  // namespace
 
 /*--------------------------------------------------------------------*/
@@ -112,7 +103,7 @@ double RayModel::speed_at(double depth) const {
 
 /*--------------------------------------------------------------------*/
 bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamples_max, double draft,
-                    const Svp *svp, SwathGeometry &g, std::string *message) {
+                    const Svp *svp, RayModel &ray_model, SwathGeometry &g, std::string *message) {
   g.nbeams = (int)beams.size();
   g.nsamples_max = nsamples_max;
   g.across.assign((size_t)g.nbeams * nsamples_max, std::numeric_limits<float>::quiet_NaN());
@@ -121,10 +112,9 @@ bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamp
   g.detect_depth.assign(g.nbeams, NaN);
   g.traced = false;
 
-  bool ok = false;
-  RayModel *model = svp != nullptr ? &cached_model(svp, ok, message) : nullptr;
-  if (model != nullptr && !ok)
-    model = nullptr;
+  RayModel *model = nullptr;
+  if (svp != nullptr && (ray_model.same_profile(*svp) || ray_model.init(*svp, message)))
+    model = &ray_model;
   g.traced = model != nullptr;
 
   std::vector<double> xplot, zplot, tplot;

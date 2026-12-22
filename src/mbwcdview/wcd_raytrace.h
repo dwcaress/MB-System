@@ -47,11 +47,15 @@ struct SwathGeometry {
   bool traced = false;
 };
 
-/* svp == nullptr: straight rays */
-bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamples_max, double draft,
-                    const Svp *svp, SwathGeometry &geometry, std::string *message);
+class RayModel;
 
-/* Ray tracing model of one sound velocity profile (wraps mb_rt_init/mb_rt_deall) */
+/* svp == nullptr: straight rays. The caller keeps model between calls: it is set up again only when the
+   profile changes */
+bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamples_max, double draft,
+                    const Svp *svp, RayModel &model, SwathGeometry &geometry, std::string *message);
+
+/* Ray tracing model of one sound velocity profile (wraps mb_rt_init/mb_rt_deall). mb_rt() keeps the ray being
+   traced in it: a model serves one thread only */
 class RayModel {
  public:
   ~RayModel();

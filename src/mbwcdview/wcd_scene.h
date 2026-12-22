@@ -36,6 +36,7 @@
 
 #include "wcd_data.h"
 #include "wcd_plot.h"
+#include "wcd_raytrace.h"
 
 namespace wcd {
 
@@ -54,8 +55,9 @@ struct SceneInfo {
   QString status;         // for the status bar
 };
 
-bool build_scene(const Line &line, size_t ping, int swath, const SceneOptions &options, PlotData &data,
-                 SceneInfo &info);
+/* model: the caller's, for swath_geometry() */
+bool build_scene(const Line &line, size_t ping, int swath, const SceneOptions &options, RayModel &model,
+                 PlotData &data, SceneInfo &info);
 
 /* text for the metadata line: ping, swath, time, SOG, COG, heading, position */
 QString metadata_text(const Line &line, size_t ping, int swath);

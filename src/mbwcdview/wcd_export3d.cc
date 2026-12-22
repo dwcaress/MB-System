@@ -173,6 +173,7 @@ bool visit_fans(const Line &line, const Export3dOptions &o, const std::vector<si
   std::vector<int> beams;
   std::vector<float> amp;
   SwathGeometry g;
+  RayModel model;
   for (size_t ip = 0; ip < pings.size(); ip++) {
     if (cancel != nullptr && cancel->load())
       return false;
@@ -225,7 +226,7 @@ bool visit_fans(const Line &line, const Export3dOptions &o, const std::vector<si
         }
       }
       clip_slant_range(p, beams, ns, o.beams.range_min, o.beams.range_max, amp);
-      if (!swath_geometry(p, beams, ns, draft, svp, g, nullptr))
+      if (!swath_geometry(p, beams, ns, draft, svp, model, g, nullptr))
         continue;
       for (int b = first_beam; b <= last_beam; b++)
         for (int k = 0; k < ns; k++) {
