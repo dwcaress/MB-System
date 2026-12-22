@@ -956,7 +956,7 @@ void WaterColumnWidget::redraw() {
     options.bottom = bottom_->isChecked();
     options.wc_bottom = wc_bottom_->isChecked();
     wcd::PlotData data;
-    wcd::build_scene(line_, ping, swath, options, data, info);
+    wcd::build_scene(line_, ping, swath, options, ray_model_, data, info);
     view_->plot().setData(std::move(data));
     view_->redraw();
   }

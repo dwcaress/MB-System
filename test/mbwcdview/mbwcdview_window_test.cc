@@ -43,6 +43,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSemaphore>
 #include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
@@ -52,13 +53,18 @@
 #include <QToolButton>
 #include <QWheelEvent>
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "WcdView.h"
+#include "mb_define.h"
+#include "mb_status.h"
 #include "wcd_curtain_view.h"
 #include "wcd_export3d_dialog.h"
 #include "wcd_window.h"
@@ -322,6 +328,10 @@ int main(int argc, char **argv) {
   QApplication app(argc, argv);
   const QString kmall = argv[1], dir = argv[2], raw = argc >= 4 ? argv[3] : QString();
   const QString segy = argc >= 5 ? argv[4] : QString();  // sub-bottom profiler data
+
+  /* as mbwcdview's main() */
+  int error = MB_ERROR_NO_ERROR;
+  mb_mem_list_disable(0, &error);
 
 #ifdef MBWCD_HAVE_RHI
   check_start_up(argc, argv);
@@ -685,10 +695,10 @@ int main(int argc, char **argv) {
     /* the window is never shown: give the views the sizes a layout would */
     drawing->resize(800, 600);
     curtain_view->resize(800, 400);
-    int clicks = 0;
-    QObject::connect(view, &wcd::WcdView::clicked, [&clicks](double, double) { clicks++; });
-    int changes = 0;
-    QObject::connect(&w, &wcd::WaterColumnWidget::lassoChanged, [&changes]() { changes++; });
+    int clicks = 0, changes = 0;
+    QObject counting;  // ends both connections with the counters
+    QObject::connect(view, &wcd::WcdView::clicked, &counting, [&clicks](double, double) { clicks++; });
+    QObject::connect(&w, &wcd::WaterColumnWidget::lassoChanged, &counting, [&changes]() { changes++; });
     const QRectF r = view->plot().plotRect(drawing->size());
     const std::vector<QPointF> square = box_corners(r, 0.3, 0.7, 0.2, 0.6);
 
@@ -853,6 +863,67 @@ int main(int argc, char **argv) {
       d->close();
     }
     w.clearLasso();
+  }
+
+  /* an export while the window steps through the pings (replay, the slider): both trace rays at the same time, and
+     what is drawn and written must be as when either runs alone. Rays traced by two threads in one model can also go
+     on for ever in both, so a third thread watches */
+  {
+    /* as bytes: NaN marks the cells with nothing to draw */
+    const auto bytes = [](const std::vector<float> &v) {
+      return QByteArray(reinterpret_cast<const char *>(v.data()), (int)(v.size() * sizeof(float)));
+    };
+    const auto drawn = [&] { return bytes(view->plot().data().across) + bytes(view->plot().data().depth); };
+    const auto written = [&] {
+      QFile file(dir + "/stepping_fan.vec");
+      return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    std::vector<QByteArray> swaths;
+    for (int k = 0; k <= last; k++) {
+      w.setStep(k);
+      swaths.push_back(drawn());
+    }
+    wcd::Export3dDialog *d = w.showExport3dDialog();
+    d->setConfirmReplace(false);
+    d->name()->setText(dir + "/stepping");
+    d->what()->setCurrentIndex(0);
+    d->formatVec()->setChecked(true);
+    d->pingRange()->setChecked(true);
+    d->firstPing()->setValue(0);
+    d->lastPing()->setValue(3);
+    d->exportFiles();
+    d->waitUntilIdle();
+    const QByteArray points = written();
+    CHECK(d->lastOk() && points.count('\n') > 100);
+
+    QSemaphore rounds;
+    std::atomic<bool> done(false);
+    std::thread watchdog([&] {
+      while (rounds.tryAcquire(1, 10000))
+        if (done)
+          return;
+      printf("FAIL: an export while the window steps through the pings: no progress for 10 s\n");
+      fflush(stdout);
+      std::_Exit(1);
+    });
+    int step = 0, other_swaths = 0, other_points = 0;
+    for (int round = 0; round < 100; round++) {
+      d->exportFiles();
+      while (d->running()) {
+        step = (step + 1) % (last + 1);
+        w.setStep(step);
+        other_swaths += drawn() != swaths[step];
+        QApplication::processEvents();
+      }
+      other_points += !d->lastOk() || written() != points;
+      rounds.release();
+    }
+    done = true;
+    rounds.release();
+    watchdog.join();
+    CHECK(other_swaths == 0);
+    CHECK(other_points == 0);
+    d->close();
   }
 
   /* replay goes round the steps */
