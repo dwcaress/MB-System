@@ -86,6 +86,7 @@ constexpr char help_message[] =
 constexpr char usage_message[] =
     "mbcopy\n"
     "\t--bathymetry-only {-D}\n"
+    "\t--amplitude-to-db {-A}\n"
     "\t--begin-time=yr/mo/da/hr/mn/sc {-Byr/mo/da/hr/mn/sc}\n"
     "\t--bounds=west/east/south/north {-Rwest/east/south/north}\n"
     "\t--comment-file=commentfile {-Ccommentfile}\n"
@@ -1004,11 +1005,13 @@ int main(int argc, char **argv) {
   double sleep_factor = 1.0;
   bool use_sleep = false;
   bool use_frequency = false;
+  bool amplitude_to_db = false;
   double frequency_min = 0.0;  /* kHz */
   double frequency_max = 0.0;  /* kHz */
 
   {
-    static struct option options[] = {{"begin-time", required_argument, nullptr, 0},
+    static struct option options[] = {{"amplitude-to-db", no_argument, nullptr, 0},
+                                      {"begin-time", required_argument, nullptr, 0},
                                       {"comment-file", required_argument, nullptr, 0},
                                       {"bathymetry-only", no_argument, nullptr, 0},
                                       {"end-time", required_argument, nullptr, 0},
@@ -1032,7 +1035,7 @@ int main(int argc, char **argv) {
     bool errflg = false;
     int c;
     bool help = false;
-    while ((c = getopt_long(argc, argv, "B:b:C:c:DdE:e:F:f:HhI:i:K:k:L:l:M:m:NnO:o:P:p:Q:q:R:r:S:s:T:t:Vv", options, &option_index)) != -1)
+    while ((c = getopt_long(argc, argv, "AaB:b:C:c:DdE:e:F:f:HhI:i:K:k:L:l:M:m:NnO:o:P:p:Q:q:R:r:S:s:T:t:Vv", options, &option_index)) != -1)
       switch (c) {
       /* long options all return c=0 */
       case 0:
@@ -1059,6 +1062,9 @@ int main(int argc, char **argv) {
           const int i = sscanf(optarg, "%d/%d/%d", &iformat, &oformat, &mformat);
           if (i == 1)
             oformat = iformat;
+        }
+        else if (strcmp("amplitude-to-db", options[option_index].name) == 0) {
+          amplitude_to_db = true;
         }
         else if (strcmp("frequency-range", options[option_index].name) == 0) {
           if (sscanf(optarg, "%lf/%lf", &frequency_min, &frequency_max) == 2)
@@ -1156,6 +1162,10 @@ int main(int argc, char **argv) {
       case 'I':
       case 'i':
         snprintf(ifile, sizeof(ifile), "%s", optarg);
+        break;
+      case 'A':
+      case 'a':
+        amplitude_to_db = true;
         break;
       case 'K':
       case 'k':
@@ -1271,6 +1281,7 @@ int main(int argc, char **argv) {
       fprintf(stderr, "dbg2       bath only:      %d\n", bathonly);
       fprintf(stderr, "dbg2       use sleep:      %d\n", use_sleep);
       fprintf(stderr, "dbg2       sleep factor:   %f\n", sleep_factor);
+      fprintf(stderr, "dbg2       amplitude to dB:%d\n", amplitude_to_db);
       fprintf(stderr, "dbg2       use frequency:  %d\n", use_frequency);
       fprintf(stderr, "dbg2       frequency min:  %f\n", frequency_min);
       fprintf(stderr, "dbg2       frequency max:  %f\n", frequency_max);
@@ -1521,6 +1532,17 @@ int main(int argc, char **argv) {
     exit(MB_ERROR_BAD_USAGE);
   }
 
+  /* the conversion of beam amplitudes to dB is made in GSF files only */
+#ifdef ENABLE_GSF
+  if (amplitude_to_db && (imb_io_ptr->format != MBF_GSFGENMB || omb_io_ptr->format != MBF_GSFGENMB || merge)) {
+#else
+  if (amplitude_to_db) {
+#endif
+    fprintf(stderr, "\nThe --amplitude-to-db (-A) option needs GSF (format 121) input and output, without merging\n");
+    fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_USAGE);
+  }
+
 #ifdef ENABLE_GSF
   /* quit if an unsupported copy to GSF is requested */
   if (omb_io_ptr->format == MBF_GSFGENMB && copymode == MBCOPY_PARTIAL) {
@@ -1742,6 +1764,13 @@ int main(int argc, char **argv) {
     status = mb_put_comment(verbose, ombio_ptr, comment, &error);
     if (error == MB_ERROR_NO_ERROR)
       ocomment++;
+    if (amplitude_to_db) {
+      strncpy(comment, "", 256);
+      snprintf(comment, sizeof(comment), "  Beam amplitudes converted from magnitudes to dB (20 log10)");
+      status = mb_put_comment(verbose, ombio_ptr, comment, &error);
+      if (error == MB_ERROR_NO_ERROR)
+        ocomment++;
+    }
     if (use_frequency) {
       strncpy(comment, "", 256);
       snprintf(comment, sizeof(comment), "  Frequency range:    %f %f kHz", frequency_min, frequency_max);
@@ -2060,6 +2089,21 @@ int main(int argc, char **argv) {
         break;
       }
     }
+
+#ifdef ENABLE_GSF
+    /* convert the beam amplitudes from magnitudes to dB */
+    if (amplitude_to_db && kind == MB_DATA_DATA && error == MB_ERROR_NO_ERROR && inbounds) {
+      int db_error = MB_ERROR_NO_ERROR;
+      if (mbsys_gsf_amplitude_to_db(verbose, ostore_ptr, &db_error) != MB_SUCCESS) {
+        fprintf(stderr, "\nThe beam amplitudes of input ping %d (time %d %d %d %d %d %d %d) are not linear\n", idata,
+                time_i[0], time_i[1], time_i[2], time_i[3], time_i[4], time_i[5], time_i[6]);
+        fprintf(stderr, "magnitudes: they are in dB already (multiplier other than 1), were converted before,\n");
+        fprintf(stderr, "were reduced by mbprocess, or are mean calibrated amplitudes\n");
+        fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+        exit(MB_ERROR_BAD_DATA);
+      }
+    }
+#endif
 
     /* write some data */
     if ((kind != MB_DATA_COMMENT && error == MB_ERROR_NO_ERROR && inbounds) ||

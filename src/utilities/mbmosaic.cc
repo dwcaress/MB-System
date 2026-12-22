@@ -1092,7 +1092,8 @@ static void mbmosaic_bs_state_string(int state, char *string, size_t size) {
 	             {MB_RADIO_CALIBRATION, "calibration"},
 	             {MB_RADIO_AREA_TRUE, "true-seafloor area"},
 	             {MB_RADIO_UNKNOWN, "unknown"},
-	             {MB_RADIO_BEAM_PATTERN, "beam pattern table"}};
+	             {MB_RADIO_BEAM_PATTERN, "beam pattern table"},
+	             {MB_RADIO_GAIN_RANGE, "gain: range law and source level"}};
 	string[0] = '\0';
 	for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); i++) {
 		if (state & terms[i].bit) {

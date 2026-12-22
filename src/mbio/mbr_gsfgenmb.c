@@ -631,6 +631,8 @@ int mbr_register_gsfgenmb(int verbose, void *mbio_ptr, int *error) {
 	mb_io_ptr->mb_io_detects = &mbsys_gsf_detects;
 	mb_io_ptr->mb_io_gains = &mbsys_gsf_gains;
 	mb_io_ptr->mb_io_sonarsettings = &mbsys_gsf_sonarsettings;
+	mb_io_ptr->mb_io_extract_radiometry = &mbsys_gsf_extract_radiometry;
+	mb_io_ptr->mb_io_insert_radiometry = &mbsys_gsf_insert_radiometry;
 	mb_io_ptr->mb_io_copyrecord = &mbsys_gsf_copy;
 	mb_io_ptr->mb_io_extract_rawss = NULL;
 	mb_io_ptr->mb_io_insert_rawss = NULL;
