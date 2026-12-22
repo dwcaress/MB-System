@@ -177,7 +177,8 @@ returns information about the specified format
 
 Some \fBMB-System\fP programs can process multiple data
 files specified in "datalist" files. Each line of a datalist
-file contains a file path and the corresponding \fBMBIO\fP
+file contains a file path, which may contain blanks, and the
+corresponding \fBMBIO\fP
 format id. Datalist files can be recursive and can contain
 comments. The functions used to extract input swath data
 file paths from datalist files
@@ -4743,6 +4744,33 @@ file associated with the data file, if one is specified in the
 datalist. The value \fI*astatus\fP indicates whether an alternative
 navigation file was found (\fBMB_ALTNAV_USE\fP) or not
 (\fBMB_ALTNAV_NONE\fP).
+
+\---------------------------------------------------------
+.br
+int \fBmb_datalist_scan\fP(
+ 		int \fIverbose\fP,
+ 		const char \fI*listpath\fP,
+ 		const char \fI*line\fP,
+ 		char \fI*path\fP,
+ 		int \fI*format\fP,
+ 		double \fI*weight\fP,
+ 		char \fI*apath\fP);
+
+The function \fBmb_datalist_scan\fP reads the values of one
+entry of the datalist file \fIlistpath\fP from the text \fIline\fP:
+a file path, optionally followed by a format id, a gridding weight
+and, if \fIapath\fP is not NULL, the path of an alternative
+navigation file. The \fBmb_datalist_read\fP functions read each
+entry with it, after any "R:", "P:" or "A:" prefix. The path ends at
+the first blank if that is a file, relative to the folder of
+\fIlistpath\fP unless it is absolute, and its format is given or can
+be recognized. Otherwise the path may contain blanks: it is the
+shortest longer one that is such a file and that is followed by
+nothing, by a format id, or by a format id and a weight. The strings
+\fIpath\fP and \fIapath\fP must hold \fBMB_PATH_MAXLINE\fP
+characters, and \fIpath\fP is returned as written, without the
+folder. The return value is the number of values read, zero or less
+if the line is empty; the other arguments are left unchanged.
 
 \---------------------------------------------------------
 .br

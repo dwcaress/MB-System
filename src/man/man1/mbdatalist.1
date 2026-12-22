@@ -92,6 +92,19 @@ for each swath data file. The \fB--update-ancilliary\fP option causes \fBmbdatal
 to create the "inf", "fbt", and "fnv" files only when they don't
 already exist or are out of date (older than the data file).
 
+Each line of a datalist holds the path of a file, relative to the
+folder of the datalist unless it is a full path, and the format id
+of that file. The path may contain blanks, and is then written
+without quotes or backslashes:
+ 	Leg 2/Line 12.mb89 89
+ 	Leg 2/Older lines.mb-1 \-1
+.br
+\fBMB-System\fP first reads the path up to the first blank. If there
+is no such file, it tries the path up to each further blank, and
+uses the first one that is a file and is followed by a format id or
+by nothing. An entry whose file is not found is skipped, with a
+warning if the \fB--verbose\fP option is given.
+
 Datalists may also contain a third value, called the grid
 weight, which is used by \fBmbgrid\fP to priortize data.
 The larger the grid weight, the more importance \fBmbgrid\fP

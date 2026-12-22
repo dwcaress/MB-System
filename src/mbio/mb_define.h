@@ -459,6 +459,8 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
 int mb_datalist_read3(int verbose, void *datalist_ptr, int *pstatus, char *path, char *ppath, int *astatus, char *apath,
                       char *dpath, int *format, double *weight, int *error);
 int mb_datalist_readorg(int verbose, void *datalist_ptr, char *path, int *format, double *weight, int *error);
+int mb_datalist_scan(int verbose, const char *listpath, const char *line, char *path, int *format, double *weight,
+                     char *apath);
 int mb_datalist_recursion(int verbose, void *datalist_ptr, bool print, int *recursion, int *error);
 int mb_datalist_close(int verbose, void **datalist_ptr, int *error);
 int mb_imagelist_open(int verbose, void **imagelist_ptr, char *path, int *error);

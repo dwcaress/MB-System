@@ -310,6 +310,25 @@ class MbGridTest(unittest.TestCase):
       self.assertEqual(0, result.returncode)
       self.assertIn('Predicted surface set at', result.stdout.decode())
 
+  def testListOfFilesWithBlanks(self):
+    # mbgrid lists the files that it used in a datalist named after the grid; with
+    # blanks in their paths, gridding that datalist makes the same grid again
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    options = ['--bounds=-120.0121/-120.0108/39.2139/39.2155', '--dimensions=23/28', '--output-format=1']
+    with tempfile.TemporaryDirectory() as tmp:
+      survey = os.path.join(tmp, 'lake survey')
+      os.mkdir(survey)
+      shutil.copy(os.path.join(testdata, 'tahoe_98_134.0.em1000.mb51'), os.path.join(survey, 'line 134.mb51'))
+      with open(os.path.join(survey, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write('line 134.mb51 51\n')
+      grids = []
+      for datalist, root in ((os.path.join(survey, 'datalist.mb-1'), 'first'), ('first.mb-1', 'second')):
+        subprocess.check_output([os.path.abspath(self.cmd), '--input=' + datalist, '--output=' + root] + options,
+                                stderr=subprocess.STDOUT, cwd=tmp)
+        grids.append(read_ascii_grid(os.path.join(tmp, root + '.asc')))
+    self.assertGreater(sum(1 for v in grids[0] if v < 99990.0), 20)
+    self.assertEqual(grids[0], grids[1])
+
   def testFootprintGriddingOutputInSubfolder(self):
     # the second pass of -F5, -F7 and -F8 must read the input datalist, not
     # the output datalist, whose relative entries do not resolve from its folder
