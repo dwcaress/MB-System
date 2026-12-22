@@ -91,6 +91,7 @@ constexpr char usage_message[] =
     "\t--comment-file=commentfile {-Ccommentfile}\n"
     "\t--end-time=yr/mo/da/hr/mn/sc {-Eyr/mo/da/hr/mn/sc}\n"
     "\t--format=iformat/oformat/mformat {-Fiformat/oformat/mformat}\n"
+    "\t--frequency-range=fmin/fmax {-Kfmin/fmax}\n"
     "\t--help {-H}\n"
     "\t--input=infile {-Iinfile}\n"
     "\t--lonflip=lonflip {-Llonflip}\n"
@@ -1002,6 +1003,9 @@ int main(int argc, char **argv) {
   char ofile[MB_PATH_MAXLINE] = "stdout";
   double sleep_factor = 1.0;
   bool use_sleep = false;
+  bool use_frequency = false;
+  double frequency_min = 0.0;  /* kHz */
+  double frequency_max = 0.0;  /* kHz */
 
   {
     static struct option options[] = {{"begin-time", required_argument, nullptr, 0},
@@ -1009,6 +1013,7 @@ int main(int argc, char **argv) {
                                       {"bathymetry-only", no_argument, nullptr, 0},
                                       {"end-time", required_argument, nullptr, 0},
                                       {"format", required_argument, nullptr, 0},
+                                      {"frequency-range", required_argument, nullptr, 0},
                                       {"help", no_argument, nullptr, 0},
                                       {"input", required_argument, nullptr, 0},
                                       {"lonflip", required_argument, nullptr, 0},
@@ -1027,7 +1032,7 @@ int main(int argc, char **argv) {
     bool errflg = false;
     int c;
     bool help = false;
-    while ((c = getopt_long(argc, argv, "B:b:C:c:DdE:e:F:f:HhI:i:L:l:M:m:NnO:o:P:p:Q:q:R:r:S:s:T:t:Vv", options, &option_index)) != -1)
+    while ((c = getopt_long(argc, argv, "B:b:C:c:DdE:e:F:f:HhI:i:K:k:L:l:M:m:NnO:o:P:p:Q:q:R:r:S:s:T:t:Vv", options, &option_index)) != -1)
       switch (c) {
       /* long options all return c=0 */
       case 0:
@@ -1054,6 +1059,12 @@ int main(int argc, char **argv) {
           const int i = sscanf(optarg, "%d/%d/%d", &iformat, &oformat, &mformat);
           if (i == 1)
             oformat = iformat;
+        }
+        else if (strcmp("frequency-range", options[option_index].name) == 0) {
+          if (sscanf(optarg, "%lf/%lf", &frequency_min, &frequency_max) == 2)
+            use_frequency = true;
+          else
+            errflg = true;
         }
         else if (strcmp("help", options[option_index].name) == 0) {
           help = true;
@@ -1145,6 +1156,13 @@ int main(int argc, char **argv) {
       case 'I':
       case 'i':
         snprintf(ifile, sizeof(ifile), "%s", optarg);
+        break;
+      case 'K':
+      case 'k':
+        if (sscanf(optarg, "%lf/%lf", &frequency_min, &frequency_max) == 2)
+          use_frequency = true;
+        else
+          errflg = true;
         break;
       case 'L':
       case 'l':
@@ -1253,6 +1271,9 @@ int main(int argc, char **argv) {
       fprintf(stderr, "dbg2       bath only:      %d\n", bathonly);
       fprintf(stderr, "dbg2       use sleep:      %d\n", use_sleep);
       fprintf(stderr, "dbg2       sleep factor:   %f\n", sleep_factor);
+      fprintf(stderr, "dbg2       use frequency:  %d\n", use_frequency);
+      fprintf(stderr, "dbg2       frequency min:  %f\n", frequency_min);
+      fprintf(stderr, "dbg2       frequency max:  %f\n", frequency_max);
       fprintf(stderr, "dbg2       fbtversion:     %d\n", fbtversion);
     }
 
@@ -1354,6 +1375,7 @@ int main(int argc, char **argv) {
   int idata = 0;
   int icomment = 0;
   int odata = 0;
+  int ofrequency = 0;  /* survey pings left out by the frequency range */
   int ocomment = 0;
   int nbath, namp, nss;
   int istart_bath, iend_bath, offset_bath;
@@ -1364,6 +1386,7 @@ int main(int argc, char **argv) {
 
   /* sleep variable */
   double time_d_last;
+  bool time_d_last_set = false;
   unsigned int sleep_time;
 
   FILE *fp;
@@ -1479,6 +1502,24 @@ int main(int argc, char **argv) {
 #endif
   else
     copymode = MBCOPY_PARTIAL;
+
+  /* the frequency range needs the sonar settings of each ping, and no ping averaging */
+  if (use_frequency && imb_io_ptr->mb_io_sonarsettings == nullptr) {
+    fprintf(stderr, "\nInput format %d does not provide the sonar frequency of its pings:\n", imb_io_ptr->format);
+    fprintf(stderr, "the --frequency-range (-K) option cannot be used with it\n");
+    fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_USAGE);
+  }
+  if (use_frequency && !(frequency_min <= frequency_max)) {
+    fprintf(stderr, "\nThe --frequency-range (-K) minimum %f kHz is above the maximum %f kHz\n", frequency_min, frequency_max);
+    fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_USAGE);
+  }
+  if (use_frequency && pings != 1) {
+    fprintf(stderr, "\nThe --frequency-range (-K) option cannot be used with ping averaging (-P%d)\n", pings);
+    fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_USAGE);
+  }
 
 #ifdef ENABLE_GSF
   /* quit if an unsupported copy to GSF is requested */
@@ -1701,6 +1742,13 @@ int main(int argc, char **argv) {
     status = mb_put_comment(verbose, ombio_ptr, comment, &error);
     if (error == MB_ERROR_NO_ERROR)
       ocomment++;
+    if (use_frequency) {
+      strncpy(comment, "", 256);
+      snprintf(comment, sizeof(comment), "  Frequency range:    %f %f kHz", frequency_min, frequency_max);
+      status = mb_put_comment(verbose, ombio_ptr, comment, &error);
+      if (error == MB_ERROR_NO_ERROR)
+        ocomment++;
+    }
     strncpy(comment, "", 256);
     snprintf(comment, sizeof(comment), " ");
     status = mb_put_comment(verbose, ombio_ptr, comment, &error);
@@ -1747,6 +1795,28 @@ int main(int argc, char **argv) {
         inbounds = true;
       else if (error == MB_ERROR_OUT_BOUNDS || error == MB_ERROR_OUT_TIME)
         inbounds = false;
+    }
+
+    /* leave out survey pings outside the frequency range */
+    bool frequency_skip = false;
+    if (use_frequency && kind == MB_DATA_DATA && error == MB_ERROR_NO_ERROR && inbounds) {
+      int fkind = MB_DATA_NONE;
+      int ferror = MB_ERROR_NO_ERROR;
+      double frequency, sample_rate, tx_pulse_width, power, gain, absorption, spreading, sound_velocity;
+      double beamwidth_tx, beamwidth_rx;
+      if (mb_sonarsettings(verbose, imbio_ptr, imb_io_ptr->store_data, &fkind, &frequency, &sample_rate, &tx_pulse_width, &power, &gain,
+                           &absorption, &spreading, &sound_velocity, &beamwidth_tx, &beamwidth_rx, &ferror) != MB_SUCCESS) {
+        fprintf(stderr, "\nThe sonar frequency of input ping %d (time %d %d %d %d %d %d %d) is not recorded:\n", idata,
+                time_i[0], time_i[1], time_i[2], time_i[3], time_i[4], time_i[5], time_i[6]);
+        fprintf(stderr, "the --frequency-range (-K) option cannot be used with this file\n");
+        fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
+        exit(MB_ERROR_BAD_USAGE);
+      }
+      if (frequency < 1000.0 * frequency_min || frequency > 1000.0 * frequency_max) {
+        inbounds = false;
+        frequency_skip = true;
+        ofrequency++;
+      }
     }
 
     if (merge && kind == MB_DATA_DATA && error == MB_ERROR_NO_ERROR && inbounds) {
@@ -1815,10 +1885,11 @@ int main(int argc, char **argv) {
     }
 
     /* do sleep if required */
-    if (use_sleep && kind == MB_DATA_DATA && error <= MB_ERROR_NO_ERROR && idata == 1) {
+    if (use_sleep && kind == MB_DATA_DATA && error <= MB_ERROR_NO_ERROR && !frequency_skip && !time_d_last_set) {
       time_d_last = time_d;
+      time_d_last_set = true;
     }
-    else if (use_sleep && kind == MB_DATA_DATA && error <= MB_ERROR_NO_ERROR && idata > 1) {
+    else if (use_sleep && kind == MB_DATA_DATA && error <= MB_ERROR_NO_ERROR && !frequency_skip) {
       sleep_time = (unsigned int)(sleep_factor * (time_d - time_d_last));
       sleep(sleep_time);
       time_d_last = time_d;
@@ -2030,6 +2101,9 @@ int main(int argc, char **argv) {
   if (verbose >= 1) {
     fprintf(stderr, "\n%d input data records\n", idata);
     fprintf(stderr, "%d input comment records\n", icomment);
+    if (use_frequency)
+      fprintf(stderr, "%d input data records outside the frequency range %g to %g kHz\n", ofrequency, frequency_min,
+              frequency_max);
     fprintf(stderr, "%d output data records\n", odata);
     fprintf(stderr, "%d output comment records\n", ocomment);
   }

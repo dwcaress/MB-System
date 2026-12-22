@@ -1,4 +1,4 @@
-.TH mbio 3 "7 September 2026" "MB-System 5.8" "MB-System 5.8"
+.TH mbio 3 "20 December 2026" "MB-System 5.8" "MB-System 5.8"
 
 .SH NAME
 \fBmbio\fP \- Format independent input/output library for swath mapping sonar data.
@@ -2815,6 +2815,23 @@ receive beam widths) in effect for the current data record. This
 functionality is available for only a subset of the supported
 sonars; if the corresponding low level routine is undefined,
 \fI*error\fP will be set to MB_ERROR_BAD_SYSTEM (14).
+The frequency and sample rate are in Hz, the pulse width in seconds,
+the absorption in dB/km, the sound velocity in m/s and the beam widths
+in radians. The power and gain selections and the spreading are
+returned in the units the sonar logs them:
+.br
+ 	format 89 (Reson 7k3): power selection in dB re 1 uPa, gain selection
+ 	and spreading in dB;
+.br
+ 	format 121 (GSF, R2Sonic pings only): transmit power in dB re 1 uPa
+ 	at 1 m, receiver gain setting as logged, spreading as the coefficient
+ 	N of N log10(R); the receive beam width is not logged and is NaN.
+.br
+For survey records the sonar did not log these settings for (in GSF
+files, pings of other sonars), \fI*error\fP is set to
+MB_ERROR_UNINTELLIGIBLE; this is not fatal. The same holds for
+\fBmb_gains\fP, which in format 121 returns the transmit power,
+the pulse length and the receiver gain of R2Sonic pings.
 
 \---------------------------------------------------------
 .br
