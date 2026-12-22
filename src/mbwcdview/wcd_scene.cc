@@ -45,7 +45,7 @@ QString number_or_na(double v, int decimals) { return std::isfinite(v) ? QString
 }  // namespace
 
 /*--------------------------------------------------------------------*/
-bool build_scene(const Line &line, size_t i, int swath, const SceneOptions &options, RayModel &model,
+bool build_scene(const Line &line, size_t i, int swath, const SceneOptions &options, RayModels &models,
                  PlotData &data, SceneInfo &info) {
   info = SceneInfo();
   data = PlotData();
@@ -79,7 +79,7 @@ bool build_scene(const Line &line, size_t i, int swath, const SceneOptions &opti
   const Svp *svp = options.raytrace ? line.svp(ping.time_d) : nullptr;
   SwathGeometry g;
   std::string message;
-  swath_geometry(ping, beams, nsamples, draft, svp, model, g, &message);
+  swath_geometry(ping, beams, nsamples, draft, svp, models, g, &message);
   info.traced = g.traced;
   data.across = std::move(g.across);
   data.depth = std::move(g.depth);

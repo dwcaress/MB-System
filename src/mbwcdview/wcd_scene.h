@@ -55,8 +55,8 @@ struct SceneInfo {
   QString status;         // for the status bar
 };
 
-/* model: the caller's, for swath_geometry() */
-bool build_scene(const Line &line, size_t ping, int swath, const SceneOptions &options, RayModel &model,
+/* models: the caller's, for swath_geometry() */
+bool build_scene(const Line &line, size_t ping, int swath, const SceneOptions &options, RayModels &models,
                  PlotData &data, SceneInfo &info);
 
 /* text for the metadata line: ping, swath, time, SOG, COG, heading, position */

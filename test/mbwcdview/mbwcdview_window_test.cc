@@ -25,8 +25,10 @@
 /*
  * Drives the window of mbwcdview: opening files, moving between pings with the
  * slider, keys and wheel, the check boxes, picking and replay. It needs no
- * OpenGL: it reads what is drawn from the data of the plot. Arguments: the
- * .kmall file of a line with its .kmwcd beside it, and a directory to write in.
+ * OpenGL: it reads what is drawn from the data of the plot. Before that it
+ * checks the rays and the mesh of a swath, on one thread and on several.
+ * Arguments: the .kmall file of a line with its .kmwcd beside it, and a
+ * directory to write in.
  */
 
 #include <QApplication>
@@ -57,6 +59,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -67,6 +70,9 @@
 #include "mb_status.h"
 #include "wcd_curtain_view.h"
 #include "wcd_export3d_dialog.h"
+#include "wcd_plot.h"
+#include "wcd_raytrace.h"
+#include "wcd_scene.h"
 #include "wcd_window.h"
 
 #ifdef MBWCD_HAVE_RHI
@@ -88,6 +94,31 @@ int checks = 0, failures = 0;
       printf("FAIL line %d: %s\n", __LINE__, #condition); \
     }                                                     \
   } while (0)
+
+/* ends the test when a check makes no progress for 10 s: threads that trace rays in one model can go on for ever */
+class Watchdog {
+ public:
+  explicit Watchdog(const char *what)
+      : thread_([this, what] {
+          while (rounds_.tryAcquire(1, 10000))
+            if (done_)
+              return;
+          printf("FAIL: %s: no progress for 10 s\n", what);
+          fflush(stdout);
+          std::_Exit(1);
+        }) {}
+  ~Watchdog() {
+    done_ = true;
+    rounds_.release();
+    thread_.join();
+  }
+  void progress() { rounds_.release(); }
+
+ private:
+  QSemaphore rounds_;
+  std::atomic<bool> done_{false};
+  std::thread thread_;
+};
 
 void wait(int ms) {
   QElapsedTimer timer;
@@ -318,6 +349,112 @@ void check_start_up(int argc, char **argv) {
 }
 #endif
 
+/* The rays and the mesh of a swath, which its beams share out over threads. The sound speed rises by 0.1 m/s per m:
+   a ray is an arc of a circle, with a known position at any time, and those of the outer beams turn back up */
+void check_swath() {
+  Watchdog watchdog("the rays and the mesh of a swath");
+  std::string message;
+
+  /* the sound speed at a depth, whatever the depth before: 1500 and 1480 m/s in turns every 10 m */
+  wcd::Svp zigzag;
+  for (int k = 0; k <= 10; k++) {
+    zigzag.depth.push_back(10.0 * k);
+    zigzag.velocity.push_back(k % 2 == 0 ? 1500.0 : 1480.0);
+  }
+  wcd::RayModel model;
+  CHECK(model.init(zigzag, &message));
+  size_t node = 1;
+  for (const double depth : {5.0, 65.0, 12.0, 98.0, 44.0, 0.0, 100.0, 31.0}) {
+    const double down = std::fmod(depth, 20.0) / 10.0;
+    CHECK(std::fabs(model.speed_at(depth, node) - (1480.0 + 20.0 * std::fabs(1.0 - down))) < 1.0e-9);
+  }
+
+  const double speed = 1500.0, gradient = 0.1, draft = 100.0, interval = 0.005;
+  const int nbeams = 240, nsamples = 400, detection = 100;
+  wcd::Svp svp;
+  for (int depth = 0; depth <= 3000; depth += 2) {
+    svp.depth.push_back(depth);
+    svp.velocity.push_back(speed + gradient * depth);
+  }
+  wcd::WcPing ping;
+  std::vector<int> beams;
+  for (int b = 0; b < nbeams; b++) {
+    beams.push_back(b);
+    ping.angle_across.push_back(0.75 * (b - 0.5 * (nbeams - 1)));
+    ping.angle_along.push_back(0.0);
+    ping.sample_interval.push_back(interval);
+    ping.start_sample.push_back(0);
+    ping.nsamples.push_back(nsamples);
+    ping.detect_sample.push_back(detection);
+    ping.soundspeed.push_back(speed + gradient * draft);
+  }
+  wcd::RayModels one(1), three(3), eight(8), any;
+  wcd::SwathGeometry g, other;
+  CHECK(wcd::swath_geometry(ping, beams, nsamples, draft, &svp, one, g, &message) && g.traced);
+  double most = 0.0;  // m, from the arc
+  for (int b = 0; b < nbeams; b++) {
+    const double angle = DTR * ping.angle_across[b];
+    const double radius = (speed + gradient * draft) / (gradient * std::sin(std::fabs(angle)));
+    const auto distance = [&](double t, double x, double z) {
+      const double end = 2.0 * std::atan(std::tan(0.5 * std::fabs(angle)) * std::exp(gradient * t));
+      return std::hypot(x - std::copysign(radius * (std::cos(angle) - std::cos(end)), angle),
+                        z - draft - radius * (std::sin(end) - std::sin(std::fabs(angle))));
+    };
+    for (int k = 0; k < nsamples; k++) {
+      const size_t i = (size_t)b * nsamples + k;
+      const double d = distance(0.5 * k * interval, g.across[i], g.depth[i]);
+      most = d <= most ? most : d;  // NaN stays
+    }
+    const double d = distance(0.5 * detection * interval, g.detect_across[b], g.detect_depth[b]);
+    most = d <= most ? most : d;
+  }
+  printf("rays: at most %.3f m from their arcs\n", most);
+  CHECK(most < 0.1);
+
+  /* the same positions with any number of threads, as bytes: NaN marks the samples without a position */
+  const auto bytes = [](const auto &v) {
+    return QByteArray(reinterpret_cast<const char *>(v.data()), (int)(v.size() * sizeof(v[0])));
+  };
+  const auto positions = [&](const wcd::SwathGeometry &swath) {
+    return bytes(swath.across) + bytes(swath.depth) + bytes(swath.detect_across) + bytes(swath.detect_depth);
+  };
+  int other_positions = 0;
+  for (int round = 0; round < 5; round++) {
+    for (wcd::RayModels *models : {&three, &eight, &any}) {
+      wcd::swath_geometry(ping, beams, nsamples, draft, &svp, *models, other, &message);
+      other_positions += positions(other) != positions(g);
+    }
+    watchdog.progress();
+  }
+  CHECK(other_positions == 0);
+
+  /* the mesh: two triangles between every four samples, then with holes; the same with any number of threads */
+  wcd::PlotData data;
+  data.nbeams = nbeams;
+  data.nsamples = nsamples;
+  data.across = g.across;
+  data.depth = g.depth;
+  data.amplitude.assign(g.across.size(), -30.0f);
+  int other_meshes = 0;
+  for (const bool holes : {false, true}) {
+    for (size_t i = 0; holes && i < data.amplitude.size(); i += 7)
+      data.amplitude[i] = std::numeric_limits<float>::quiet_NaN();
+    wcd::WcdPlot plot;
+    plot.setData(data);
+    plot.setDepthWindow(0.0, 3000.0);
+    std::vector<float> vertices, other_vertices;
+    std::vector<unsigned int> indices, other_indices;
+    plot.buildMesh(vertices, indices, 1);
+    CHECK(holes ? !indices.empty() : indices.size() == (size_t)6 * (nbeams - 1) * (nsamples - 1));
+    for (const int nthreads : {3, 8, 0}) {
+      plot.buildMesh(other_vertices, other_indices, nthreads);
+      other_meshes += other_vertices != vertices || other_indices != indices;
+    }
+    watchdog.progress();
+  }
+  CHECK(other_meshes == 0);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -336,6 +473,7 @@ int main(int argc, char **argv) {
 #ifdef MBWCD_HAVE_RHI
   check_start_up(argc, argv);
 #endif
+  check_swath();
 
   wcd::WaterColumnWindow window;
   wcd::WaterColumnWidget &w = *window.editor();
@@ -866,9 +1004,9 @@ int main(int argc, char **argv) {
   }
 
   /* an export while the window steps through the pings (replay, the slider): both trace rays at the same time, and
-     what is drawn and written must be as when either runs alone. Rays traced by two threads in one model can also go
-     on for ever in both, so a third thread watches */
+     what is drawn and written must be as when either runs alone */
   {
+    Watchdog watchdog("an export while the window steps through the pings");
     /* as bytes: NaN marks the cells with nothing to draw */
     const auto bytes = [](const std::vector<float> &v) {
       return QByteArray(reinterpret_cast<const char *>(v.data()), (int)(v.size() * sizeof(float)));
@@ -896,16 +1034,6 @@ int main(int argc, char **argv) {
     const QByteArray points = written();
     CHECK(d->lastOk() && points.count('\n') > 100);
 
-    QSemaphore rounds;
-    std::atomic<bool> done(false);
-    std::thread watchdog([&] {
-      while (rounds.tryAcquire(1, 10000))
-        if (done)
-          return;
-      printf("FAIL: an export while the window steps through the pings: no progress for 10 s\n");
-      fflush(stdout);
-      std::_Exit(1);
-    });
     int step = 0, other_swaths = 0, other_points = 0;
     for (int round = 0; round < 100; round++) {
       d->exportFiles();
@@ -916,11 +1044,8 @@ int main(int argc, char **argv) {
         QApplication::processEvents();
       }
       other_points += !d->lastOk() || written() != points;
-      rounds.release();
+      watchdog.progress();
     }
-    done = true;
-    rounds.release();
-    watchdog.join();
     CHECK(other_swaths == 0);
     CHECK(other_points == 0);
     d->close();
