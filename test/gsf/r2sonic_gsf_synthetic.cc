@@ -2,7 +2,7 @@
 // multifrequency survey pings, for the tests of the GSF sonar settings in
 // mblist and of the frequency range option of mbcopy (r2sonic_gsf_test.py).
 //
-// Usage: r2sonic_gsf_synthetic output_file [mixed]
+// Usage: r2sonic_gsf_synthetic output_file [mixed|snippetrate]
 //
 // Nine pings cycle through 100, 200 and 400 kHz, as R2Sonic MultiMode logs
 // them, each with 11 beams over +/-50 degrees on a flat 20 m seafloor. The
@@ -25,7 +25,9 @@
 // Each beam has a snippet of 5 16-bit samples, detection at sample 2, with the
 // linear magnitude 100 * (k + 1) + 10 * j + f for sample j of beam k, except
 // sample 4 of beam 0, which is 0 (no value).
-// With "mixed" the last ping carries no sensor specific subrecord.
+// With "mixed" the last ping carries no sensor specific subrecord. With
+// "snippetrate" the snippets log their own sample rate of 8550 Hz, as in the files
+// of the R2Sonic 2026; without it they log none.
 //
 // See README.md file for copying and redistribution conditions.
 
@@ -53,11 +55,13 @@ void fail(const char *what) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "mixed") != 0)) {
-    fprintf(stderr, "usage: r2sonic_gsf_synthetic output_file [mixed]\n");
+  if (argc < 2 || argc > 3 ||
+      (argc == 3 && strcmp(argv[2], "mixed") != 0 && strcmp(argv[2], "snippetrate") != 0)) {
+    fprintf(stderr, "usage: r2sonic_gsf_synthetic output_file [mixed|snippetrate]\n");
     return EXIT_FAILURE;
   }
-  const bool mixed = argc == 3;
+  const bool mixed = argc == 3 && strcmp(argv[2], "mixed") == 0;
+  const bool snippetrate = argc == 3 && !mixed;
 
   remove(argv[1]);
   int handle;
@@ -78,6 +82,8 @@ int main(int argc, char **argv) {
   memset(&brb, 0, sizeof(brb));
   brb.bits_per_sample = 16;
   brb.time_series = series;
+  if (snippetrate)
+    brb.sensor_imagery.gsfR2SonicImagerySpecific.rx_sample_rate = 8550.0;
   for (int k = 0; k < kBeams; k++) {
     series[k].sample_count = kSamples;
     series[k].detect_sample = 2;

@@ -58,6 +58,60 @@ static double mbsys_gsf_snippet_max(const gsfBRBIntensity *brb) {
 static bool mbsys_gsf_snippet_db(const gsfBRBIntensity *brb) {
 	return brb != NULL && (brb->applied_corrections & MBSYS_GSF_INTENSITY_DB) != 0;
 }
+/*--------------------------------------------------------------------*/
+/* true if the ping carries one of the R2Sonic sensor specific subrecords */
+static bool mbsys_gsf_is_r2sonic(const gsfSwathBathyPing *mb_ping) {
+	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC;
+}
+/*--------------------------------------------------------------------*/
+#define MBSYS_GSF_R2SONIC_BEAMWIDTH 0.5              /* acrosstrack beamwidth (degrees) if none is logged */
+#define MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY 400.0e3 /* frequency (Hz) of the logged beamwidth */
+/* Place sample j of the snippet of beam i of an R2Sonic ping, whose sounding lies at
+    across_track (m), on a flat seafloor at the depth of the beam: returns true, and the acrosstrack distance (m) from the
+    sounding, if the sample lies in the footprint of the beam, false if it does not
+    (water column before the echo near nadir, seafloor of other beams). The bottom
+    detection sample always lies in the footprint. The snippets have their own sample
+    rate, several times lower than the rate of the bottom detection, and are stored
+    in order of time on both sides. The sonar logs the nominal acrosstrack beamwidth
+    at 400 kHz whatever the frequency of the ping. The geometry comes from the travel
+    time and acrosstrack distance, as the depth can hold a draft and tide the ping
+    does not log, and mbprocess changes the draft before it inserts the sidescan. An
+    acrosstrack distance measured from a point some meters beside the sonar changes
+    the choice only for samples at the edges of the footprints. */
+static bool mbsys_gsf_r2sonic_snippet_place(const gsfSwathBathyPing *mb_ping, int i, int j, double across_track,
+                                            double *offset) {
+	const t_gsfR2SonicSpecific *r2s = &(mb_ping->sensor_data.gsfR2SonicSpecific);
+	const int dj = j - (int)mb_ping->brb_inten->time_series[i].detect_sample;
+	*offset = 0.0;
+	if (dj == 0)
+		return true;
+
+	double sample_rate = mb_ping->brb_inten->sensor_imagery.gsfR2SonicImagerySpecific.rx_sample_rate;
+	if (!(sample_rate > 0.0))
+		sample_rate = r2s->rx_sample_rate;
+	double beamwidth = r2s->tx_beamwidth_horiz > 0.0 ? r2s->tx_beamwidth_horiz : MBSYS_GSF_R2SONIC_BEAMWIDTH;
+	if (r2s->frequency > 0.0)
+		beamwidth *= MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY / r2s->frequency;
+
+	if (!(sample_rate > 0.0) || mb_ping->travel_time == NULL)
+		return false;
+	const double c = r2s->sound_speed > 0.0 ? r2s->sound_speed : 1500.0;
+	const double range = 0.5 * c * mb_ping->travel_time[i];
+	const double across = fabs(across_track);
+	if (!(range > across))
+		return false;
+	const double vertical = sqrt(range * range - across * across);
+	const double sample_range = range + 0.5 * c * dj / sample_rate;
+	if (sample_range <= vertical)
+		return false;
+	const double distance = sqrt(sample_range * sample_range - vertical * vertical) - across;
+	if (fabs(distance) > 0.5 * DTR * beamwidth * range * range / vertical)
+		return false;
+	*offset = across_track < 0.0 ? -distance : distance;
+	return true;
+}
 
 /*--------------------------------------------------------------------*/
 int mbsys_gsf_alloc(int verbose, void *mbio_ptr, void **store_ptr, int *error) {
@@ -504,7 +558,8 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			}
 
 		/* read multibeam sidescan if available */
-	  double ss_spacing, ss_spacing_use;
+	  double ss_spacing = 0.0; /* 0: sample rate unknown, samples placed at the sounding */
+	  double ss_spacing_use = 0.0;
 	  double vertical, range, beam_foot, sint, angle;
 		if (mb_ping->brb_inten != NULL) {
 			/* get sample rate and raw sidescan sample size */
@@ -534,11 +589,6 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 					sample_rate = 0.0002;
 				ss_spacing = 750.0 / sample_rate;
 			}
-			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC) {
-				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfR2SonicSpecific.rx_sample_rate);
-			}
 			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC) {
 				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfResonTSeriesSpecific.sample_rate);
 			}
@@ -547,28 +597,37 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			}
 			*nss = 0;
 			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
+			const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
 			for (int i = 0; i < *nbath; i++) {
-				/* get pixel sample size */
+				/* get pixel sample size (R2Sonic: mbsys_gsf_r2sonic_snippet_place()) */
 	      		gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
-				vertical = mb_ping->depth[i] - mb_ping->depth_corrector;
-				range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
-				angle = 90.0 - fabs(mb_ping->beam_angle[i]);
-				beam_foot = range * sin(DTR * mb_io_ptr->beamwidth_xtrack) / cos(DTR * angle);
-				sint = fabs(sin(DTR * angle));
-				if (sint < snippet->sample_count * ss_spacing / beam_foot)
-					ss_spacing_use = beam_foot / snippet->sample_count;
-				else
-					ss_spacing_use = ss_spacing / sint;
+				if (!r2sonic && ss_spacing > 0.0) {
+					vertical = mb_ping->depth[i] - mb_ping->depth_corrector;
+					range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
+					angle = 90.0 - fabs(mb_ping->beam_angle[i]);
+					beam_foot = range * sin(DTR * mb_io_ptr->beamwidth_xtrack) / cos(DTR * angle);
+					sint = fabs(sin(DTR * angle));
+					if (sint < snippet->sample_count * ss_spacing / beam_foot)
+						ss_spacing_use = beam_foot / snippet->sample_count;
+					else
+						ss_spacing_use = ss_spacing / sint;
+				}
 				for (int j = 0; j < snippet->sample_count; j++) {
-          if (!mb_beam_ok(mb_ping->beam_flags[i]))
+					double ss_offset = 0.0;
+					bool ss_placed = true;
+					if (r2sonic)
+						ss_placed = mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset);
+					else
+						ss_offset = ss_spacing_use * (j - snippet->detect_sample);
+          if (!mb_beam_ok(mb_ping->beam_flags[i]) || !ss_placed)
+					  ss[*nss] = MB_SIDESCAN_NULL;
+          else if (snippet->samples[j] == 0 && (ss_db || r2sonic))
 					  ss[*nss] = MB_SIDESCAN_NULL;
           else if (!ss_db)
 					  ss[*nss] = snippet->samples[j];
-          else if (snippet->samples[j] == 0)
-					  ss[*nss] = MB_SIDESCAN_NULL;
           else
 					  ss[*nss] = snippet->samples[j] / MBSYS_GSF_INTENSITY_DB_SCALE - MBSYS_GSF_INTENSITY_DB_OFFSET;
-					ssacrosstrack[*nss] = bathacrosstrack[i] + ss_spacing_use * (j - snippet->detect_sample);
+					ssacrosstrack[*nss] = bathacrosstrack[i] + ss_offset;
 					ssalongtrack[*nss] = bathalongtrack[i];
 					(*nss)++;
         }
@@ -806,6 +865,46 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 		else
 			mb_ping->ping_flags &= ~GSF_IGNORE_PING;
 
+    	/* read multibeam sidescan into storage arrays, before the bathymetry the
+    	    samples were placed with is replaced */
+    	/* null values of flagged beams leave the stored sample as it is (the
+    	    beam may be unflagged again); a null value of a good beam (sidescan
+    	    cut, or a beam unflagged after its snippet was read) is stored as 0,
+    	    no value, as the sample cannot be known. R2Sonic samples outside the
+    	    footprint of their beam, which are read as null, are left as they are too,
+    	    unless the new bathymetry moves them into it: they were not corrected or
+    	    cut with the others.
+    	    Values outside the range of the samples are clipped to it */
+    	if (nss > 0 && mb_ping->brb_inten != NULL) {
+			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
+			const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
+			const double sample_max = mbsys_gsf_snippet_max(mb_ping->brb_inten);
+			int k = 0;
+			for (int i = 0; i < nbath; i++) {
+				gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
+				for (int j = 0; j < snippet->sample_count; j++) {
+					if (k < nss) {
+						if (!isfinite(ss[k]) || ss[k] <= 0.5 * MB_SIDESCAN_NULL) {
+							double ss_offset;
+							if (mb_beam_ok(beamflag[i])
+							    && (!r2sonic
+							        || mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset)
+							        || mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset)))
+								snippet->samples[j] = 0;
+						}
+						else {
+							double sample = ss_db ? rint((ss[k] + MBSYS_GSF_INTENSITY_DB_OFFSET) * MBSYS_GSF_INTENSITY_DB_SCALE)
+							                      : rint(ss[k]);
+							/* a dB value never becomes 0, which means no value */
+							sample = MAX(MIN(sample, sample_max), ss_db ? 1.0 : 0.0);
+							snippet->samples[j] = (unsigned int)sample;
+						}
+						k++;
+					}
+				}
+			}
+		}
+
 		/* read depth and beam location values into storage arrays */
 		for (int i = 0; i < nbath; i++) {
 			mb_ping->beam_flags[i] = beamflag[i];
@@ -830,37 +929,6 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 			for (int i = 0; i < namp; i++) {
 				mb_ping->mr_amplitude[i] = amp[i];
 			}
-
-    	/* read multibeam sidescan into storage arrays */
-    	/* null values of flagged beams leave the stored sample as it is (the
-    	    beam may be unflagged again); a null value of a good beam (sidescan
-    	    cut, or a beam unflagged after its snippet was read) is stored as 0,
-    	    no value, as the sample cannot be known. Values outside the range of
-    	    the samples are clipped to it */
-    	if (nss > 0 && mb_ping->brb_inten != NULL) {
-			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
-			const double sample_max = mbsys_gsf_snippet_max(mb_ping->brb_inten);
-			int k = 0;
-			for (int i = 0; i < nbath; i++) {
-				gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
-				for (int j = 0; j < snippet->sample_count; j++) {
-					if (k < nss) {
-						if (!isfinite(ss[k]) || ss[k] <= 0.5 * MB_SIDESCAN_NULL) {
-							if (mb_beam_ok(beamflag[i]))
-								snippet->samples[j] = 0;
-						}
-						else {
-							double sample = ss_db ? rint((ss[k] + MBSYS_GSF_INTENSITY_DB_OFFSET) * MBSYS_GSF_INTENSITY_DB_SCALE)
-							                      : rint(ss[k]);
-							/* a dB value never becomes 0, which means no value */
-							sample = MAX(MIN(sample, sample_max), ss_db ? 1.0 : 0.0);
-							snippet->samples[j] = (unsigned int)sample;
-						}
-						k++;
-					}
-				}
-			}
-		}
 
 		/* reset GSF scale factors if needed */
 		mbsys_gsf_setscalefactors(verbose, false, mb_ping, error);
@@ -1218,13 +1286,6 @@ int mbsys_gsf_detects(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 	return (status);
 }
 /*--------------------------------------------------------------------*/
-/* true if the ping carries one of the R2Sonic sensor specific subrecords */
-static bool mbsys_gsf_is_r2sonic(const gsfSwathBathyPing *mb_ping) {
-	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC
-	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC
-	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC;
-}
-/*--------------------------------------------------------------------*/
 int mbsys_gsf_gains(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *transmit_gain, double *pulse_length,
                     double *receive_gain, int *error) {
 	if (verbose >= 2) {
@@ -1548,14 +1609,17 @@ int mbsys_gsf_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, in
 			mb_ping->ping_flags |= MBSYS_GSF_PING_AMP_PATTERN;
 		if (mbsys_gsf_snippet_db(mb_ping->brb_inten)) {
 			gsfBRBIntensity *brb = mb_ping->brb_inten;
-			/* the snippets of beams flagged in the record were not read (null) and so
-			    not reduced: once the others are, they are stored as no value (0) */
+			/* the snippets of beams flagged in the record, and the samples outside the
+			    footprint of their beam, were not read (null) and so not reduced: once
+			    the others are, they are stored as no value (0) */
 			if ((ss_state & MB_RADIO_AREA_TRUE) && !(brb->applied_corrections & MBSYS_GSF_INTENSITY_REDUCED)
 			    && mb_ping->beam_flags != NULL) {
 				for (int i = 0; i < mb_ping->number_beams; i++) {
-					if (!mb_beam_ok(mb_ping->beam_flags[i])) {
-						gsfTimeSeriesIntensity *snippet = &(brb->time_series[i]);
-						for (int j = 0; j < snippet->sample_count; j++)
+					const bool beam_ok = mb_beam_ok(mb_ping->beam_flags[i]);
+					gsfTimeSeriesIntensity *snippet = &(brb->time_series[i]);
+					for (int j = 0; j < snippet->sample_count; j++) {
+						double ss_offset;
+						if (!beam_ok || !mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset))
 							snippet->samples[j] = 0;
 					}
 				}

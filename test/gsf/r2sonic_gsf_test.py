@@ -9,6 +9,8 @@ beam amplitudes from magnitudes to dB, and mbprocess (BSLEVELMODE) reduces
 them with the gain the sonar logged, once only. The snippets follow the beam
 amplitudes, stored as dB in MB-System's encoding (MBSYS_GSF_INTENSITY_DB,
 mbsys_gsf.h), which read_snippets() decodes from the GSF records themselves.
+The snippet samples are placed with
+the sample rate of the snippets, and only inside the footprint of their beam.
 The input files are written by
 r2sonic_gsf_synthetic (r2sonic_gsf_synthetic.cc), whose header lists the
 settings of each frequency.
@@ -76,6 +78,25 @@ def magnitude(ping, beam, sample):
   return 100 * (beam + 1) + 10 * sample + (1, 2, 4)[ping % 3]
 
 
+def snippet_distance(ping, beam, sample):
+  """Acrosstrack distance (m) of a snippet sample of the "snippetrate" file on its
+  flat 20 m seafloor, or None where it lies outside the footprint of its beam."""
+  depth = 20.0
+  across = 4.0 * (beam - BEAMS // 2)
+  if sample == 2:  # bottom detection
+    return across
+  slant = math.hypot(depth, across) + (sample - 2) * 0.5 * 1480.5 / 8550.0
+  if slant <= depth:
+    return None
+  distance = math.copysign(math.sqrt(slant * slant - depth * depth), across)
+  # logged beamwidth 1/f degrees (f = 1, 2, 4), scaled from 400 kHz to the ping's frequency
+  f = (1, 2, 4)[ping % 3]
+  beamwidth = math.radians(1.0 / f * 4.0 / f)
+  if abs(distance - across) > 0.5 * beamwidth * (depth * depth + across * across) / depth:
+    return None
+  return distance
+
+
 class R2SonicGsfTest(unittest.TestCase):
 
   def setUp(self):
@@ -91,9 +112,9 @@ class R2SonicGsfTest(unittest.TestCase):
     self.tmpdir = tempfile.mkdtemp()
     self.addCleanup(shutil.rmtree, self.tmpdir)
 
-  def write(self, name, mixed=False):
+  def write(self, name, mixed=False, snippetrate=False):
     path = os.path.join(self.tmpdir, name)
-    cmd = [self.writer, path] + (['mixed'] if mixed else [])
+    cmd = [self.writer, path] + (['mixed'] if mixed else []) + (['snippetrate'] if snippetrate else [])
     subprocess.check_call(cmd)
     return path
 
@@ -348,6 +369,86 @@ class R2SonicGsfTest(unittest.TestCase):
     self.assertEqual('unknown', self.amplitude_state(reduced))
     db = self.to_db(reduced, 'pdb.gsf', '-A')
     self.assertEqual('gain: range law and source level', self.amplitude_state(db))
+
+  def process(self, path, outname, *parameters):
+    out = os.path.join(self.tmpdir, outname)
+    subprocess.check_output([self.mbset, '-F121', '-I', path, '-POUTFILE:' + out] + list(parameters),
+                            stderr=subprocess.STDOUT)
+    subprocess.check_output([self.mbprocess, '-F121', '-I', path], stderr=subprocess.STDOUT)
+    return out
+
+  def testSnippetPlacement(self):
+    path = self.write('rate.gsf', snippetrate=True)
+    # ping time, acrosstrack distance and value of every sample read
+    placed = {}
+    for time, distance, value in self.run_mblist(path, 'Mdb', '-NA'):
+      placed[(int(float(time)) - 1700000000, int(float(value)))] = float(distance)
+    expected = {}
+    for i in range(PINGS):
+      for k in range(BEAMS):
+        for j in range(SAMPLES):
+          distance = snippet_distance(i, k, j)
+          if k != 3 and distance is not None and magnitude(i, k, j) > 0:
+            expected[(i, magnitude(i, k, j))] = distance
+    # near nadir only the bottom detection lies in the footprint, far out all samples
+    self.assertIn((0, magnitude(0, 5, 2)), expected)
+    self.assertNotIn((0, magnitude(0, 5, 3)), expected)
+    self.assertIn((0, magnitude(0, 10, 4)), expected)
+    # later samples lie farther out on both sides
+    self.assertLess(expected[(0, magnitude(0, 1, 4))], expected[(0, magnitude(0, 1, 0))])
+    self.assertGreater(expected[(0, magnitude(0, 9, 4))], expected[(0, magnitude(0, 9, 0))])
+    self.assertEqual(sorted(expected), sorted(placed))
+    for key, distance in expected.items():
+      self.assertAlmostEqual(distance, placed[key], delta=0.02)
+
+    # the same samples are read from the processed file, whose draft is stored as
+    # unknown (depth corrector 99.99 m)
+    processed = self.process(path, 'ratep.gsf')
+    self.assertEqual(self.run_mblist(path, 'Mdb', '-NA'), self.run_mblist(processed, 'Mdb', '-NA'))
+
+  def testSnippetsOutsideFootprintKept(self):
+    # mbprocess changes the bathymetry, not the samples outside the footprint
+    path = self.write('rate.gsf', snippetrate=True)
+    deeper = self.process(path, 'draft.gsf', '-PDRAFTOFFSET:5.0')
+    self.assertEqual([25.0] * PINGS, [float(row[0]) for row in self.run_mblist(deeper, 'z')])
+    self.assertEqual(read_snippets(path), read_snippets(deeper))
+
+    # a sidescan cut of the whole swath removes the samples in the footprint only
+    cut = self.process(path, 'cut.gsf', '-PSSCUTDISTANCE:-100.0:100.0')
+    for i, (_, series) in enumerate(read_snippets(cut)):
+      for k in range(BEAMS):
+        for j in range(SAMPLES):
+          kept = k == 3 or snippet_distance(i, k, j) is None
+          self.assertEqual(magnitude(i, k, j) if kept else 0, series[k][j], (i, k, j))
+
+  def testSnippetsAfterRollBias(self):
+    # a roll bias moves the soundings, and so the footprints: a sample that was not
+    # read before it is not read from the processed file either, corrected or not
+    path = self.write('rate.gsf', snippetrate=True)
+    before = self.run_mblist(path, 'Mb', '-NA')
+    biased = self.process(path, 'bias.gsf', '-PROLLBIASMODE:1', '-PROLLBIAS:3.0')
+    self.assertNotEqual(self.run_mblist(path, 'd', '-MA'), self.run_mblist(biased, 'd', '-MA'))
+    after = self.run_mblist(biased, 'Mb', '-NA')
+    self.assertGreater(len(after), 0)
+    self.assertEqual([], [row for row in after if row not in before])
+    for (_, series_in), (_, series_out) in zip(read_snippets(path), read_snippets(biased)):
+      for samples_in, samples_out in zip(series_in, series_out):
+        for sample_in, sample_out in zip(samples_in, samples_out):
+          self.assertIn(sample_out, (0, sample_in))
+
+    cut = self.process(path, 'biascut.gsf', '-PROLLBIASMODE:1', '-PROLLBIAS:3.0',
+                       '-PSSCUTDISTANCE:-100.0:100.0')
+    self.assertEqual([], self.run_mblist(cut, 'Mb', '-NA'))
+
+  def testSnippetsOutsideFootprintNotReduced(self):
+    # samples that were not reduced become no value, as those of flagged beams
+    path = self.to_db(self.write('rate.gsf', snippetrate=True), 'db.gsf', '-A')
+    for i, (corrections, series) in enumerate(read_snippets(self.reduce(path, 'dbp.gsf'))):
+      self.assertEqual(INTENSITY_DB | INTENSITY_REDUCED, corrections)
+      for k in range(BEAMS):
+        for j in range(SAMPLES):
+          reduced = k != 3 and snippet_distance(i, k, j) is not None and magnitude(i, k, j) > 0
+          self.assertEqual(reduced, series[k][j] > 0, (i, k, j))
 
 
 if __name__ == '__main__':
