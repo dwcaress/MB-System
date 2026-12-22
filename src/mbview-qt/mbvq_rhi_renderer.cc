@@ -54,14 +54,6 @@ QShader load_shader(const char *name) {
   return file.open(QIODevice::ReadOnly) ? QShader::fromSerialized(file.readAll()) : QShader();
 }
 
-/* a buffer of a type and a size, made; null if it cannot be made */
-std::unique_ptr<QRhiBuffer> new_buffer(QRhi *rhi, QRhiBuffer::Type type, QRhiBuffer::UsageFlags usage, quint32 size) {
-  std::unique_ptr<QRhiBuffer> buffer(rhi->newBuffer(type, usage, size));
-  if (!buffer->create())
-    buffer.reset();
-  return buffer;
-}
-
 /* the shader's Splat block (the uniform block at kSplatUniformBinding, of
    which each splat shader that declares it holds its own copy) as
    SplatBlock lays it out: its size, and mvp, viewport, counts and grid at
@@ -158,7 +150,88 @@ std::unique_ptr<QRhiBuffer> BatchRenderer::make_buffer(QRhiBuffer::UsageFlags us
   /* RenderOptions::fail_buffers: as when the GPU memory runs out */
   if (options_.fail_buffers)
     return nullptr;
-  return new_buffer(rhi_, type, usage, size);
+  std::unique_ptr<QRhiBuffer> buffer(rhi_->newBuffer(type, usage, size));
+  if (!create_buffer(&buffer))
+    buffer.reset();
+  return buffer;
+}
+
+bool BatchRenderer::made_natively(QRhiBuffer *buffer) const {
+  /* called right after the buffer's create(), when no write waits, so that
+     nativeBuffer() runs none (it runs a slotted buffer's waiting writes):
+     every slot must name an MTLBuffer (QMetalBuffer::create(),
+     QMetalBuffer::nativeBuffer()) */
+  if (rhi_->backend() != QRhi::Metal)
+    return true;
+  const QRhiBuffer::NativeBuffer native = buffer->nativeBuffer();
+  if (native.slotCount < 1 || native.slotCount > 3)
+    return false;
+  for (int i = 0; i < native.slotCount; i++)
+    if (native.objects[i] == nullptr || *static_cast<void *const *>(native.objects[i]) == nullptr)
+      return false;
+  return true;
+}
+
+bool BatchRenderer::made_natively(QRhiTexture *texture) const {
+  /* the MTLTexture (QMetalTexture::create(), QMetalTexture::nativeTexture()) */
+  return rhi_->backend() != QRhi::Metal || texture->nativeTexture().object != 0;
+}
+
+/* Qt's QMetalBuffer::create() registers a buffer with the QRhi whatever the
+   device returned, and QMetalBuffer::destroy() returns before letting go of
+   the registration where the buffer's first slot has no MTLBuffer, while
+   the QRhi writes into every buffer still registered when it is destroyed:
+   a buffer without its native buffers would be written there after its
+   deletion (and its first bind would copy its waiting writes into memory
+   that does not exist). It is made again small (256 bytes) and destroyed,
+   which lets go of the registration; one whose small buffer has no native
+   buffer either stays registered, and must be kept for the process's life,
+   never deleted (create_buffer, create_splat_buffer). Where only a slotted
+   buffer's first slot has none, Qt lets go of the others' MTLBuffers
+   nowhere (its create() and destroy() look at the first slot only): they
+   stay allocated, memory kept but no fault. fail_small
+   (RenderOptions::fail_native_small): as where the small buffer has none. */
+bool BatchRenderer::drop_registration(QRhiBuffer *buffer, bool fail_small) {
+  buffer->setSize(256);
+  if (!buffer->create() || fail_small || !made_natively(buffer))
+    return false;
+  buffer->destroy();
+  return true;
+}
+
+bool BatchRenderer::create_buffer(std::unique_ptr<QRhiBuffer> *buffer) {
+  if (!(*buffer)->create())
+    return false;
+  /* RenderOptions::fail_native: as where the device gave no native buffer */
+  if (!options_.fail_native && made_natively(buffer->get()))
+    return true;
+  stats_.native_failures++;
+  if (!drop_registration(buffer->get(), options_.fail_native_small)) {
+    (void)buffer->release();
+    stats_.native_kept++;
+  }
+  return false;
+}
+
+/* QMetalTexture::create() keeps the device's texture unchecked too, and its
+   destroy() returns as early without one: such a texture is made again at
+   1 x 1 pixel and destroyed, or kept, as drop_registration() does with a
+   buffer */
+bool BatchRenderer::create_texture(std::unique_ptr<QRhiTexture> *texture) {
+  if (!(*texture)->create())
+    return false;
+  /* RenderOptions::fail_native: as where the device gave no native texture */
+  if (!options_.fail_native && made_natively(texture->get()))
+    return true;
+  stats_.native_failures++;
+  (*texture)->setPixelSize(QSize(1, 1));
+  if ((*texture)->create() && !options_.fail_native_small && made_natively(texture->get())) {
+    (*texture)->destroy();
+    return false;
+  }
+  (void)texture->release();
+  stats_.native_kept++;
+  return false;
 }
 
 int BatchRenderer::fixed_resources() const {
@@ -228,7 +301,7 @@ bool BatchRenderer::make_fixed() {
   slot_stride_ = static_cast<quint32>(rhi_->ubufAligned(kSlotBytes));
   slot_capacity_ = 64;
   uniforms_.reset(rhi_->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, slot_stride_ * slot_capacity_));
-  if (!uniforms_->create())
+  if (!create_buffer(&uniforms_))
     return false;
   bindings_.reset(rhi_->newShaderResourceBindings());
   bindings_->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
@@ -744,10 +817,11 @@ bool BatchRenderer::write_slots(QRhiResourceUpdateBatch *updates, const FrameInp
     /* the ring grows by doubling; if the larger buffer cannot be made, the
        ring goes back to its old size and the frame fails as for the other
        buffers (RenderOptions::fail_slot_growth: as when memory runs out).
-       If not even that can be made (fail_slot_restore), a ring or bindings
-       without their native buffers must not be used: the renderer lets go of
-       them and of the pipelines made with those bindings, and begin_frame()
-       makes them again in a later frame. */
+       If not even that can be made (fail_slot_restore), or the ring had to
+       be kept (create_buffer: none is left to make again), a ring or
+       bindings without their native buffers must not be used: the renderer
+       lets go of them and of the pipelines made with those bindings, and
+       begin_frame() makes them again in a later frame. */
     const quint32 old_capacity = slot_capacity_;
     quint32 capacity = slot_capacity_;
     while (capacity < count)
@@ -758,9 +832,10 @@ bool BatchRenderer::write_slots(QRhiResourceUpdateBatch *updates, const FrameInp
     if (static_cast<quint64>(slot_stride_) * capacity > 0xffffffffu)
       return false;
     uniforms_->setSize(slot_stride_ * capacity);
-    if (options_.fail_slot_growth || !uniforms_->create() || !bindings_->create()) {
-      uniforms_->setSize(slot_stride_ * old_capacity);
-      if (options_.fail_slot_restore || !uniforms_->create() || !bindings_->create())
+    if (options_.fail_slot_growth || !create_buffer(&uniforms_) || !bindings_->create()) {
+      if (uniforms_ != nullptr)
+        uniforms_->setSize(slot_stride_ * old_capacity);
+      if (uniforms_ == nullptr || options_.fail_slot_restore || !create_buffer(&uniforms_) || !bindings_->create())
         release_fixed();
       return false;
     }
@@ -867,7 +942,7 @@ bool BatchRenderer::make_corner(QSize size) {
   corner_.bindings.reset();
   corner_.texture.reset(rhi_->newTexture(QRhiTexture::RGBA8, size));
   corner_.picture = 0;
-  if (!corner_.texture->create()) {
+  if (!create_texture(&corner_.texture)) {
     corner_.texture.reset();
     return false;
   }
@@ -1953,31 +2028,10 @@ bool SoundingsRenderer::make_splat_sets(ChunkGpu *chunk, int positions_set, int 
   return true;
 }
 
-bool SoundingsRenderer::made_natively(QRhiBuffer *buffer) const {
-  /* called right after the buffer's create(), when no write waits, so that
-     nativeBuffer() runs none (it runs a slotted buffer's waiting writes):
-     every slot must name an MTLBuffer (QMetalBuffer::create(),
-     QMetalBuffer::nativeBuffer()) */
-  if (rhi_->backend() != QRhi::Metal)
-    return true;
-  const QRhiBuffer::NativeBuffer native = buffer->nativeBuffer();
-  if (native.slotCount < 1 || native.slotCount > 3)
-    return false;
-  for (int i = 0; i < native.slotCount; i++)
-    if (native.objects[i] == nullptr || *static_cast<void *const *>(native.objects[i]) == nullptr)
-      return false;
-  return true;
-}
-
-/* Qt's QMetalBuffer::create() registers a buffer with the QRhi whatever the
-   device returned, and QMetalBuffer::destroy() returns before letting go of
-   the registration where the buffer's first slot has no MTLBuffer, while
-   the QRhi writes into every buffer still registered when it is destroyed:
-   a buffer without its native buffers would be written there after its
-   deletion. It is made again small (256 bytes) and destroyed, which lets go
-   of the registration; one whose small buffer has no native buffer either
-   stays registered, and is kept for the process's life, never deleted
-   (splat_kept_, release_splat). */
+/* a buffer without its native buffers is made again small and destroyed
+   (drop_registration); one whose small buffer has no native buffer either
+   stays registered with the QRhi, and is kept for the process's life, never
+   deleted (splat_kept_, release_splat) */
 bool SoundingsRenderer::create_splat_buffer(QRhiBuffer *buffer) {
   if (!buffer->create())
     return false;
@@ -1985,12 +2039,8 @@ bool SoundingsRenderer::create_splat_buffer(QRhiBuffer *buffer) {
      buffer (the small buffer is looked at as it is) */
   const bool native = !options_.fail_splat_native && made_natively(buffer);
   bool registered = false;
-  if (!native) {
-    buffer->setSize(256);
-    registered = !buffer->create() || !made_natively(buffer);
-    if (!registered)
-      buffer->destroy();
-  }
+  if (!native)
+    registered = !drop_registration(buffer, false);
   splat_kept_.erase(std::remove(splat_kept_.begin(), splat_kept_.end(), buffer), splat_kept_.end());
   if (registered)
     splat_kept_.push_back(buffer);
@@ -2457,7 +2507,7 @@ bool SoundingsRenderer::write_buffer(QRhiResourceUpdateBatch *updates, std::uniq
      so the buffer is made again, which drops it */
   if (waiting != nullptr && *waiting) {
     (*buffer)->destroy();
-    if (!(*buffer)->create())
+    if (!create_buffer(buffer))
       return false;
     stats_.soundings_rebuilt++;
   }
@@ -2757,6 +2807,11 @@ struct OffscreenRenderer::Impl {
   std::unique_ptr<rhi::BatchRenderer> renderer;
   RenderStats stats;
   int last_frames = 0;
+  /* the picture over the frames (set_corner()), and whether the last frame
+     drew it */
+  QImage corner;
+  QRect corner_rect;
+  bool corner_drawn = false;
 
   void drop_target() {
     target.reset();
@@ -2844,6 +2899,13 @@ const char *OffscreenRenderer::backend_name() const { return impl_->rhi != nullp
 
 int OffscreenRenderer::last_frames() const { return impl_->last_frames; }
 
+void OffscreenRenderer::set_corner(const QImage &picture, const QRect &rect) {
+  impl_->corner = picture;
+  impl_->corner_rect = rect;
+}
+
+bool OffscreenRenderer::corner_drawn() const { return impl_->corner_drawn; }
+
 const RenderStats &OffscreenRenderer::stats() const {
   if (impl_->renderer != nullptr)
     impl_->stats = impl_->renderer->stats();
@@ -2906,6 +2968,7 @@ bool OffscreenRenderer::Impl::frames(QSize pixels, int max_frames, QImage *image
        uploads, and reuse the batch while nothing changed */
     const rhi::Clock::time_point start = rhi::Clock::now();
     QRhiResourceUpdateBatch *updates = d.rhi->nextResourceUpdateBatch();
+    d.corner_drawn = false;
     const rhi::Prepared prepared = prepare(updates, f);
     if (prepared == rhi::Prepared::Failed) {
       /* nothing drawn; the renderer keeps its pipelines, and the next
@@ -2918,6 +2981,8 @@ bool OffscreenRenderer::Impl::frames(QSize pixels, int max_frames, QImage *image
       return false;
     }
     more = prepared == rhi::Prepared::More;
+    /* the picture over the frame, as a view draws its axes (set_corner()) */
+    d.corner_drawn = d.renderer->set_corner(updates, d.corner, d.corner_rect, pixels) && !d.corner.isNull();
     const rhi::Clock::time_point pass = rhi::Clock::now();
     /* the compute passes before the render pass (the 3D soundings' splat),
        which then take the updates */
@@ -2925,6 +2990,7 @@ bool OffscreenRenderer::Impl::frames(QSize pixels, int max_frames, QImage *image
     cb->beginPass(d.target.get(), Qt::white, {1.0f, 0}, updates);
     const rhi::Clock::time_point commands = rhi::Clock::now();
     d.renderer->record(cb, pixels);
+    d.renderer->record_corner(cb);
     QRhiResourceUpdateBatch *readback = nullptr;
     if (image != nullptr && (!more || f + 1 == max_frames)) {
       readback = d.rhi->nextResourceUpdateBatch();
