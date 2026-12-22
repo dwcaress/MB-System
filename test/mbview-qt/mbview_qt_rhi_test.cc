@@ -59,11 +59,14 @@
  *   Metal modes also check (7d2) the compute splatting of the 3D soundings
  *   at 1 and 2 physical pixels: when it is used, the splat shaders' block,
  *   the splat path's resources and what it cannot make, and the splats
- *   against points.
+ *   against points. The model and Null modes also check that late frames
+ *   which other causes explain cost a drag no detail, and the memory the
+ *   terrain may take.
  *   mbview_qt_rhi_test --display [--3d] [--save file] [grid]   a map window
  *        drawn with QRhi (needs a display, not in ctest): waits for the first
  *        frames, grabs the view, picks with the mouse, shows and hides the
- *        failure label, closes the window; with the profile of a two-point
+ *        failure label, draws again by itself after a frame without the
+ *        memory it wanted, closes the window; with the profile of a two-point
  *        pick (its frame's width at the view's ratio, the width cap, also
  *        for a view wider than it at a frame, its picture against the
  *        offscreen renderer's) and the 3D soundings in a dock of a main
@@ -196,6 +199,7 @@
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <malloc/malloc.h>
+#include <unistd.h>
 #endif
 
 extern "C" {
@@ -224,6 +228,7 @@ extern "C" {
 #include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
+#include "mbvq_choice.h"
 #include "mbvq_profile.h"
 #include "mbvq_rhi.h"
 #include "mbvq_rhi_frame.h"
@@ -1397,6 +1402,216 @@ void model_drag_budget() {
   plan_frame(frame, plan, view_options());
   mbvq_c_view(instance, MBVQ_VIEW_DISPLAY_2D, true);
   close_instance(instance);
+}
+
+/* The memory budget a computer starts with (cache_budget_for): 512 MB, on
+   Apple Silicon an eighth of the memory beyond 4 GB where that is more. */
+void model_cache_budget() {
+  const uint64_t gb = static_cast<uint64_t>(1) << 30;
+  const size_t least = rhi::kCacheBudget;
+  std::string budgets;
+  bool exact = true, grows = true;
+  const std::vector<std::pair<int, int>> computers = {{0, 512},   {4, 512},   {8, 512},   {16, 1536},
+                                                      {24, 2560}, {36, 4096}, {128, 15872}};
+  for (const std::pair<int, int> &c : computers) {
+    const size_t budget = rhi::cache_budget_for(c.first * gb);
+    exact = exact && (sizeof(size_t) < 8 || budget == static_cast<size_t>(c.second) << 20);
+    budgets += (budgets.empty() ? "" : ", ") + std::to_string(c.first) + " GB: " + std::to_string(budget >> 20) + " MB";
+  }
+  for (uint64_t m = 0; m < 600; m++) {
+    const size_t budget = rhi::cache_budget_for(m * gb);
+    grows = grows && budget >= least && rhi::cache_budget_for((m + 1) * gb) >= budget;
+  }
+  grows = grows && rhi::cache_budget_for(std::numeric_limits<uint64_t>::max()) >= least;
+  check(exact && grows, "the terrain's memory budget follows the computer's memory where the GPU shares it (" +
+                            budgets + "), never under 512 MB");
+
+  /* this computer's, which the process starts with */
+  uint64_t memory = 0;
+#if defined(__APPLE__)
+  if (mbvq::this_platform() == mbvq::Platform::AppleSilicon)
+    memory = static_cast<uint64_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+#endif
+  check(mbvq::cache_budget() == rhi::cache_budget_for(memory),
+        "the process starts with this computer's budget: " + std::to_string(mbvq::cache_budget() >> 20) + " MB" +
+            (memory > 0 ? " of " + std::to_string(memory >> 30) + " GB (Apple Silicon)" : ""));
+
+  /* a level's buffers that cannot be made: 512 MB from then on, once, and
+     the other maps shown are asked for a frame */
+  const size_t budget = mbvq::cache_budget();
+  int by_asked = 0, shown_asked = 0, hidden_asked = 0;
+  rhi::TerrainPlan by, shown, hidden;
+  by.set_evicted_callback([&by_asked] { by_asked++; });
+  shown.set_evicted_callback([&shown_asked] { shown_asked++; });
+  hidden.set_evicted_callback([&hidden_asked] { hidden_asked++; });
+  by.set_visible(true);
+  shown.set_visible(true);
+  hidden.set_visible(false);
+  mbvq::set_cache_budget(3 * least);
+  const bool lowered = rhi::lower_cache_budget(&by);
+  const size_t after = mbvq::cache_budget();
+  const bool again = rhi::lower_cache_budget(&by);
+  mbvq::set_cache_budget(least / 2);
+  const bool small = rhi::lower_cache_budget(&by);
+  const size_t kept = mbvq::cache_budget();
+  mbvq::set_cache_budget(budget);
+  check(lowered && after == least && !again && !small && kept == least / 2 && by_asked == 0 && shown_asked == 1 &&
+            hidden_asked == 0,
+        "a budget above 512 MB is lowered to it once where a level's buffers cannot be made, a smaller one is kept; "
+        "the other map shown is asked for a frame (" + std::to_string(shown_asked) + "), a hidden one (" +
+            std::to_string(hidden_asked) + ") and the map itself (" + std::to_string(by_asked) + ") are not");
+}
+
+/* What one late frame, or a few, must not do: cost the drag its detail until
+   the button's release. The costs of the drag budget (DragCosts) and the
+   GPU-time fallback, on made-up frames and on the times of two drags that
+   lost their detail (em122_ref 797 x 1065 nodes and an AUV grid with 1,000
+   GIS lines, M3 Max at 120 Hz, 22 December 2026). */
+void model_late_frames() {
+  using rhi::GpuFallback;
+  /* the costs: the last two frames' least, a level's own once it has two */
+  rhi::DragCosts c;
+  const double none = c.of();
+  c.frame(-1, 3.0);
+  const double still = c.of(0);
+  c.start();
+  c.frame(0, 20.0);
+  const double one_late = c.of(0);
+  c.frame(0, 18.0);
+  c.add(2.0);
+  const double two_late = c.of(0), other = c.of(1);
+  c.frame(1, 4.0);
+  const double own = c.of(0), coarser = c.of(1), any = c.of();
+  c.start();
+  const double restarted = c.of(0);
+  check(none == 0.0 && still == 3.0 && one_late == 3.0 && two_late == 20.0 && other == 20.0 && own == 20.0 &&
+            coarser == 4.0 && any == 4.0 && restarted == 4.0,
+        "a drag's costs: one late frame (20 ms after 3) counts " + text("%g", one_late) +
+            " ms, a second at the level " + text("%g", two_late) + " ms, with its way to the window; the level keeps "
+            "that after a quick frame at a coarser one (" + text("%g", own) + " ms), until the next drag (" +
+            text("%g", restarted) + " ms)");
+  rhi::DragCosts long_drag;
+  long_drag.start();
+  for (int f = 0; f < 5; f++)
+    long_drag.frame(0, 3.0);
+  int late = 0;
+  while (long_drag.of(0) < 20.0 && late < 100) {
+    long_drag.frame(0, 20.0);
+    long_drag.frame(1, 3.0);
+    late++;
+  }
+  check(late == rhi::kDragCosts, "a level that turns slow in mid-drag has its cost after " + std::to_string(late) +
+                                     " slow frames, a level slow from the start after 2");
+
+  /* the exaggeration drag: its 60 frames' costs; stride 1 needs 6.7 ms */
+  const double costs[] = {2.8,  5.0,  4.0, 3.8, 3.7,  2.8,  2.7,  2.5,  16.3, 7.3, 3.6, 16.9, 6.9, 4.5, 2.1,
+                          1.8,  1.8,  1.8, 2.9, 3.1,  1.7,  2.8,  1.9,  2.9,  1.7, 1.8, 1.9,  3.2, 2.1, 4.4,
+                          13.8, 12.6, 12.6, 20.4, 14.9, 2.2, 1.6, 1.5, 1.5, 1.5, 1.5, 1.4, 1.6, 1.6, 1.9,
+                          1.6,  1.7,  1.5, 1.5, 1.5,  1.7,  1.6,  1.6,  1.6,  1.3, 1.7, 1.5,  1.7, 1.6, 2.5};
+  rhi::DragCosts drag;
+  drag.start();
+  int full = 0;
+  std::string strides;
+  for (const double cost : costs) {
+    const int level = rhi::drag_budget_ms(drag.of(0)) >= 6.7 ? 0 : 1;
+    full += level == 0;
+    strides += std::to_string(rhi::level_stride(level));
+    drag.frame(level, cost);
+  }
+  check(full == 56 && strides.back() == '1',
+        "an exaggeration drag with two late frames and five in a row draws " + std::to_string(full) +
+            " of 60 frames at stride 1, coarser only from the third of the five on (" + strides + ")");
+
+  /* the GPU-time fallback: a level drawn in time first, as a wait or as a
+     total; a finer level's time counts for a coarser one, not the other way
+     round, nor what another zoom drew */
+  const auto slow_until_marked = [](GpuFallback *g, int level, int zoom) {
+    int n = 0;
+    while ((g->marks(zoom) >> level & 1u) == 0 && n < 100) {
+      g->frame(level, 10.0, 16.0, false, zoom);
+      n++;
+    }
+    return n;
+  };
+  GpuFallback fresh(4), quick(4), under(4), finer(4), coarse(4), zoomed(4), busy(4), broken(4), again(4);
+  const int from_start = slow_until_marked(&fresh, 0, 0);
+  quick.frame(0, 3.0, 18.0);
+  const int after_quick = slow_until_marked(&quick, 0, 0);
+  under.frame(0, 12.0, 14.0);
+  const int after_under = slow_until_marked(&under, 0, 0);
+  finer.frame(0, 2.0, 5.0);
+  const int after_finer = slow_until_marked(&finer, 1, 0);
+  coarse.frame(1, 2.0, 5.0);
+  const int after_coarser = slow_until_marked(&coarse, 0, 0);
+  zoomed.frame(0, 2.0, 5.0, false, 1);
+  const int after_zoom = slow_until_marked(&zoomed, 0, 0);
+  /* the CPU fills the frame, and the wait is long: it says nothing */
+  busy.frame(0, 10.0, 40.0);
+  const int after_busy = slow_until_marked(&busy, 0, 0);
+  /* seven late frames, one in time, seven more */
+  for (int f = 0; f < 16; f++)
+    broken.frame(0, f % 8 == 0 ? 2.0 : 10.0, f % 8 == 0 ? 5.0 : 16.0);
+  /* the next press knows it still, until the level is marked */
+  again.frame(0, 2.0, 5.0);
+  again.start();
+  const int after_start = slow_until_marked(&again, 0, 0);
+  again.start();
+  const int after_mark = slow_until_marked(&again, 0, 0);
+  const int few = rhi::kGpuSlowFrames, many = rhi::kGpuDoubtFrames;
+  check(from_start == few && after_quick == many && after_under == many && after_finer == many &&
+            after_coarser == few && after_zoom == few && after_busy == few && broken.marks() == 0u &&
+            after_start == many && after_mark == few,
+        "GPU-slow frames in a row that mark a level: " + std::to_string(from_start) + " from the press's start; " +
+            std::to_string(after_quick) + " where the press drew it with a short wait before, " +
+            std::to_string(after_under) + " within the mark, " + std::to_string(after_finer) +
+            " a finer one in time; " + std::to_string(after_coarser) + " after a coarser one, " +
+            std::to_string(after_zoom) + " after another zoom's, " + std::to_string(after_busy) +
+            " after a frame the CPU filled; " + std::to_string(after_start) + " in the next press, " +
+            std::to_string(after_mark) + " in the one after, once the level was marked");
+
+  /* where the present is measured, a frame passed over for the lag says
+     nothing either: its wait is that of the frames before the step */
+  GpuFallback lagging(4);
+  rhi::GpuInput in_time = rhi::gpu_input(rhi::GpuMeasure::Present, 0.0, 5.0, 8.0, -1.0, -1.0, 60.0);
+  rhi::GpuInput slow_frame = rhi::gpu_input(rhi::GpuMeasure::Present, 0.0, 40.0, 40.1, -1.0, -1.0, 60.0);
+  lagging.frame(1, slow_frame);
+  for (int f = 0; f < rhi::kGpuPresentLag; f++)
+    lagging.frame(0, in_time);
+  const auto slow_presents = [&slow_frame](GpuFallback *g) {
+    int n = 0;
+    while ((g->marks() & 1u) == 0 && n < 100) {
+      g->frame(0, slow_frame);
+      n++;
+    }
+    return n;
+  };
+  const int after_lag = slow_presents(&lagging);
+  /* nor do a press's first frames, which find an empty queue */
+  GpuFallback first(4), later(4);
+  for (int f = 0; f < rhi::kGpuPresentLag; f++)
+    first.frame(0, in_time);
+  const int after_first = slow_presents(&first);
+  for (int f = 0; f <= rhi::kGpuPresentLag; f++)
+    later.frame(0, in_time);
+  const int after_later = slow_presents(&later);
+  /* the recorded waits and totals: the orbit's first frames, and the
+     exaggeration's from the 25th on */
+  GpuFallback orbit(4), exaggerate(4);
+  for (const std::pair<double, double> &f : std::vector<std::pair<double, double>>{
+           {3.7, 10.1}, {3.1, 8.0}, {4.8, 16.9}, {4.1, 16.8}, {6.0, 14.8}, {5.9, 15.0}, {4.0, 9.9}, {3.5, 9.5}})
+    orbit.frame(0, f.first, f.second);
+  for (const std::pair<double, double> &f :
+       std::vector<std::pair<double, double>>{{1.2, 2.8}, {1.2, 3.2}, {1.4, 3.8}, {2.4, 4.7}, {1.4, 4.2}, {4.0, 5.4},
+                                              {13.4, 14.8}, {12.1, 13.6}, {12.1, 13.6}, {19.8, 21.4}, {14.2, 16.0},
+                                              {1.0, 4.2}})
+    exaggerate.frame(1, f.first, f.second);
+  check(after_lag == few && after_first == few && after_later == many,
+        "where the present is measured, the frames in time after a step (" + std::to_string(after_lag) +
+            " slow frames mark the level then) and at a press's start (" + std::to_string(after_first) +
+            ") say nothing, a third one does (" + std::to_string(after_later) + ")");
+  check(orbit.marks() == 0u && exaggerate.marks() == 0u,
+        "an orbit with four late frames in a row and an exaggeration with five keep their level (marks " +
+            std::to_string(orbit.marks()) + " and " + std::to_string(exaggerate.marks()) + ")");
 }
 
 /* 7c-1: the rule of the GPU-time fallback (GpuFallback), and the APIs on
@@ -9991,6 +10206,7 @@ int test_model() {
   model_levels();
   model_edit_beside();
   model_oblique();
+  model_cache_budget();
   model_drag_budget();
   model_costs();
   model_split();
@@ -10022,6 +10238,7 @@ int test_model() {
   model_profile_files();
   /* 7c: the rule of the GPU-time fallback and the map's stride loop with
      its marks */
+  model_late_frames();
   model_gpu_fallback();
   /* the drag rule: the fallback's measure and mark on OpenGL and Direct3D 11 */
   model_present_rule();
@@ -10821,12 +11038,14 @@ void null_levels() {
   }
 
   /* The drag budget of the views (prep_budget_ms < 0): 1000/60 ms less the
-     cost of the frame before outside its preparing and gathering (its whole
-     time on the CPU less that work here, without a window), less 2 ms. */
+     lesser cost of the two frames before outside their preparing and
+     gathering (their whole time on the CPU less that work here, without a
+     window), less 2 ms. */
   {
     mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
     mbvq::RenderOptions options;
     renderer.render_map(a, 2400, 1800, options, nullptr);
+    const mbvq::RenderStats still = renderer.stats();
     options.drag = true;
     options.node_ns_colour = 1000.0;
     options.node_ns_z = 1.0;
@@ -10839,12 +11058,14 @@ void null_levels() {
     core_release(a, 3);
     options.drag = false;
     renderer.render_map(a, 2400, 1800, options, nullptr);
-    const double outside = std::max(0.0, first.render_ms - first.work_ms);
-    check(outside > 0.0 && second.outside_ms == outside && second.budget_ms == rhi::drag_budget_ms(outside) &&
-              first.budget_ms == rhi::drag_budget_ms(first.outside_ms) && second.estimated_ms <= second.budget_ms,
-          "the views' drag budget: the second frame of a drag leaves room for the first's " + text("%.3f", outside) +
-              " ms outside its preparing and gathering: " + text("%.3f", second.budget_ms) + " ms (stride " +
-              std::to_string(second.stride) + ")");
+    const double before = std::max(0.0, still.render_ms - still.work_ms);
+    const double outside = std::min(before, std::max(0.0, first.render_ms - first.work_ms));
+    check(outside > 0.0 && first.outside_ms == before && second.outside_ms == outside &&
+              second.budget_ms == rhi::drag_budget_ms(outside) && first.budget_ms == rhi::drag_budget_ms(before) &&
+              second.estimated_ms <= second.budget_ms,
+          "the views' drag budget: the second frame of a drag leaves room for the lesser of the two before, " +
+              text("%.3f", outside) + " ms outside their preparing and gathering: " + text("%.3f", second.budget_ms) +
+              " ms (stride " + std::to_string(second.stride) + ")");
   }
 
   /* Eviction across two renderers: B's frame evicts A's least recently drawn
@@ -10878,6 +11099,151 @@ void null_levels() {
     camera_2d(a, 1.0, 0.0, 0.0);
   }
   close_instance(b);
+  close_instance(a);
+}
+
+/* Late frames and missing memory through the renderer: a shading drag whose
+   stride 1 needs 6 ms, with the frames' other costs given (outside_ms). */
+void null_late_frames() {
+  Grid grid;
+  grid.columns = 300;
+  grid.rows = 200;
+  size_t a = MBV_NO_WINDOW;
+  check(open_grid(grid, nullptr, &a), "Null: a 300 x 200 grid opens for the late frames");
+  mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+  /* a press: for each frame its other cost at stride 1 (3 ms at a coarser
+     one), and the stride it must draw. The time a frame took for the tiles'
+     bounds is measured and counts too: a press with a frame descheduled
+     there is done again. */
+  struct Frame {
+    double fine_ms;
+    int stride;
+  };
+  const auto one_press = [&](const std::vector<Frame> &frames, std::string *strides, double *bounds_ms) {
+    mbvq::RenderOptions options;
+    options.outside_ms = 3.0;
+    for (int f = 0; f < 2; f++)
+      renderer.render_map(a, 2400, 1800, options, nullptr);
+    options.drag = true;
+    options.node_ns_colour = 100.0;
+    options.node_ns_z = 1.0;
+    bool as_expected = renderer.stats().stride == 1;
+    for (size_t f = 0; f < frames.size(); f++) {
+      options.outside_ms = frames[f].stride == 1 ? frames[f].fine_ms : 3.0;
+      core_drag(a, MBV_MOUSE_SHADE, 3, 1, 20 + 5 * static_cast<int>(f % 7));
+      renderer.render_map(a, 2400, 1800, options, nullptr);
+      const mbvq::RenderStats s = renderer.stats();
+      as_expected = as_expected && s.stride == frames[f].stride && s.tiles_waiting == 0 &&
+                    s.drag_budget == (frames[f].stride > 1);
+      *strides += std::to_string(s.stride);
+      *bounds_ms = std::max(*bounds_ms, s.bounds_ms);
+    }
+    core_release(a, 3);
+    return as_expected;
+  };
+  const auto press = [&one_press](const std::vector<Frame> &frames, std::string *strides) {
+    bool as_expected = false;
+    double bounds_ms = 5.0;
+    for (int n = 0; n < 10 && bounds_ms >= 5.0; n++) {
+      strides->clear();
+      bounds_ms = 0.0;
+      as_expected = one_press(frames, strides, &bounds_ms);
+    }
+    return as_expected;
+  };
+  std::string single, pair, slow, turns;
+  const bool one_late = press({{3, 1}, {3, 1}, {20, 1}, {3, 1}, {3, 1}, {3, 1}}, &single);
+  const bool two_late = press({{3, 1}, {3, 1}, {20, 1}, {20, 1}, {3, 2}, {3, 1}, {3, 1}}, &pair);
+  const bool from_start = press({{20, 1}, {20, 1}, {20, 2}, {20, 2}, {20, 2}, {20, 2}, {20, 2}}, &slow);
+  /* slow from the fifth frame on: tried again after each coarser frame,
+     until eight frames in a row at stride 1 were slow */
+  std::vector<Frame> frames = {{3, 1}, {3, 1}, {3, 1}, {3, 1}};
+  for (int f = 0; f < 4; f++)
+    frames.insert(frames.end(), {{20, 1}, {20, 1}, {20, 2}});
+  frames.insert(frames.end(), {{20, 2}, {20, 2}, {20, 2}});
+  const bool in_mid_drag = press(frames, &turns);
+  check(one_late && two_late && from_start && in_mid_drag,
+        "Null: one late frame costs a drag no detail (strides " + single + "), two in a row one coarser frame (" +
+            pair + "); a stride 1 slow from the start is left after two frames (" + slow + "), one that turns slow in "
+            "mid-drag after eight (" + turns + ")");
+
+  /* the GPU-time fallback: a pan at stride 1 in time, then late frames; no
+     drag budget, so that only the fake times count */
+  mbvq::RenderOptions pan;
+  pan.prep_budget_ms = 1000.0;
+  pan.node_ns_colour = 0.0;
+  pan.node_ns_z = 0.0;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  pan.drag = true;
+  pan.gpu_wait_ms = 2.0;
+  pan.gpu_total_ms = 8.0;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  pan.gpu_wait_ms = 10.0;
+  pan.gpu_total_ms = 16.0;
+  int late = 0;
+  while (renderer.stats().stride == 1 && late < 30) {
+    renderer.render_map(a, 2400, 1800, pan, nullptr);
+    late++;
+  }
+  const bool marked = renderer.stats().gpu_coarser;
+  pan.drag = false;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  const int released = renderer.stats().stride;
+  /* two more pans: late frames alone; then a frame in time, the release, and
+     late frames from the next press on */
+  const auto late_pan = [&] {
+    pan.drag = true;
+    pan.gpu_wait_ms = 10.0;
+    pan.gpu_total_ms = 16.0;
+    int n = 0;
+    do {
+      renderer.render_map(a, 2400, 1800, pan, nullptr);
+      n++;
+    } while (renderer.stats().stride == 1 && n < 30);
+    pan.drag = false;
+    renderer.render_map(a, 2400, 1800, pan, nullptr);
+    return n - 1;
+  };
+  const int alone = late_pan();
+  pan.drag = true;
+  pan.gpu_wait_ms = 2.0;
+  pan.gpu_total_ms = 8.0;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  pan.drag = false;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  const int known = late_pan();
+  check(marked && late == rhi::kGpuDoubtFrames + 1 && released == 1 && alone == rhi::kGpuSlowFrames &&
+            known == rhi::kGpuDoubtFrames,
+        "Null: after a frame in time a pan keeps stride 1 through " + std::to_string(late - 1) +
+            " GPU-slow frames, then draws coarser until the release; the next pan through " + std::to_string(alone) +
+            ", since the level was marked, and one after another frame in time through " + std::to_string(known));
+
+  /* A budget above 512 MB whose buffers cannot be made: the frame fails and
+     the budget is 512 MB; the next frame draws. At 512 MB a failure changes
+     nothing. */
+  const size_t budget = mbvq::cache_budget();
+  mbvq::set_cache_budget(2 * rhi::kCacheBudget);
+  mbvq::RenderOptions options;
+  options.fail_buffers = true;
+  mbvq::OffscreenRenderer second(mbvq::OffscreenRenderer::Api::Null);
+  const bool drawn_short = second.render_map(a, 2400, 1800, options, nullptr);
+  const mbvq::RenderStats first_failure = second.stats();
+  const size_t after = mbvq::cache_budget();
+  options.fail_buffers = false;
+  const bool drawn = second.render_map(a, 2400, 1800, options, nullptr);
+  const mbvq::RenderStats next = second.stats();
+  options.fail_buffers = true;
+  camera_2d(a, 0.02, 0.0, 0.0);
+  const bool drawn_again = second.render_map(a, 2400, 1800, options, nullptr);
+  const mbvq::RenderStats second_failure = second.stats();
+  check(!drawn_short && first_failure.failed && first_failure.budget_lowered && after == rhi::kCacheBudget && drawn &&
+            !next.failed && !next.budget_lowered && next.stride == 1 && next.tiles_drawn == 6 && !drawn_again &&
+            second_failure.failed && !second_failure.budget_lowered && mbvq::cache_budget() == rhi::kCacheBudget,
+        "Null: a terrain level whose buffers cannot be made lowers a budget of 1024 MB to " +
+            std::to_string(after >> 20) + " MB, and the next frame draws " + std::to_string(next.tiles_drawn) +
+            " tiles; a failure at 512 MB, for the levels of another zoom, lowers nothing");
+  camera_2d(a, 1.0, 0.0, 0.0);
+  mbvq::set_cache_budget(budget);
   close_instance(a);
 }
 
@@ -11930,19 +12296,25 @@ void null_gpu_fallback() {
   const std::vector<int> under_mark = {0, 0, 1, 1, 1, 1, 2, 2, 2};
   for (const bool map : {true, false}) {
     const std::string name = std::string("drag rule Null ") + (map ? "map" : "soundings");
-    mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+    const auto api = mbvq::OffscreenRenderer::Api::Null;
+    auto renderer = std::make_unique<mbvq::OffscreenRenderer>(api);
     mbvq::RenderOptions options = map ? map_options : soundings_options;
-    bool one = render(renderer, map, options);
+    bool one = render(*renderer, map, options);
     const auto call = [&](bool press, bool present, double wait, double total) {
       options.drag = press;
       options.gpu_present = present;
       options.gpu_wait_ms = wait;
       options.gpu_total_ms = total;
-      one = render(renderer, map, options) && one && renderer.last_frames() == 1 && !renderer.stats().failed;
-      return renderer.stats();
+      one = render(*renderer, map, options) && one && renderer->last_frames() == 1 && !renderer->stats().failed;
+      return renderer->stats();
     };
-    /* the levels of a press's frames, and whether they are as expected */
+    /* the levels of a press's frames, and whether they are as expected; each
+       press in a renderer of its own, since what one draws in time stays
+       known to the next */
     const auto press = [&](bool present, const std::vector<int> &expected, double wait, double extra, double gain) {
+      renderer = std::make_unique<mbvq::OffscreenRenderer>(api);
+      options = map ? map_options : soundings_options;
+      one = render(*renderer, map, options) && one;
       std::vector<int> levels;
       bool as_expected = true;
       for (size_t f = 0; f < expected.size(); f++) {
@@ -12356,6 +12728,7 @@ int test_render_null() {
 
   close_instance(instance);
   null_levels();
+  null_late_frames();
   null_batch();
   null_buffers();
   /* 7e2: runs of line strips of one state: their draws, slots and lists,
@@ -15815,6 +16188,44 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
               (marked ? "passed over a marked level" : "passed over none (the rule inert)") +
               ", the new press's first frame passes over none (strides " + strides +
               ", * where a marked level was passed over, the new press after |)");
+  }
+
+  /* a frame of the window whose buffers cannot be made while the terrain's
+     memory budget is above 512 MB: the budget is 512 MB, and the view draws
+     again by itself, without the failure's notice */
+  {
+    const size_t budget = mbvq::cache_budget();
+    const int messages = mbvq::failure_messages();
+    mbvq::set_cache_budget(2 * rhi::kCacheBudget);
+    std::vector<mbvq::RenderStats> frames;
+    const QMetaObject::Connection submitted =
+        QObject::connect(static_cast<QRhiWidget *>(view), &QRhiWidget::frameSubmitted, view,
+                         [&] { frames.push_back(mbvq::view_stats(view)); });
+    /* a zoom far out, whose levels no frame has drawn: they need buffers */
+    const float size2d = mbviews[instance].size2d, offset3d_z = mbviews[instance].offset3d_z;
+    mbviews[instance].size2d = size2d / 40.0f;
+    mbviews[instance].offset3d_z = offset3d_z - 100.0f * static_cast<float>(MBV_OPENGL_WIDTH);
+    mbvq::fail_next_frame(view);
+    view->update();
+    timer.restart();
+    while (timer.elapsed() < 5000 && (frames.empty() || frames.back().failed || frames.back().tiles_waiting > 0))
+      spin(10);
+    const bool failed = !frames.empty() && frames.front().failed && frames.front().budget_lowered;
+    const bool drawn = frames.size() > 1 && !frames.back().failed && frames.back().tiles_drawn > 0;
+    check(failed && drawn && mbvq::cache_budget() == rhi::kCacheBudget && mbvq::failure_messages() == messages,
+          "a frame of the window whose buffers cannot be made with a budget of 1024 MB for the terrain (failed: " +
+              std::string(failed ? "yes" : "no") + ") sets it to " + std::to_string(mbvq::cache_budget() >> 20) +
+              " MB, and the view draws its " + std::to_string(frames.empty() ? 0 : frames.back().tiles_drawn) +
+              " tiles again by itself, " + std::to_string(frames.size()) + " frames in all, without a notice");
+    mbvq::set_cache_budget(budget);
+    mbviews[instance].size2d = size2d;
+    mbviews[instance].offset3d_z = offset3d_z;
+    const size_t n = frames.size();
+    view->update();
+    timer.restart();
+    while (timer.elapsed() < 5000 && (frames.size() == n || frames.back().tiles_waiting > 0))
+      spin(10);
+    QObject::disconnect(submitted);
   }
 
   /* 6c: the overlays and contours of the batch, with the sizes scaled by the

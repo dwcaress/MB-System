@@ -528,6 +528,7 @@ bool BatchRenderer::begin_frame(const FrameInput &input) {
   paint_due_ = false;
   stats_.frames++;
   stats_.failed = false;
+  stats_.budget_lowered = false;
   stats_.frame_slot = rhi_->currentFrameSlot();
   stats_.ring_bytes = 0;
   /* the pipelines, bindings and uniform ring, if a ring that could not be
@@ -1299,7 +1300,6 @@ bool BatchRenderer::uploads_in_wait() const {
 MapRenderer::MapRenderer(QRhi *rhi, const RenderOptions &options)
     : BatchRenderer(rhi, options), float_colours_(options.float_terrain_colours) {
   plan_.set_float_colours(float_colours_);
-  std::fill(outside_level_ms_, outside_level_ms_ + kLevels, -1.0);
 }
 
 MapRenderer::~MapRenderer() { drop_tiles(); }
@@ -1524,14 +1524,13 @@ Prepared MapRenderer::prepare(QRhiResourceUpdateBatch *updates, const FrameInput
   options.force_stride1 = options_.force_stride1 || options_.triangle_ids;
   options.culling = options_.culling && !options_.triangle_ids;
   options.drag = input.drag;
-  /* The drag budget leaves room for the costs of the previous frame outside
-     its preparing and gathering. Its uploads, its recording and the wait for
-     its GPU work grow with the bytes of its stride, so during a drag a
-     stride is weighed with the latest such costs of a frame drawn at it, if
-     larger: a finer stride is not taken on the costs of a coarser frame
-     alone, only to be dropped again in the next frame for its own. */
+  /* The drag budget leaves room for what the frames before cost outside
+     their preparing and gathering, each stride with its own costs in this
+     drag where they are more (DragCosts): a finer stride is not taken again
+     and again on the costs of coarser frames alone, only to be dropped in
+     the next frame for its own. */
   if (input.drag && !dragging_) {
-    std::fill(outside_level_ms_, outside_level_ms_ + kLevels, -1.0);
+    costs_.start();
     /* the GPU-time fallback's marks go with the press's start */
     gpu_.start();
   }
@@ -1541,11 +1540,10 @@ Prepared MapRenderer::prepare(QRhiResourceUpdateBatch *updates, const FrameInput
   stats_.gpu_rule = gpu_rule();
   for (int z = 0; z < kLevels; z++)
     options.gpu_marks[z] = stats_.gpu_rule ? gpu_.marks(z) : 0u;
-  options.budget_ms = options_.prep_budget_ms >= 0.0 ? options_.prep_budget_ms : drag_budget_ms(outside_ms_);
+  options.budget_ms = options_.prep_budget_ms >= 0.0 ? options_.prep_budget_ms : drag_budget_ms(costs_.of());
   if (options_.prep_budget_ms < 0.0)
     for (int l = 0; l < kLevels; l++)
-      if (outside_level_ms_[l] >= 0.0)
-        options.level_budget_ms[l] = drag_budget_ms(std::max(outside_ms_, outside_level_ms_[l]));
+      options.level_budget_ms[l] = drag_budget_ms(costs_.of(l));
   options.node_ns_colour = options_.node_ns_colour;
   options.node_ns_z = options_.node_ns_z;
   PlanResult result;
@@ -1564,8 +1562,10 @@ Prepared MapRenderer::prepare(QRhiResourceUpdateBatch *updates, const FrameInput
       tiles_[key.tile][key.level] = TileGpu();
   }
   for (TileUpload &upload : result.uploads)
-    if (!this->upload(updates, &upload))
+    if (!this->upload(updates, &upload)) {
+      stats_.budget_lowered = lower_cache_budget(&plan_);
       return Prepared::Failed;
+    }
   drawn_ = result.drawn;
   drawn_counts_.clear();
   for (const LevelKey &key : drawn_)
@@ -1598,10 +1598,10 @@ Prepared MapRenderer::prepare(QRhiResourceUpdateBatch *updates, const FrameInput
   /* this frame's uploads, which a measured wait holds on some APIs */
   gpu_skip_ = uploads_in_wait() && plan_stats.bytes_positions + plan_stats.bytes_colours + plan_stats.bytes_indices > 0;
   stats_.budget_ms = plan_stats.budget_ms;
-  stats_.outside_ms = outside_ms_;
+  stats_.outside_ms = costs_.of();
   for (int l = 0; l < kLevels; l++)
-    if (level_stride(l) == plan_stats.stride_target && outside_level_ms_[l] >= 0.0)
-      stats_.outside_ms = std::max(outside_ms_, outside_level_ms_[l]);
+    if (level_stride(l) == plan_stats.stride_target)
+      stats_.outside_ms = costs_.of(l);
   stats_.estimated_ms = plan_stats.estimated_ms;
   stats_.work_ms = plan_stats.work_ms;
   stats_.bounds_ms = plan_stats.bounds_ms;
@@ -1657,14 +1657,11 @@ void MapRenderer::set_pass_times(double upload_ms, double record_ms, double rend
                                  double end_ms) {
   BatchRenderer::set_pass_times(upload_ms, record_ms, render_ms, gpu_ms, begin_ms, end_ms);
   /* the frame's cost outside its preparing and gathering (the fill, the
-     marks, the uploads, the uniforms and the pass), for the next frame's
-     drag budget, also as the latest of its stride during a drag; a view adds
-     the time to its window's submission */
+     marks, the uploads, the uniforms and the pass), for the next frames'
+     drag budget; a view adds the time to its window's submission */
   if (render_ms > 0.0) {
-    outside_ms_ = std::max(0.0, render_ms - stats_.work_ms);
-    outside_level_ = drawn_.empty() ? -1 : drawn_.front().level;
-    if (dragging_ && outside_level_ >= 0)
-      outside_level_ms_[outside_level_] = outside_ms_;
+    const double outside_ms = options_.outside_ms >= 0.0 ? options_.outside_ms : render_ms - stats_.work_ms;
+    costs_.frame(drawn_.empty() ? -1 : drawn_.front().level, std::max(0.0, outside_ms));
     submission_due_ = true;
   }
 }
@@ -1672,9 +1669,8 @@ void MapRenderer::set_pass_times(double upload_ms, double record_ms, double rend
 void MapRenderer::frame_submitted(double at_ms) {
   /* once per frame: a window can submit frames this view did not render */
   if (submission_due_) {
-    outside_ms_ += std::max(0.0, at_ms - stats_.render_end_ms);
-    if (dragging_ && outside_level_ >= 0)
-      outside_level_ms_[outside_level_] = outside_ms_;
+    if (options_.outside_ms < 0.0)
+      costs_.add(std::max(0.0, at_ms - stats_.render_end_ms));
     submission_due_ = false;
   }
   BatchRenderer::frame_submitted(at_ms);

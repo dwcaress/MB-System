@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "21 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "22 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -208,7 +208,10 @@ the detail the zoom calls for. It is drawn coarser only in three cases: for a
 few frames while a large part of it is sent to the graphics card (for example
 when the grid is opened or recoloured), when the maps would need more than the
 graphics memory set aside for them, and while a mouse button is held and the
-full detail would draw too slowly. The Resolution dialog of the Controls
+full detail would draw too slowly. The memory set aside for the grids of all
+maps together is 512 MB; on a Mac with Apple silicon, whose graphics works in
+the computer's memory, it is an eighth of that memory beyond 4 GB where that
+is more: 1.5 GB of 16 GB, 4 GB of 36 GB. The Resolution dialog of the Controls
 menu stays as in \fBmbgrdviz\fP but does not set that detail: its two
 dimensions set only the contours shown until the full resolution contours are
 made, shortly after the map stops changing, and its two decimations the
