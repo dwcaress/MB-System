@@ -358,7 +358,7 @@ accessible as tarballs through the Github interface.</p>
 Version 5.8 Releases and Release Notes:</h3>
 <hr />
 <ul>
-<li>Version 5.8.3beta37 December 21, 2026</li>
+<li>Version 5.8.3beta37 December 22, 2026</li>
 <li>Version 5.8.3beta36 December 17, 2026</li>
 <li>Version 5.8.3beta35 December 13, 2026</li>
 <li>Version 5.8.3beta34 December 11, 2026</li>
@@ -430,7 +430,7 @@ Version 5.8 Releases and Release Notes:</h3>
 <li><strong>Version 5.8.0 January 22, 2024</strong></li>
 </ul>
 <hr />
-<h4 id="583beta37-december-21-2026">5.8.3beta37 (December 21, 2026)</h4>
+<h4 id="583beta37-december-22-2026">5.8.3beta37 (December 22, 2026)</h4>
 <p>Build systems (CMakeLists.txt, configure.ac, mbcmake.sh,
 BuildAndInstall.md): removed the old Qt prototype programs built with
 the CMake option -DbuildQt=ON (src/qt-guilib, src/qt-mbgrdviz,
@@ -531,9 +531,39 @@ ctest for 25 minutes. Contributed by Christian Ferreira.</p>
 whole test suite before a pull request, for GUI tests, for testing with
 real data and for keeping fixes in proportion to the problem.
 Contributed by Christian Ferreira.</p>
+<p>MBIO format 121 (GSF) and programs mblist and mbcopy
+(src/mbio/mbsys_gsf.c, src/utilities/mblist.cc, mbcopy.cc): the settings
+R2Sonic sonars log for each ping (frequency, power, gain, pulse length,
+absorption and others) are now read from GSF files and can be listed
+with mblist, including the new output code .h for the sonar frequency.
+The new mbcopy option --frequency-range (-K) copies only the pings in a
+frequency range, to split R2Sonic MultiMode files into one file per
+frequency. Contributed by Christian Ferreira.</p>
+<p>MBIO format 121 (GSF) and programs mbprocess and mbcopy
+(src/mbio/mbsys_gsf.c, mb_process.c, mb_status.h,
+src/utilities/mbcopy.cc): backscatter level reduction (BSLEVELMODE) now
+works for the beam amplitudes and snippets of R2Sonic GSF files. Values
+stored as linear magnitudes must first be converted to dB with the new
+mbcopy option --amplitude-to-db (-A); other GSF software does not know
+the dB encoding used for the snippets. R2Sonic snippets read as sidescan
+are now placed with their own sample rate and limited to the footprint
+of their beam; before, they were squeezed into less than a meter around
+each sounding. Also fixed were changes to the stored snippets of flagged
+beams when a GSF file was processed, and the scaling of negative
+amplitudes. Contributed by Christian Ferreira.</p>
+<p>Program mbwcdview (src/mbwcdview): a 3D export made while the window
+stepped through pings could hang or write some beams in wrong places;
+this is fixed, and files exported that way since 5.8.3beta33 should be
+exported again. The rays of a swath are now traced on several threads,
+which makes stepping through deep water pings four to five times faster.
+Contributed by Christian Ferreira.</p>
+<p>Tests (test/mbview-qt): added checks that failed map frames and
+merged line strips do not use up resources in the QRhi renderer.
+Contributed by Christian Ferreira.</p>
 <p>The above work was done with the assistance of the AI coding
-assistant Claude Opus 5.5 (Anthropic, model claude-opus-5-5), operating
-as Claude Code under developer supervision and review.</p>
+assistants Claude Opus 5.5 (Anthropic, model claude-opus-5-5) and Claude
+Opus 5.6 (Anthropic, model claude-opus-5-6), operating as Claude Code
+under developer supervision and review.</p>
 <p>Build system (build-utils/FindGMT.cmake): when GMT was built with
 glib-2.0 threading support (HAVE_GLIB_GTHREAD in gmt_config.h), as on
 Fedora, glib-2.0 is now added to the GMT dependencies so programs get
