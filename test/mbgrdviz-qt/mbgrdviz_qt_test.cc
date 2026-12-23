@@ -391,10 +391,11 @@ int main(int argc, char **argv) {
     const QString last = QStringLiteral("copy039.mb") + QString::fromLatin1(argv[3]);
     check(mbvq_test::message_text().isEmpty() && mbvq_test::message_text(true).endsWith(last),
           "Open Navigation reads them to the last one and hides its message");
-    check(drawn.texts.value(1).startsWith(QStringLiteral("Reading navigation: copy0")) &&
+    check(drawn.texts.value(0) == QStringLiteral("Reading navigation data...") &&
+              drawn.texts.value(1).startsWith(QStringLiteral("Reading navigation: copy000")) &&
               drawn.texts.size() <= 3 + ms / 100,
           "its " + std::to_string(files + 1) + " messages in " + std::to_string(ms) + " ms: " +
-              std::to_string(drawn.texts.size()) + " drawn, the second names a file");
+              std::to_string(drawn.texts.size()) + " drawn, with the first two");
   }
 
   /* two sites and a route inside the test grid (-1..1 degrees) */

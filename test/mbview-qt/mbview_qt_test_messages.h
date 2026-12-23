@@ -38,6 +38,7 @@
 #include <QLabel>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <chrono>
 #include <fstream>
 #include <functional>
@@ -88,14 +89,16 @@ class DrawnMessages final : public QObject {
 /* The messages of a long work, which runs without the event loop: the first
    two are drawn at once, then at most one every 100 ms (drawing one takes
    longer than reading a small file), and one after a pause at once again. The
-   100 ms start when a text is drawn: a window just shown is drawn a moment
-   later on some platforms, and until then every text asks for it.
+   100 ms start when a text is drawn. A dialog just opened is on the screen a
+   moment later: the first text waits for that, but not for long, as the dialog
+   may be out of sight. Until a text is drawn, every one asks for it.
    message(text, on) shows or hides one. */
 inline void check_messages(const std::function<void(const QString &, bool)> &message,
                            const std::function<void(bool, const std::string &)> &check) {
   DrawnMessages drawn;
   const QString first = QStringLiteral("Reading files..."), format = QStringLiteral("Reading file %1 of 400...");
   message(first, true);
+  check(drawn.texts == QStringList(first), "the first message is drawn at once");
   /* drawn once more, as when another window moves away, is no new text */
   for (QWidget *widget : QApplication::topLevelWidgets())
     widget->repaint();
@@ -111,15 +114,31 @@ inline void check_messages(const std::function<void(const QString &, bool)> &mes
   check(message_text() == format.arg(400), "the dialog has the last text");
   std::this_thread::sleep_for(std::chrono::milliseconds(110));
   message(QStringLiteral("Making grid..."), true);
-  check(drawn.texts.last() == QStringLiteral("Making grid..."), "after a pause a message is drawn at once");
+  check(drawn.texts.endsWith(QStringLiteral("Making grid...")), "after a pause a message is drawn at once");
   message(QString(), false);
   check(message_text().isEmpty(), "the end of the work hides the dialog");
-  /* the next work, whose first two texts cannot be drawn yet */
+  /* the next work, whose dialog is on the screen a moment later, as with a
+     window manager */
   drawn.texts.clear();
   drawn.not_yet = true;
+  QTimer::singleShot(20, &drawn, [&drawn] {
+    drawn.not_yet = false;
+    for (QWidget *widget : QApplication::topLevelWidgets())
+      if (QLabel *label = message_label(widget))
+        label->update();
+  });
+  message(first, true);
+  check(drawn.texts == QStringList(first), "the first message is drawn when its dialog is on the screen a moment later");
+  message(QString(), false);
+  /* and one whose dialog is out of sight */
+  drawn.texts.clear();
+  drawn.not_yet = true;
+  timer.start();
   message(first, true);
   message(format.arg(1), true);
-  check(message_text() == format.arg(1) && drawn.texts.isEmpty(), "the next work shows it at once");
+  const qint64 waited = timer.elapsed();
+  check(message_text() == format.arg(1) && drawn.texts.isEmpty() && waited < 1000,
+        "the work goes on when the dialog is out of sight (after " + std::to_string(waited) + " ms)");
   drawn.not_yet = false;
   timer.start();
   for (int i = 2; drawn.texts.isEmpty() && timer.elapsed() < 90; i++) {
