@@ -25,7 +25,8 @@
  * What mbview_qt_test needs from the private part of the mbview core, whose
  * Motif-shaped headers its C++ does not include: the projection of an
  * instance's data as a plot makes it, the position of a point without the
- * projections, and the colours that the background work gives the nodes.
+ * projections, the colours that the background work gives the nodes, and the
+ * value of the overlay grid at a node.
  */
 
 #include <math.h>
@@ -106,4 +107,12 @@ void mbview_qt_test_uncolor(size_t instance) {
 /* Whether the background work has coloured all nodes. */
 bool mbview_qt_test_colored(size_t instance) {
 	return (mbviews[instance].colordonecount >= mbviews[instance].data.primary_nxy - 1);
+}
+
+/* The value of the overlay grid at a node of the primary grid, looked up with
+   the projections of the latest mbview_projectdata(). */
+double mbview_qt_test_overlay_value(size_t instance, int i, int j) {
+	double value = 0.0;
+	mbview_getsecondaryvalue(&(mbviews[instance]), &(mbviews[instance].data), i, j, &value);
+	return (value);
 }

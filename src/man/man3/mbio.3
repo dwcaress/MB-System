@@ -6294,6 +6294,40 @@ to the initialized projection in \fI*pjptr\fP for use by
 
 \---------------------------------------------------------
 .br
+int \fBmb_proj_copy\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		int \fIn\fP,
+ 		void \fI**contexts\fP,
+ 		void \fI**copies\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_copy\fP makes \fIn\fP copies of the
+projection \fIpjptr\fP (initialized by \fBmb_proj_init\fP) for
+use in \fIn\fP threads at the same time: only one thread at a time
+may use a projection, so each needs a copy of its own. The arrays
+\fIcontexts\fP and \fIcopies\fP hold \fIn\fP pointers each. The
+pointers in \fIcopies\fP are used with \fBmb_proj_forward\fP and
+\fBmb_proj_inverse\fP like \fIpjptr\fP, those in \fIcontexts\fP
+are only needed to free the copies. If \fIpjptr\fP is NULL the copies
+are NULL too. The function fails and makes no copy if the
+\fBlibproj\fP library cannot copy the projection; the caller then
+uses \fIpjptr\fP in one thread.
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_copy_free\fP(
+ 		int \fIverbose\fP,
+ 		int \fIn\fP,
+ 		void \fI**contexts\fP,
+ 		void \fI**copies\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_copy_free\fP deallocates the \fIn\fP
+copies of a projection made by \fBmb_proj_copy\fP.
+
+\---------------------------------------------------------
+.br
 int \fBmb_proj_free\fP(
  		int \fIverbose\fP,
  		void \fI**pjptr\fP,

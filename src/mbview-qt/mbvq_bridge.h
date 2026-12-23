@@ -533,6 +533,11 @@ void mbvq_qt_soundings_refresh(void);
 void mbvq_qt_soundings_mousemode(const char *bxstring);
 void mbvq_qt_soundings_status(const char *text, bool sliders);
 void mbvq_qt_soundings_cursor(int cursor);
+/* for tests: from now on mbv_ui_threads() (mbv_ui.h) gives the threads of a
+   computer with this many cores, for any work; 0: again those of this computer
+   and of the work. Returns the most threads that shared work since the last
+   call, 0 for none */
+int mbvq_qt_fix_cores(int cores);
 
 #ifdef __cplusplus
 }

@@ -199,6 +199,62 @@ int mb_proj_free(int verbose, void **pjptr, int *error) {
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* the old PROJ library makes no copies: work with one thread */
+int mb_proj_copy(int verbose, void *pjptr, int n, void **contexts, void **copies, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       pjptr:      %p\n", (void *)pjptr);
+    fprintf(stderr, "dbg2       n:          %d\n", n);
+  }
+
+  for (int i = 0; i < n; i++) {
+    contexts[i] = NULL;
+    copies[i] = NULL;
+  }
+  *error = pjptr == NULL ? MB_ERROR_NO_ERROR : MB_ERROR_BAD_PROJECTION;
+  const int status = pjptr == NULL ? MB_SUCCESS : MB_FAILURE;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:           %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:          %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+int mb_proj_copy_free(int verbose, int n, void **contexts, void **copies, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       n:          %d\n", n);
+  }
+
+  for (int i = 0; i < n; i++) {
+    contexts[i] = NULL;
+    copies[i] = NULL;
+  }
+
+  /* assume success */
+  *error = MB_ERROR_NO_ERROR;
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:           %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:          %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
 int mb_proj_forward(int verbose, void *pjptr, double lon, double lat, double *easting, double *northing, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -488,6 +544,79 @@ int mb_proj_free(int verbose, void **pjptr, int *error) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
     fprintf(stderr, "dbg2  Return values:\n");
     fprintf(stderr, "dbg2       pjptr:           %p\n", (void *)*pjptr);
+    fprintf(stderr, "dbg2       error:           %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:          %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+int mb_proj_copy(int verbose, void *pjptr, int n, void **contexts, void **copies, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       pjptr:      %p\n", (void *)pjptr);
+    fprintf(stderr, "dbg2       n:          %d\n", n);
+  }
+
+  *error = MB_ERROR_NO_ERROR;
+  int status = MB_SUCCESS;
+
+  /* only one thread at a time may use a projection or the PROJ context it
+     belongs to, so each copy gets a context of its own */
+  for (int i = 0; i < n; i++) {
+    contexts[i] = NULL;
+    copies[i] = NULL;
+    if (pjptr != NULL && status == MB_SUCCESS) {
+      contexts[i] = (void *)proj_context_create();
+      if (contexts[i] != NULL)
+        copies[i] = (void *)proj_clone((PJ_CONTEXT *)contexts[i], (PJ *)pjptr);
+      if (copies[i] == NULL)
+        status = MB_FAILURE;
+    }
+  }
+
+  /* all copies or none */
+  if (status == MB_FAILURE) {
+    mb_proj_copy_free(verbose, n, contexts, copies, error);
+    *error = MB_ERROR_BAD_PROJECTION;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       error:           %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:          %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
+int mb_proj_copy_free(int verbose, int n, void **contexts, void **copies, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       n:          %d\n", n);
+  }
+
+  for (int i = 0; i < n; i++) {
+    proj_destroy((PJ *)copies[i]);
+    proj_context_destroy((PJ_CONTEXT *)contexts[i]);
+    contexts[i] = NULL;
+    copies[i] = NULL;
+  }
+
+  /* assume success */
+  *error = MB_ERROR_NO_ERROR;
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
     fprintf(stderr, "dbg2       error:           %d\n", *error);
     fprintf(stderr, "dbg2  Return status:\n");
     fprintf(stderr, "dbg2       status:          %d\n", status);

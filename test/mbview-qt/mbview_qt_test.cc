@@ -69,9 +69,11 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
+#include <QThread>
 #include <QTimer>
 #include <QWindow>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -91,6 +93,7 @@ extern "C" {
 #include "mbview.h"
 }
 #include "mbv_draw_batch.h"
+#include "mbv_ui.h"
 #include "mbvq.h"
 #include "mbvq_axes.h"
 #include "mbvq_bridge.h"
@@ -106,6 +109,7 @@ extern "C" void mbview_qt_test_unproject(size_t instance);
 extern "C" bool mbview_qt_test_unprojected_position(size_t instance);
 extern "C" void mbview_qt_test_uncolor(size_t instance);
 extern "C" bool mbview_qt_test_colored(size_t instance);
+extern "C" double mbview_qt_test_overlay_value(size_t instance, int i, int j);
 
 namespace {
 
@@ -612,6 +616,176 @@ void test_opened_map() {
   spin(100);
 }
 
+/* Work shared out over threads (mbv_ui.h): every part done once, by that many
+   threads at the same time, and the nodes of a grid at the same positions with
+   the same slopes, bit by bit, from several threads as from one */
+void test_threads() {
+  constexpr int kParts = 200000;
+  struct Shared {
+    std::vector<std::atomic<int>> times;
+    std::atomic<int> waiting{0}, bad{0};
+  } shared;
+  shared.times = std::vector<std::atomic<int>>(kParts);
+  for (std::atomic<int> &times : shared.times)
+    times = 0;
+  /* the first four parts wait for each other, so each needs a thread of its own */
+  const auto part = [](void *context, int i, int thread) {
+    Shared &s = *static_cast<Shared *>(context);
+    s.times[i]++;
+    if (thread < 0 || thread > 3)
+      s.bad++;
+    if (i < 4) {
+      s.waiting++;
+      const auto start = std::chrono::steady_clock::now();
+      while (s.waiting < 4 && std::chrono::steady_clock::now() - start < std::chrono::seconds(5))
+        std::this_thread::yield();
+      if (s.waiting < 4)
+        s.bad++;
+    }
+  };
+  mbvq_qt_fix_cores(0);
+  mbv_ui_run_parts(4, kParts, part, &shared);
+  check(shared.bad == 0 && std::all_of(shared.times.begin(), shared.times.end(), [](int n) { return n == 1; }) &&
+            mbvq_qt_fix_cores(0) == 4,
+        std::to_string(kParts) + " parts of work are done once each by 4 threads at the same time");
+  mbv_ui_run_parts(4, 0, part, &shared);
+  check(mbvq_qt_fix_cores(0) == 1, "no part of work starts no thread");
+
+  /* some of the cores are left to other programs */
+  const struct {
+    int cores, used;
+  } computers[] = {{1, 1}, {2, 1}, {4, 2}, {8, 4}, {12, 8}, {3, 1}, {11, 5}, {14, 9}, {32, 21}, {1000, MBV_UI_THREADS_MAX}};
+  bool as_ruled = true;
+  std::string rule;
+  for (const auto &computer : computers) {
+    mbvq_qt_fix_cores(computer.cores);
+    as_ruled = as_ruled && mbv_ui_threads(1, 1) == computer.used;
+    rule += (rule.empty() ? "" : ", ") + std::to_string(computer.used) + " of " + std::to_string(computer.cores);
+  }
+  check(as_ruled, "cores used: " + rule);
+  mbvq_qt_fix_cores(QThread::idealThreadCount());
+  const int most = mbv_ui_threads(1, 1);
+  mbvq_qt_fix_cores(0);
+  check(mbv_ui_threads(1000000, 1) == most && mbv_ui_threads(39, 10) == std::min(3, most) && mbv_ui_threads(19, 10) == 1 &&
+            mbv_ui_threads(0, 10) == 1,
+        "much work is worth " + std::to_string(most) + (most == 1 ? " thread" : " threads") + " on this computer with " +
+            std::to_string(QThread::idealThreadCount()) + " cores, little work 1");
+
+  size_t instance = MBV_NO_WINDOW;
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  check(open_view(false, nullptr, &instance) && mbview_getdataptr(0, instance, &data, &error) == MB_SUCCESS,
+        "an instance for the threads opens");
+  if (data == nullptr)
+    return;
+
+  /* nodes without data, some alone and a block of them */
+  const size_t nodes = static_cast<size_t>(data->primary_n_columns) * static_cast<size_t>(data->primary_n_rows);
+  for (int i = 0; i < data->primary_n_columns; i++)
+    for (int j = 0; j < data->primary_n_rows; j++)
+      if ((i * 7 + j) % 53 == 0 || (i >= 60 && i < 100 && j >= 40 && j < 90))
+        data->primary_data[i * data->primary_n_rows + j] = data->primary_nodatavalue;
+
+  /* an overlay in UTM coordinates: cells of 500 m, each with a value of its own */
+  char utm[] = "EPSG:32632";
+  const int overlay_columns = 30, overlay_rows = 40;
+  const double overlay_x = 565000.0, overlay_y = 5983000.0, cell = 500.0;
+  std::vector<float> overlay(overlay_columns * overlay_rows);
+  for (int i = 0; i < overlay_columns * overlay_rows; i++)
+    overlay[i] = static_cast<float>(i);
+  check(mbview_setsecondarygrid(0, instance, MBV_PROJECTION_PROJECTED, utm, -1.0f, overlay_columns, overlay_rows, 0.0,
+                                overlay_columns * overlay_rows - 1.0, overlay_x, overlay_x + (overlay_columns - 1) * cell,
+                                overlay_y, overlay_y + (overlay_rows - 1) * cell, cell, cell, overlay.data(),
+                                &error) == MB_SUCCESS,
+        "an overlay grid in UTM coordinates");
+
+  /* the positions and slopes of all nodes on a computer with this many cores */
+  float *const arrays[] = {data->primary_x, data->primary_y, data->primary_z, data->primary_dzdx, data->primary_dzdy};
+  const auto project = [&](int cores) {
+    for (float *array : arrays)
+      std::fill(array, array + nodes, std::nanf(""));
+    mbvq_qt_fix_cores(cores);
+    std::vector<float> values;
+    if (mbview_qt_test_project(instance))
+      for (const float *array : arrays)
+        values.insert(values.end(), array, array + nodes);
+    return values;
+  };
+
+  /* the grid in geographic and in UTM coordinates in the display projections;
+     the last one has nodes without a position in UTM zone 32, 90 degrees from
+     its central meridian: PROJ's error for them may not reach other threads */
+  struct Bounds {
+    int mode;
+    const char *id;
+    double xmin, ymin, dx, dy;
+  };
+  const Bounds degrees = {MBV_PROJECTION_GEOGRAPHIC, "EPSG:4326", data->primary_xmin, data->primary_ymin, data->primary_dx,
+                          data->primary_dy};
+  const Bounds metres = {MBV_PROJECTION_PROJECTED, "EPSG:32632", 566000.0, 5984000.0, 50.0, 80.0};
+  const Bounds far_away = {MBV_PROJECTION_GEOGRAPHIC, "EPSG:4326", 63.0, -45.0, 0.3, 0.5};
+  const struct {
+    const char *what;
+    const Bounds &grid;
+    int mode;
+    const char *id;
+    bool all; /* every node has a position */
+  } cases[] = {{"a geographic grid in a local projection", degrees, MBV_PROJECTION_PROJECTED, "LTM10.10000/54.07500", true},
+               {"a geographic grid in UTM coordinates", degrees, MBV_PROJECTION_PROJECTED, "EPSG:32632", true},
+               {"a geographic grid without a projection", degrees, MBV_PROJECTION_GEOGRAPHIC, "EPSG:4326", true},
+               {"a geographic grid on the globe", degrees, MBV_PROJECTION_SPHEROID, "SPHEROID", true},
+               {"a UTM grid in its own coordinates", metres, MBV_PROJECTION_PROJECTED, "EPSG:32632", true},
+               {"a UTM grid in a local projection", metres, MBV_PROJECTION_PROJECTED, "LTM10.10000/54.07500", true},
+               {"a grid partly beyond the UTM coordinates", far_away, MBV_PROJECTION_PROJECTED, "EPSG:32632", false}};
+  for (const auto &c : cases) {
+    data->primary_grid_projection_mode = c.grid.mode;
+    std::snprintf(data->primary_grid_projection_id, sizeof(data->primary_grid_projection_id), "%s", c.grid.id);
+    data->primary_xmin = c.grid.xmin;
+    data->primary_ymin = c.grid.ymin;
+    data->primary_dx = c.grid.dx;
+    data->primary_dy = c.grid.dy;
+    data->primary_xmax = c.grid.xmin + (data->primary_n_columns - 1) * c.grid.dx;
+    data->primary_ymax = c.grid.ymin + (data->primary_n_rows - 1) * c.grid.dy;
+    data->display_projection_mode = c.mode;
+    std::snprintf(data->display_projection_id, sizeof(data->display_projection_id), "%s", c.id);
+
+    const std::vector<float> one = project(1);
+    const int by_one = mbvq_qt_fix_cores(0);
+    const long missing = std::count_if(one.begin(), one.end(), [](float value) { return !std::isfinite(value); });
+    bool same = one.size() == 5 * nodes && by_one <= 1 &&
+                (c.all ? missing == 0 : missing > 100 && missing < static_cast<long>(nodes / 2));
+    std::string by;
+    for (const int cores : {2, 4, 8, 12, 1000}) {
+      const std::vector<float> several = project(cores);
+      /* 16 columns are the smallest share of a thread; one alone runs the loop as it always was */
+      const int used = std::min(mbv_ui_threads(1, 1), (data->primary_n_columns + 15) / 16);
+      const int by_several = mbvq_qt_fix_cores(0);
+      same = same && several.size() == one.size() && by_several == (used > 1 ? used : 0) &&
+             std::memcmp(several.data(), one.data(), sizeof(float) * one.size()) == 0;
+      by += ", " + std::to_string(used);
+    }
+    check(same, std::string("the nodes of ") + c.what + " are the same with 1, 2, 4, 8, 12 and 1000 cores (threads: 1" + by +
+                    (missing > 0 ? "; " + std::to_string(missing) + " values missing)" : std::string(")")));
+    if (!c.all)
+      continue;
+
+    /* the overlay's own projection is set up with those of the grid */
+    double x = c.grid.xmin + 120 * c.grid.dx, y = c.grid.ymin + 90 * c.grid.dy;
+    void *pjptr = nullptr;
+    if (c.grid.mode == MBV_PROJECTION_GEOGRAPHIC && mb_proj_init(0, utm, &pjptr, &error) == MB_SUCCESS) {
+      const double lon = x, lat = y;
+      mb_proj_forward(0, pjptr, lon, lat, &x, &y, &error);
+      mb_proj_free(0, &pjptr, &error);
+    }
+    const int expected = static_cast<int>((x - overlay_x) / cell) * overlay_rows + static_cast<int>((y - overlay_y) / cell);
+    check(mbview_qt_test_overlay_value(instance, 120, 90) == expected,
+          "and the overlay in UTM coordinates is found at a node (value " + std::to_string(expected) + ")");
+  }
+  if (QWidget *window = mbvq::window(instance))
+    window->close();
+  spin(100);
+}
+
 int test_null() {
   size_t instance = MBV_NO_WINDOW;
   check(open_view(false, nullptr, &instance), "mbview_open with the null backend");
@@ -1109,6 +1283,7 @@ int test_null() {
   check(dismissed == 2 && mbvq::window(second) == nullptr, "closing the window dismisses the instance once");
 
   test_opened_map();
+  test_threads();
   return failures == 0 ? 0 : 1;
 }
 
