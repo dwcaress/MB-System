@@ -87,6 +87,19 @@ class MbinfoTest(unittest.TestCase):
       src_filename = os.path.splitext(expected_filename)[0]
       self.CheckInfoDefault(src_filename, expected_filename)
 
+  def testCommentsAreWhole(self):
+    # The drivers of these formats used to cut each comment off after 7 characters.
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata')
+    for mb_format in (32, 33, 71, 167):
+      with self.subTest(format=mb_format):
+        name = 'mb%d/TN136HS.309.snipped.mb%d' % (mb_format, mb_format)
+        output = subprocess.check_output([self.cmd, '-C', '-F%d' % mb_format, '-I' + os.path.join(testdata, name)],
+                                         stderr=subprocess.STDOUT).decode('latin-1')
+        comments = output.split('Comments in file')[1].split('Data Totals:')[0].splitlines()
+        self.assertEqual(['  These data copied by program MBcopy', '  MB-system Version 5.7.6beta1'], comments[1:3])
+        self.assertIn('    Input file:         test/utilities/testdata/mb21/TN136HS.309.snipped.mb21', comments)
+        self.assertIn('    Output file:        test/utilities/testdata/' + name, comments)
+
   def testBackscatter(self):
     # Kongsberg .all (format 58): beam amplitude and sidescan level states and
     # the acquisition parameters of the raw range and angle datagram.
