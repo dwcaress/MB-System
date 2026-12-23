@@ -103,7 +103,7 @@ enum { OPT_DUMP = 1000, OPT_REPLAY, OPT_EXPORT, OPT_SIZE, OPT_REFERENCE };
 /*--------------------------------------------------------------------*/
 /* Print the same lines as the test harness around the old code, so that a session can be compared line by line. */
 void print_flags(const mbe::Session &s) {
-  unsigned long crc = 5381;
+  unsigned long long crc = 5381;
   long total = 0, ok = 0, nul = 0, manual = 0, filter = 0, filter2 = 0, sonar = 0, other = 0, changed = 0;
   int beams_max = 0;
   for (const mbe::Ping &p : s.pings()) {
@@ -132,14 +132,14 @@ void print_flags(const mbe::Session &s) {
     }
   }
   printf("flags: nbuff %d current %d beams_max %d total %ld ok %ld null %ld manual %ld filter %ld filter2 %ld sonar %ld other %ld changed %ld crc "
-         "%lu\n",
+         "%llu\n",
          s.nbuff(), s.current(), beams_max, total, ok, nul, manual, filter, filter2, sonar, other, changed, crc);
 }
 
 /* a checksum of the positions of the soundings and ping labels in the view */
 void print_layout(const mbe::Session &s) {
-  unsigned long crc = 5381;
-  auto add = [&crc](int value) { crc = crc * 33 + (unsigned long)(unsigned int)value; };
+  unsigned long long crc = 5381;
+  auto add = [&crc](int value) { crc = crc * 33 + (unsigned long long)(unsigned int)value; };
   if (s.isOpen()) {
     for (int i = s.current(); i < s.current() + s.nplot(); i++) {
       const mbe::Ping &p = s.pings()[i];
@@ -159,7 +159,7 @@ void print_layout(const mbe::Session &s) {
       }
     }
   }
-  printf("layout: crc %lu width %d xint %d yint %d\n", crc, s.settings.plot_width, s.settings.x_interval, s.settings.y_interval);
+  printf("layout: crc %llu width %d xint %d yint %d\n", crc, s.settings.plot_width, s.settings.x_interval, s.settings.y_interval);
 }
 
 void print_pingstats(const mbe::Session &s) {
@@ -389,11 +389,11 @@ int replay(const std::string &path, int verbose) {
       const mbe::FlagPreview preview = s.previewFilters(f, flags, s.current());
       for (const mbe::FlagPreview::Item &item : preview.items)
         flags[item.ping][item.beam] = item.after;
-      unsigned long crc = 5381;
+      unsigned long long crc = 5381;
       for (size_t i = 0; i < flags.size(); i++)
         for (const char flag : flags[i])
           crc = crc * 33 + (unsigned char)flag;
-      printf("preview: flag %ld unflag %ld pings %d crc %lu\n", preview.nflag, preview.nunflag, preview.npings, crc);
+      printf("preview: flag %ld unflag %ld pings %d crc %llu\n", preview.nflag, preview.nunflag, preview.npings, crc);
       continue;
     }
     else if (c == "previewesf") {

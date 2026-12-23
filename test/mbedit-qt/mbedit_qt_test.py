@@ -305,7 +305,7 @@ class MbeditQtTest(unittest.TestCase):
     env["PATH"] = os.path.dirname(os.environ["MBCLEAN"]) + os.pathsep + env.get("PATH", "")
     grid = self.grid(d, "a.kmall", "reference", "-A2")
     result = subprocess.run([os.environ["MBEDIT_QT_WINDOW_TEST"], first, second, grid], cwd=d, capture_output=True, text=True, errors="replace", env=env, timeout=300)
-    self.assertEqual(result.returncode, 0, "\n".join(l for l in result.stdout.splitlines() if l.startswith("FAIL") or "checks" in l))
+    self.assertEqual(result.returncode, 0, "\n".join(l for l in result.stdout.splitlines() if l.startswith(("FAIL", "mbclean preview:")) or "checks" in l))
 
   def test_sessions_in_one_process(self):
     d = self.folder("sessions")
@@ -322,7 +322,7 @@ class MbeditQtTest(unittest.TestCase):
     env = {key: value for key, value in os.environ.items() if key != "MB_HISTORY"}
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     files = [os.path.join(d, name) for name in ("line.kmall", "second.kmall", "third.kmall")]
-    result = subprocess.run([os.environ["MBEDIT_QT_EMBED_TEST"], "261"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace")
+    result = subprocess.run([os.environ["MBEDIT_QT_EMBED_TEST"], "261"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace", timeout=180)
     self.assertEqual(result.returncode, 0, result.stdout)
 
   def grid(self, folder, swath, name, kind):
