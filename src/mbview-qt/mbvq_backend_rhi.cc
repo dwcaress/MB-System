@@ -28,8 +28,9 @@
  * (check_renderer(), mbvq.h), else the platform's own (Metal on macOS,
  * Direct3D 11 on Windows, OpenGL elsewhere). The core never draws with
  * OpenGL here: a view fills a batch with what the core records
- * (mbv_draw_batch.h) in every frame and draws it, the terrain from the
- * core's node arrays (mbvq_rhi_frame.h, mbvq_rhi_renderer.h).
+ * (mbv_draw_batch.h) and draws it, the terrain from the core's node arrays
+ * (mbvq_rhi_frame.h, mbvq_rhi_renderer.h); a frame of the map in which only
+ * the camera moved keeps the batch.
  *
  * - Every drawing request of the core is deferred to the view's next frame
  *   (defer_draw always returns true, also for views without a widget: a false
@@ -460,12 +461,15 @@ class RhiMapView final : public RhiView {
  public:
   RhiMapView(size_t instance, QWidget *parent);
   ~RhiMapView() override;
-  /* a drawing the core asked for: in the next frame */
+  /* a drawing the core asked for: in the next frame, which keeps the batch
+     if only motions of the camera asked for it */
   void request(int rez);
   ViewState state() const override;
   RenderStats stats() const override;
   /* for tests (mbvq::set_fell_back, mbvq_rhi.h) */
   void set_fell_back(bool fell_back) { frame_.set_fell_back(fell_back); }
+  /* for tests (mbvq::fail_next_frame, mbvq_rhi.h) */
+  void fail_next_frame() { fail_next_ = true; }
 
  protected:
   std::unique_ptr<rhi::BatchRenderer> make_renderer(QRhi *qrhi) override;
@@ -492,9 +496,11 @@ class RhiMapView final : public RhiView {
   int buttons_ = 0;            /* mouse buttons down: bit 0 left, 1 middle, 2 right */
   bool continued_ = false;     /* the next frame is one this view asked for to continue uploads */
   bool must_fill_ = false;     /* the next frame fills: the one after the last button's release */
+  bool camera_ = false;        /* the core handles a motion that only moves the camera */
   bool upload_failed_ = false; /* a buffer could not be made: wait for the core's next request */
   bool shown_ = true;          /* not hidden: the renderer's latest levels are kept from other views' evictions */
   int requests_ = 0;           /* frames asked for by ask_frame() */
+  bool fail_next_ = false;     /* a test: no buffer of the next frame can be made */
 };
 
 RhiMapView *views[MBVQ_MAX_WINDOWS] = {};
@@ -522,7 +528,7 @@ RhiMapView::~RhiMapView() {
 }
 
 void RhiMapView::request(int rez) {
-  frame_.request(rez);
+  frame_.request(rez, camera_);
   update();
 }
 
@@ -644,19 +650,25 @@ void RhiMapView::render(QRhiCommandBuffer *cb) {
     return;
   }
 
-  /* Every frame fills the batch, as paintGL() draws in every paint: frames
+  /* A frame fills the batch, as paintGL() draws in every paint: frames
      from exposures and shows stay right. The core's size comes first, also
      when a window moved to a screen of another ratio changed the pixel size
-     at the same logical size. A frame this view asked for only to continue
-     uploads reuses the batch while nothing changed (MapFrame::begin), but not
-     the frame after a release. While a mouse button is down the terrain is
-     planned within the drag budget. A frame is drawn only while the view is
-     shown, whose levels are then kept from other views' evictions. */
+     at the same logical size. Two kinds of frame keep the batch while
+     nothing else changed (MapFrame::begin): one this view asked for only to
+     continue uploads, and one that the core asked for only in motions of the
+     camera; but not the frame after a release. While a mouse button is down
+     the terrain is planned within the drag budget. A frame is drawn only
+     while the view is shown, whose levels are then kept from other views'
+     evictions. */
   frame_.set_drag(buttons_ != 0);
+  if (must_fill_)
+    frame_.request_fill();
   /* line widths, point sizes and stipple factors follow this view's pixel
      ratio, read in every frame (a window moved to another screen) */
   renderer->set_pixel_ratio(devicePixelRatioF());
   renderer->set_gpu_wait(gpu_wait_ms());
+  renderer->set_fail_buffers(fail_next_);
+  fail_next_ = false;
   shown_ = true;
   renderer->set_visible(true);
   const rhi::Prepared prepared = renderer->frame(&frame_, updates, continued_ && !must_fill_, pixels);
@@ -668,6 +680,11 @@ void RhiMapView::render(QRhiCommandBuffer *cb) {
        if a uniform ring it could not restore took them */
     cb->beginPass(renderTarget(), Qt::white, {1.0f, 0});
     cb->endPass();
+    if (renderer->stats().budget_lowered) {
+      /* the terrain must do with less memory from now on: at once */
+      update();
+      return;
+    }
     upload_failed_ = true;
     report_failure();
     return;
@@ -721,8 +738,11 @@ bool RhiMapView::event(QEvent *qevent) {
     set_buttons(event_buttons(event, buttons));
     /* nothing is drawn before the first frame, so nothing can be picked: a
        pick then would project the data outside a drawing */
-    if (drawn_)
+    if (drawn_) {
+      camera_ = event.type == MBV_INPUT_MOTION && mbvq_c_camera_drag(instance_);
       mbview_input(instance_, &event);
+      camera_ = false;
+    }
     return true;
   }
   if (buttons != buttons_)
@@ -1145,6 +1165,11 @@ ViewState view_state(QWidget *view) {
 void set_fell_back(QWidget *view, bool fell_back) {
   if (auto *map = dynamic_cast<rhi_backend::RhiMapView *>(view))
     map->set_fell_back(fell_back);
+}
+
+void fail_next_frame(QWidget *view) {
+  if (auto *map = dynamic_cast<rhi_backend::RhiMapView *>(view))
+    map->fail_next_frame();
 }
 
 void set_gpu_wait(QWidget *view, double wait_ms) {

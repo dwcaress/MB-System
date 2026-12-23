@@ -59,6 +59,17 @@ enum ModelType {
 };
 static const int GCS_WGS_84 = 4326;
 
+/*--------------------------------------------------------------------*/
+/* true if an EPSG code is a geographic coordinate system (longitude and latitude
+   in degrees), e.g. EPSG:4267 (NAD27), rather than a projection */
+static bool mb_grd_epsg_geographic(int verbose, int epsgid) {
+  char projection[MB_NAME_LENGTH] = "";
+  char units[MB_NAME_LENGTH] = "";
+  double meters_per_unit = 1.0;
+  int error = MB_ERROR_NO_ERROR;
+  snprintf(projection, sizeof(projection), "EPSG:%d", epsgid);
+  return (mb_proj_units(verbose, projection, &meters_per_unit, units, &error) == MB_SUCCESS && meters_per_unit <= 0.0);
+}
 /*--------------------------------------------------------------------------*/
 int mb_check_gmt_grd(int verbose, char *grdfile, int *grid_projection_mode, char *grid_projection_id, float *nodatavalue, int *nxy,
                     int *n_columns, int *n_rows, double *min, double *max, double *xmin, double *xmax, double *ymin, double *ymax,
@@ -168,8 +179,14 @@ int mb_check_gmt_grd(int verbose, char *grdfile, int *grid_projection_mode, char
 				}
         else if ((nscan = sscanf(&(header->remark[2]), "Projection: EPSG:%d", &epsgid)) == 1) {
           snprintf(projectionname, sizeof(projectionname), "EPSG:%d", epsgid);
-          modeltype = ModelTypeProjected;
-          *grid_projection_mode = MB_PROJECTION_PROJECTED;
+          if (mb_grd_epsg_geographic(verbose, epsgid)) {
+            modeltype = ModelTypeGeographic;
+            *grid_projection_mode = MB_PROJECTION_GEOGRAPHIC;
+          }
+          else {
+            modeltype = ModelTypeProjected;
+            *grid_projection_mode = MB_PROJECTION_PROJECTED;
+          }
           sprintf(grid_projection_id, "EPSG:%d", epsgid);
         }
         else {
@@ -397,8 +414,14 @@ int mb_read_gmt_grd(int verbose, char *grdfile, int *grid_projection_mode, char 
 				}
         else if ((nscan = sscanf(&(header->remark[2]), "Projection: EPSG:%d", &epsgid)) == 1) {
           snprintf(projectionname, sizeof(projectionname), "EPSG:%d", epsgid);
-          modeltype = ModelTypeProjected;
-          *grid_projection_mode = MB_PROJECTION_PROJECTED;
+          if (mb_grd_epsg_geographic(verbose, epsgid)) {
+            modeltype = ModelTypeGeographic;
+            *grid_projection_mode = MB_PROJECTION_GEOGRAPHIC;
+          }
+          else {
+            modeltype = ModelTypeProjected;
+            *grid_projection_mode = MB_PROJECTION_PROJECTED;
+          }
           sprintf(grid_projection_id, "EPSG:%d", epsgid);
         }
         else {
@@ -736,8 +759,14 @@ int mb_write_gmt_grd(int verbose, const char *grdfile, float *grid,
   }
   else if ((nscan = sscanf(projection, "EPSG:%d", &epsgid)) == 1) {
     snprintf(projectionname, sizeof(projectionname), "EPSG:%d", epsgid);
-    modeltype = ModelTypeProjected;
-    grid_projection_mode = MB_PROJECTION_PROJECTED;
+    if (mb_grd_epsg_geographic(verbose, epsgid)) {
+      modeltype = ModelTypeGeographic;
+      grid_projection_mode = MB_PROJECTION_GEOGRAPHIC;
+    }
+    else {
+      modeltype = ModelTypeProjected;
+      grid_projection_mode = MB_PROJECTION_PROJECTED;
+    }
     snprintf(grid_projection_id, sizeof(grid_projection_id), "epsg%d", epsgid);
   }
   else {

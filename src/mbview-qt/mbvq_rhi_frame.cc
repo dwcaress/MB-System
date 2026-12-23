@@ -29,7 +29,10 @@
 #include "mbvq_rhi_frame.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <vector>
 
 extern "C" {
@@ -47,6 +50,21 @@ namespace {
 
 /* the map views with a mouse button down */
 std::vector<const void *> button_owners;
+
+/* what the core takes the sizes of its markers from (mbview_drawsite() and
+   the drawing of the routes, GIS points and vectors): the distance, in
+   display coordinates, of the nodes at the corners of the view bounds. Not a
+   number, so equal to nothing, where a corner is no node: the bounds a new
+   grid starts with lie one past its last node, until a plot finds them. */
+double marker_scale(const struct mbvq_grid &grid) {
+  const int *vb = grid.viewbounds;
+  for (const int side : {0, 1})
+    if (vb[side] < 0 || vb[side] >= grid.n_columns || vb[2 + side] < 0 || vb[2 + side] >= grid.n_rows)
+      return std::numeric_limits<double>::quiet_NaN();
+  const size_t k0 = static_cast<size_t>(vb[0]) * grid.n_rows + vb[2];
+  const size_t k1 = static_cast<size_t>(vb[1]) * grid.n_rows + vb[3];
+  return std::hypot(static_cast<double>(grid.x[k1]) - grid.x[k0], static_cast<double>(grid.y[k1]) - grid.y[k0]);
+}
 
 }  // namespace
 
@@ -67,11 +85,20 @@ void multiply(const double a[16], const double b[16], double r[16]) {
                             a[12 + row] * b[4 * column + 3];
 }
 
-MapFrame::MapFrame(size_t instance) : instance_(instance) { mbv_draw_batch_init(&batch_); }
+MapFrame::MapFrame(size_t instance) : instance_(instance) {
+  mbv_draw_batch_init(&batch_);
+  mbv_draw_batch_init(&pick_);
+}
 
-MapFrame::~MapFrame() { mbv_draw_batch_free(&batch_); }
+MapFrame::~MapFrame() {
+  mbv_draw_batch_free(&batch_);
+  mbv_draw_batch_free(&pick_);
+}
 
-void MapFrame::request(int rez) { pending_ = std::max(pending_, rez); }
+void MapFrame::request(int rez, bool camera) {
+  pending_ = std::max(pending_, rez);
+  others_ = others_ || !camera;
+}
 
 bool MapFrame::size_core(int width, int height) {
   if (width == width_ && height == height_)
@@ -107,7 +134,7 @@ bool MapFrame::fill(bool again) {
   const Clock::time_point start = Clock::now();
 
   /* the position mark before the plot: a plot that raises it projected the
-     data (a view's first drawing, a new exaggeration or projection) */
+     data (a new exaggeration or projection) */
   uint64_t position = 0;
   {
     uint64_t color = 0;
@@ -161,6 +188,9 @@ bool MapFrame::fill(bool again) {
   rez_ = rez;
   fills_++;
   resized_ = false;
+  others_ = false;
+  mbvq_c_grid(instance_, &grid);
+  marker_scale_ = marker_scale(grid);
   if (batch_.failed && !warned_failed_) {
     std::fprintf(stderr, "mbview-qt: not enough memory for the drawing of map %zu: it is drawn as far as it goes\n",
                  instance_);
@@ -176,17 +206,18 @@ bool MapFrame::fill(bool again) {
   marks_ms_ += milliseconds(recorded, Clock::now());
 
   /* The time of one full-resolution plot for the fallback, without the
-     one-off costs: a fill that projected the data or made the
-     full-resolution contours keeps the time measured before (none at first:
-     the first drag after opening a view fills at full resolution, and the
-     plot of the fill it makes is measured). The sizing of the 3D pick marks
-     before the plot (every MBV_BOUNDSFREQUENCY mouse events, and in the frame
-     after most releases) is left out of the time, so that the frame after a
-     release measures it again. The spheroid's second fill is not timed: a
-     frame that will fill twice is judged by twice this time (above). */
+     one-off costs: a view's first fill, and one that projected the data or
+     made the full-resolution contours, keep the time measured before (none
+     at first: the first drag after opening a view fills at full resolution,
+     and the plot of the fill it makes is measured). The sizing of the 3D
+     pick marks before the plot (every MBV_BOUNDSFREQUENCY mouse events, and
+     in the frame after most releases) is left out of the time, so that the
+     frame after a release measures it again. The spheroid's second fill is
+     not timed: a frame that will fill twice is judged by twice this time
+     (above). */
   const bool projected = marks_[0] != position;
   const bool contoured = grid.contours && !full_contours && mbvq_c_contours_made(instance_, MBVQ_REZ_FULL);
-  const bool timed = rez == MBVQ_REZ_FULL && !projected && !contoured && !again;
+  const bool timed = rez == MBVQ_REZ_FULL && fills_ > 1 && !projected && !contoured && !again;
   if (timed)
     last_full_ms_ = plot_time;
   return true;
@@ -219,24 +250,114 @@ void MapFrame::refill() {
   refill_known_ = true;
 }
 
+bool MapFrame::keep() {
+  /* a batch that ran out of memory is tried again, and inside another fill
+     fill() refuses */
+  if (batch_.failed || mbv_draw_get_target() != nullptr)
+    return false;
+  const Clock::time_point start = Clock::now();
+  int group = 0;
+  while (group < batch_.num_commands && !(batch_.commands[group].kind == MBV_DRAW_GROUP &&
+                                          batch_.commands[group].primitive == MBV_DRAW_GROUP_PICK))
+    group++;
+  if (group == batch_.num_commands)
+    return false;
+
+  /* the view bounds where they are due, then the pick marks alone, drawn in
+     the state in which the last fill came to them */
+  const struct mbv_draw_command &state = batch_.commands[group];
+  mbv_draw_batch_clear(&pick_);
+  pick_.line_width = state.line_width;
+  pick_.point_size = state.point_size;
+  pick_.stipple = state.stipple;
+  pick_.stipple_factor = state.stipple_factor;
+  pick_.stipple_pattern = state.stipple_pattern;
+  pick_.depth_test = state.depth_test;
+  pick_.camera = state.camera;
+  set_fill_active(true);
+  mbv_draw_set_target(&pick_);
+  const bool moved = mbvq_c_camera_moved(instance_, rez_);
+  mbv_draw_set_target(nullptr);
+  set_fill_active(false);
+
+  /* the markers' sizes would be those of the last fill */
+  struct mbvq_grid grid;
+  mbvq_c_grid(instance_, &grid);
+  const bool sized = batch_.num_shapes == 0 || marker_scale(grid) == marker_scale_;
+  const bool kept = moved && !pick_.failed && sized && replace_pick(group);
+  fill_ms_ += milliseconds(start, Clock::now());
+  return kept;
+}
+
+bool MapFrame::replace_pick(int group) {
+  /* the old marks: the commands up to the next group, and their vertices */
+  const int first_command = group + 1;
+  int next = first_command;
+  while (next < batch_.num_commands && batch_.commands[next].kind != MBV_DRAW_GROUP)
+    next++;
+  const int first_vertex = batch_.commands[group].first;
+  const int last_vertex = next < batch_.num_commands ? batch_.commands[next].first : batch_.num_vertices;
+  const int more_commands = pick_.num_commands - (next - first_command);
+  const int more_vertices = pick_.num_vertices - (last_vertex - first_vertex);
+  if (batch_.num_commands + more_commands > batch_.num_commands_alloc ||
+      batch_.num_vertices + more_vertices > batch_.num_vertices_alloc)
+    return false;
+
+  pick_drawn_ = more_commands != 0 || more_vertices != 0 ||
+                (pick_.num_vertices > 0 &&
+                 std::memcmp(batch_.vertices + first_vertex, pick_.vertices,
+                             static_cast<size_t>(pick_.num_vertices) * sizeof(struct mbv_draw_vertex)) != 0);
+  /* draped marks of another length move what follows them; the markers'
+     commands count instances, all others vertices */
+  if (more_commands != 0)
+    std::memmove(batch_.commands + next + more_commands, batch_.commands + next,
+                 static_cast<size_t>(batch_.num_commands - next) * sizeof(struct mbv_draw_command));
+  batch_.num_commands += more_commands;
+  if (more_vertices != 0) {
+    std::memmove(batch_.vertices + last_vertex + more_vertices, batch_.vertices + last_vertex,
+                 static_cast<size_t>(batch_.num_vertices - last_vertex) * sizeof(struct mbv_draw_vertex));
+    for (int c = first_command + pick_.num_commands; c < batch_.num_commands; c++)
+      if (batch_.commands[c].kind != MBV_DRAW_MARKERS)
+        batch_.commands[c].first += more_vertices;
+  }
+  batch_.num_vertices += more_vertices;
+  std::copy(pick_.vertices, pick_.vertices + pick_.num_vertices, batch_.vertices + first_vertex);
+  for (int c = 0; c < pick_.num_commands; c++) {
+    batch_.commands[first_command + c] = pick_.commands[c];
+    batch_.commands[first_command + c].first += first_vertex;
+  }
+  if (pick_drawn_)
+    pick_draws_++;
+  return true;
+}
+
 bool MapFrame::begin(bool continued, int width, int height, FrameInput *input) {
   fill_ms_ = 0.0;
   plot_ms_ = 0.0;
   marks_ms_ = 0.0;
+  pick_drawn_ = false;
   size_core(width, height);
 
   /* The marks are read once in a frame (an O(blocks) query of the whole grid):
-     before the decision of a frame that continues uploads, and after a fill,
-     which can raise them; nothing calls the core in between. */
+     before the decision of a frame that continues uploads or that only
+     motions of the camera asked for, and after a fill, which can raise them;
+     keep() raises none, and nothing else calls the core in between. */
   uint64_t marks[5] = {};
   bool have_marks = false;
   bool reuse = false;
-  if (continued && !resized_ && !requested() && fills_ > 0) {
+  if ((continued || requested()) && !others_ && !resized_ && fills_ > 0) {
     const Clock::time_point start = Clock::now();
     read_marks(marks);
     marks_ms_ += milliseconds(start, Clock::now());
     have_marks = true;
     reuse = std::equal(marks, marks + 5, marks_);
+    if (reuse && requested()) {
+      reuse = keep();
+      if (reuse) {
+        pending_ = -1;
+        kept_++;
+      }
+    }
   }
   bool filled = false;
   if (!reuse) {
@@ -265,6 +386,7 @@ void MapFrame::make_input(FrameInput *input, bool filled, const uint64_t marks[5
   *input = FrameInput();
   input->batch = &batch_;
   input->filled = filled;
+  input->pick_drawn = pick_drawn_ && !filled;
   input->rez = rez_;
   input->drag = drag_;
 

@@ -37,7 +37,7 @@
 
 /* Define version and date for this release */
 #define MB_VERSION "5.8.3beta37"
-#define MB_VERSION_DATE "21 December 2026"
+#define MB_VERSION_DATE "23 December 2026"
 
 /* CMake supports current OS's and so there is only one form of RPC and XDR and no mb_config.h file */
 #ifdef CMAKE_BUILD_SYSTEM
@@ -459,6 +459,8 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
 int mb_datalist_read3(int verbose, void *datalist_ptr, int *pstatus, char *path, char *ppath, int *astatus, char *apath,
                       char *dpath, int *format, double *weight, int *error);
 int mb_datalist_readorg(int verbose, void *datalist_ptr, char *path, int *format, double *weight, int *error);
+int mb_datalist_scan(int verbose, const char *listpath, const char *line, char *path, int *format, double *weight,
+                     char *apath);
 int mb_datalist_recursion(int verbose, void *datalist_ptr, bool print, int *recursion, int *error);
 int mb_datalist_close(int verbose, void **datalist_ptr, int *error);
 int mb_imagelist_open(int verbose, void **imagelist_ptr, char *path, int *error);
@@ -928,9 +930,16 @@ int mb_unfix_y2k(int verbose, int year_long, int *year_short);
 
 /* Function prototypes from mb_proj.c */
 int mb_proj_init(int verbose, char *projection, void **pjptr, int *error);
+int mb_proj_copy(int verbose, void *pjptr, int n, void **contexts, void **copies, int *error);
+int mb_proj_copy_free(int verbose, int n, void **contexts, void **copies, int *error);
 int mb_proj_free(int verbose, void **pjptr, int *error);
+int mb_proj_units(int verbose, char *projection, double *meters_per_unit, char *units, int *error);
 int mb_proj_forward(int verbose, void *pjptr, double lon, double lat, double *easting, double *northing, int *error);
 int mb_proj_inverse(int verbose, void *pjptr, double easting, double northing, double *lon, double *lat, int *error);
+int mb_proj_datum_init(int verbose, char *datum, void **pjptr, char *datum_id, int *error);
+int mb_proj_datum_forward(int verbose, void *pjptr, double *lon, double *lat, int *error);
+int mb_proj_datum_inverse(int verbose, void *pjptr, double *lon, double *lat, int *error);
+int mb_proj_datum_bounds(int verbose, void *pjptr, bool forward, double bounds[4], int *error);
 
 /* Function prototypes from mb_spline.c */
 int mb_spline_init(int verbose, const double *x, const double *y, int n, double yp1, double ypn, double *y2, int *error);

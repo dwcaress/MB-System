@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <numeric>
 #include <string>
 
 #include <QMessageBox>
@@ -37,6 +38,7 @@
 
 #include "mbvq_choice.h"
 #include "wcd_lasso.h"
+#include "wcd_threads.h"
 
 #ifdef MBWCD_HAVE_GL
 #include <QOffscreenSurface>
@@ -411,34 +413,55 @@ QPointF WcdPlot::toPixel(double across, double depth, const QSize &size) const {
 }
 
 /*--------------------------------------------------------------------*/
-void WcdPlot::buildMesh(std::vector<float> &vertices, std::vector<unsigned int> &indices) {
+void WcdPlot::buildMesh(std::vector<float> &vertices, std::vector<unsigned int> &indices, int nthreads) {
   const int nb = data_.nbeams, ns = data_.nsamples;
   vertices.resize((size_t)nb * ns * 3);
   std::vector<char> valid((size_t)nb * ns);
-  for (size_t i = 0; i < (size_t)nb * ns; i++) {
-    const float x = data_.across[i], z = data_.depth[i], a = data_.amplitude[i];
-    valid[i] = std::isfinite(x) && std::isfinite(z) && std::isfinite(a) && z >= dmin_ && z <= dmax_;
-    vertices[3 * i] = valid[i] ? x : 0.0f;
-    vertices[3 * i + 1] = valid[i] ? z : 0.0f;
-    vertices[3 * i + 2] = valid[i] ? a : 0.0f;
-  }
-  indices.clear();
-  indices.reserve((size_t)nb * ns * 6);
-  for (int b = 0; b + 1 < nb; b++) {
-    for (int k = 0; k + 1 < ns; k++) {
-      const unsigned int i00 = b * ns + k, i01 = i00 + 1, i10 = i00 + ns, i11 = i10 + 1;
-      if (valid[i00] && valid[i10] && valid[i01]) {
-        indices.push_back(i00);
-        indices.push_back(i10);
-        indices.push_back(i01);
-      }
-      if (valid[i10] && valid[i11] && valid[i01]) {
-        indices.push_back(i10);
-        indices.push_back(i11);
-        indices.push_back(i01);
+  /* a block of beams for each thread */
+  const int nblocks = nthreads > 0 ? nthreads : thread_count(valid.size(), 50000);
+  const auto first_beam = [&](int block) { return (int)((size_t)nb * block / nblocks); };
+  on_threads(nblocks, [&](int block) {
+    for (size_t i = (size_t)first_beam(block) * ns; i < (size_t)first_beam(block + 1) * ns; i++) {
+      const float x = data_.across[i], z = data_.depth[i], a = data_.amplitude[i];
+      valid[i] = std::isfinite(x) && std::isfinite(z) && std::isfinite(a) && z >= dmin_ && z <= dmax_;
+      vertices[3 * i] = valid[i] ? x : 0.0f;
+      vertices[3 * i + 1] = valid[i] ? z : 0.0f;
+      vertices[3 * i + 2] = valid[i] ? a : 0.0f;
+    }
+  });
+  /* the triangles from the beams of a block to the beams after them: writes their indices, if out is given, and returns
+     how many they are */
+  const auto triangles = [&](int block, unsigned int *out) {
+    size_t n = 0;
+    for (int b = first_beam(block); b < first_beam(block + 1) && b + 1 < nb; b++) {
+      for (int k = 0; k + 1 < ns; k++) {
+        const unsigned int i00 = b * ns + k, i01 = i00 + 1, i10 = i00 + ns, i11 = i10 + 1;
+        if (valid[i00] && valid[i10] && valid[i01]) {
+          if (out != nullptr) {
+            out[n] = i00;
+            out[n + 1] = i10;
+            out[n + 2] = i01;
+          }
+          n += 3;
+        }
+        if (valid[i10] && valid[i11] && valid[i01]) {
+          if (out != nullptr) {
+            out[n] = i10;
+            out[n + 1] = i11;
+            out[n + 2] = i01;
+          }
+          n += 3;
+        }
       }
     }
-  }
+    return n;
+  };
+  /* counted first: the indices of each block follow those of the blocks before it */
+  std::vector<size_t> start((size_t)nblocks + 1, 0);
+  on_threads(nblocks, [&](int block) { start[(size_t)block + 1] = triangles(block, nullptr); });
+  std::partial_sum(start.begin(), start.end(), start.begin());
+  indices.resize(start.back());
+  on_threads(nblocks, [&](int block) { triangles(block, indices.data() + start[block]); });
   mesh_dirty_ = false;
 }
 

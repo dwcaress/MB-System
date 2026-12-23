@@ -664,6 +664,8 @@ int main(int argc, char **argv) {
     waited.start();
     while (status->text().startsWith("Running") && waited.elapsed() < 60000)
       QApplication::processEvents(QEventLoop::AllEvents, 20);
+    if (!status->text().startsWith("mbclean would flag"))
+      printf("mbclean preview: %s\n", qPrintable(status->text().simplified()));
     CHECK(status->text().startsWith("mbclean would flag"));
     CHECK(!status->text().startsWith("mbclean would flag 0 "));
     CHECK(s.changes() == 0);
@@ -678,8 +680,10 @@ int main(int argc, char **argv) {
       QApplication::processEvents(QEventLoop::AllEvents, 20);
     named<QPushButton>(window, "mbclean_accept")->click();
     CHECK(s.changes() > 0);
-    CHECK(menu_action(window, "Undo mbclean") != nullptr);
-    menu_action(window, "Undo mbclean")->trigger();
+    QAction *undo = menu_action(window, "Undo mbclean");  // none when the preview failed
+    CHECK(undo != nullptr);
+    if (undo != nullptr)
+      undo->trigger();
     CHECK(s.changes() == 0);
     dialog->hide();
   }

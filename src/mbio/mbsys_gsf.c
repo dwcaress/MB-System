@@ -45,6 +45,75 @@
 #include "mbsys_gsf.h"
 
 /*--------------------------------------------------------------------*/
+/* largest value a GSF snippet sample of the record can hold */
+static double mbsys_gsf_snippet_max(const gsfBRBIntensity *brb) {
+	if (brb->bits_per_sample >= 32)
+		return (double)UINT_MAX;
+	if (brb->bits_per_sample == 0)
+		return 0.0;
+	return (double)((1u << brb->bits_per_sample) - 1u);
+}
+/*--------------------------------------------------------------------*/
+/* true if the snippets of the record hold dB values (MBSYS_GSF_INTENSITY_DB) */
+static bool mbsys_gsf_snippet_db(const gsfBRBIntensity *brb) {
+	return brb != NULL && (brb->applied_corrections & MBSYS_GSF_INTENSITY_DB) != 0;
+}
+/*--------------------------------------------------------------------*/
+/* true if the ping carries one of the R2Sonic sensor specific subrecords */
+static bool mbsys_gsf_is_r2sonic(const gsfSwathBathyPing *mb_ping) {
+	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC;
+}
+/*--------------------------------------------------------------------*/
+#define MBSYS_GSF_R2SONIC_BEAMWIDTH 0.5              /* acrosstrack beamwidth (degrees) if none is logged */
+#define MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY 400.0e3 /* frequency (Hz) of the logged beamwidth */
+/* Place sample j of the snippet of beam i of an R2Sonic ping, whose sounding lies at
+    across_track (m), on a flat seafloor at the depth of the beam: returns true, and the acrosstrack distance (m) from the
+    sounding, if the sample lies in the footprint of the beam, false if it does not
+    (water column before the echo near nadir, seafloor of other beams). The bottom
+    detection sample always lies in the footprint. The snippets have their own sample
+    rate, several times lower than the rate of the bottom detection, and are stored
+    in order of time on both sides. The sonar logs the nominal acrosstrack beamwidth
+    at 400 kHz whatever the frequency of the ping. The geometry comes from the travel
+    time and acrosstrack distance, as the depth can hold a draft and tide the ping
+    does not log, and mbprocess changes the draft before it inserts the sidescan. An
+    acrosstrack distance measured from a point some meters beside the sonar changes
+    the choice only for samples at the edges of the footprints. */
+static bool mbsys_gsf_r2sonic_snippet_place(const gsfSwathBathyPing *mb_ping, int i, int j, double across_track,
+                                            double *offset) {
+	const t_gsfR2SonicSpecific *r2s = &(mb_ping->sensor_data.gsfR2SonicSpecific);
+	const int dj = j - (int)mb_ping->brb_inten->time_series[i].detect_sample;
+	*offset = 0.0;
+	if (dj == 0)
+		return true;
+
+	double sample_rate = mb_ping->brb_inten->sensor_imagery.gsfR2SonicImagerySpecific.rx_sample_rate;
+	if (!(sample_rate > 0.0))
+		sample_rate = r2s->rx_sample_rate;
+	double beamwidth = r2s->tx_beamwidth_horiz > 0.0 ? r2s->tx_beamwidth_horiz : MBSYS_GSF_R2SONIC_BEAMWIDTH;
+	if (r2s->frequency > 0.0)
+		beamwidth *= MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY / r2s->frequency;
+
+	if (!(sample_rate > 0.0) || mb_ping->travel_time == NULL)
+		return false;
+	const double c = r2s->sound_speed > 0.0 ? r2s->sound_speed : 1500.0;
+	const double range = 0.5 * c * mb_ping->travel_time[i];
+	const double across = fabs(across_track);
+	if (!(range > across))
+		return false;
+	const double vertical = sqrt(range * range - across * across);
+	const double sample_range = range + 0.5 * c * dj / sample_rate;
+	if (sample_range <= vertical)
+		return false;
+	const double distance = sqrt(sample_range * sample_range - vertical * vertical) - across;
+	if (fabs(distance) > 0.5 * DTR * beamwidth * range * range / vertical)
+		return false;
+	*offset = across_track < 0.0 ? -distance : distance;
+	return true;
+}
+
+/*--------------------------------------------------------------------*/
 int mbsys_gsf_alloc(int verbose, void *mbio_ptr, void **store_ptr, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -489,7 +558,8 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			}
 
 		/* read multibeam sidescan if available */
-	  double ss_spacing, ss_spacing_use;
+	  double ss_spacing = 0.0; /* 0: sample rate unknown, samples placed at the sounding */
+	  double ss_spacing_use = 0.0;
 	  double vertical, range, beam_foot, sint, angle;
 		if (mb_ping->brb_inten != NULL) {
 			/* get sample rate and raw sidescan sample size */
@@ -519,11 +589,6 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 					sample_rate = 0.0002;
 				ss_spacing = 750.0 / sample_rate;
 			}
-			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC) {
-				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfR2SonicSpecific.rx_sample_rate);
-			}
 			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC) {
 				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfResonTSeriesSpecific.sample_rate);
 			}
@@ -531,24 +596,38 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfKMALLSpecific.seabedImageSampleRate);
 			}
 			*nss = 0;
+			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
+			const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
 			for (int i = 0; i < *nbath; i++) {
-				/* get pixel sample size */
+				/* get pixel sample size (R2Sonic: mbsys_gsf_r2sonic_snippet_place()) */
 	      		gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
-				vertical = mb_ping->depth[i] - mb_ping->depth_corrector;
-				range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
-				angle = 90.0 - fabs(mb_ping->beam_angle[i]);
-				beam_foot = range * sin(DTR * mb_io_ptr->beamwidth_xtrack) / cos(DTR * angle);
-				sint = fabs(sin(DTR * angle));
-				if (sint < snippet->sample_count * ss_spacing / beam_foot)
-					ss_spacing_use = beam_foot / snippet->sample_count;
-				else
-					ss_spacing_use = ss_spacing / sint;
+				if (!r2sonic && ss_spacing > 0.0) {
+					vertical = mb_ping->depth[i] - mb_ping->depth_corrector;
+					range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
+					angle = 90.0 - fabs(mb_ping->beam_angle[i]);
+					beam_foot = range * sin(DTR * mb_io_ptr->beamwidth_xtrack) / cos(DTR * angle);
+					sint = fabs(sin(DTR * angle));
+					if (sint < snippet->sample_count * ss_spacing / beam_foot)
+						ss_spacing_use = beam_foot / snippet->sample_count;
+					else
+						ss_spacing_use = ss_spacing / sint;
+				}
 				for (int j = 0; j < snippet->sample_count; j++) {
-          if (mb_beam_ok(mb_ping->beam_flags[i]))
+					double ss_offset = 0.0;
+					bool ss_placed = true;
+					if (r2sonic)
+						ss_placed = mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset);
+					else
+						ss_offset = ss_spacing_use * (j - snippet->detect_sample);
+          if (!mb_beam_ok(mb_ping->beam_flags[i]) || !ss_placed)
+					  ss[*nss] = MB_SIDESCAN_NULL;
+          else if (snippet->samples[j] == 0 && (ss_db || r2sonic))
+					  ss[*nss] = MB_SIDESCAN_NULL;
+          else if (!ss_db)
 					  ss[*nss] = snippet->samples[j];
           else
-					  ss[*nss] = MB_SIDESCAN_NULL;
-					ssacrosstrack[*nss] = bathacrosstrack[i] + ss_spacing_use * (j - snippet->detect_sample);
+					  ss[*nss] = snippet->samples[j] / MBSYS_GSF_INTENSITY_DB_SCALE - MBSYS_GSF_INTENSITY_DB_OFFSET;
+					ssacrosstrack[*nss] = bathacrosstrack[i] + ss_offset;
 					ssalongtrack[*nss] = bathalongtrack[i];
 					(*nss)++;
         }
@@ -780,10 +859,51 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 			if (mb_beam_ok(beamflag[i]))
 				anyunflagged = true;
 		}
+		/* the application flags of the ping are kept */
 		if (!anyunflagged)
-			mb_ping->ping_flags = GSF_IGNORE_PING;
+			mb_ping->ping_flags |= GSF_IGNORE_PING;
 		else
-			mb_ping->ping_flags = 0;
+			mb_ping->ping_flags &= ~GSF_IGNORE_PING;
+
+    	/* read multibeam sidescan into storage arrays, before the bathymetry the
+    	    samples were placed with is replaced */
+    	/* null values of flagged beams leave the stored sample as it is (the
+    	    beam may be unflagged again); a null value of a good beam (sidescan
+    	    cut, or a beam unflagged after its snippet was read) is stored as 0,
+    	    no value, as the sample cannot be known. R2Sonic samples outside the
+    	    footprint of their beam, which are read as null, are left as they are too,
+    	    unless the new bathymetry moves them into it: they were not corrected or
+    	    cut with the others.
+    	    Values outside the range of the samples are clipped to it */
+    	if (nss > 0 && mb_ping->brb_inten != NULL) {
+			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
+			const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
+			const double sample_max = mbsys_gsf_snippet_max(mb_ping->brb_inten);
+			int k = 0;
+			for (int i = 0; i < nbath; i++) {
+				gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
+				for (int j = 0; j < snippet->sample_count; j++) {
+					if (k < nss) {
+						if (!isfinite(ss[k]) || ss[k] <= 0.5 * MB_SIDESCAN_NULL) {
+							double ss_offset;
+							if (mb_beam_ok(beamflag[i])
+							    && (!r2sonic
+							        || mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset)
+							        || mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset)))
+								snippet->samples[j] = 0;
+						}
+						else {
+							double sample = ss_db ? rint((ss[k] + MBSYS_GSF_INTENSITY_DB_OFFSET) * MBSYS_GSF_INTENSITY_DB_SCALE)
+							                      : rint(ss[k]);
+							/* a dB value never becomes 0, which means no value */
+							sample = MAX(MIN(sample, sample_max), ss_db ? 1.0 : 0.0);
+							snippet->samples[j] = (unsigned int)sample;
+						}
+						k++;
+					}
+				}
+			}
+		}
 
 		/* read depth and beam location values into storage arrays */
 		for (int i = 0; i < nbath; i++) {
@@ -809,20 +929,6 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 			for (int i = 0; i < namp; i++) {
 				mb_ping->mr_amplitude[i] = amp[i];
 			}
-
-    	/* read multibeam sidescan into storage arrays */
-    	if (nss > 0 && mb_ping->brb_inten != NULL) {
-			int k = 0;
-			for (int i = 0; i < nbath; i++) {
-				gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
-				for (int j = 0; j < snippet->sample_count; j++) {
-					if (k < nss) {
-						snippet->samples[j] = ss[k];
-						k++;
-					}
-				}
-			}
-		}
 
 		/* reset GSF scale factors if needed */
 		mbsys_gsf_setscalefactors(verbose, false, mb_ping, error);
@@ -1172,6 +1278,441 @@ int mbsys_gsf_detects(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			fprintf(stderr, "dbg2       beam %d: detects:%d\n", i, detects[i]);
 	}
 	if (verbose >= 2) {
+		fprintf(stderr, "dbg2       error:      %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:     %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+int mbsys_gsf_gains(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *transmit_gain, double *pulse_length,
+                    double *receive_gain, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+	}
+
+	/* get data structure pointer */
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	gsfSwathBathyPing *mb_ping = &(store->records.mb_ping);
+
+	/* get data kind */
+	*kind = store->kind;
+
+	int status = MB_SUCCESS;
+
+	/* the gains are known for R2Sonic pings only: transmit power (dB re 1 uPa at 1 m),
+	    pulse length (seconds) and receiver gain as logged by the sonar */
+	if (*kind == MB_DATA_DATA) {
+		if (mbsys_gsf_is_r2sonic(mb_ping)) {
+			*transmit_gain = mb_ping->sensor_data.gsfR2SonicSpecific.tx_power;
+			*pulse_length = mb_ping->sensor_data.gsfR2SonicSpecific.tx_pulse_width;
+			*receive_gain = mb_ping->sensor_data.gsfR2SonicSpecific.rx_gain;
+			*error = MB_ERROR_NO_ERROR;
+			status = MB_SUCCESS;
+		}
+		else {
+			*error = MB_ERROR_UNINTELLIGIBLE;
+			status = MB_FAILURE;
+		}
+	}
+
+	/* deal with comment */
+	else if (*kind == MB_DATA_COMMENT) {
+		*error = MB_ERROR_COMMENT;
+		status = MB_FAILURE;
+	}
+
+	/* deal with other record type */
+	else {
+		*error = MB_ERROR_OTHER;
+		status = MB_FAILURE;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       kind:          %d\n", *kind);
+	}
+	if (verbose >= 2 && *error == MB_ERROR_NO_ERROR) {
+		fprintf(stderr, "dbg2       transmit_gain: %f\n", *transmit_gain);
+		fprintf(stderr, "dbg2       pulse_length:  %f\n", *pulse_length);
+		fprintf(stderr, "dbg2       receive_gain:  %f\n", *receive_gain);
+	}
+	if (verbose >= 2) {
+		fprintf(stderr, "dbg2       error:         %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:        %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+int mbsys_gsf_sonarsettings(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *frequency,
+                            double *sample_rate, double *tx_pulse_width, double *power_selection, double *gain_selection,
+                            double *absorption, double *spreading, double *sound_velocity, double *beamwidth_tx,
+                            double *beamwidth_rx, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+	}
+
+	/* get data structure pointer */
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	gsfSwathBathyPing *mb_ping = &(store->records.mb_ping);
+
+	/* get data kind - the store keeps the last ping while other records are read,
+	    so the settings are only returned for survey pings */
+	*kind = store->kind;
+
+	int status = MB_SUCCESS;
+
+	/* extract the settings the sonar logged in its sensor specific subrecord
+	    (R2Sonic pings only; units as decoded by the GSF library) */
+	if (*kind == MB_DATA_DATA) {
+		if (mbsys_gsf_is_r2sonic(mb_ping)) {
+			const t_gsfR2SonicSpecific *r2s = &(mb_ping->sensor_data.gsfR2SonicSpecific);
+			*frequency = r2s->frequency;                  /* Hz */
+			*sample_rate = r2s->rx_sample_rate;           /* Hz */
+			*tx_pulse_width = r2s->tx_pulse_width;        /* seconds */
+			*power_selection = r2s->tx_power;             /* dB re 1 uPa at 1 m */
+			*gain_selection = r2s->rx_gain;               /* receiver gain setting as logged */
+			*absorption = r2s->rx_absorption;             /* dB/km */
+			*spreading = r2s->rx_spreading;               /* coefficient N of the N log10(R) spreading */
+			*sound_velocity = r2s->sound_speed;           /* m/s */
+			*beamwidth_tx = DTR * r2s->tx_beamwidth_vert; /* degrees in GSF, returned in radians */
+			*beamwidth_rx = NAN;                          /* not logged by R2Sonic */
+			*error = MB_ERROR_NO_ERROR;
+			status = MB_SUCCESS;
+		}
+		else {
+			*error = MB_ERROR_UNINTELLIGIBLE;
+			status = MB_FAILURE;
+		}
+	}
+
+	/* deal with comment */
+	else if (*kind == MB_DATA_COMMENT) {
+		*error = MB_ERROR_COMMENT;
+		status = MB_FAILURE;
+	}
+
+	/* deal with other record type */
+	else {
+		*error = MB_ERROR_OTHER;
+		status = MB_FAILURE;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       kind:            %d\n", *kind);
+		if (*error == MB_ERROR_NO_ERROR) {
+			fprintf(stderr, "dbg2       frequency:       %f\n", *frequency);
+			fprintf(stderr, "dbg2       sample_rate:     %f\n", *sample_rate);
+			fprintf(stderr, "dbg2       tx_pulse_width:  %f\n", *tx_pulse_width);
+			fprintf(stderr, "dbg2       power_selection: %f\n", *power_selection);
+			fprintf(stderr, "dbg2       gain_selection:  %f\n", *gain_selection);
+			fprintf(stderr, "dbg2       absorption:      %f\n", *absorption);
+			fprintf(stderr, "dbg2       spreading:       %f\n", *spreading);
+			fprintf(stderr, "dbg2       sound_velocity:  %f\n", *sound_velocity);
+			fprintf(stderr, "dbg2       beamwidth_tx:    %f\n", *beamwidth_tx);
+			fprintf(stderr, "dbg2       beamwidth_rx:    %f\n", *beamwidth_rx);
+		}
+		fprintf(stderr, "dbg2       error:           %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:          %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* R2Sonic time varying gain: TVG = 2 alpha R / 1000 + Sp log10(R) + G (dB), with the
+    absorption alpha (dB/km), spreading coefficient Sp and receiver gain G the sonar
+    logged in the ping and R the range (m) from the two-way travel time and the logged
+    sound speed; G is logged in steps of 2 dB (R2Sonic, December 2026). The sonar never
+    applies more than 90 dB (QPS, reported by Campbell et al. for the R2Sonic 2026
+    Multispectral Challenge; confirmed on its Bedford Basin surveys of 2016 and 2017). */
+#define MBSYS_GSF_R2SONIC_GAIN_STEP 2.0 /* dB per logged receiver gain step */
+#define MBSYS_GSF_R2SONIC_TVG_MAX 90.0  /* dB */
+/*--------------------------------------------------------------------*/
+int mbsys_gsf_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                                 int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique,
+                                 double *crossover_angle, double *range_normal, double *calibration_offset,
+                                 double *soundspeed, int *sector, double *frequency, double *pulse_length,
+                                 double *absorption, double *source_level, double *receive_sensitivity, double *tvg,
+                                 double *ss_mean, double *rx_angle, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:        %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:         %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:      %p\n", (void *)store_ptr);
+		fprintf(stderr, "dbg2       nbeams_alloc:   %d\n", nbeams_alloc);
+	}
+
+	/* get data structure pointer */
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	gsfSwathBathyPing *mb_ping = &(store->records.mb_ping);
+
+	/* get data kind */
+	*kind = store->kind;
+
+	int status = MB_SUCCESS;
+	*nbeams = 0;
+	*amp_state = MB_RADIO_UNKNOWN;
+	*ss_state = MB_RADIO_UNKNOWN;
+
+	/* the gains are known for R2Sonic pings only */
+	if (*kind == MB_DATA_DATA && mbsys_gsf_is_r2sonic(mb_ping)) {
+		*nbeams = mb_ping->number_beams;
+		if (*nbeams > nbeams_alloc) {
+			status = MB_FAILURE;
+			*error = MB_ERROR_BAD_PARAMETER;
+		}
+		else {
+			const t_gsfR2SonicSpecific *r2s = &(mb_ping->sensor_data.gsfR2SonicSpecific);
+
+			/* the beam amplitudes in dB carry the sonar's TVG and source level until
+			    mbprocess reduces them; the ping records both in MB-System's flags
+			    (MBSYS_GSF_PING_AMP_*, mbsys_gsf.h). Amplitudes not converted by mbcopy
+			    and stored with the multiplier 1 are linear magnitudes (R2Sonic data
+			    written by Qimera), and mean calibrated amplitudes (mc_amplitude, which
+			    MB-System reads in place of mr_amplitude) are not the sonar's levels:
+			    neither can be reduced. The snippets carry the same gains once in dB
+			    (R2Sonic snippet and beam levels differ by a constant 5 to 6 dB in the
+			    2026 Multispectral Challenge data), with their own flags. */
+			const unsigned int flags = mb_ping->ping_flags;
+			const bool linear = !(flags & MBSYS_GSF_PING_AMP_DB) &&
+			    mb_ping->scaleFactors.scaleTable[GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY - 1].multiplier == 1.0;
+			if (mb_ping->mc_amplitude != NULL)
+				*amp_state = MB_RADIO_UNKNOWN;
+			else if (flags & MBSYS_GSF_PING_AMP_REDUCED)
+				*amp_state = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE
+				             | ((flags & MBSYS_GSF_PING_AMP_PATTERN) ? MB_RADIO_BEAM_PATTERN : 0);
+			else if (linear)
+				*amp_state = MB_RADIO_UNKNOWN;
+			else
+				*amp_state = MB_RADIO_GAIN_RANGE;
+			if (mbsys_gsf_snippet_db(mb_ping->brb_inten)) {
+				const unsigned int corrections = mb_ping->brb_inten->applied_corrections;
+				if (corrections & MBSYS_GSF_INTENSITY_REDUCED)
+					*ss_state = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE
+					            | ((corrections & MBSYS_GSF_INTENSITY_PATTERN) ? MB_RADIO_BEAM_PATTERN : 0);
+				else
+					*ss_state = MB_RADIO_GAIN_RANGE;
+			}
+			else
+				*ss_state = MB_RADIO_UNKNOWN;
+			const bool need_gain = (*amp_state & MB_RADIO_GAIN_RANGE) || (*ss_state & MB_RADIO_GAIN_RANGE);
+
+			*bs_normal = NAN;
+			*bs_oblique = NAN;
+			*crossover_angle = NAN;
+			*range_normal = NAN;
+			*calibration_offset = NAN;
+			*soundspeed = r2s->sound_speed > 0.0 ? r2s->sound_speed : NAN;
+
+			const double c = r2s->sound_speed > 0.0 ? r2s->sound_speed : 1500.0;
+			for (int i = 0; i < *nbeams; i++) {
+				sector[i] = 0;
+				frequency[i] = r2s->frequency;          /* Hz */
+				pulse_length[i] = r2s->tx_pulse_width;  /* s */
+				absorption[i] = r2s->rx_absorption;     /* dB/km, as applied by the sonar */
+				source_level[i] = r2s->tx_power;        /* dB re 1 uPa at 1 m */
+				receive_sensitivity[i] = NAN;
+				ss_mean[i] = NAN;
+				rx_angle[i] = NAN;
+				tvg[i] = NAN;
+				if (need_gain && mb_ping->travel_time != NULL && mb_ping->travel_time[i] > 0.0) {
+					const double range = 0.5 * c * mb_ping->travel_time[i];
+					const double gain = 2.0 * r2s->rx_absorption * range / 1000.0 + r2s->rx_spreading * log10(range) +
+					                    MBSYS_GSF_R2SONIC_GAIN_STEP * r2s->rx_gain;
+					tvg[i] = MIN(gain, MBSYS_GSF_R2SONIC_TVG_MAX) + r2s->tx_power;
+				}
+			}
+			*error = MB_ERROR_NO_ERROR;
+		}
+	}
+
+	/* survey pings of other sonars record no gains */
+	else if (*kind == MB_DATA_DATA) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_BAD_SYSTEM;
+	}
+
+	/* deal with comment */
+	else if (*kind == MB_DATA_COMMENT) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_COMMENT;
+	}
+
+	/* deal with other record type */
+	else {
+		status = MB_FAILURE;
+		*error = MB_ERROR_OTHER;
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       kind:           %d\n", *kind);
+		fprintf(stderr, "dbg2       nbeams:         %d\n", *nbeams);
+		fprintf(stderr, "dbg2       amp_state:      0x%x\n", *amp_state);
+		fprintf(stderr, "dbg2       ss_state:       0x%x\n", *ss_state);
+		fprintf(stderr, "dbg2       error:          %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:         %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Record the level states of the beam amplitudes and snippets of an R2Sonic ping
+    after mbprocess changed them, in MB-System's flags (mbsys_gsf.h): REDUCED when
+    the values have been reduced (MB_RADIO_AREA_TRUE), PATTERN when the residual
+    beam pattern was subtracted (MB_RADIO_BEAM_PATTERN). Snippets are flagged only
+    when they hold dB values. */
+int mbsys_gsf_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+		fprintf(stderr, "dbg2       amp_state:  0x%x\n", amp_state);
+		fprintf(stderr, "dbg2       ss_state:   0x%x\n", ss_state);
+	}
+
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	gsfSwathBathyPing *mb_ping = &(store->records.mb_ping);
+
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+
+	if (store->kind != MB_DATA_DATA || !mbsys_gsf_is_r2sonic(mb_ping)) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_BAD_SYSTEM;
+	}
+	else {
+		mb_ping->ping_flags &= ~(MBSYS_GSF_PING_AMP_REDUCED | MBSYS_GSF_PING_AMP_PATTERN);
+		if (amp_state & MB_RADIO_AREA_TRUE)
+			mb_ping->ping_flags |= MBSYS_GSF_PING_AMP_REDUCED;
+		if (amp_state & MB_RADIO_BEAM_PATTERN)
+			mb_ping->ping_flags |= MBSYS_GSF_PING_AMP_PATTERN;
+		if (mbsys_gsf_snippet_db(mb_ping->brb_inten)) {
+			gsfBRBIntensity *brb = mb_ping->brb_inten;
+			/* the snippets of beams flagged in the record, and the samples outside the
+			    footprint of their beam, were not read (null) and so not reduced: once
+			    the others are, they are stored as no value (0) */
+			if ((ss_state & MB_RADIO_AREA_TRUE) && !(brb->applied_corrections & MBSYS_GSF_INTENSITY_REDUCED)
+			    && mb_ping->beam_flags != NULL) {
+				for (int i = 0; i < mb_ping->number_beams; i++) {
+					const bool beam_ok = mb_beam_ok(mb_ping->beam_flags[i]);
+					gsfTimeSeriesIntensity *snippet = &(brb->time_series[i]);
+					for (int j = 0; j < snippet->sample_count; j++) {
+						double ss_offset;
+						if (!beam_ok || !mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset))
+							snippet->samples[j] = 0;
+					}
+				}
+			}
+			brb->applied_corrections &= ~(MBSYS_GSF_INTENSITY_REDUCED | MBSYS_GSF_INTENSITY_PATTERN);
+			if (ss_state & MB_RADIO_AREA_TRUE)
+				brb->applied_corrections |= MBSYS_GSF_INTENSITY_REDUCED;
+			if (ss_state & MB_RADIO_BEAM_PATTERN)
+				brb->applied_corrections |= MBSYS_GSF_INTENSITY_PATTERN;
+		}
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       error:      %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:     %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Convert the mean relative beam amplitudes of a survey ping from linear magnitudes
+    to dB (20 log10), for GSF files that hold magnitudes where GSF asks for dB (R2Sonic
+    data written by Qimera 1.5.4), and set MBSYS_GSF_PING_AMP_DB. Zero (no amplitude)
+    becomes 0 dB, as GSF amplitudes have no null value. The amplitudes are
+    then stored in steps of 0.01 dB where the field size allows. A ping whose amplitude
+    scale factor multiplier is not 1, or whose flags say it was converted or reduced
+    before, holds dB; a ping with mean calibrated amplitudes (mc_amplitude, which
+    MB-System reads) is not the sonar's levels: such pings are left as they are and
+    MB_ERROR_BAD_DATA returned. Other records are left alone.
+    The snippets (BRB intensity) of the ping, linear magnitudes too, are converted
+    to dB (20 log10) and stored as MBSYS_GSF_INTENSITY_DB says, where their samples
+    have at least 16 bits and were not converted before; 0 (no value) stays 0. */
+int mbsys_gsf_amplitude_to_db(int verbose, void *store_ptr, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+	}
+
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	gsfSwathBathyPing *mb_ping = &(store->records.mb_ping);
+
+	int status = MB_SUCCESS;
+	*error = MB_ERROR_NO_ERROR;
+
+	if (store->kind == MB_DATA_DATA && mb_ping->mr_amplitude != NULL && mb_ping->number_beams > 0) {
+		gsfScaleInfo *scale = &(mb_ping->scaleFactors.scaleTable[GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY - 1]);
+		if (scale->multiplier != 1.0 || mb_ping->mc_amplitude != NULL
+		    || (mb_ping->ping_flags & (MBSYS_GSF_PING_AMP_DB | MBSYS_GSF_PING_AMP_REDUCED))) {
+			status = MB_FAILURE;
+			*error = MB_ERROR_BAD_DATA;
+		}
+		else {
+			double max = 0.0;
+			for (int i = 0; i < mb_ping->number_beams; i++) {
+				if (mb_ping->mr_amplitude[i] > 0.0)
+					mb_ping->mr_amplitude[i] = 20.0 * log10(mb_ping->mr_amplitude[i]);
+				else
+					mb_ping->mr_amplitude[i] = 0.0;
+				max = MAX(max, mb_ping->mr_amplitude[i]);
+			}
+			/* magnitudes of 1 or more give no negative dB values */
+			const double field_max = (scale->compressionFlag & 0xF0) == GSF_FIELD_SIZE_TWO ? USHRT_MAX : UCHAR_MAX;
+			scale->offset = 0.0;
+			scale->multiplier = max > 0.0 ? MAX(MIN(100.0, floor(field_max / max)), 1.0) : 100.0;
+
+			/* the snippets */
+			gsfBRBIntensity *brb = mb_ping->brb_inten;
+			if (brb != NULL && !mbsys_gsf_snippet_db(brb) && brb->bits_per_sample >= 16) {
+				const double sample_max = mbsys_gsf_snippet_max(brb);
+				for (int i = 0; i < mb_ping->number_beams; i++) {
+					gsfTimeSeriesIntensity *snippet = &(brb->time_series[i]);
+					for (int j = 0; j < snippet->sample_count; j++) {
+						if (snippet->samples[j] > 0) {
+							double sample = rint((20.0 * log10((double)snippet->samples[j]) + MBSYS_GSF_INTENSITY_DB_OFFSET) *
+							                     MBSYS_GSF_INTENSITY_DB_SCALE);
+							snippet->samples[j] = (unsigned int)MAX(MIN(sample, sample_max), 1.0);
+						}
+					}
+				}
+				brb->applied_corrections |= MBSYS_GSF_INTENSITY_DB;
+			}
+			mb_ping->ping_flags |= MBSYS_GSF_PING_AMP_DB;
+		}
+	}
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
 		fprintf(stderr, "dbg2       error:      %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:     %d\n", status);
@@ -1885,7 +2426,10 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->mr_amplitude;
 			highest_precision = GSF_MEAN_REL_AMPLITUDE_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY;
-			max_scale_factor = UCHAR_MAX;
+			if ((mb_ping->scaleFactors.scaleTable[i - 1].compressionFlag & 0xF0) == GSF_FIELD_SIZE_TWO)
+				max_scale_factor = USHRT_MAX;
+			else
+				max_scale_factor = UCHAR_MAX;
 			min_scale_factor = 0;
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_ECHO_WIDTH_ARRAY:
@@ -2077,6 +2621,8 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 
 			if (dptr != NULL) {
 				for (int j = 0; j < mb_ping->number_beams; j++) {
+					if (!isfinite(dptr[j]))
+						continue;
 					if (dptr[j] > max)
 						max = dptr[j];
 					if (dptr[j] < min)
@@ -2116,7 +2662,18 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 				multiplier_min = floor(min_scale_factor / (min + mb_ping->scaleFactors.scaleTable[id - 1].offset));
 			multiplier = MAX(MIN(multiplier_min, multiplier_max), 1.0);
 
-			if (reset_all || multiplier < mb_ping->scaleFactors.scaleTable[id - 1].multiplier) {
+			/* values below zero in an unsigned field need an offset at least as large as
+			    the one just computed, whatever the multiplier (e.g. beam amplitudes in dB
+			    after backscatter reduction); the multiplier must then fit that offset */
+			if (!reset_all && min_scale_factor == 0.0 && min < 0.0
+			    && min + mb_ping->scaleFactors.scaleTable[id - 1].offset < 0.0) {
+				multiplier = highest_precision;
+				if (max + offset > 0.0)
+					multiplier = MAX(MIN(highest_precision, floor(max_scale_factor / (max + offset))), 1.0);
+				mb_ping->scaleFactors.scaleTable[id - 1].multiplier = multiplier;
+				mb_ping->scaleFactors.scaleTable[id - 1].offset = offset;
+			}
+			else if (reset_all || multiplier < mb_ping->scaleFactors.scaleTable[id - 1].multiplier) {
 				mb_ping->scaleFactors.scaleTable[id - 1].multiplier = multiplier;
 				mb_ping->scaleFactors.scaleTable[id - 1].offset = offset;
 			}

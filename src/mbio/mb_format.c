@@ -34,6 +34,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -3177,6 +3178,138 @@ int mb_get_format(int verbose, char *filename, char *fileroot, int *format, int 
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* characters between the values of a datalist entry, as for sscanf() */
+static const char mb_datalist_blanks[] = " \t\n\v\f\r";
+
+/* Copy the alternative navigation path at the end of a datalist entry: the rest
+    of the line if that is a file, otherwise the text up to the first blank. */
+static bool mb_datalist_apath(const char *text, char *apath) {
+  snprintf(apath, sizeof(mb_path), "%s", &text[strspn(text, mb_datalist_blanks)]);
+  size_t len = strlen(apath);
+  while (len > 0 && strchr(mb_datalist_blanks, apath[len - 1]) != NULL)
+    apath[--len] = '\0';
+  struct stat file_status;
+  if (stat(apath, &file_status) != 0)
+    apath[strcspn(apath, mb_datalist_blanks)] = '\0';
+  return apath[0] != '\0';
+}
+
+/* Read what follows a path in a datalist entry: nothing, a format, or a format and
+    a weight (and an alternative navigation path if apath is not NULL). Return the
+    number of values including the path, or 0 if something else follows. */
+static int mb_datalist_values(const char *text, int *format, double *weight, char *apath) {
+  char *end;
+  text += strspn(text, mb_datalist_blanks);
+  if (*text == '\0')
+    return 1;
+  *format = (int)strtol(text, &end, 10);
+  if (end == text || strcspn(end, mb_datalist_blanks) > 0)
+    return 0;
+  text = &end[strspn(end, mb_datalist_blanks)];
+  if (*text == '\0')
+    return 2;
+  *weight = strtod(text, &end);
+  if (end == text || strcspn(end, mb_datalist_blanks) > 0)
+    return 0;
+  return apath != NULL && mb_datalist_apath(end, apath) ? 4 : 3;
+}
+
+/* True if the path of a datalist entry, relative to the folder of the datalist
+    unless it is absolute, is a file whose format is given or can be recognized. */
+static bool mb_datalist_file(int verbose, const char *listpath, const char *path, bool formatgiven) {
+  mb_path file;
+  size_t len = 0;
+  const char *separator = mb_path_separator(listpath);
+  if (separator != NULL && separator != listpath && !mb_path_absolute(path))
+    len = separator - listpath + 1;
+  if (len + strlen(path) >= sizeof(file))
+    return false;
+  memcpy(file, listpath, len);
+  strcpy(&file[len], path);
+
+  struct stat file_status;
+  if (stat(file, &file_status) != 0 || (file_status.st_mode & S_IFMT) == S_IFDIR || file_status.st_size <= 0)
+    return false;
+  int format = 0;
+  int error = MB_ERROR_NO_ERROR;
+  if (!formatgiven)
+    mb_get_format(verbose, file, NULL, &format, &error);
+  return formatgiven || format != 0;
+}
+/*--------------------------------------------------------------------*/
+/* Read a datalist entry "path [format [weight [altnavpath]]]" and return the number
+    of values read, as sscanf() does. The path ends at the first blank if that gives
+    a file of a known format, as in all datalists without blanks in paths. Otherwise
+    the path may contain blanks: it is the shortest longer one that is such a file
+    and that is followed by nothing, by a format, or by a format and a weight. */
+int mb_datalist_scan(int verbose, const char *listpath, const char *line, char *path, int *format, double *weight,
+                     char *apath) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       listpath:   %s\n", listpath);
+    fprintf(stderr, "dbg2       line:       %s\n", line);
+  }
+
+  /* read the values with the path up to the first blank */
+  int used = 0;
+  int nscan = sscanf(line, "%1023s %d %lf%n", path, format, weight, &used);
+  if (nscan == 3 && apath != NULL && mb_datalist_apath(&line[used], apath))
+    nscan = 4;
+
+  /* look for a path with blanks if that is not a file of a known format */
+  if (nscan >= 1 && !mb_datalist_file(verbose, listpath, path, nscan >= 2)) {
+    mb_path longpath;
+    mb_path longapath;
+    int longformat = 0;
+    double longweight = 0.0;
+    const char *start = &line[strspn(line, mb_datalist_blanks)];
+    const char *end = &start[strcspn(start, mb_datalist_blanks)];
+    bool named = mb_datalist_values(end, &longformat, &longweight, NULL) >= 2;
+    bool found = false;
+    while (!found && *(end += strspn(end, mb_datalist_blanks)) != '\0') {
+      end += strcspn(end, mb_datalist_blanks);
+      const size_t len = end - start;
+      if (len >= sizeof(longpath))
+        break;
+      memcpy(longpath, start, len);
+      longpath[len] = '\0';
+      const int nlong = mb_datalist_values(end, &longformat, &longweight, apath != NULL ? longapath : NULL);
+      found = nlong > 0 && mb_datalist_file(verbose, listpath, longpath, nlong >= 2);
+
+      /* if there is no such file, the first path followed by a format names the missing file */
+      if (found || (nlong >= 2 && !named)) {
+        named = true;
+        nscan = nlong;
+        strcpy(path, longpath);
+        if (nlong >= 2)
+          *format = longformat;
+        if (nlong >= 3)
+          *weight = longweight;
+        if (nlong >= 4)
+          strcpy(apath, longapath);
+      }
+    }
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       nscan:      %d\n", nscan);
+    if (nscan >= 1)
+      fprintf(stderr, "dbg2       path:       %s\n", path);
+    if (nscan >= 2)
+      fprintf(stderr, "dbg2       format:     %d\n", *format);
+    if (nscan >= 3)
+      fprintf(stderr, "dbg2       weight:     %f\n", *weight);
+    if (nscan >= 4)
+      fprintf(stderr, "dbg2       apath:      %s\n", apath);
+  }
+
+  return (nscan);
+}
+/*--------------------------------------------------------------------*/
 int mb_datalist_open(int verbose, void **datalist_ptr, char *path, int look_processed, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -3444,8 +3577,6 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
   struct stat file_status;
   int fstat;
   bool file_ok;
-  bool rawspecified = false;
-  bool processedspecified = false;
   int istart;
 
   /* loop over reading from datalist_ptr */
@@ -3489,6 +3620,10 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
 
           /* get filename */
           else if (buffer[0] != '#') {
+            /* a prefix applies only to the entry it is on */
+            bool rawspecified = false;
+            bool processedspecified = false;
+
             /* check for R: and P: prefixes on paths. If either prefix is found,
                 then the file path is for a raw file, and the R: or P: indicates
                 whether the raw or processed file should be used. These prefixes
@@ -3515,7 +3650,7 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
               istart = 0;
 
             /* read datalist item */
-            nscan = sscanf(&(buffer[istart]), "%s %d %lf", path, format, weight);
+            nscan = mb_datalist_scan(verbose, datalist->path, &(buffer[istart]), path, format, weight, NULL);
 
             /* get path */
             file_ok = false;
@@ -3727,9 +3862,6 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
   struct stat file_status;
   int fstat;
   bool file_ok;
-  bool rawspecified = false;
-  bool processedspecified = false;
-  bool altnavspecified = false;
   int istart;
 
   *astatus = MB_ALTNAV_NONE;
@@ -3782,6 +3914,12 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
 
           /* get filename */
           else if (buffer[0] != '#') {
+            /* a prefix and its alternate navigation apply only to the entry they are on */
+            bool rawspecified = false;
+            bool processedspecified = false;
+            bool altnavspecified = false;
+            *astatus = MB_ALTNAV_NONE;
+
             /* check for R: and P: prefixes on paths. If either prefix is found,
                 then the file path is for a raw file, and the R: or P: indicates
                 whether the raw or processed file should be used. These prefixes
@@ -3810,12 +3948,12 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
 
             /* read datalist item */
             if (altnavspecified) {
-              nscan = sscanf(&(buffer[istart]), "%s %d %lf %s", path, format, weight, apath);
+              nscan = mb_datalist_scan(verbose, datalist->path, &(buffer[istart]), path, format, weight, apath);
               if (nscan < 4)
                 altnavspecified = false;
             }
             else {
-              nscan = sscanf(&(buffer[istart]), "%s %d %lf", path, format, weight);
+              nscan = mb_datalist_scan(verbose, datalist->path, &(buffer[istart]), path, format, weight, NULL);
             }
 
             /* get path */

@@ -59,6 +59,7 @@
 #include <Xm/Xm.h>
 #endif
 #include "mbview.h"
+#include "mbv_ui.h"
 
 #define MBEDITVIZ_DECLARE_GLOBALS
 #include "mbeditviz.h"
@@ -2679,6 +2680,36 @@ int mbeditviz_setup_grid() {
 }
 
 /*--------------------------------------------------------------------*/
+/* The pings of a file shared out over threads: parts of 8 pings, and 10000
+   positions (about 1 ms of work) are worth a thread. */
+#define MBEV_PROJECT_PINGS 8
+#define MBEV_PROJECT_POSITIONS 10000
+struct mbev_project_struct {
+  const struct mbev_file_struct *file;
+  /* the grid's projection, with several threads a copy of it for each */
+  void *pjptrs[MBV_UI_THREADS_MAX];
+};
+
+/* projects the pings of one part into the grid coordinates */
+static void mbeditviz_project_pings(void *context, int part, int thread) {
+  const struct mbev_project_struct *project = (const struct mbev_project_struct *)context;
+  void *pjptr = project->pjptrs[thread];
+  int error = MB_ERROR_NO_ERROR;
+
+  const int iping_end = MIN((part + 1) * MBEV_PROJECT_PINGS, project->file->num_pings);
+  for (int iping = part * MBEV_PROJECT_PINGS; iping < iping_end; iping++) {
+    struct mbev_ping_struct *ping = &(project->file->pings[iping]);
+    mb_proj_forward(mbev_verbose, pjptr, ping->navlon, ping->navlat, &ping->navlonx, &ping->navlaty, &error);
+    for (int ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
+      if (!mb_beam_check_flag_unusable(ping->beamflag[ibeam])) {
+        mb_proj_forward(mbev_verbose, pjptr, ping->bathlon[ibeam], ping->bathlat[ibeam], &ping->bathx[ibeam],
+                        &ping->bathy[ibeam], &error);
+      }
+    }
+  }
+}
+
+/*--------------------------------------------------------------------*/
 int mbeditviz_project_soundings() {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2687,6 +2718,18 @@ int mbeditviz_project_soundings() {
 
   /* project all soundings into the grid coordinates */
   if (mbev_status == MB_SUCCESS) {
+    /* where the user interface uses several threads each gets a copy of the
+       projection, made once for all files; a projection that cannot be copied
+       is left to one thread */
+    struct mbev_project_struct project;
+    void *contexts[MBV_UI_THREADS_MAX];
+    int error = MB_ERROR_NO_ERROR;
+    const int num_copies = mbev_verbose < 2 ? mbv_ui_threads(SIZE_MAX, 1) : 1;
+    const bool copied = num_copies > 1 && mb_proj_copy(mbev_verbose, mbev_grid.pjptr, num_copies, contexts, project.pjptrs,
+                                                       &error) == MB_SUCCESS;
+    if (!copied)
+      project.pjptrs[0] = mbev_grid.pjptr;
+
     /* loop over loaded files */
     int filecount = 0;
     for (int ifile = 0; ifile < mbev_num_files; ifile++) {
@@ -2695,19 +2738,19 @@ int mbeditviz_project_soundings() {
         filecount++;
         snprintf(message, sizeof(message), "Projecting file %d of %d...", filecount, mbev_num_files_loaded);
         (*showMessage)(message);
-        for (int iping = 0; iping < file->num_pings; iping++) {
-          struct mbev_ping_struct *ping = &(file->pings[iping]);
-          mb_proj_forward(mbev_verbose, mbev_grid.pjptr, ping->navlon, ping->navlat, &ping->navlonx, &ping->navlaty,
-                          &mbev_error);
-          for (int ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
-            if (!mb_beam_check_flag_unusable(ping->beamflag[ibeam])) {
-              mb_proj_forward(mbev_verbose, mbev_grid.pjptr, ping->bathlon[ibeam], ping->bathlat[ibeam],
-                              &ping->bathx[ibeam], &ping->bathy[ibeam], &mbev_error);
-            }
-          }
-        }
+        size_t num_positions = (size_t)file->num_pings;
+        for (int iping = 0; iping < file->num_pings; iping++)
+          num_positions += (size_t)file->pings[iping].beams_bath;
+        project.file = file;
+        const int threads = copied ? MIN(mbv_ui_threads(num_positions, MBEV_PROJECT_POSITIONS), num_copies) : 1;
+        mbv_ui_run_parts(threads, (file->num_pings + MBEV_PROJECT_PINGS - 1) / MBEV_PROJECT_PINGS, mbeditviz_project_pings,
+                         &project);
       }
     }
+
+    if (copied)
+      mb_proj_copy_free(mbev_verbose, num_copies, contexts, project.pjptrs, &error);
+    mbev_error = MB_ERROR_NO_ERROR;
   }
 
   if (mbev_verbose >= 2) {

@@ -27,6 +27,9 @@
  *     the main window menu sensitivity; two instances of the built-in test
  *     grid; sites and a route saved, cleared, read and saved again (identical
  *     files apart from the date line); quitting.
+ *   mbgrdviz_qt_test [--gl | --rhi] <directory> <swath file> <format>
+ *     also reads the navigation of 40 copies of the swath file and its .inf
+ *     file, made in a temporary directory, with one message for each.
  *   mbgrdviz_qt_test [--gl | --rhi] <directory> <grid> <site file> <route file> [<risi script>]
  *     also reads the site and route files into the grid and saves them as
  *     <directory>/site_saved.ste and route_saved.rte, to compare with the
@@ -48,7 +51,7 @@
  *     <risi script>, saved by the Motif mbgrdviz from the same route. With
  *     --gl or --rhi it also picks an area and generates a survey route through
  *     the survey dialog, and picks a region and opens it as a new view.
- *   Both forms also check which programs the Action menu starts: the Qt
+ *   All forms also check which programs the Action menu starts: the Qt
  *   versions of mbedit, mbeditviz and mbvelocitytool, found in the CMake build
  *   tree. Without drawing (and not on Windows) a stand-in mbnavedit, first on
  *   PATH in <directory>/launch_path, shows the environment a started tool
@@ -84,6 +87,7 @@
 #include "mbgrdviz_qt_controller.h"
 #include "mbgrdviz_qt_dialogs.h"
 #include "mbgrdviz_qt_window.h"
+#include "mbview_qt_test_messages.h"
 #include "mbvq_bridge.h"
 #include "mbvq.h"
 
@@ -325,9 +329,9 @@ int main(int argc, char **argv) {
     argc--;
     argv++;
   }
-  if (argc != 2 && argc != 5 && argc != 6) {
-    std::fprintf(stderr,
-                 "usage: mbgrdviz_qt_test [--gl | --rhi] <directory> [<grid> <site file> <route file> [<risi script>]]\n");
+  if (argc != 2 && argc != 4 && argc != 5 && argc != 6) {
+    std::fprintf(stderr, "usage: mbgrdviz_qt_test [--gl | --rhi] <directory> [<swath file> <format> | <grid> <site file> "
+                         "<route file> [<risi script>]]\n");
     return 2;
   }
   const std::string dir = argv[1];
@@ -364,6 +368,35 @@ int main(int argc, char **argv) {
   check(enabled(window, "Open Primary Grid") && enabled(window, "Open Site") && enabled(window, "Open Point") &&
             !enabled(window, "Save Site") && !enabled(window, "Save Route"),
         "menus with grids but no sites or routes");
+
+  /* the messages while the program works, and those of reading navigation */
+  mbvq_test::check_messages(
+      [](const QString &text, bool on) {
+        if (on)
+          do_mbview_message_on(text.toLocal8Bit().data(), 0);
+        else
+          do_mbview_message_off(0);
+      },
+      check);
+  if (argc == 4) {
+    const int files = 40;
+    QTemporaryDir copies;
+    std::string list = mbvq_test::make_copies(copies, argv[2], argv[3], files);
+    check(!list.empty(), "copies of the swath file");
+    mbvq_test::DrawnMessages drawn;
+    QElapsedTimer timer;
+    timer.start();
+    mbgrdviz_openfile(MBGRDVIZ_OPENNAV, 0, list.data());
+    const qint64 ms = timer.elapsed();
+    const QString last = QStringLiteral("copy039.mb") + QString::fromLatin1(argv[3]);
+    check(mbvq_test::message_text().isEmpty() && mbvq_test::message_text(true).endsWith(last),
+          "Open Navigation reads them to the last one and hides its message");
+    check(drawn.texts.value(0) == QStringLiteral("Reading navigation data...") &&
+              drawn.texts.value(1).startsWith(QStringLiteral("Reading navigation: copy000")) &&
+              drawn.texts.size() <= 3 + ms / 100,
+          "its " + std::to_string(files + 1) + " messages in " + std::to_string(ms) + " ms: " +
+              std::to_string(drawn.texts.size()) + " drawn, with the first two");
+  }
 
   /* two sites and a route inside the test grid (-1..1 degrees) */
   double lon[3] = {-0.5, 0.25, 0.5};

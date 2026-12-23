@@ -366,10 +366,10 @@ void mbvq_pick_cpu_viewbounds(size_t instance, int viewbounds[4]);
 /* What a renderer that draws the core's arrays without OpenGL (the QRhi
    backend) reads from the private part of the core. Reading changes nothing,
    apart from the view extents that mbvq_c_camera() sets as a drawing does;
-   mbvq_c_pick_size() is the exception that changes the core's state, as a
-   plot does: the view-bounds counter, data->viewbounds, the pick marks and
-   the CPU pick's cache of the view bounds (call it once per full fill, with
-   the batch target set). */
+   mbvq_c_pick_size() and mbvq_c_camera_moved() are the exceptions that
+   change the core's state, as a plot does: the view-bounds counter,
+   data->viewbounds, the pick marks and the CPU pick's cache of the view
+   bounds (call one of them once per frame, with the batch target set). */
 
 /* the node arrays of the primary grid of a view, node k = i * n_rows + j (i is
    the column), and the modes they are drawn in; the pointers stay valid until
@@ -431,6 +431,23 @@ bool mbvq_c_contours_made(size_t instance, int rez);
    next fill projects them) or in 2D. Call once per full fill, with the
    batch target set. True if it took the bounds. */
 bool mbvq_c_pick_size(size_t instance);
+/* Whether a mouse motion now only moves the camera of the map (mbview_input):
+   the middle button in the move, rotate or viewpoint mode, or the right
+   button in the move or viewpoint mode, and no button that the core takes
+   before it. The drawing the core asks for in such a motion differs from the
+   last one by the camera, the view bounds and the pick marks alone. */
+bool mbvq_c_camera_drag(size_t instance);
+/* Instead of a fill, when only the camera moved since the last one, made at
+   resolution rez: what a plot at that resolution does with the view bounds
+   (mbview_plot: found again once the counter is due, with the size of the
+   3D pick marks; the whole grid in 3D at full resolution), then the pick
+   marks alone, drawn into the batch target: their size follows the zoom in
+   2D and the view bounds in 3D. The other overlays follow the camera only
+   through data->viewbounds, from which the markers (sites, routes, GIS
+   points, vectors) take their sizes: where those bounds changed and the
+   batch has markers, the caller fills. False, and nothing done, while the
+   data are not projected. Call with the batch target set. */
+bool mbvq_c_camera_moved(size_t instance, int rez);
 /* the camera of the profile view of an instance, column-major, in double
    precision, as the profile drawing sets it up (mbview_profile_camera) */
 int mbvq_c_profile_camera(size_t instance, double projection[16], double modelview[16]);
@@ -533,6 +550,11 @@ void mbvq_qt_soundings_refresh(void);
 void mbvq_qt_soundings_mousemode(const char *bxstring);
 void mbvq_qt_soundings_status(const char *text, bool sliders);
 void mbvq_qt_soundings_cursor(int cursor);
+/* for tests: from now on mbv_ui_threads() (mbv_ui.h) gives the threads of a
+   computer with this many cores, for any work; 0: again those of this computer
+   and of the work. Returns the most threads that shared work since the last
+   call, 0 for none */
+int mbvq_qt_fix_cores(int cores);
 
 #ifdef __cplusplus
 }

@@ -22,7 +22,7 @@ Version 5.0
 .br
 --dimensions=xdim/ydim {-Dxdim/ydim}
 .br
---spacing=dx/dy/units[!] {-Edx/dy/units[!]}
+--spacing=dx[/dy][/units][!] {-Edx[/dy][/units][!]}
 .br
 --algorithm=mode[/threshold] {-Fmode[/threshold]}
 .br
@@ -163,7 +163,7 @@ By default, \fBmbgrid\fP generates grids in Geographic coordinates,
 meaning that position is defined in longitude and latitude using
 the WGS84 horizontal datum. The \fB\-J\fP option can be used to specify
 an alternate, projected coordinate system (PCS). When a PCS is used,
-position will be defined in eastings and northings (meters) relative
+position will be defined in eastings and northings (usually in meters) relative
 to the origin of the particular PCS. Universal Transverse Mercator
 is the most commonly used PCS in the oceanographic community, but
 \fBmbgrid\fP supports a large number of other PCS as well. A list of
@@ -534,6 +534,10 @@ then the spline interpolation will fill all undefined cells within
 a distance of \fIclip\fP cells from data. If \fImode\fP = 3 or \fIclip\fP is
 set to a value greater than both dimensions of the output grid, then
 all grid cells not set by swath data will be filled by interpolation.
+The spline interpolation takes at most 715827881 data points: the filled
+cells of the internal grid (see \fB\-X\fP), plus its edge cells when a
+border is set with \fB\-B\fP; \fBmbgrid\fP stops with a message when
+there are more.
 Default: \fIclip\fP = 0 and \fImode\fP = 1.
 .TP
 .B \-\-dimensions=xdim/ydim \-Dxdim/ydim
@@ -541,26 +545,60 @@ Sets the dimensions of the output grid.  This option is superceded
 if the user specifies the grid spacing with the \fB\-E\fP option.
 Default:  \fIxdim\fP = \fIydim\fP = 101.
 .TP
-.B \-\-spacing=dx/dy/units[!] \-Edx/dy/units[!]
+.B \-\-spacing=dx[/dy][/units][!] \-Edx[/dy][/units][!]
 Sets the grid cell spacing to \fIdx\fP in longitude and \fIdy\fP
-in latitude. If \fIunits\fP is not specified, the \fIdx\fP
-and \fIdy\fP values are assumed to be in meters. Valid values
-for \fIunits\fP include "km", "meters", "feet", "degrees", "arcmin", and "arcsec".
-If not in degrees, the grid cell spacing values are converted to
-degrees. For "km" and "meters", the conversion to degrees is made using the
-distance per degree latitude calculated for the Earth's surface at the central
-latitude of the grid. If \fIdy\fP = 0.0, then the latitude cell spacing will
-be set equal to the longitude cell spacing (after conversion to degrees, if
-necessary). By default, the grid spacing is calculated from
+in latitude, or in easting and northing for a projected grid (\fB\-J\fP).
+If only \fIdx\fP is given (\fB\-E\fP\fIdx\fP or \fB\-E\fP\fIdx/units\fP),
+\fIdy\fP is set to the same value in the same units.
+The units are given once, for both values; they may also follow the last
+value without a slash (\fB\-E\fP\fI10/10km\fP).
+If \fIdy\fP = 0.0, then the latitude cell
+spacing will be set equal to the longitude cell spacing (after conversion
+to degrees, if necessary); the cells of a geographic grid are then square
+in degrees, not in meters.
+If \fIunits\fP is not specified, the \fIdx\fP
+and \fIdy\fP values are assumed to be in meters, also for a geographic
+grid: \fB\-E\fP\fI0.001/0.001\fP asks for cells of 1 mm, and
+\fB\-E\fP\fI0.001/0.001/degrees\fP for cells of roughly 100 m.
+Valid values for \fIunits\fP, in upper or lower case, are
+"meters" (or "m", "meter", "metre", "metres"),
+"km" ("kilometer", "kilometers", "kilometre", "kilometres"),
+"feet" ("ft", "foot"), "mi" (statute miles; "mile", "miles"),
+"nmi" (nautical miles), "cm", "mm",
+"degrees" ("deg", "degree"),
+"arcmin" ("arcminute", "arcminutes", "min", "minute", "minutes"), and
+"arcsec" ("arcsecond", "arcseconds", "sec", "second", "seconds").
+Any other word is read as before by its first letter, as meters (m),
+km (k) or feet (f), as arcmin or arcsec if it begins with one of these
+names, and otherwise as degrees, and \fBmbgrid\fP prints a warning.
+For a geographic grid, spacing values not in degrees are converted to
+degrees using the lengths of a degree of longitude and of a degree of
+latitude at the central latitude of the grid. For a projected grid,
+spacing values are converted to meters, angles with the same lengths of
+a degree. This holds whatever the units of the projection: values without
+units are always in meters. If the coordinates of the projection are not
+in meters (some US State Plane systems use feet, for example EPSG:3452),
+the calculations are still done in meters, and the bounds and the cell
+spacing of the output grid are then converted to the units of the
+projection, which are also named in the axis names of the grid: with such a
+projection \fB\-E\fP\fI3/3/feet!\fP gives cells of 3 feet, and
+\fB\-E\fP\fI1/1/meters!\fP cells of 1 m, or 3.280833 feet.
+"feet" are the feet of the projection if it is in feet (often US survey
+feet, 0.3048006 m), and otherwise international feet (0.3048 m).
+By default, the grid spacing is calculated from
 the grid bounds and the grid dimensions. When the user
 uses the \fB\-E\fP option to set the cell spacings, the
 grid dimensions are calculated using the grid bounds and
-grid cell spacings. However, slight adjustments to the
+grid cell spacings. However, adjustments to the
 grid cell spacings are usually required to keep
-the grid bounds as specified. Appending an ! to the end of
+the grid bounds as specified; they are slight for large grids
+but can be large for grids of few cells. Appending an ! to the end of
 the \fB\-E\fP arguments forces \fBmbgrid\fP to use the
-exact grid cell spacing values specified by adjusting the
-grid bounds.
+exact grid cell spacing values specified by moving the east and
+north grid bounds.
+A grid needs at least 2 x 2 cells, and the internal grid (the output
+grid with the extension set by \fB\-X\fP) can have at most
+2147483647 cells; \fBmbgrid\fP stops with a message otherwise.
 Default: If neither the \fB\-E\fP or \fB\-D\fP options are specified,
 the program sets the grid cell spacing to be 0.02 times the maximum
 sonar altitude in the input files.
@@ -710,7 +748,7 @@ meaning that position is defined in longitude and latitude using
 the WGS84 geographic coordinate system.
 The \fB\-J\fP option can be used to specify
 an alternate, projected coordinate system (PCS). When a PCS is used,
-position will be defined in eastings and northings (meters) relative
+position will be defined in eastings and northings (usually in meters) relative
 to the origin of the particular PCS. Universal Transverse Mercator
 is the most commonly used PCS in the oceanographic community, but
 \fBmbgrid\fP supports a large number of other PCS's as well.
@@ -735,6 +773,22 @@ or \fB\-J\fP\fIepsg32612\fP.
 When the projected coordinate system is fully specified
 by the \fB\-J\fP option, then the grid bounds may be specified using
 \fB\-R\fP in either longitude and latitude or in eastings and northings.
+Eastings and northings are given in the units of the projected coordinate
+system, which are feet for some US State Plane systems.
+
+If \fIprojection\fP is a geographic coordinate system (e.g. EPSG:4326),
+the grid is in longitude and latitude, as without \fB\-J\fP. The
+navigation of the input data is taken to be in the WGS84 datum. If the
+system has another datum (e.g. EPSG:4267 for NAD27 or EPSG:4269 for NAD83),
+the positions are converted to it with the transformation that \fBPROJ\fP
+selects for the area, bounds given with \fB\-R\fP are in that datum, and the
+system is named in the grid remark (e.g. "Projection: EPSG:4267").
+Such a transformation is typically accurate to a few meters, and for some
+datums (e.g. EPSG:6318, NAD83(2011)) \fBPROJ\fP defines no shift from WGS84.
+The program stops with an error if the grid is not inside the area of use of
+the system. Other \fBMB-System\fP programs treat the positions of
+geographic grids as WGS84, so a grid in another datum is displaced
+from the swath data there, by up to hundreds of meters for older datums.
 
 Alternatively, one may indicate a UTM projection without specifying the
 zone by using \fB\-J\fP\fIU\fP. In this case, the
@@ -771,7 +825,11 @@ The background grid may be geographic or projected. A projected grid
 must name its projection in the grid remark as \fBmbgrid\fP \fB\-J\fP
 does (e.g. "Projection: UTM11N" or "Projection: EPSG:32611"); it is
 used directly if the output grid has the same projection, and is
-otherwise converted to the output grid coordinates.
+otherwise converted to the output grid coordinates. A geographic grid
+is in WGS84 unless its remark names another geographic coordinate system
+(e.g. "Projection: EPSG:4267"), from which it is then converted.
+With \fB\-K\fP the internal grid (see \fB\-X\fP) can have at most
+357913940 cells.
 
 .TP
 .B \-\-longitude\-domain=lonflip \-Llonflip
@@ -887,13 +945,22 @@ function is given by half of the grid spacing times \fIscale\fP.
 Default: \fIscale\fP = 1.0
 .TP
 .B \-\-extend=extend \-Xextend
-Extends the size of the internal grid so that the output grid is a
+Extends the size of the internal (working) grid so that the output grid is a
 subset from the center of a larger grid.   This allows data outside
-the output grid to guide the spline interpolation of data gaps which
-happen to lie at the the edge of the output grid.  The amount of
-extension is \fIextend\fP times the grid width/height to each side.
-Thus, if \fIextend\fP=1.0, then the internal grid will have dimensions
-three times the output grid.
+the output grid to guide the spline interpolation (\fB\-C\fP) of data gaps which
+happen to lie at the edge of the output grid. Data are read only from
+pings whose navigation lies within the bounds of the internal grid (with
+a small margin for a projected grid), so the extension also adds
+soundings near the edges of the output grid from pings outside it, which
+can change the cells near the edges.
+The amount of extension is \fIextend\fP times the grid width/height to each
+side, rounded down to whole cells: \fIextend\fP is a fraction, not a
+distance or a number of cells. Thus, if \fIextend\fP=0.1, then the internal
+grid will have 1.2 times the width and height of the output grid (1.44 times
+as many cells), and if \fIextend\fP=1.0, then the internal grid will have
+dimensions three times the output grid (nine times as many cells).
+The internal grid needs memory for all of its cells, and can have at most
+2147483647 cells (357913940 with \fB\-K\fP).
 Default: \fIextend\fP = 0.0
 .TP
 .B \-\-shift=shiftx/shifty[/mode] \-Yshiftx/shifty[/mode]
@@ -901,6 +968,7 @@ This option applies lateral shifts in two modes. If \fImode\fP = 1 or is unspeci
 then the location of the output grid bounds is shifted by \fIshiftx\fP
 meters east and \fIshifty\fP meters north. If \fImode\fP = 2 then the locations
 of all input data are shifted by \fIshiftx\fP meters east and \fIshifty\fP meters north. 
+The shifts are in meters also if the projection (\fB\-J\fP) is in other units.
 Default: \fIshiftx\fP = \fIshifty\fP = 0.0
 .TP
 .B \-\-cube\-blunder=min/fraction/scalar|off

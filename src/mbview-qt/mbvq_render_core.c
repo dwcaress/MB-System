@@ -35,12 +35,13 @@
  * half (mbvq_bridge.h).
  * Compiled in every build, like the CPU pick (mbvq_pick_cpu.c); nothing here
  * draws or changes the core's state, apart from the view extents that
- * mbview_camera() and mb3dsoundings_camera() set as a drawing does, with one
- * exception:
- * mbvq_c_pick_size() does what a plot does every MBV_BOUNDSFREQUENCY plots,
- * and so changes the view-bounds counter, data->viewbounds, the pick marks
- * and the CPU pick's cache of the view bounds (call it once per full fill,
- * with the batch target set).
+ * mbview_camera() and mb3dsoundings_camera() set as a drawing does, with two
+ * exceptions:
+ * mbvq_c_pick_size() and mbvq_c_camera_moved() do what a plot does every
+ * MBV_BOUNDSFREQUENCY plots, and so change the view-bounds counter,
+ * data->viewbounds, the pick marks and the CPU pick's cache of the view
+ * bounds (call one of them once per frame, with the batch target set), and
+ * mbvq_c_camera_moved() draws the pick marks into that target.
  */
 
 #include <math.h>
@@ -183,19 +184,59 @@ bool mbvq_c_contours_made(size_t instance, int rez) {
 	return (false);
 }
 /*------------------------------------------------------------------------------*/
-bool mbvq_c_pick_size(size_t instance) {
+/* the view bounds of the camera as it is now, once the counter is due, and the
+   3D pick marks sized from them, as in mbview_plot() */
+static bool mbvq_due_viewbounds(size_t instance) {
 	struct mbview_world_struct *view = &(mbviews[instance]);
 	struct mbview_struct *data = &(view->data);
 
-	/* outside a plot the projection could stop after one column
-	   (mbview_projectdata): the counter waits for a projected view */
-	if (!view->glx_init || !view->projected || data->display_mode != MBV_DISPLAY_3D ||
-	    view->viewboundscount < MBV_BOUNDSFREQUENCY)
+	if (view->viewboundscount < MBV_BOUNDSFREQUENCY)
 		return (false);
 	mbview_viewbounds(instance);
 	view->viewboundscount = 0;
-	if (data->pick_type != MBV_PICK_NONE)
+	if (data->pick_type != MBV_PICK_NONE && data->display_mode == MBV_DISPLAY_3D)
 		mbview_picksize(instance);
+	return (true);
+}
+/*------------------------------------------------------------------------------*/
+bool mbvq_c_pick_size(size_t instance) {
+	const struct mbview_world_struct *view = &(mbviews[instance]);
+
+	/* outside a plot the projection could stop after one column
+	   (mbview_projectdata): the counter waits for a projected view */
+	if (!view->glx_init || !view->projected || view->data.display_mode != MBV_DISPLAY_3D)
+		return (false);
+	return (mbvq_due_viewbounds(instance));
+}
+/*------------------------------------------------------------------------------*/
+bool mbvq_c_camera_drag(size_t instance) {
+	const struct mbview_world_struct *view = &(mbviews[instance]);
+	const int mode = view->data.mouse_mode;
+
+	/* the branches of mbview_input() for a motion, in its order: the left
+	   button before the middle one before the right one */
+	if (view->button1down)
+		return (false);
+	if (view->button2down)
+		return (mode == MBV_MOUSE_MOVE || mode == MBV_MOUSE_ROTATE || mode == MBV_MOUSE_VIEWPOINT);
+	return (view->button3down && (mode == MBV_MOUSE_MOVE || mode == MBV_MOUSE_VIEWPOINT));
+}
+/*------------------------------------------------------------------------------*/
+bool mbvq_c_camera_moved(size_t instance, int rez) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	struct mbview_struct *data = &(view->data);
+
+	/* a plot projects the data first */
+	if (!view->glx_init || !view->projected || !view->globalprojected)
+		return (false);
+	mbvq_due_viewbounds(instance);
+	if (rez == MBV_REZ_FULL && data->display_mode == MBV_DISPLAY_3D) {
+		data->viewbounds[0] = 0;
+		data->viewbounds[1] = data->primary_n_columns - 1;
+		data->viewbounds[2] = 0;
+		data->viewbounds[3] = data->primary_n_rows - 1;
+	}
+	mbview_drawpick(instance);
 	return (true);
 }
 /*------------------------------------------------------------------------------*/

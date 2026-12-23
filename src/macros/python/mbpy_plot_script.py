@@ -151,8 +151,9 @@ def list_swath_files(file_data: str, fmt: int, region: Optional[str] = None) -> 
     out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
     files = []
     for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 2:
+        # path, format and weight: the path may contain blanks
+        parts = line.rsplit(None, 2)
+        if len(parts) == 3:
             files.append((parts[0], int(parts[1])))
     return files
 

@@ -404,7 +404,12 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
     - GAIN_MODEL: not a correction of the values: the gain the format records
       (tvg) holds the manufacturer's ANGLE_MODEL, although the beam amplitudes
       have lost it in processing; tells mb_pr_get_bs_levels() how to reduce
-      sidescan that was made anew after that processing */
+      sidescan that was made anew after that processing
+    - GAIN_RANGE: not a correction of the values: the gain the format records
+      (tvg) is the sonar's own time varying gain plus its source level, with
+      no insonified area (R2Sonic GSF); mb_pr_get_bs_levels() reduces such
+      values as it does values carrying RANGE_LOSS and AREA_FLAT, and the
+      reduced values then have the source level removed */
 #define MB_RADIO_SOURCE_LEVEL 0x01
 #define MB_RADIO_RX_SENSITIVITY 0x02
 #define MB_RADIO_RANGE_LOSS 0x04
@@ -415,6 +420,7 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
 #define MB_RADIO_UNKNOWN 0x80
 #define MB_RADIO_BEAM_PATTERN 0x100
 #define MB_RADIO_GAIN_MODEL 0x200
+#define MB_RADIO_GAIN_RANGE 0x400
 
 /* MBIO unknown time flag:
     - time_d value used to flag unknown time tag

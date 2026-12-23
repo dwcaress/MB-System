@@ -46,6 +46,7 @@
  */
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -105,6 +106,10 @@ constexpr int NO_DATA_FLAG = 99999;
 
 /* number of data to be allocated at a time */
 constexpr int REALLOC_STEP_SIZE = 25;
+
+/* most data points the spline interpolation takes: mb_zgrid() holds three
+   floats per point in one array indexed with int */
+constexpr int MBGRID_ZGRID_POINTS_MAX = (std::numeric_limits<int>::max() - 3) / 3;
 
 /* usage of footprint based weight */
 typedef enum {
@@ -212,7 +217,7 @@ constexpr char usage_message[] =
     "\t--pings=pings {-Ppings}\n"
     "\t--projection=projection {-Jprojection}\n"
     "\t--shift=shiftx/shifty[/mode] {-Yshiftx/shifty[/mode]}\n"
-    "\t--spacing=dx/dy/units[!] {-Edx/dy/units[!]}\n"
+    "\t--spacing=dx[/dy][/units][!] {-Edx[/dy][/units][!]}\n"
     "\t--speed-minimum=speed {-Sspeed}\n"
     "\t--tension=tension {-Ttension}\n"
     "\t--time-difference=time {-Utime}\n"
@@ -498,6 +503,129 @@ int mbgrid_weight(int verbose, double foot_a, double foot_b, double pcx, double 
 }
 
 /*--------------------------------------------------------------------*/
+/*
+ * function mbgrid_read_spacing reads the argument dx[/dy][/units] of -E
+ * (without a trailing !): a single value sets both dx and dy, and the
+ * units, meters if none are given, may follow either value, after a slash
+ * or right after the value; returns false if the argument cannot be read,
+ * also with units on both values (10m/20m), where the second would be lost
+ */
+static bool mbgrid_read_spacing(const char *arg, double *dx, double *dy, char *units, size_t units_size) {
+  char *end = nullptr;
+  const double x = strtod(arg, &end);
+  if (end == arg)
+    return false;
+  double y = x;
+  const char *rest = end;
+  if (rest[0] == '/') {
+    const double y_read = strtod(rest + 1, &end);
+    if (end != rest + 1) {
+      y = y_read;
+      rest = end;
+    }
+  }
+  if (rest[0] == '/')
+    rest++;
+  const char *slash = strchr(rest, '/');
+  if ((rest[0] != '\0' && !isalpha((unsigned char)rest[0])) || (slash != nullptr && slash[1] != '\0'))
+    return false;
+  *dx = x;
+  *dy = y;
+  snprintf(units, units_size, "%s", rest[0] != '\0' ? rest : "meters");
+  return true;
+}
+
+/*--------------------------------------------------------------------*/
+/*
+ * function mbgrid_spacing_units sets the units of the grid spacing (-E)
+ * to "meters", "km", "feet", "degrees", "arcmin" or "arcsec", converting
+ * spacings in miles, nautical miles, centimeters and millimeters to meters;
+ * the unit names are matched in any case, and any other word is read as
+ * before, by its first letter (m meters, k km, f feet) or as degrees,
+ * with a warning
+ */
+static void mbgrid_spacing_units(char *units, size_t units_size, double *dx, double *dy) {
+  /* the unit names, matched in any case, the units they are read as, and the
+     factors that convert miles, nautical miles, cm and mm to meters */
+  static const struct {
+    const char *name;
+    const char *units;
+    double factor;
+  } unit_names[] = {{"m", "meters", 1.0}, {"meter", "meters", 1.0}, {"meters", "meters", 1.0},
+                    {"metre", "meters", 1.0}, {"metres", "meters", 1.0},
+                    {"km", "km", 1.0}, {"kilometer", "km", 1.0}, {"kilometers", "km", 1.0},
+                    {"kilometre", "km", 1.0}, {"kilometres", "km", 1.0},
+                    {"ft", "feet", 1.0}, {"foot", "feet", 1.0}, {"feet", "feet", 1.0},
+                    {"mi", "meters", 1609.344}, {"mile", "meters", 1609.344}, {"miles", "meters", 1609.344},
+                    {"nmi", "meters", 1852.0}, {"cm", "meters", 0.01}, {"mm", "meters", 0.001},
+                    {"deg", "degrees", 1.0}, {"degree", "degrees", 1.0}, {"degrees", "degrees", 1.0},
+                    {"arcmin", "arcmin", 1.0}, {"arcminute", "arcmin", 1.0}, {"arcminutes", "arcmin", 1.0},
+                    {"min", "arcmin", 1.0}, {"minute", "arcmin", 1.0}, {"minutes", "arcmin", 1.0},
+                    {"arcsec", "arcsec", 1.0}, {"arcsecond", "arcsec", 1.0}, {"arcseconds", "arcsec", 1.0},
+                    {"sec", "arcsec", 1.0}, {"second", "arcsec", 1.0}, {"seconds", "arcsec", 1.0}};
+
+  /* the word in lower case, cut short if longer than any unit name */
+  char word[16];
+  size_t n = 0;
+  for (; n < sizeof(word) - 1 && units[n] != '\0'; n++)
+    word[n] = (char)tolower((unsigned char)units[n]);
+  word[n] = '\0';
+
+  if (units[n] == '\0') {
+    for (const auto &unit_name : unit_names) {
+      if (strcmp(word, unit_name.name) == 0) {
+        *dx *= unit_name.factor;
+        *dy *= unit_name.factor;
+        snprintf(units, units_size, "%s", unit_name.units);
+        return;
+      }
+    }
+  }
+
+  const char *read_as = "degrees";
+  if (word[0] == 'm')
+    read_as = "meters";
+  else if (word[0] == 'k')
+    read_as = "km";
+  else if (word[0] == 'f')
+    read_as = "feet";
+  else if (strncmp(word, "arcmin", 6) == 0)
+    read_as = "arcmin";
+  else if (strncmp(word, "arcsec", 6) == 0)
+    read_as = "arcsec";
+  fprintf(outfp, "\nWarning: the grid spacing units \"%s\" (-E) are not known; read as %s\n", units, read_as);
+  snprintf(units, units_size, "%s", read_as);
+}
+
+/*--------------------------------------------------------------------*/
+/*
+ * the map projection with eastings and northings in meters whatever the units
+ * of the projection, which are meters_per_unit meters long
+ */
+static void mbgrid_proj_forward(int verbose, void *pjptr, double meters_per_unit, double lon, double lat, double *easting,
+                                double *northing, int *error) {
+  /* geographic coordinates (no units of length): change of datum */
+  if (meters_per_unit <= 0.0) {
+    *easting = lon;
+    *northing = lat;
+    /* a position without a transformation is placed outside of any grid */
+    if (mb_proj_datum_forward(verbose, pjptr, easting, northing, error) != MB_SUCCESS) {
+      *northing = -91.0;
+      *error = MB_ERROR_NO_ERROR;
+    }
+    return;
+  }
+  mb_proj_forward(verbose, pjptr, lon, lat, easting, northing, error);
+  *easting *= meters_per_unit;
+  *northing *= meters_per_unit;
+}
+
+static void mbgrid_proj_inverse(int verbose, void *pjptr, double meters_per_unit, double easting, double northing, double *lon,
+                                double *lat, int *error) {
+  mb_proj_inverse(verbose, pjptr, easting / meters_per_unit, northing / meters_per_unit, lon, lat, error);
+}
+
+/*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
   int verbose = 0;
@@ -663,11 +791,13 @@ int main(int argc, char **argv) {
             spacing_priority = true;
             optarg[strlen(optarg) - 1] = '\0';
           }
-          const int n = sscanf(optarg, "%lf/%lf/%1023s", &dx_set, &dy_set, units);
-          if (n > 1)
+          if (mbgrid_read_spacing(optarg, &dx_set, &dy_set, units, sizeof(units))) {
             set_spacing = true;
-          if (n < 3)
-            strcpy(units, "meters");
+          }
+          else {
+            fprintf(stdout, "Invalid grid spacing option: --spacing=%s\n\n", optarg);
+            errflg = true;
+          }
         }
         else if (strcmp("algorithm", options[option_index].name) == 0) {
           int tmp;
@@ -845,11 +975,13 @@ int main(int argc, char **argv) {
           spacing_priority = true;
           optarg[strlen(optarg) - 1] = '\0';
         }
-        const int n = sscanf(optarg, "%lf/%lf/%1023s", &dx_set, &dy_set, units);
-        if (n > 1)
+        if (mbgrid_read_spacing(optarg, &dx_set, &dy_set, units, sizeof(units))) {
           set_spacing = true;
-        if (n < 3)
-          strcpy(units, "meters");
+        }
+        else {
+          fprintf(stdout, "Invalid grid spacing option: -E%s\n\n", optarg);
+          errflg = true;
+        }
         break;
       }
       case 'F':
@@ -1121,6 +1253,7 @@ int main(int argc, char **argv) {
   int memclear_error = MB_ERROR_NO_ERROR;
 
   /* if bounds not set get bounds of input data */
+  const bool bounds_from_data = !gbndset;
   if (!gbndset || (!set_spacing && !set_dimensions)) {
     struct mb_info_struct mb_info;
     int formatread = -1;
@@ -1312,6 +1445,45 @@ int main(int argc, char **argv) {
   }
 
   bool use_projection = false;
+  bool use_datum = false; /* output in a geographic datum other than WGS84 */
+  double meters_per_unit = 1.0;
+  char projection_units[MB_NAME_LENGTH] = "meters";
+
+  /* read the units of the grid spacing */
+  if (set_spacing)
+    mbgrid_spacing_units(units, sizeof(units), &dx_set, &dy_set);
+
+  /* a geographic coordinate system given with -J: the grid is in longitude and
+     latitude as without -J, in the datum of that system if it is not WGS84 */
+  if (projection_pars_f && strlen(projection_pars) > 3 && strncmp(projection_pars, "UTM", 3) != 0
+      && strncmp(projection_pars, "LTM", 3) != 0 && strncmp(projection_pars, "ltm", 3) != 0) {
+    if (mb_proj_units(verbose, projection_pars, &meters_per_unit, projection_units, &error) == MB_SUCCESS
+        && meters_per_unit <= 0.0) {
+      projection_pars_f = false;
+      mb_path datum_id = "";
+      if (mb_proj_datum_init(verbose, projection_pars, &pjptr, datum_id, &error) != MB_SUCCESS) {
+        fprintf(outfp, "\nNo transformation from WGS84 to the geographic coordinate system %s is available\n", projection_pars);
+        fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+        mb_memory_clear(verbose, &memclear_error);
+        exit(MB_ERROR_BAD_PARAMETER);
+      }
+      use_datum = pjptr != nullptr;
+      if (use_datum) {
+        snprintf(projection_id, sizeof(projection_id), "%s", datum_id);
+
+        /* bounds taken from the data are in WGS84, those of -R in the output datum */
+        if (bounds_from_data && mb_proj_datum_bounds(verbose, pjptr, true, gbnd, &error) != MB_SUCCESS) {
+          fprintf(outfp, "\nThe data are not inside the area of use of the geographic coordinate system %s\n", projection_id);
+          fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+          mb_memory_clear(verbose, &memclear_error);
+          exit(MB_ERROR_BAD_PARAMETER);
+        }
+      }
+      else
+        meters_per_unit = 1.0;
+    }
+    error = MB_ERROR_NO_ERROR;
+  }
 
   /* deal with projected gridding */
   if (projection_pars_f) {
@@ -1337,7 +1509,7 @@ int main(int argc, char **argv) {
 	  double reference_lat;
       if (sscanf(projection_pars, "LTM%lf/%lf", &reference_lon, &reference_lat) == 2
       		|| sscanf(projection_pars, "ltm%lf/%lf", &reference_lon, &reference_lat) == 2) {
-        strncpy(projection_id, projection_pars, sizeof(projection_id));
+        snprintf(projection_id, sizeof(projection_id), "LTM%s", &projection_pars[3]);
       }
       else {
 		reference_lon = 0.5 * (gbnd[0] + gbnd[1]);
@@ -1360,13 +1532,27 @@ int main(int argc, char **argv) {
       exit(MB_ERROR_BAD_PARAMETER);
     }
 
+    /* get the units of the projection: all calculations are done with eastings
+       and northings in meters, and the output grids are in the units of the
+       projection */
+    if (mb_proj_units(verbose, projection_id, &meters_per_unit, projection_units, &error) != MB_SUCCESS) {
+      fprintf(outfp, "\nOutput projection %s is not a projected coordinate system with units of length\n", projection_id);
+      fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+      mb_memory_clear(verbose, &memclear_error);
+      exit(MB_ERROR_BAD_PARAMETER);
+    }
+
     /* translate lon lat bounds from UTM if required */
     if (gbnd[0] < -360.0 || gbnd[0] > 360.0 || gbnd[1] < -360.0 || gbnd[1] > 360.0 || gbnd[2] < -90.0 || gbnd[2] > 90.0 ||
         gbnd[3] < -90.0 || gbnd[3] > 90.0) {
+      /* bounds given as eastings and northings are in the units of the projection */
+      for (int i = 0; i < 4; i++)
+        gbnd[i] *= meters_per_unit;
+
       /* first point */
       xx = gbnd[0];
       yy = gbnd[2];
-      mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+      mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
       mb_apply_lonflip(verbose, lonflip, &xlon);
       obnd[0] = xlon;
       obnd[1] = xlon;
@@ -1376,7 +1562,7 @@ int main(int argc, char **argv) {
       /* second point */
       xx = gbnd[1];
       yy = gbnd[2];
-      mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+      mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
       mb_apply_lonflip(verbose, lonflip, &xlon);
       obnd[0] = std::min(obnd[0], xlon);
       obnd[1] = std::max(obnd[1], xlon);
@@ -1386,7 +1572,7 @@ int main(int argc, char **argv) {
       /* third point */
       xx = gbnd[0];
       yy = gbnd[3];
-      mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+      mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
       mb_apply_lonflip(verbose, lonflip, &xlon);
       obnd[0] = std::min(obnd[0], xlon);
       obnd[1] = std::max(obnd[1], xlon);
@@ -1396,7 +1582,7 @@ int main(int argc, char **argv) {
       /* fourth point */
       xx = gbnd[1];
       yy = gbnd[3];
-      mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+      mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
       mb_apply_lonflip(verbose, lonflip, &xlon);
       obnd[0] = std::min(obnd[0], xlon);
       obnd[1] = std::max(obnd[1], xlon);
@@ -1415,7 +1601,7 @@ int main(int argc, char **argv) {
       /* first point */
       xlon = obnd[0];
       ylat = obnd[2];
-      mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+      mbgrid_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
       gbnd[0] = xx;
       gbnd[1] = xx;
       gbnd[2] = yy;
@@ -1424,7 +1610,7 @@ int main(int argc, char **argv) {
       /* second point */
       xlon = obnd[1];
       ylat = obnd[2];
-      mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+      mbgrid_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
       gbnd[0] = std::min(gbnd[0], xx);
       gbnd[1] = std::max(gbnd[1], xx);
       gbnd[2] = std::min(gbnd[2], yy);
@@ -1433,7 +1619,7 @@ int main(int argc, char **argv) {
       /* third point */
       xlon = obnd[0];
       ylat = obnd[3];
-      mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+      mbgrid_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
       gbnd[0] = std::min(gbnd[0], xx);
       gbnd[1] = std::max(gbnd[1], xx);
       gbnd[2] = std::min(gbnd[2], yy);
@@ -1442,7 +1628,7 @@ int main(int argc, char **argv) {
       /* fourth point */
       xlon = obnd[1];
       ylat = obnd[3];
-      mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+      mbgrid_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
       gbnd[0] = std::min(gbnd[0], xx);
       gbnd[1] = std::max(gbnd[1], xx);
       gbnd[2] = std::min(gbnd[2], yy);
@@ -1458,8 +1644,34 @@ int main(int argc, char **argv) {
     	shift_lat = shift_y * mtodeglat;
     }
 
-    /* calculate grid properties */
+    /* calculate grid properties: projected coordinates are used in meters, so the
+       spacing is converted to meters, angles with the lengths of a degree of
+       longitude and of latitude at the central latitude of the grid */
     if (set_spacing) {
+      if (strcmp(units, "km") == 0) {
+        dx_set = 1000.0 * dx_set;
+        dy_set = 1000.0 * dy_set;
+      }
+      else if (strcmp(units, "feet") == 0) {
+        /* the foot of a projection in feet (e.g. the US survey foot), or
+           else the international foot */
+        const double foot = meters_per_unit > 0.304 && meters_per_unit < 0.306 ? meters_per_unit : 0.3048;
+        dx_set = foot * dx_set;
+        dy_set = foot * dy_set;
+      }
+      else if (strcmp(units, "meters") != 0) {
+        if (strcmp(units, "arcmin") == 0) {
+          dx_set = dx_set / 60.0;
+          dy_set = dy_set / 60.0;
+        }
+        else if (strcmp(units, "arcsec") == 0) {
+          dx_set = dx_set / 3600.0;
+          dy_set = dy_set / 3600.0;
+        }
+        dx_set = dx_set / mtodeglon;
+        dy_set = dy_set / mtodeglat;
+      }
+      strcpy(units, "meters");
       xdim = lrint((gbnd[1] - gbnd[0]) / dx_set + 1);
       if (dy_set <= 0.0)
         dy_set = dx_set;
@@ -1468,24 +1680,6 @@ int main(int argc, char **argv) {
         gbnd[1] = gbnd[0] + dx_set * (xdim - 1);
         gbnd[3] = gbnd[2] + dy_set * (ydim - 1);
       }
-      if (units[0] == 'M' || units[0] == 'm')
-        strcpy(units, "meters");
-      else if (units[0] == 'K' || units[0] == 'k')
-        strcpy(units, "km");
-      else if (units[0] == 'F' || units[0] == 'f')
-        strcpy(units, "feet");
-      else if (strncmp(units, "arcmin", 6) == 0) {
-        dx_set = dx_set / 60.0;
-        dy_set = dy_set / 60.0;
-        strcpy(units, "degrees");
-      }
-      else if (strncmp(units, "arcsec", 6) == 0) {
-        dx_set = dx_set / 3600.0;
-        dy_set = dy_set / 3600.0;
-        strcpy(units, "degrees");
-      }
-      else
-        strcpy(units, "unknown");
     }
   }
 
@@ -1593,6 +1787,18 @@ int main(int argc, char **argv) {
     exit(MB_ERROR_BAD_PARAMETER);
   }
 
+  /* with a background (-K) the background points are held in arrays first
+     allocated for twice as many points as working grid cells, which must not
+     be more points than the spline interpolation takes */
+  if (grdrasterid != 0 && (double)gxdim * (double)gydim > (double)(MBGRID_ZGRID_POINTS_MAX / 2)) {
+    fprintf(outfp, "\nGrid dimensions too large for a background (-K): %d x %d (working grid %d x %d)\n", xdim, ydim,
+            gxdim, gydim);
+    fprintf(outfp, "With -K a grid can have at most %d cells; use larger cells or leave out -K\n",
+            MBGRID_ZGRID_POINTS_MAX / 2);
+    fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+    exit(MB_ERROR_BAD_PARAMETER);
+  }
+
   /* check that dx == dy for Arc ascii grid output */
   if (gridkind == MBGRID_ARCASCII && fabs(dx - dy) > MBGRID_TINY) {
     fprintf(outfp, "\nArc Ascii grid output (-G4) requires square cells, but grid intervals dx:%f dy:%f differ...\n", dx, dy);
@@ -1669,13 +1875,20 @@ int main(int argc, char **argv) {
     bounds[1] = wbnd[1];
     bounds[2] = wbnd[2];
     bounds[3] = wbnd[3];
+      /* the data are selected in WGS84 */
+    if (use_datum && mb_proj_datum_bounds(verbose, pjptr, false, bounds, &error) != MB_SUCCESS) {
+      fprintf(outfp, "\nThe grid is not inside the area of use of the geographic coordinate system %s\n", projection_id);
+      fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+      mb_memory_clear(verbose, &memclear_error);
+      exit(MB_ERROR_BAD_PARAMETER);
+    }
   }
   /* get min max of lon lat for data input from projected bounds */
   else {
     /* do first point */
     xx = wbnd[0] - 0.05 * (wbnd[1] - wbnd[0]);
     yy = wbnd[2] - 0.05 * (wbnd[3] - wbnd[2]);
-    mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+    mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
     mb_apply_lonflip(verbose, lonflip, &xlon);
     bounds[0] = xlon;
     bounds[1] = xlon;
@@ -1685,7 +1898,7 @@ int main(int argc, char **argv) {
     /* do second point */
     xx = wbnd[1] + 0.05 * (wbnd[1] - wbnd[0]);
     yy = wbnd[2] - 0.05 * (wbnd[3] - wbnd[2]);
-    mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+    mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
     mb_apply_lonflip(verbose, lonflip, &xlon);
     bounds[0] = std::min(bounds[0], xlon);
     bounds[1] = std::max(bounds[1], xlon);
@@ -1695,7 +1908,7 @@ int main(int argc, char **argv) {
     /* do third point */
     xx = wbnd[0] - 0.05 * (wbnd[1] - wbnd[0]);
     yy = wbnd[3] + 0.05 * (wbnd[3] - wbnd[2]);
-    mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+    mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
     mb_apply_lonflip(verbose, lonflip, &xlon);
     bounds[0] = std::min(bounds[0], xlon);
     bounds[1] = std::max(bounds[1], xlon);
@@ -1705,7 +1918,7 @@ int main(int argc, char **argv) {
     /* do fourth point */
     xx = wbnd[1] + 0.05 * (wbnd[1] - wbnd[0]);
     yy = wbnd[3] + 0.05 * (wbnd[3] - wbnd[2]);
-    mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+    mbgrid_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
     mb_apply_lonflip(verbose, lonflip, &xlon);
     bounds[0] = std::min(bounds[0], xlon);
     bounds[1] = std::max(bounds[1], xlon);
@@ -1744,8 +1957,8 @@ int main(int argc, char **argv) {
 
   /* set plot label strings */
   if (use_projection) {
-    snprintf(xlabel, sizeof(xlabel), "Easting (%s)", units);
-    snprintf(ylabel, sizeof(ylabel), "Northing (%s)", units);
+    snprintf(xlabel, sizeof(xlabel), "Easting (%s)", projection_units);
+    snprintf(ylabel, sizeof(ylabel), "Northing (%s)", projection_units);
   }
   else {
     strcpy(xlabel, "Longitude");
@@ -1845,12 +2058,14 @@ int main(int argc, char **argv) {
     fprintf(outfp, "Grid projection: %s\n", projection_id);
     if (use_projection) {
       fprintf(outfp, "Projection ID: %s\n", projection_id);
+      if (meters_per_unit != 1.0)
+        fprintf(outfp, "Projection units: %s (%.12g m)\n", projection_units, meters_per_unit);
     }
     fprintf(outfp, "Grid dimensions: %d %d\n", xdim, ydim);
     fprintf(outfp, "Grid bounds:\n");
     if (use_projection) {
-      fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", gbnd[0], gbnd[1]);
-      fprintf(outfp, "  Northings: %9.4f %9.4f\n", gbnd[2], gbnd[3]);
+      fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", gbnd[0] / meters_per_unit, gbnd[1] / meters_per_unit);
+      fprintf(outfp, "  Northings: %9.4f %9.4f\n", gbnd[2] / meters_per_unit, gbnd[3] / meters_per_unit);
       fprintf(outfp, "  Longitude: %9.4f %9.4f\n", obnd[0], obnd[1]);
       fprintf(outfp, "  Latitude:  %9.4f %9.4f\n", obnd[2], obnd[3]);
     }
@@ -1863,10 +2078,14 @@ int main(int argc, char **argv) {
     fprintf(outfp, "Working grid dimensions: %d %d\n", gxdim, gydim);
     if (use_projection) {
       fprintf(outfp, "Working Grid bounds:\n");
-      fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", wbnd[0], wbnd[1]);
-      fprintf(outfp, "  Northings: %9.4f %9.4f\n", wbnd[2], wbnd[3]);
-      fprintf(outfp, "Easting interval:  %f %s\n", dx, units);
-      fprintf(outfp, "Northing interval: %f %s\n", dy, units);
+      fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", wbnd[0] / meters_per_unit, wbnd[1] / meters_per_unit);
+      fprintf(outfp, "  Northings: %9.4f %9.4f\n", wbnd[2] / meters_per_unit, wbnd[3] / meters_per_unit);
+      fprintf(outfp, "Easting interval:  %f meters\n", dx);
+      fprintf(outfp, "Northing interval: %f meters\n", dy);
+      if (meters_per_unit != 1.0) {
+        fprintf(outfp, "Output Easting interval:  %f %s\n", dx / meters_per_unit, projection_units);
+        fprintf(outfp, "Output Northing interval: %f %s\n", dy / meters_per_unit, projection_units);
+      }
       if (set_spacing) {
         fprintf(outfp, "Specified Easting interval:  %f %s\n", dx_set, units);
         fprintf(outfp, "Specified Northing interval: %f %s\n", dy_set, units);
@@ -2114,7 +2333,9 @@ int main(int argc, char **argv) {
     void *bg_pjptr = nullptr;
     bool bg_projected = false;
     bool bg_same_projection = false;
-    if (bg_gtype == 0) {
+    bool bg_use_datum = false;
+    double bg_meters_per_unit = 1.0;
+    if (bg_gtype >= 0) {
       snprintf(plot_cmd, sizeof(plot_cmd), "gmt grdinfo %s", shell_word(backgroundfile, qpath, sizeof(qpath)));
       if ((rfp = popen(plot_cmd, "r")) != nullptr) {
         char plot_stdout[MB_COMMENT_MAXLINE];
@@ -2129,6 +2350,23 @@ int main(int argc, char **argv) {
         }
         pclose(rfp);
       }
+    }
+    if (bg_gtype == 1) {
+      /* a geographic background grid may be in a datum other than WGS84 */
+      if (strncmp(bg_projection_id, "EPSG:", 5) == 0) {
+        int bg_error = MB_ERROR_NO_ERROR;
+        mb_path bg_datum_id = "";
+        if (mb_proj_datum_init(verbose, bg_projection_id, &bg_pjptr, bg_datum_id, &bg_error) != MB_SUCCESS) {
+          fprintf(outfp, "\nNo transformation from the coordinate system %s of the background grid %s is available\n",
+                  bg_projection_id, backgroundfile);
+          fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+          mb_memory_clear(verbose, &memclear_error);
+          exit(MB_ERROR_BAD_PARAMETER);
+        }
+        bg_use_datum = bg_pjptr != nullptr;
+      }
+    }
+    else if (bg_gtype == 0) {
       if (strlen(bg_projection_id) > 0) {
         int bg_error = MB_ERROR_NO_ERROR;
         if (mb_proj_init(verbose, bg_projection_id, &bg_pjptr, &bg_error) != MB_SUCCESS) {
@@ -2138,18 +2376,39 @@ int main(int argc, char **argv) {
           mb_memory_clear(verbose, &memclear_error);
           exit(MB_ERROR_BAD_PARAMETER);
         }
-        bg_projected = true;
+        char bg_units[MB_NAME_LENGTH] = "";
+        if (mb_proj_units(verbose, bg_projection_id, &bg_meters_per_unit, bg_units, &bg_error) != MB_SUCCESS) {
+          fprintf(outfp, "\nThe projection %s of the background grid %s is not a projected\n"
+                         "or geographic coordinate system\n", bg_projection_id, backgroundfile);
+          fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+          mb_memory_clear(verbose, &memclear_error);
+          exit(MB_ERROR_BAD_PARAMETER);
+        }
+        /* a geographic coordinate system needs no projection */
+        bg_projected = bg_meters_per_unit > 0.0;
+        if (!bg_projected) {
+          mb_proj_free(verbose, &bg_pjptr, &bg_error);
+          mb_path bg_datum_id = "";
+          if (mb_proj_datum_init(verbose, bg_projection_id, &bg_pjptr, bg_datum_id, &bg_error) != MB_SUCCESS) {
+            fprintf(outfp, "\nNo transformation from the coordinate system %s of the background grid %s is available\n",
+                    bg_projection_id, backgroundfile);
+            fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+            mb_memory_clear(verbose, &memclear_error);
+            exit(MB_ERROR_BAD_PARAMETER);
+          }
+          bg_use_datum = bg_pjptr != nullptr;
+        }
 
         /* the background is used without reprojection if its projection maps
            the center of the area to the same place as the output projection
            (the same projection may be named differently, e.g. UTM11N and
-           EPSG:32611) */
-        if (use_projection) {
+           EPSG:32611, or have other units, e.g. EPSG:3452 and EPSG:26982) */
+        if (use_projection && bg_projected) {
           const double lon = 0.5 * (bounds[0] + bounds[1]);
           const double lat = 0.5 * (bounds[2] + bounds[3]);
           double x1, y1, x2, y2;
-          mb_proj_forward(verbose, pjptr, lon, lat, &x1, &y1, &bg_error);
-          mb_proj_forward(verbose, bg_pjptr, lon, lat, &x2, &y2, &bg_error);
+          mbgrid_proj_forward(verbose, pjptr, meters_per_unit, lon, lat, &x1, &y1, &bg_error);
+          mbgrid_proj_forward(verbose, bg_pjptr, bg_meters_per_unit, lon, lat, &x2, &y2, &bg_error);
           bg_same_projection = std::isfinite(x2) && std::isfinite(y2) && fabs(x1 - x2) < 1.0 && fabs(y1 - y2) < 1.0;
         }
       }
@@ -2198,12 +2457,20 @@ int main(int argc, char **argv) {
     /* region and spacing of the resampled background in its own coordinates:
        a geographic background covers the lon lat data bounds; a projected one
        covers those bounds projected (sampled along the edges) into its
-       projection, with the grid spacing in meters */
+       projection, with the grid spacing in the units of that projection */
     double sample_bnd[4];
     double sample_dx, sample_dy;
     if (!bg_projected) {
       for (int i = 0; i < 4; i++)
         sample_bnd[i] = bounds[i];
+      int bg_error = MB_ERROR_NO_ERROR;
+      if (bg_use_datum && mb_proj_datum_bounds(verbose, bg_pjptr, true, sample_bnd, &bg_error) != MB_SUCCESS) {
+        fprintf(outfp, "\nThe area of the output grid is not inside the area of use of the coordinate system %s\n"
+                       "of the background grid %s\n", bg_projection_id, backgroundfile);
+        fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+        mb_memory_clear(verbose, &memclear_error);
+        exit(MB_ERROR_BAD_PARAMETER);
+      }
       sample_dx = use_projection ? dx * mtodeglon : dx;
       sample_dy = use_projection ? dy * mtodeglat : dy;
     }
@@ -2239,8 +2506,8 @@ int main(int argc, char **argv) {
         mb_memory_clear(verbose, &memclear_error);
         exit(MB_ERROR_BAD_PARAMETER);
       }
-      sample_dx = use_projection ? dx : dx / mtodeglon;
-      sample_dy = use_projection ? dy : dy / mtodeglat;
+      sample_dx = (use_projection ? dx : dx / mtodeglon) / bg_meters_per_unit;
+      sample_dy = (use_projection ? dy : dy / mtodeglat) / bg_meters_per_unit;
     }
 
     /* make the region a whole number of sample intervals as GMT requires */
@@ -2286,12 +2553,22 @@ int main(int argc, char **argv) {
         /* size_t freadsize = */ fread(&tlat, sizeof(double), 1, rfp);
         /* freadsize = */ fread(&tvalue, sizeof(double), 1, rfp);
 
-        /* a background in the output projection is used as is; a projected
-           one in another projection is first inverse projected to lon lat */
+        /* a background in the output projection is used as is, in meters; a
+           projected one in another projection is first inverse projected to
+           lon lat */
+        if (bg_same_projection) {
+          tlon *= bg_meters_per_unit;
+          tlat *= bg_meters_per_unit;
+        }
         if (bg_projected && !bg_same_projection) {
           int bg_error = MB_ERROR_NO_ERROR;
           mb_proj_inverse(verbose, bg_pjptr, tlon, tlat, &tlon, &tlat, &bg_error);
           if (!std::isfinite(tlon) || !std::isfinite(tlat))
+            continue;
+        }
+        if (bg_use_datum) {
+          int bg_error = MB_ERROR_NO_ERROR;
+          if (mb_proj_datum_inverse(verbose, bg_pjptr, &tlon, &tlat, &bg_error) != MB_SUCCESS)
             continue;
         }
         if (!bg_same_projection) {
@@ -2303,8 +2580,17 @@ int main(int argc, char **argv) {
             tlon -= 360.0;
           else if (lonflip == 1 && tlon < 0.0)
             tlon += 360.0;
-          if (use_projection)
-            mb_proj_forward(verbose, pjptr, tlon, tlat, &tlon, &tlat, &error);
+          if (use_projection || use_datum)
+            mbgrid_proj_forward(verbose, pjptr, meters_per_unit, tlon, tlat, &tlon, &tlat, &error);
+        }
+        /* the background arrays grow by 10000 points at a time, up to the
+           most points the spline interpolation takes */
+        if (nbackground >= nbackground_alloc && nbackground_alloc > MBGRID_ZGRID_POINTS_MAX - 10000) {
+          fprintf(outfp, "\nThe background has too many points for the interpolation (-K): it takes at most %d\n",
+                  MBGRID_ZGRID_POINTS_MAX);
+          fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+          mb_memory_clear(verbose, &memclear_error);
+          exit(MB_ERROR_BAD_PARAMETER);
         }
 #ifdef USESURFACE
         if (nbackground >= nbackground_alloc) {
@@ -2366,6 +2652,12 @@ int main(int argc, char **argv) {
       if (verbose > 0)
         fprintf(outfp, "Background grid projection %s %s\n", bg_projection_id,
                 bg_same_projection ? "matches the output grid" : "converted to the output grid coordinates");
+      int bg_error = MB_ERROR_NO_ERROR;
+      mb_proj_free(verbose, &bg_pjptr, &bg_error);
+    }
+    else if (bg_use_datum) {
+      if (verbose > 0)
+        fprintf(outfp, "Background grid coordinate system %s converted to the output grid coordinates\n", bg_projection_id);
       int bg_error = MB_ERROR_NO_ERROR;
       mb_proj_free(verbose, &bg_pjptr, &bg_error);
     }
@@ -2593,11 +2885,11 @@ int main(int argc, char **argv) {
                 error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
-                mb_proj_forward(verbose, pjptr, navlon, navlat, &navlon, &navlat, &error);
+              if (use_projection || use_datum) {
+                mbgrid_proj_forward(verbose, pjptr, meters_per_unit, navlon, navlat, &navlon, &navlat, &error);
                 for (ib = 0; ib < beams_bath; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -2951,11 +3243,11 @@ int main(int argc, char **argv) {
 							}
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
-                mb_proj_forward(verbose, pjptr, navlon, navlat, &navlon, &navlat, &error);
+              if (use_projection || use_datum) {
+                mbgrid_proj_forward(verbose, pjptr, meters_per_unit, navlon, navlat, &navlon, &navlat, &error);
                 for (ib = 0; ib < beams_bath; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -3425,11 +3717,11 @@ int main(int argc, char **argv) {
                             }
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
-                mb_proj_forward(verbose, pjptr, navlon, navlat, &navlon, &navlat, &error);
+              if (use_projection || use_datum) {
+                mbgrid_proj_forward(verbose, pjptr, meters_per_unit, navlon, navlat, &navlon, &navlat, &error);
                 for (ib = 0; ib < beams_bath; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -3877,10 +4169,10 @@ int main(int argc, char **argv) {
                 error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_bath; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -3955,10 +4247,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_AMPLITUDE && error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_amp; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -4033,10 +4325,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_SIDESCAN && error == MB_ERROR_NO_ERROR) {
 
               /* reproject pixel positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < pixels_ss; ib++)
                   if (ss[ib] > MB_SIDESCAN_NULL)
-                    mb_proj_forward(verbose, pjptr, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
               }
 
               /* deal with data */
@@ -4158,8 +4450,8 @@ int main(int argc, char **argv) {
 					}
 
           /* reproject data positions if necessary */
-          if (use_projection)
-            mb_proj_forward(verbose, pjptr, tlon, tlat, &tlon, &tlat, &error);
+          if (use_projection || use_datum)
+            mbgrid_proj_forward(verbose, pjptr, meters_per_unit, tlon, tlat, &tlon, &tlat, &error);
 
           /* get position in grid */
           ix = (tlon - wbnd[0] + 0.5 * dx) / dx;
@@ -4377,8 +4669,13 @@ int main(int argc, char **argv) {
         mb_memory_clear(verbose, &memclear_error);
         exit(MB_ERROR_BAD_PARAMETER);
       }
-      const double pgrid_x0 = pgrid_xmin + 0.5 * pgrid_reg_x * pgrid_dx;
-      const double pgrid_y0 = pgrid_ymin + 0.5 * pgrid_reg_y * pgrid_dy;
+      double pgrid_x0 = pgrid_xmin + 0.5 * pgrid_reg_x * pgrid_dx;
+      double pgrid_y0 = pgrid_ymin + 0.5 * pgrid_reg_y * pgrid_dy;
+
+      /* the coordinates of a projected surface are converted to meters, from
+         the units of the output projection unless the surface has another
+         name for the same projection, possibly with other units */
+      double pgrid_meters_per_unit = meters_per_unit;
 
       /* projected grids: the projection of the surface must map the center
          of the area to the same place as the output projection (the same
@@ -4387,23 +4684,75 @@ int main(int argc, char **argv) {
         void *pgrid_pjptr = nullptr;
         int pgrid_error = MB_ERROR_NO_ERROR;
         bool same = false;
-        if (mb_proj_init(verbose, pgrid_id, &pgrid_pjptr, &pgrid_error) == MB_SUCCESS) {
+        double pgrid_factor = 1.0;
+        char pgrid_units[MB_NAME_LENGTH] = "";
+        if (mb_proj_units(verbose, pgrid_id, &pgrid_factor, pgrid_units, &pgrid_error) == MB_SUCCESS
+            && pgrid_factor > 0.0
+            && mb_proj_init(verbose, pgrid_id, &pgrid_pjptr, &pgrid_error) == MB_SUCCESS) {
           const double lon = 0.5 * (bounds[0] + bounds[1]);
           const double lat = 0.5 * (bounds[2] + bounds[3]);
           double x1, y1, x2, y2;
-          mb_proj_forward(verbose, pjptr, lon, lat, &x1, &y1, &pgrid_error);
-          mb_proj_forward(verbose, pgrid_pjptr, lon, lat, &x2, &y2, &pgrid_error);
+          mbgrid_proj_forward(verbose, pjptr, meters_per_unit, lon, lat, &x1, &y1, &pgrid_error);
+          mbgrid_proj_forward(verbose, pgrid_pjptr, pgrid_factor, lon, lat, &x2, &y2, &pgrid_error);
           same = std::isfinite(x2) && std::isfinite(y2) && fabs(x1 - x2) < 1.0 && fabs(y1 - y2) < 1.0;
           mb_proj_free(verbose, &pgrid_pjptr, &pgrid_error);
         }
-        if (!same)
+        if (same)
+          pgrid_meters_per_unit = pgrid_factor;
+        else
           fprintf(outfp, "\nWarning: the predicted surface %s is in projection %s, the output grid in %s;\n"
                          "the surface coordinates are used as if they were in %s\n",
                   cube.prediction_file, pgrid_id, projection_id, projection_id);
       }
+      if (use_projection) {
+        pgrid_x0 *= pgrid_meters_per_unit;
+        pgrid_y0 *= pgrid_meters_per_unit;
+        pgrid_dx *= pgrid_meters_per_unit;
+        pgrid_dy *= pgrid_meters_per_unit;
+      }
       const double sign = datatype == MBGRID_DATA_TOPOGRAPHY ? -1.0 : 1.0;
-      mb_cube_sample_grid(verbose, pgrid, pgrid_nx, pgrid_ny, pgrid_x0, pgrid_y0, pgrid_dx, pgrid_dy, pgrid_nodata, sign,
-                          gxdim, gydim, wbnd[0], wbnd[2], dx, dy, (float)NO_DATA_FLAG, pred_depth, &error);
+
+      /* geographic grids: the surface may be in another datum than the output grid */
+      void *pgrid_datum = nullptr;
+      mb_path pgrid_datum_id = "EPSG:4326";
+      if (!use_projection && strlen(pgrid_id) > 0) {
+        double pgrid_bnd[4] = {bounds[0], bounds[1], bounds[2], bounds[3]};
+        int pgrid_error = MB_ERROR_NO_ERROR;
+        if (mb_proj_datum_init(verbose, pgrid_id, &pgrid_datum, pgrid_datum_id, &pgrid_error) != MB_SUCCESS
+            || (pgrid_datum != nullptr
+                && mb_proj_datum_bounds(verbose, pgrid_datum, true, pgrid_bnd, &pgrid_error) != MB_SUCCESS)) {
+          fprintf(outfp, "\nThe coordinate system %s of the predicted surface %s cannot be used for the area of the grid\n",
+                  pgrid_id, cube.prediction_file);
+          fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+          mb_memory_clear(verbose, &memclear_error);
+          exit(MB_ERROR_BAD_PARAMETER);
+        }
+      }
+      if (!use_projection && strcmp(pgrid_datum_id, use_datum ? projection_id : "EPSG:4326") != 0) {
+        for (int i = 0; i < gxdim; i++)
+          for (int j = 0; j < gydim; j++) {
+            double node_lon = wbnd[0] + i * dx;
+            double node_lat = wbnd[2] + j * dy;
+            int node_error = MB_ERROR_NO_ERROR;
+            int node_status = MB_SUCCESS;
+            if (use_datum)
+              node_status = mb_proj_datum_inverse(verbose, pjptr, &node_lon, &node_lat, &node_error);
+            if (node_status == MB_SUCCESS && pgrid_datum != nullptr)
+              node_status = mb_proj_datum_forward(verbose, pgrid_datum, &node_lon, &node_lat, &node_error);
+            pred_depth[i * gydim + j] = (float)NO_DATA_FLAG;
+            if (node_status == MB_SUCCESS)
+              mb_cube_sample_grid(verbose, pgrid, pgrid_nx, pgrid_ny, pgrid_x0, pgrid_y0, pgrid_dx, pgrid_dy, pgrid_nodata,
+                                  sign, 1, 1, node_lon, node_lat, dx, dy, (float)NO_DATA_FLAG, &pred_depth[i * gydim + j],
+                                  &error);
+          }
+      }
+      else
+        mb_cube_sample_grid(verbose, pgrid, pgrid_nx, pgrid_ny, pgrid_x0, pgrid_y0, pgrid_dx, pgrid_dy, pgrid_nodata, sign,
+                            gxdim, gydim, wbnd[0], wbnd[2], dx, dy, (float)NO_DATA_FLAG, pred_depth, &error);
+      if (pgrid_datum != nullptr) {
+        int pgrid_error = MB_ERROR_NO_ERROR;
+        mb_proj_free(verbose, &pgrid_datum, &pgrid_error);
+      }
       mb_freed(verbose, __FILE__, __LINE__, (void **)&pgrid, &error);
       if (cube_predict(pred_depth) == 0)
         fprintf(outfp, "Warning: the predicted surface %s covers no node of the grid\n", cube.prediction_file);
@@ -4588,10 +4937,10 @@ int main(int argc, char **argv) {
               if (error == MB_ERROR_NO_ERROR) {
 
                 /* reproject beam positions if necessary */
-                if (use_projection) {
+                if (use_projection || use_datum) {
                   for (ib = 0; ib < beams_bath; ib++)
                     if (mb_beam_ok(beamflag[ib]))
-                      mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                      mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                       &error);
                 }
 
@@ -4691,8 +5040,9 @@ int main(int argc, char **argv) {
             }
 
             /* reproject data positions if necessary */
+            if (use_projection || use_datum)
+              mbgrid_proj_forward(verbose, pjptr, meters_per_unit, tlon, tlat, &tlon, &tlat, &error);
             if (use_projection) {
-              mb_proj_forward(verbose, pjptr, tlon, tlat, &tlon, &tlat, &error);
               xx = tlon - wbnd[0];
               yy = tlat - wbnd[2];
             }
@@ -5003,10 +5353,10 @@ int main(int argc, char **argv) {
                 error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_bath; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -5116,10 +5466,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_AMPLITUDE && error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_amp; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -5223,10 +5573,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_SIDESCAN && error == MB_ERROR_NO_ERROR) {
 
               /* reproject pixel positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < pixels_ss; ib++)
                   if (ss[ib] > MB_SIDESCAN_NULL)
-                    mb_proj_forward(verbose, pjptr, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
               }
 
               /* deal with data */
@@ -5360,8 +5710,8 @@ int main(int argc, char **argv) {
 					}
         
           /* reproject data positions if necessary */
-          if (use_projection)
-            mb_proj_forward(verbose, pjptr, tlon, tlat, &tlon, &tlat, &error);
+          if (use_projection || use_datum)
+            mbgrid_proj_forward(verbose, pjptr, meters_per_unit, tlon, tlat, &tlon, &tlat, &error);
 
           /* get position in grid */
           ix = (tlon - wbnd[0] + 0.5 * dx) / dx;
@@ -5653,10 +6003,10 @@ int main(int argc, char **argv) {
                 error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_bath; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -5732,10 +6082,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_AMPLITUDE && error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_amp; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -5809,10 +6159,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_SIDESCAN && error == MB_ERROR_NO_ERROR) {
 
               /* reproject pixel positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < pixels_ss; ib++)
                   if (ss[ib] > MB_SIDESCAN_NULL)
-                    mb_proj_forward(verbose, pjptr, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
               }
 
               /* deal with data */
@@ -6063,10 +6413,10 @@ int main(int argc, char **argv) {
                 error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_bath; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -6155,10 +6505,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_AMPLITUDE && error == MB_ERROR_NO_ERROR) {
 
               /* reproject beam positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < beams_amp; ib++)
                   if (mb_beam_ok(beamflag[ib]))
-                    mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
                                     &error);
               }
 
@@ -6244,10 +6594,10 @@ int main(int argc, char **argv) {
             else if (datatype == MBGRID_DATA_SIDESCAN && error == MB_ERROR_NO_ERROR) {
 
               /* reproject pixel positions if necessary */
-              if (use_projection) {
+              if (use_projection || use_datum) {
                 for (ib = 0; ib < pixels_ss; ib++)
                   if (ss[ib] > MB_SIDESCAN_NULL)
-                    mb_proj_forward(verbose, pjptr, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
+                    mbgrid_proj_forward(verbose, pjptr, meters_per_unit, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
               }
 
               /* deal with data */
@@ -6394,17 +6744,23 @@ int main(int argc, char **argv) {
 
   /* if clip set do smooth interpolation */
   if (clipmode != MBGRID_INTERP_NONE && clip > 0 && nbinset > 0) {
-    /* set up data vector */
-    if (setborder)
-      ndata = 2 * gxdim + 2 * gydim - 2;
-    else
-      ndata = 8;
+    /* set up data vector, counting in long long as the count may not fit in an int */
+    long long npoints = setborder ? 2LL * gxdim + 2LL * gydim - 2 : 8;
     for (int i = 0; i < gxdim; i++)
       for (int j = 0; j < gydim; j++) {
         kgrid = i * gydim + j;
         if (grid[kgrid] < clipvalue)
-          ndata++;
+          npoints++;
       }
+    if (npoints > MBGRID_ZGRID_POINTS_MAX) {
+      fprintf(outfp, "\nToo many points for the spline interpolation (-C): %lld\n", npoints);
+      fprintf(outfp, "The spline interpolation takes at most %d points (filled cells and border points);\n"
+                     "use larger cells or leave out -C\n", MBGRID_ZGRID_POINTS_MAX);
+      fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+      mb_memory_clear(verbose, &memclear_error);
+      exit(MB_ERROR_BAD_PARAMETER);
+    }
+    ndata = (int)npoints;
 
 #ifdef USESURFACE
     /* allocate and initialize sgrid */
@@ -6952,6 +7308,14 @@ int main(int argc, char **argv) {
     gbnd[3] += shift_y * mtodeglat;
   }
 
+  /* convert projected bounds and cell sizes from meters to the units of the projection */
+  if (use_projection) {
+    for (int i = 0; i < 4; i++)
+      gbnd[i] /= meters_per_unit;
+    dx /= meters_per_unit;
+    dy /= meters_per_unit;
+  }
+
   /* write first output file */
   if (verbose > 0)
     fprintf(outfp, "\nOutputting results...\n");
@@ -7175,7 +7539,7 @@ int main(int argc, char **argv) {
   mb_freed(verbose, __FILE__, __LINE__, (void **)&cube_strength, &error);
 
   /* deallocate projection */
-  if (use_projection)
+  if (use_projection || use_datum)
     /* proj_status = */ mb_proj_free(verbose, &(pjptr), &error);
 
   /* run mbm_grdplot */

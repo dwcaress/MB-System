@@ -59,11 +59,14 @@
  *   Metal modes also check (7d2) the compute splatting of the 3D soundings
  *   at 1 and 2 physical pixels: when it is used, the splat shaders' block,
  *   the splat path's resources and what it cannot make, and the splats
- *   against points.
+ *   against points. The model and Null modes also check that late frames
+ *   which other causes explain cost a drag no detail, and the memory the
+ *   terrain may take.
  *   mbview_qt_rhi_test --display [--3d] [--save file] [grid]   a map window
  *        drawn with QRhi (needs a display, not in ctest): waits for the first
  *        frames, grabs the view, picks with the mouse, shows and hides the
- *        failure label, closes the window; with the profile of a two-point
+ *        failure label, draws again by itself after a frame without the
+ *        memory it wanted, closes the window; with the profile of a two-point
  *        pick (its frame's width at the view's ratio, the width cap, also
  *        for a view wider than it at a frame, its picture against the
  *        offscreen renderer's) and the 3D soundings in a dock of a main
@@ -196,6 +199,7 @@
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <malloc/malloc.h>
+#include <unistd.h>
 #endif
 
 extern "C" {
@@ -224,6 +228,7 @@ extern "C" {
 #include "mbvq_axes.h"
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
+#include "mbvq_choice.h"
 #include "mbvq_profile.h"
 #include "mbvq_rhi.h"
 #include "mbvq_rhi_frame.h"
@@ -1397,6 +1402,216 @@ void model_drag_budget() {
   plan_frame(frame, plan, view_options());
   mbvq_c_view(instance, MBVQ_VIEW_DISPLAY_2D, true);
   close_instance(instance);
+}
+
+/* The memory budget a computer starts with (cache_budget_for): 512 MB, on
+   Apple Silicon an eighth of the memory beyond 4 GB where that is more. */
+void model_cache_budget() {
+  const uint64_t gb = static_cast<uint64_t>(1) << 30;
+  const size_t least = rhi::kCacheBudget;
+  std::string budgets;
+  bool exact = true, grows = true;
+  const std::vector<std::pair<int, int>> computers = {{0, 512},   {4, 512},   {8, 512},   {16, 1536},
+                                                      {24, 2560}, {36, 4096}, {128, 15872}};
+  for (const std::pair<int, int> &c : computers) {
+    const size_t budget = rhi::cache_budget_for(c.first * gb);
+    exact = exact && (sizeof(size_t) < 8 || budget == static_cast<size_t>(c.second) << 20);
+    budgets += (budgets.empty() ? "" : ", ") + std::to_string(c.first) + " GB: " + std::to_string(budget >> 20) + " MB";
+  }
+  for (uint64_t m = 0; m < 600; m++) {
+    const size_t budget = rhi::cache_budget_for(m * gb);
+    grows = grows && budget >= least && rhi::cache_budget_for((m + 1) * gb) >= budget;
+  }
+  grows = grows && rhi::cache_budget_for(std::numeric_limits<uint64_t>::max()) >= least;
+  check(exact && grows, "the terrain's memory budget follows the computer's memory where the GPU shares it (" +
+                            budgets + "), never under 512 MB");
+
+  /* this computer's, which the process starts with */
+  uint64_t memory = 0;
+#if defined(__APPLE__)
+  if (mbvq::this_platform() == mbvq::Platform::AppleSilicon)
+    memory = static_cast<uint64_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+#endif
+  check(mbvq::cache_budget() == rhi::cache_budget_for(memory),
+        "the process starts with this computer's budget: " + std::to_string(mbvq::cache_budget() >> 20) + " MB" +
+            (memory > 0 ? " of " + std::to_string(memory >> 30) + " GB (Apple Silicon)" : ""));
+
+  /* a level's buffers that cannot be made: 512 MB from then on, once, and
+     the other maps shown are asked for a frame */
+  const size_t budget = mbvq::cache_budget();
+  int by_asked = 0, shown_asked = 0, hidden_asked = 0;
+  rhi::TerrainPlan by, shown, hidden;
+  by.set_evicted_callback([&by_asked] { by_asked++; });
+  shown.set_evicted_callback([&shown_asked] { shown_asked++; });
+  hidden.set_evicted_callback([&hidden_asked] { hidden_asked++; });
+  by.set_visible(true);
+  shown.set_visible(true);
+  hidden.set_visible(false);
+  mbvq::set_cache_budget(3 * least);
+  const bool lowered = rhi::lower_cache_budget(&by);
+  const size_t after = mbvq::cache_budget();
+  const bool again = rhi::lower_cache_budget(&by);
+  mbvq::set_cache_budget(least / 2);
+  const bool small = rhi::lower_cache_budget(&by);
+  const size_t kept = mbvq::cache_budget();
+  mbvq::set_cache_budget(budget);
+  check(lowered && after == least && !again && !small && kept == least / 2 && by_asked == 0 && shown_asked == 1 &&
+            hidden_asked == 0,
+        "a budget above 512 MB is lowered to it once where a level's buffers cannot be made, a smaller one is kept; "
+        "the other map shown is asked for a frame (" + std::to_string(shown_asked) + "), a hidden one (" +
+            std::to_string(hidden_asked) + ") and the map itself (" + std::to_string(by_asked) + ") are not");
+}
+
+/* What one late frame, or a few, must not do: cost the drag its detail until
+   the button's release. The costs of the drag budget (DragCosts) and the
+   GPU-time fallback, on made-up frames and on the times of two drags that
+   lost their detail (em122_ref 797 x 1065 nodes and an AUV grid with 1,000
+   GIS lines, M3 Max at 120 Hz, 22 December 2026). */
+void model_late_frames() {
+  using rhi::GpuFallback;
+  /* the costs: the last two frames' least, a level's own once it has two */
+  rhi::DragCosts c;
+  const double none = c.of();
+  c.frame(-1, 3.0);
+  const double still = c.of(0);
+  c.start();
+  c.frame(0, 20.0);
+  const double one_late = c.of(0);
+  c.frame(0, 18.0);
+  c.add(2.0);
+  const double two_late = c.of(0), other = c.of(1);
+  c.frame(1, 4.0);
+  const double own = c.of(0), coarser = c.of(1), any = c.of();
+  c.start();
+  const double restarted = c.of(0);
+  check(none == 0.0 && still == 3.0 && one_late == 3.0 && two_late == 20.0 && other == 20.0 && own == 20.0 &&
+            coarser == 4.0 && any == 4.0 && restarted == 4.0,
+        "a drag's costs: one late frame (20 ms after 3) counts " + text("%g", one_late) +
+            " ms, a second at the level " + text("%g", two_late) + " ms, with its way to the window; the level keeps "
+            "that after a quick frame at a coarser one (" + text("%g", own) + " ms), until the next drag (" +
+            text("%g", restarted) + " ms)");
+  rhi::DragCosts long_drag;
+  long_drag.start();
+  for (int f = 0; f < 5; f++)
+    long_drag.frame(0, 3.0);
+  int late = 0;
+  while (long_drag.of(0) < 20.0 && late < 100) {
+    long_drag.frame(0, 20.0);
+    long_drag.frame(1, 3.0);
+    late++;
+  }
+  check(late == rhi::kDragCosts, "a level that turns slow in mid-drag has its cost after " + std::to_string(late) +
+                                     " slow frames, a level slow from the start after 2");
+
+  /* the exaggeration drag: its 60 frames' costs; stride 1 needs 6.7 ms */
+  const double costs[] = {2.8,  5.0,  4.0, 3.8, 3.7,  2.8,  2.7,  2.5,  16.3, 7.3, 3.6, 16.9, 6.9, 4.5, 2.1,
+                          1.8,  1.8,  1.8, 2.9, 3.1,  1.7,  2.8,  1.9,  2.9,  1.7, 1.8, 1.9,  3.2, 2.1, 4.4,
+                          13.8, 12.6, 12.6, 20.4, 14.9, 2.2, 1.6, 1.5, 1.5, 1.5, 1.5, 1.4, 1.6, 1.6, 1.9,
+                          1.6,  1.7,  1.5, 1.5, 1.5,  1.7,  1.6,  1.6,  1.6,  1.3, 1.7, 1.5,  1.7, 1.6, 2.5};
+  rhi::DragCosts drag;
+  drag.start();
+  int full = 0;
+  std::string strides;
+  for (const double cost : costs) {
+    const int level = rhi::drag_budget_ms(drag.of(0)) >= 6.7 ? 0 : 1;
+    full += level == 0;
+    strides += std::to_string(rhi::level_stride(level));
+    drag.frame(level, cost);
+  }
+  check(full == 56 && strides.back() == '1',
+        "an exaggeration drag with two late frames and five in a row draws " + std::to_string(full) +
+            " of 60 frames at stride 1, coarser only from the third of the five on (" + strides + ")");
+
+  /* the GPU-time fallback: a level drawn in time first, as a wait or as a
+     total; a finer level's time counts for a coarser one, not the other way
+     round, nor what another zoom drew */
+  const auto slow_until_marked = [](GpuFallback *g, int level, int zoom) {
+    int n = 0;
+    while ((g->marks(zoom) >> level & 1u) == 0 && n < 100) {
+      g->frame(level, 10.0, 16.0, false, zoom);
+      n++;
+    }
+    return n;
+  };
+  GpuFallback fresh(4), quick(4), under(4), finer(4), coarse(4), zoomed(4), busy(4), broken(4), again(4);
+  const int from_start = slow_until_marked(&fresh, 0, 0);
+  quick.frame(0, 3.0, 18.0);
+  const int after_quick = slow_until_marked(&quick, 0, 0);
+  under.frame(0, 12.0, 14.0);
+  const int after_under = slow_until_marked(&under, 0, 0);
+  finer.frame(0, 2.0, 5.0);
+  const int after_finer = slow_until_marked(&finer, 1, 0);
+  coarse.frame(1, 2.0, 5.0);
+  const int after_coarser = slow_until_marked(&coarse, 0, 0);
+  zoomed.frame(0, 2.0, 5.0, false, 1);
+  const int after_zoom = slow_until_marked(&zoomed, 0, 0);
+  /* the CPU fills the frame, and the wait is long: it says nothing */
+  busy.frame(0, 10.0, 40.0);
+  const int after_busy = slow_until_marked(&busy, 0, 0);
+  /* seven late frames, one in time, seven more */
+  for (int f = 0; f < 16; f++)
+    broken.frame(0, f % 8 == 0 ? 2.0 : 10.0, f % 8 == 0 ? 5.0 : 16.0);
+  /* the next press knows it still, until the level is marked */
+  again.frame(0, 2.0, 5.0);
+  again.start();
+  const int after_start = slow_until_marked(&again, 0, 0);
+  again.start();
+  const int after_mark = slow_until_marked(&again, 0, 0);
+  const int few = rhi::kGpuSlowFrames, many = rhi::kGpuDoubtFrames;
+  check(from_start == few && after_quick == many && after_under == many && after_finer == many &&
+            after_coarser == few && after_zoom == few && after_busy == few && broken.marks() == 0u &&
+            after_start == many && after_mark == few,
+        "GPU-slow frames in a row that mark a level: " + std::to_string(from_start) + " from the press's start; " +
+            std::to_string(after_quick) + " where the press drew it with a short wait before, " +
+            std::to_string(after_under) + " within the mark, " + std::to_string(after_finer) +
+            " a finer one in time; " + std::to_string(after_coarser) + " after a coarser one, " +
+            std::to_string(after_zoom) + " after another zoom's, " + std::to_string(after_busy) +
+            " after a frame the CPU filled; " + std::to_string(after_start) + " in the next press, " +
+            std::to_string(after_mark) + " in the one after, once the level was marked");
+
+  /* where the present is measured, a frame passed over for the lag says
+     nothing either: its wait is that of the frames before the step */
+  GpuFallback lagging(4);
+  rhi::GpuInput in_time = rhi::gpu_input(rhi::GpuMeasure::Present, 0.0, 5.0, 8.0, -1.0, -1.0, 60.0);
+  rhi::GpuInput slow_frame = rhi::gpu_input(rhi::GpuMeasure::Present, 0.0, 40.0, 40.1, -1.0, -1.0, 60.0);
+  lagging.frame(1, slow_frame);
+  for (int f = 0; f < rhi::kGpuPresentLag; f++)
+    lagging.frame(0, in_time);
+  const auto slow_presents = [&slow_frame](GpuFallback *g) {
+    int n = 0;
+    while ((g->marks() & 1u) == 0 && n < 100) {
+      g->frame(0, slow_frame);
+      n++;
+    }
+    return n;
+  };
+  const int after_lag = slow_presents(&lagging);
+  /* nor do a press's first frames, which find an empty queue */
+  GpuFallback first(4), later(4);
+  for (int f = 0; f < rhi::kGpuPresentLag; f++)
+    first.frame(0, in_time);
+  const int after_first = slow_presents(&first);
+  for (int f = 0; f <= rhi::kGpuPresentLag; f++)
+    later.frame(0, in_time);
+  const int after_later = slow_presents(&later);
+  /* the recorded waits and totals: the orbit's first frames, and the
+     exaggeration's from the 25th on */
+  GpuFallback orbit(4), exaggerate(4);
+  for (const std::pair<double, double> &f : std::vector<std::pair<double, double>>{
+           {3.7, 10.1}, {3.1, 8.0}, {4.8, 16.9}, {4.1, 16.8}, {6.0, 14.8}, {5.9, 15.0}, {4.0, 9.9}, {3.5, 9.5}})
+    orbit.frame(0, f.first, f.second);
+  for (const std::pair<double, double> &f :
+       std::vector<std::pair<double, double>>{{1.2, 2.8}, {1.2, 3.2}, {1.4, 3.8}, {2.4, 4.7}, {1.4, 4.2}, {4.0, 5.4},
+                                              {13.4, 14.8}, {12.1, 13.6}, {12.1, 13.6}, {19.8, 21.4}, {14.2, 16.0},
+                                              {1.0, 4.2}})
+    exaggerate.frame(1, f.first, f.second);
+  check(after_lag == few && after_first == few && after_later == many,
+        "where the present is measured, the frames in time after a step (" + std::to_string(after_lag) +
+            " slow frames mark the level then) and at a press's start (" + std::to_string(after_first) +
+            ") say nothing, a third one does (" + std::to_string(after_later) + ")");
+  check(orbit.marks() == 0u && exaggerate.marks() == 0u,
+        "an orbit with four late frames in a row and an exaggeration with five keep their level (marks " +
+            std::to_string(orbit.marks()) + " and " + std::to_string(exaggerate.marks()) + ")");
 }
 
 /* 7c-1: the rule of the GPU-time fallback (GpuFallback), and the APIs on
@@ -4651,6 +4866,605 @@ void model_map_6c() {
 }
 
 /*--------------------------------------------------------------------*/
+/* The batch kept while the mouse only moves the camera (MapFrame::keep) */
+
+/* where two batches differ in what a renderer reads of them, number by
+   number; empty where they do not */
+std::string batch_difference(const struct mbv_draw_batch &a, const struct mbv_draw_batch &b) {
+  if (a.failed || b.failed)
+    return "a batch without memory";
+  if (a.num_commands != b.num_commands || a.num_vertices != b.num_vertices || a.num_shapes != b.num_shapes ||
+      a.num_instances != b.num_instances)
+    return std::to_string(a.num_commands) + " against " + std::to_string(b.num_commands) + " commands, " +
+           std::to_string(a.num_vertices) + " against " + std::to_string(b.num_vertices) + " vertices, " +
+           std::to_string(a.num_shapes) + " against " + std::to_string(b.num_shapes) + " shapes, " +
+           std::to_string(a.num_instances) + " against " + std::to_string(b.num_instances) + " markers";
+  for (int c = 0; c < a.num_commands; c++) {
+    const struct mbv_draw_command &p = a.commands[c], &q = b.commands[c];
+    if (p.kind != q.kind || p.primitive != q.primitive || p.first != q.first || p.count != q.count ||
+        p.line_width != q.line_width || p.point_size != q.point_size || p.stipple != q.stipple ||
+        p.stipple_factor != q.stipple_factor || p.stipple_pattern != q.stipple_pattern ||
+        p.depth_test != q.depth_test || p.camera != q.camera)
+      return "command " + std::to_string(c);
+  }
+  for (int v = 0; v < a.num_vertices; v++)
+    if (std::memcmp(&a.vertices[v], &b.vertices[v], sizeof(struct mbv_draw_vertex)) != 0)
+      return "vertex " + std::to_string(v);
+  for (int i = 0; i < a.num_instances; i++)
+    if (std::memcmp(&a.instances[i], &b.instances[i], sizeof(struct mbv_draw_instance)) != 0)
+      return "marker " + std::to_string(i);
+  for (int s = 0; s < a.num_shapes; s++) {
+    const struct mbv_draw_shape &p = a.shapes[s], &q = b.shapes[s];
+    if (p.list != q.list || p.kind != q.kind || p.outer != q.outer || p.inner != q.inner || p.slices != q.slices ||
+        p.ring_slices != q.ring_slices || p.stacks != q.stacks ||
+        !std::equal(p.ring_color, p.ring_color + 3, q.ring_color))
+      return "shape " + std::to_string(s);
+  }
+  return "";
+}
+
+/* the radii of a batch's marker shapes */
+std::vector<double> shape_radii(const struct mbv_draw_batch &batch) {
+  std::vector<double> radii;
+  for (int s = 0; s < batch.num_shapes; s++)
+    radii.push_back(batch.shapes[s].outer);
+  return radii;
+}
+
+/* the commands a batch has in the group of an overlay (MBV_DRAW_GROUP_*) */
+int group_commands(const struct mbv_draw_batch &batch, int group) {
+  int commands = 0;
+  bool inside = false;
+  for (int c = 0; c < batch.num_commands; c++) {
+    if (batch.commands[c].kind == MBV_DRAW_GROUP)
+      inside = batch.commands[c].primitive == group;
+    else if (inside)
+      commands++;
+  }
+  return commands;
+}
+
+/* one or more of every layer the core draws over the synthetic grid: sites,
+   a route, a track of navigation with its swath bounds, a vector, and GIS
+   lines, areas and points. The maps share them, and the last one closed
+   takes them with it. */
+bool add_layers(size_t instance) {
+  int error = MB_ERROR_NO_ERROR;
+  bool added = true;
+  double lon[3] = {10.05, 10.15, 10.1}, lat[3] = {54.05, 54.1, 54.12}, z[3] = {-1000.0, -1100.0, -900.0};
+  int color[3] = {MBV_COLOR_RED, MBV_COLOR_BLUE, MBV_COLOR_GREEN}, size[3] = {1, 2, 1};
+  mb_path names[3] = {"a", "b", "c"};
+  added = mbview_addsites(0, instance, 2, lon, lat, z, color, size, names, &error) == MB_SUCCESS && added;
+  mbview_enableviewsites(0, instance, &error);
+  int waypoints[3] = {MBV_ROUTE_WAYPOINT_SIMPLE, MBV_ROUTE_WAYPOINT_TRANSIT, MBV_ROUTE_WAYPOINT_SIMPLE};
+  char route_name[] = "route";
+  int route = 0;
+  added = mbview_addroute(0, instance, 3, lon, lat, waypoints, MBV_COLOR_RED, 2, 0, route_name, &route, &error) ==
+              MB_SUCCESS && added;
+  mbview_enableviewroutes(0, instance, &error);
+
+  constexpr int kPoints = 60;
+  std::vector<double> v[10];
+  std::vector<double> data;
+  for (int k = 0; k < kPoints; k++) {
+    const double x = 10.02 + 0.0026 * k, y = 54.03 + 0.0014 * k;
+    const double values[10] = {1.6e9 + 10.0 * k, x, y, 0.0, 60.0, 8.0, x - 0.004, y + 0.006, x + 0.004, y - 0.006};
+    for (int c = 0; c < 10; c++)
+      v[c].push_back(values[c]);
+    data.push_back(k / static_cast<double>(kPoints));
+  }
+  std::vector<unsigned int> zero(kPoints, 0);
+  mb_path nav_name = "nav", nav_raw = "raw", nav_processed = "processed";
+  added = mbview_addnav(0, instance, kPoints, v[0].data(), v[1].data(), v[2].data(), v[3].data(), v[4].data(),
+                        v[5].data(), v[6].data(), v[7].data(), v[8].data(), v[9].data(), zero.data(), zero.data(),
+                        zero.data(), MBV_COLOR_BLACK, 1, nav_name, 0, nav_raw, nav_processed, 59, true, true, false,
+                        false, 1, &error) == MB_SUCCESS && added;
+  mbview_enableviewnavs(0, instance, &error);
+  mb_path vector_name = "vector";
+  added = mbview_addvector(0, instance, kPoints, v[1].data(), v[2].data(), v[3].data(), data.data(), MBV_COLOR_BLUE, 1,
+                           vector_name, 0.0, 1.0, &error) == MB_SUCCESS && added;
+  mbview_enableviewvectors(0, instance, &error);
+
+  int layers[3] = {-1, -1, -1}, item = -1;
+  const int types[3] = {MBV_GISLAYER_POLYLINE, MBV_GISLAYER_POLYGON, MBV_GISLAYER_GISPOINT};
+  for (int l = 0; l < 3; l++)
+    added = mbview_addgislayer(0, instance, types[l], false, "layer", &layers[l], &error) == MB_SUCCESS && added;
+  int starts[2] = {0, 2};
+  double line_lon[5] = {10.03, 10.17, 10.16, 10.1, 10.04}, line_lat[5] = {54.02, 54.04, 54.13, 54.11, 54.13};
+  added = mbview_addpolyline(0, instance, 2, starts, 5, line_lon, line_lat, nullptr, MBV_COLOR_GREEN, 1, "line",
+                             layers[0], &item, &error) == MB_SUCCESS && added;
+  mbview_enableviewpolylines(0, instance, &error);
+  double area_lon[5] = {10.12, 10.18, 10.18, 10.12, 10.12}, area_lat[5] = {54.03, 54.03, 54.06, 54.06, 54.03};
+  added = mbview_addpolygon(0, instance, 1, starts, nullptr, 5, area_lon, area_lat, nullptr, MBV_COLOR_BLUE, 1,
+                            MBV_COLOR_YELLOW, "area", layers[1], &item, &error) == MB_SUCCESS && added;
+  mbview_enableviewpolygons(0, instance, &error);
+  int point_layers[3] = {layers[2], layers[2], layers[2]};
+  double point_lon[3] = {10.03, 10.09, 10.17}, point_lat[3] = {54.1, 54.02, 54.09};
+  added = mbview_addgispoints(0, instance, 3, point_lon, point_lat, z, color, size, point_layers, names, &error) ==
+              MB_SUCCESS && added;
+  mbview_enableviewgispoints(0, instance, &error);
+  return added;
+}
+
+/* the layers of a map shown, those drawn with markers (sites, routes,
+   vectors, GIS points) or not, as the View menu does */
+void show_layers(size_t instance, bool markers) {
+  for (const int item : {MBVQ_VIEW_NAV, MBVQ_VIEW_NAVSWATHBOUNDS, MBVQ_VIEW_NAVDRAPE, MBVQ_VIEW_POLYLINE,
+                         MBVQ_VIEW_POLYGON})
+    mbvq_c_view(instance, item, true);
+  for (const int item : {MBVQ_VIEW_SITE, MBVQ_VIEW_ROUTE, MBVQ_VIEW_VECTOR, MBVQ_VIEW_GISPOINT})
+    mbvq_c_view(instance, item, markers);
+}
+
+/* Two maps of one grid with the same layers get the same mouse events: the
+   frames of one are told of the motions that only move the camera, as a
+   view's are, those of the other fill every time. After every event both
+   have the same batch, number by number, and the same view bounds and
+   counter in the core. In 2D and 3D, on the map projection and the
+   spheroid, with and without markers, and with no pick, one point and two
+   points; 30 motions each, so that the core finds the view bounds again
+   (every 25 motions) in each drag. */
+void model_camera_motions() {
+  const struct mbv_render_ops recording = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                           record_drawing, mbvq_pick_cpu_terrain, mbvq_pick_cpu_viewbounds};
+  Grid grid;
+  size_t a = MBV_NO_WINDOW, b = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &a) && open_grid(grid, nullptr, &b) && add_layers(a);
+  mbv_render_set_ops(&recording);
+  /* what fills every time: the other map, or a second user of the first map
+     (one_map: after edits of sites, routes and navigation, which the maps
+     share, so that the same event in both does not leave them the same) */
+  rhi::MapFrame keeps(a), fills_b(b), fills_a(a);
+  rhi::MapFrame *fills = &fills_b;
+  bool one_map = false;
+  rhi::FrameInput ka, kb;
+
+  std::string first; /* the first difference, and where */
+  int compared = 0;
+  const auto compare = [&](const std::string &where) {
+    compared++;
+    std::string difference = batch_difference(keeps.batch(), fills->batch());
+    if (difference.empty() && (!std::equal(ka.camera, ka.camera + 16, kb.camera) || ka.rez != kb.rez ||
+                               ka.terrain_slot != kb.terrain_slot || ka.depth_test != kb.depth_test))
+      difference = "the renderer's input";
+    const size_t other = fills->instance();
+    if (difference.empty() &&
+        !std::equal(data_of(a)->viewbounds, data_of(a)->viewbounds + 4, data_of(other)->viewbounds))
+      difference = "the view bounds";
+    if (difference.empty() && mbviews[a].viewboundscount != mbviews[other].viewboundscount)
+      difference = "the counter of the view bounds";
+    if (!difference.empty() && first.empty())
+      first = where + ": " + difference;
+    return difference.empty();
+  };
+  /* an event in both maps, then the frames their cores asked for; whether it
+     was a motion of the camera alone */
+  const auto send = [&](int type, int button, int x, int y) {
+    const struct mbv_input_event event = {type, button, x, y, 0};
+    const bool camera = type == MBV_INPUT_MOTION && mbvq_c_camera_drag(a);
+    for (const size_t map : {a, b}) {
+      asked_drawings.clear();
+      if (map == b && one_map)
+        break;
+      mbview_input(map, &event);
+      for (const auto &drawing : asked_drawings) {
+        if (drawing.first == a)
+          keeps.request(drawing.second, camera && map == a);
+        if (drawing.first == fills->instance())
+          fills->request(drawing.second);
+      }
+    }
+    asked_drawings.clear();
+    if (keeps.requested())
+      keeps.begin(false, 640, 480, &ka);
+    if (fills->requested())
+      fills->begin(false, 640, 480, &kb);
+    return camera;
+  };
+  /* the frames after a release, which fill in both maps, or a drawing at low
+     resolution asked for in both */
+  bool ask_low = false;
+  const auto fill_both = [&]() {
+    if (ask_low) {
+      keeps.request(MBVQ_REZ_LOW);
+      fills->request(MBVQ_REZ_LOW);
+    }
+    keeps.request_fill();
+    keeps.begin(false, 640, 480, &ka);
+    fills->begin(false, 640, 480, &kb);
+  };
+
+  struct Case {
+    const char *name;
+    int mode;
+    int button;
+    bool camera;
+    int step = 4; /* pixels up or down per motion */
+  };
+  const Case camera_cases[] = {{"pan", MBV_MOUSE_MOVE, 2, true},
+                               {"zoom", MBV_MOUSE_MOVE, 3, true},
+                               {"orbit", MBV_MOUSE_ROTATE, 2, true},
+                               {"viewpoint", MBV_MOUSE_VIEWPOINT, 2, true},
+                               {"viewpoint zoom", MBV_MOUSE_VIEWPOINT, 3, true}};
+  /* a drag of 30 motions (5 where more than the camera changes), right and
+     down, with the right button up in the second half, compared after every
+     event; the frames of the first map in it:
+     kept where only the camera moved and the markers keep their sizes (as
+     the other map's fill shows), filled otherwise */
+  int kept = 0, resized = 0, moved_pick = 0, longer_pick = 0;
+  bool counted = true, told = true;
+  const auto drag = [&](const Case &c, const std::string &where) {
+    mbvq_c_set_mouse_mode(a, c.mode);
+    mbvq_c_set_mouse_mode(b, c.mode);
+    fill_both();
+    bool same = compare(where + ", before");
+    send(MBV_INPUT_PRESS, c.button, 300, 200);
+    same = compare(where + ", press") && same;
+    for (int m = 1; m <= (c.camera ? 30 : 5); m++) {
+      const std::vector<double> radii = shape_radii(fills->batch());
+      const int filled_before = keeps.fills(), kept_before = keeps.kept(), pick_before = keeps.pick_draws();
+      const int asked_before = fills->fills(), vertices_before = keeps.batch().num_vertices;
+      const bool camera = send(MBV_INPUT_MOTION, 0, 300 + 5 * m, 200 + c.step * (c.button == 3 && m > 15 ? 15 - m : m));
+      told = told && camera == c.camera;
+      same = compare(where + ", motion " + std::to_string(m)) && same;
+      const bool asked = fills->fills() > asked_before;
+      const bool sizes = shape_radii(fills->batch()) != radii;
+      const bool keep = c.camera && asked && !sizes;
+      counted = counted && keeps.kept() - kept_before == (keep ? 1 : 0) &&
+                (keeps.fills() > filled_before) == (asked && !keep);
+      kept += keep;
+      resized += c.camera && asked && sizes;
+      moved_pick += keep && keeps.pick_draws() > pick_before;
+      longer_pick += keep && keeps.batch().num_vertices != vertices_before;
+    }
+    send(MBV_INPUT_RELEASE, c.button, 450, 320);
+    fill_both();
+    return compare(where + ", after") && same;
+  };
+
+  const auto reset_views = [&]() {
+    for (const size_t map : {a, b})
+      mbvq_c_resetview(map);
+    fill_both();
+  };
+
+  bool all_layers = true, picks = true, same = true;
+  for (const bool mode3d : {false, true})
+    for (const int projection : {1, 2})
+      for (const bool markers : {true, false}) {
+        for (const size_t map : {a, b}) {
+          mbvq_c_view(map, mode3d ? MBVQ_VIEW_DISPLAY_3D : MBVQ_VIEW_DISPLAY_2D, true);
+          mbvq_c_setprojection(map, projection);
+          show_layers(map, markers);
+        }
+        for (const int points : {0, 1, 2}) {
+          for (const size_t map : {a, b}) {
+            mbvq_c_resetview(map);
+            mbvq_c_clearpicks(map);
+            mbvq_c_set_mouse_mode(map, MBV_MOUSE_MOVE);
+          }
+          fill_both();
+          fill_both();
+          if (points > 0) {
+            send(MBV_INPUT_PRESS, 1, 280, 210);
+            if (points == 2)
+              send(MBV_INPUT_MOTION, 0, 380, 260);
+            send(MBV_INPUT_RELEASE, 1, points == 2 ? 380 : 280, points == 2 ? 260 : 210);
+            fill_both();
+          }
+          const int pick_types[3] = {MBV_PICK_NONE, MBV_PICK_ONEPOINT, MBV_PICK_TWOPOINT};
+          picks = picks && data_of(a)->pick_type == pick_types[points] && data_of(b)->pick_type == pick_types[points] &&
+                  (group_commands(fills->batch(), MBV_DRAW_GROUP_PICK) > 0) == (points > 0);
+          for (const int group : {MBV_DRAW_GROUP_NAV, MBV_DRAW_GROUP_POLYLINE, MBV_DRAW_GROUP_POLYGON})
+            all_layers = all_layers && group_commands(fills->batch(), group) > 0;
+          for (const int group :
+               {MBV_DRAW_GROUP_SITE, MBV_DRAW_GROUP_ROUTE, MBV_DRAW_GROUP_VECTOR, MBV_DRAW_GROUP_GISPOINT})
+            all_layers = all_layers && (group_commands(fills->batch(), group) > 0) == markers;
+          for (const Case &c : camera_cases)
+            same = drag(c, std::string(mode3d ? "3D" : "2D") + (projection == 2 ? " spheroid" : "") +
+                               (markers ? " markers " : " ") + std::to_string(points) + " points, " + c.name) && same;
+        }
+      }
+  check(opened && all_layers && picks && same,
+        "kept batch: two maps with every layer, one keeping its batch while only the camera moves and one filling in "
+        "every frame, have the same batch, view bounds and camera after each of " + std::to_string(compared) +
+            " events: pans, zooms, orbits and viewpoint drags in 2D and 3D, on the map projection and the spheroid, "
+            "with and without markers and pick marks" + (first.empty() ? "" : " (first difference: " + first + ")"));
+  check(told && counted && kept > 0 && resized > 0 && moved_pick > 0 && longer_pick > 0,
+        "kept batch: every such motion keeps the batch (" + std::to_string(kept) +
+            " frames), except where the core gives the markers another size (" + std::to_string(resized) +
+            " fills); the pick marks are drawn again in it (" + std::to_string(moved_pick) + " frames, " +
+            std::to_string(longer_pick) + " with another number of vertices)");
+
+  /* The same with the fills at the resolution asked for (the 12 ms fallback,
+     here at 0 ms), in 3D, where the view bounds are then those of the zoomed
+     view and the navigation is decimated: a kept batch stays at that
+     resolution. */
+  {
+    for (rhi::MapFrame *map : {&keeps, fills}) {
+      map->set_drag(true);
+      map->set_fill_fallback_ms(0.0);
+    }
+    for (const size_t map : {a, b}) {
+      mbvq_c_setprojection(map, 1);
+      show_layers(map, true);
+    }
+    first.clear();
+    const int kept_before = kept, resized_before = resized;
+    bool low = true;
+    ask_low = true;
+    for (Case c : {camera_cases[0], camera_cases[1], camera_cases[2]}) {
+      reset_views();
+      c.step = 16;
+      low = drag(c, c.name) && low;
+      low = low && ka.rez == MBVQ_REZ_LOW && kb.rez == MBVQ_REZ_LOW;
+    }
+    ask_low = false;
+    for (rhi::MapFrame *map : {&keeps, fills}) {
+      map->set_drag(false);
+      map->set_fill_fallback_ms(12.0);
+    }
+    check(low && counted && kept > kept_before && resized > resized_before,
+          "kept batch: filled at the resolution asked for, it stays the same as filled in every frame (" +
+              std::to_string(kept - kept_before) + " frames kept, " + std::to_string(resized - resized_before) +
+              " fills for other marker sizes)" + (first.empty() ? "" : " (first difference: " + first + ")"));
+  }
+
+  /* every other drag, in 3D with everything shown, in one map with the two
+     kinds of frames: its motions change more than the camera, or could, and
+     fill */
+  {
+    const Case others[] = {{"exaggeration", MBV_MOUSE_ROTATE, 3, false},
+                           {"shading direction", MBV_MOUSE_SHADE, 2, false},
+                           {"shading magnitude", MBV_MOUSE_SHADE, 3, false},
+                           {"pick", MBV_MOUSE_MOVE, 1, false},
+                           {"region", MBV_MOUSE_AREA, 1, false},
+                           {"area", MBV_MOUSE_AREA, 2, false},
+                           {"area aspect", MBV_MOUSE_AREA, 3, false},
+                           {"site moved", MBV_MOUSE_SITE, 1, false},
+                           {"site added", MBV_MOUSE_SITE, 2, false},
+                           {"route point moved", MBV_MOUSE_ROUTE, 1, false},
+                           {"route point added", MBV_MOUSE_ROUTE, 2, false},
+                           {"navigation picked", MBV_MOUSE_NAV, 2, false},
+                           {"navigation left", MBV_MOUSE_NAV, 3, false}};
+    one_map = true;
+    fills = &fills_a;
+    first.clear();
+    const int kept_before = kept;
+    bool equal = true;
+    std::string names;
+    int over[3] = {0, 0, 0}; /* the pans over an area, a region and navigation picked */
+    for (const Case &c : others) {
+      reset_views();
+      equal = drag(c, c.name) && equal;
+      /* a pan after it, over what it left */
+      equal = drag(camera_cases[0], std::string("a pan after ") + c.name) && equal;
+      over[0] += group_commands(keeps.batch(), MBV_DRAW_GROUP_AREA) > 0;
+      over[1] += group_commands(keeps.batch(), MBV_DRAW_GROUP_REGION) > 0;
+      over[2] += group_commands(keeps.batch(), MBV_DRAW_GROUP_NAVPICK) > 0;
+      names += std::string(names.empty() ? "" : ", ") + c.name;
+    }
+    check(equal && told && counted && over[0] > 0 && over[1] > 0 && over[2] > 0 &&
+              kept == kept_before + 30 * static_cast<int>(sizeof(others) / sizeof(others[0])),
+          "kept batch: no other drag keeps the batch (" + names + "), and a pan after each keeps it, the same as "
+          "filled in every frame, also with an area (" + std::to_string(over[0]) + " pans), a region (" +
+              std::to_string(over[1]) + ") and navigation picked (" + std::to_string(over[2]) + ")" +
+              (first.empty() ? "" : " (first difference: " + first + ")"));
+    /* a second button beside the left one: the core takes the left one */
+    mbvq_c_set_mouse_mode(a, MBV_MOUSE_MOVE);
+    const bool none = !mbvq_c_camera_drag(a);
+    mbviews[a].button2down = true;
+    const bool middle = mbvq_c_camera_drag(a);
+    mbviews[a].button1down = true;
+    const bool left = !mbvq_c_camera_drag(a);
+    mbviews[a].button1down = mbviews[a].button2down = false;
+    check(none && middle && left, "kept batch: no button down is no camera motion, and the left button beside the "
+                                  "middle one neither (the core moves a pick then)");
+  }
+
+  /* What else fills in the middle of a camera drag: another drawing asked
+     for, a new size, the frame after a release, a frame nobody asked for, a
+     risen change mark, a batch whose memory has no room for the pick marks,
+     and one that ran out of memory. A frame that only continues uploads
+     reuses the batch as before. A frame inside another fill draws what it
+     has, and the next one keeps it. */
+  {
+    mbvq_c_clearpicks(a);
+    fill_both();
+    bool drawn = false;
+    const auto frame = [&](bool camera, bool other, bool continued, int width) {
+      if (camera)
+        keeps.request(MBVQ_REZ_LOW, true);
+      if (other)
+        keeps.request(MBVQ_REZ_LOW);
+      const int filled = keeps.fills(), held = keeps.kept();
+      drawn = keeps.begin(continued, width, 480, &ka);
+      return std::string(!drawn                   ? "refused"
+                         : keeps.fills() > filled ? "filled"
+                         : keeps.kept() > held    ? "kept"
+                                                  : "reused");
+    };
+    bool all = true;
+    std::string steps;
+    const auto step = [&](const char *name, const std::string &got, const char *expected) {
+      all = all && got == expected;
+      steps += std::string(steps.empty() ? "" : ", ") + name + ": " + got;
+    };
+    step("a motion", frame(true, false, false, 640), "kept");
+    step("with another drawing asked for", frame(true, true, false, 640), "filled");
+    step("while uploads continue", frame(true, false, true, 640), "kept");
+    step("uploads alone", frame(false, false, true, 640), "reused");
+    step("a frame nobody asked for", frame(false, false, false, 640), "filled");
+    step("at a new size", frame(true, false, false, 600), "filled");
+    keeps.request_fill();
+    step("after a release", frame(true, false, false, 600), "filled");
+    mbview_setcolorparms(a);
+    mbview_colorclear(a);
+    step("after a change of the colours", frame(true, false, false, 600), "filled");
+    auto &memory = const_cast<struct mbv_draw_batch &>(keeps.batch());
+    memory.num_vertices_alloc = memory.num_vertices - 1;
+    step("without room in the batch", frame(true, false, false, 600), "filled");
+    memory.failed = true;
+    step("after a fill that ran out of memory", frame(true, false, false, 600), "filled");
+    TestBatch other;
+    mbv_draw_set_target(&other.b);
+    step("inside another fill", frame(true, false, false, 600), "refused");
+    mbv_draw_set_target(nullptr);
+    step("the frame after it", frame(false, false, false, 600), "kept");
+    check(all, "kept batch: a motion of the camera in a drag, " + steps);
+  }
+
+  /* A frame drawn while the window is being shown: the core draws nothing
+     yet, and the view bounds are those a new grid starts with, one past its
+     last node, where nothing may be read (an address sanitizer tells). It
+     keeps nothing, and the first drawing after it fills. */
+  {
+    struct mbview_struct *data = data_of(a);
+    const int start[4] = {0, data->primary_n_columns, 0, data->primary_n_rows};
+    std::copy(start, start + 4, data->viewbounds);
+    mbviews[a].viewboundscount = 0;
+    mbviews[a].glx_init = false;
+    rhi::MapFrame shown(a);
+    bool empty = shown.begin(false, 640, 480, &ka) && shown.batch().num_commands == 0;
+    shown.request(MBVQ_REZ_LOW, true);
+    empty = shown.begin(false, 640, 480, &ka) && shown.batch().num_commands == 0 && empty;
+    const int kept_early = shown.kept(), filled_early = shown.fills();
+    mbviews[a].glx_init = true;
+    shown.request(MBVQ_REZ_FULL);
+    const bool drawn = shown.begin(false, 640, 480, &ka) && shown.batch().num_commands > 0;
+    check(empty && kept_early == 0 && filled_early == 2 && drawn && shown.fills() == 3,
+          "kept batch: frames drawn before the core draws keep nothing (" + std::to_string(filled_early) +
+              " fills of nothing), and the first one after them fills");
+  }
+  mbvq::rhi_backend::install();
+  close_instance(b);
+  close_instance(a);
+}
+
+/* a click with the left button through the core's input, in the move mode */
+void core_click(size_t instance, int x, int y) {
+  mbvq_c_set_mouse_mode(instance, MBV_MOUSE_MOVE);
+  struct mbv_input_event event = {MBV_INPUT_PRESS, 1, x, y, 0};
+  mbview_input(instance, &event);
+  event.type = MBV_INPUT_RELEASE;
+  mbview_input(instance, &event);
+}
+
+/* The kept batch with a Null QRhi: a frame that keeps it uploads nothing of
+   it, and the whole batch once where the pick marks changed (a zoom in 2D
+   with a point picked); a frame after it that fills uploads again. */
+void null_camera_motions() {
+  Grid grid;
+  size_t instance = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &instance) && add_layers(instance);
+  show_layers(instance, true);
+  mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+  mbvq::RenderOptions fill, motion;
+  motion.camera_motion = true;
+  std::vector<mbvq::RenderStats> s;
+  bool rendered = opened;
+  const auto render = [&](const mbvq::RenderOptions &options) {
+    rendered = renderer.render_map(instance, 640, 480, options, nullptr) && rendered;
+    s.push_back(renderer.stats());
+  };
+  render(fill);
+  core_drag(instance, MBV_MOUSE_MOVE, 2, 3, 5);
+  render(motion); /* 1: a pan */
+  core_release(instance, 2);
+  core_drag(instance, MBV_MOUSE_MOVE, 3, 3, 5);
+  render(motion); /* 2: a zoom; the view bounds are due after the release */
+  core_release(instance, 3);
+  core_click(instance, 320, 240);
+  render(fill); /* 3 */
+  core_drag(instance, MBV_MOUSE_MOVE, 3, 3, -5);
+  render(motion); /* 4: a zoom with a point picked */
+  core_release(instance, 3);
+  render(fill); /* 5 */
+  const auto step = [&](size_t i, int kept, int fills, int picks, int uploads) {
+    return s[i].kept - s[i - 1].kept == kept && s[i].fills - s[i - 1].fills == fills &&
+           s[i].pick_draws - s[i - 1].pick_draws == picks && s[i].batch_uploads - s[i - 1].batch_uploads == uploads &&
+           (uploads > 0) == (s[i].batch_bytes > s[i - 1].batch_bytes) && !s[i].failed;
+  };
+  const size_t whole = s[3].batch_bytes - s[2].batch_bytes, again = s[4].batch_bytes - s[3].batch_bytes;
+  check(rendered && data_of(instance)->pick_type == MBV_PICK_ONEPOINT && step(1, 1, 0, 0, 0) && step(3, 0, 1, 0, 1) &&
+            step(4, 1, 0, 1, 1) && step(5, 0, 1, 0, 1) && again == whole && s[1].draws == s[0].draws &&
+            s[4].draws == s[3].draws && s[1].draws > 0,
+        "kept batch Null: a pan uploads nothing of the batch (" + std::to_string(s[1].draws) +
+            " draws), a zoom with a point picked the batch with the new pick marks (" + std::to_string(again) +
+            " bytes, as the fill before it), a frame that fills the whole batch");
+  close_instance(instance);
+}
+
+/* The kept batch with Metal: during drags of 30 motions, two renderers of
+   one map with every layer and two points picked, one keeping its batch and
+   one filling in every frame, draw the same picture, pixel by pixel */
+void metal_camera_motions() {
+  struct Case {
+    const char *name;
+    bool mode3d;
+    int mode;
+    int button;
+  };
+  const Case cases[] = {{"2D pan", false, MBV_MOUSE_MOVE, 2},         {"2D zoom", false, MBV_MOUSE_MOVE, 3},
+                        {"3D orbit", true, MBV_MOUSE_ROTATE, 2},      {"3D pan", true, MBV_MOUSE_MOVE, 2},
+                        {"3D zoom", true, MBV_MOUSE_MOVE, 3},         {"3D viewpoint", true, MBV_MOUSE_VIEWPOINT, 2}};
+  Grid grid;
+  size_t instance = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &instance) && add_layers(instance);
+  show_layers(instance, true);
+  mbvq::OffscreenRenderer keeps(mbvq::OffscreenRenderer::Api::Metal), fills(mbvq::OffscreenRenderer::Api::Metal);
+  mbvq::RenderOptions fill, motion;
+  motion.camera_motion = true;
+  int pictures = 0, kept = 0, different = 0, moved = 0;
+  bool rendered = opened;
+  std::string where;
+  for (const Case &c : cases) {
+    mbvq_c_view(instance, c.mode3d ? MBVQ_VIEW_DISPLAY_3D : MBVQ_VIEW_DISPLAY_2D, true);
+    mbvq_c_resetview(instance);
+    QImage before, picture, expected;
+    rendered = keeps.render_map(instance, 640, 480, fill, &before) && rendered;
+    core_click(instance, 280, 210);
+    struct mbv_input_event event = {MBV_INPUT_PRESS, 1, 280, 210, 0};
+    mbview_input(instance, &event);
+    event = {MBV_INPUT_MOTION, 0, 380, 260, 0};
+    mbview_input(instance, &event);
+    event = {MBV_INPUT_RELEASE, 1, 380, 260, 0};
+    mbview_input(instance, &event);
+    rendered = keeps.render_map(instance, 640, 480, fill, &before) && rendered;
+    rendered = data_of(instance)->pick_type == MBV_PICK_TWOPOINT && rendered;
+    mbvq_c_set_mouse_mode(instance, c.mode);
+    event = {MBV_INPUT_PRESS, c.button, 300, 200, 0};
+    mbview_input(instance, &event);
+    for (int m = 1; m <= 30; m++) {
+      event = {MBV_INPUT_MOTION, 0, 300 + 4 * m, 200 + 3 * m, 0};
+      mbview_input(instance, &event);
+      if (m % 5 != 0)
+        continue;
+      const int held = keeps.stats().kept;
+      rendered = keeps.render_map(instance, 640, 480, motion, &picture) && rendered;
+      rendered = fills.render_map(instance, 640, 480, fill, &expected) && rendered;
+      kept += keeps.stats().kept - held;
+      pictures++;
+      moved += picture != before;
+      if (picture != expected) {
+        different++;
+        if (where.empty())
+          where = std::string(" (first: ") + c.name + ", motion " + std::to_string(m) + ")";
+      }
+      before = picture;
+    }
+    event = {MBV_INPUT_RELEASE, c.button, 420, 290, 0};
+    mbview_input(instance, &event);
+    mbvq_c_set_mouse_mode(instance, MBV_MOUSE_MOVE);
+  }
+  check(rendered && different == 0 && moved == pictures && kept >= pictures - 2,
+        "kept batch Metal: " + std::to_string(pictures) + " pictures during pans, zooms, an orbit and a viewpoint drag "
+        "with every layer and two points picked, " + std::to_string(kept) + " of them with the batch kept: " +
+            std::to_string(different) + " differ from those of a renderer that fills in every frame" + where);
+  close_instance(instance);
+}
+
+/*--------------------------------------------------------------------*/
 /* 6c on a Null QRhi: every kind of draw of the batch, the contours uploaded
    once */
 void null_batch() {
@@ -5838,6 +6652,57 @@ void metal_buffers() {
               ", leave the malloc heap flat (" + text("%+.1f", heap) + " MB, less than 8 MB; footprint " +
               text("%.1f", start) + " to " + text("%.1f", end) + " MB); the next frame on slot " +
               std::to_string(next));
+  }
+
+  /* The run lists (7e2) with every frame on one frame slot: a run of 2,000
+     thin strips (its index list) and one of 2,000 strips 3 px wide (its
+     flags), of 20 and 30 vertices in turns. The lengths change places in
+     every frame, so each frame writes both lists, their sizes kept. The
+     lists are dynamic on Metal and leave Qt one pending write per slot: the
+     heap stays flat over the last 90 frames (0.0 MB more on an Apple M3 Max;
+     8 MB allowed). Static, each frame's writes would stay pending for the
+     other slot (18.4 MB more for either list, 36.8 MB for both), with the
+     same pictures and the same bytes held. */
+  {
+    mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Metal);
+    TestBatch t[2];
+    for (int b = 0; b < 2; b++)
+      for (const bool wide : {false, true}) {
+        mbv_draw_batch_group(&t[b].b, wide ? MBV_DRAW_GROUP_PICK : MBV_DRAW_GROUP_POLYLINE);
+        mbv_draw_batch_line_width(&t[b].b, wide ? 3.0f : 1.0f);
+        for (int k = 0; k < 2000; k++)
+          add_strips(&t[b], 1, (k + b) % 2 == 0 ? 20 : 30, 1, 0, 0);
+      }
+    mbvq::RenderOptions options;
+    bool drawn = true;
+    int on_slot[2] = {0, 0};
+    double heap_start = 0.0;
+    mbvq::RenderStats start;
+    for (int f = 0; f < 120 && drawn; f++) {
+      {
+        const FramePool pool;
+        drawn = renderer.render_batch(&t[f % 2].b, kIdentity, kIdentity, 256, 256, options, nullptr);
+        on_slot[renderer.stats().frame_slot == 0 ? 0 : 1]++;
+        drawn = drawn && renderer.empty_frame();
+      }
+      if (f + 1 == 30) {
+        start = renderer.stats();
+        heap_start = heap_in_use();
+      }
+    }
+    const double heap = heap_in_use() - heap_start;
+    const mbvq::RenderStats end = renderer.stats();
+    const int writes = end.run_writes - start.run_writes;
+    check(drawn && end.runs == 2 && end.run_parts == 4000 && writes == 180 &&
+              end.run_held_bytes == start.run_held_bytes && (on_slot[0] == 120 || on_slot[1] == 120) &&
+              heap_start > 0.0 && heap < 8.0,
+          "7e2 Metal: 90 frames that each write the lists of a thin and of a wide run (" +
+              std::to_string(end.run_parts) + " strips in " + std::to_string(end.runs) + " runs, " +
+              std::to_string(writes) + " writes, " +
+              text("%.1f", static_cast<double>(end.run_bytes - start.run_bytes) / 1048576.0) + " MB; " +
+              std::to_string(end.run_held_bytes) + " bytes held), all on one frame slot (" +
+              std::to_string(std::max(on_slot[0], on_slot[1])) + " of 120 frames), leave the malloc heap flat (" +
+              text("%+.1f", heap) + " MB, less than 8 MB)");
   }
 }
 
@@ -8458,6 +9323,7 @@ void null_failures() {
     for (int i = 0; i < n; i++) {
       struct mbview_profilepoint_struct &p = data->profile.points[i];
       p.boundary = i == 0 || i == 3 || i == n - 1;
+      p.gap = 0;
       p.distance = 100.0 * i;
       p.zdata = z[i];
       p.slope = i % 2 == 0 ? 0.1 : 0.9;
@@ -8497,6 +9363,33 @@ void null_failures() {
               std::to_string(tries) + " failed in a row): the next frame draws the profile (" +
               std::to_string(after.draws) + " draws, against " + std::to_string(framed.draws) +
               " for the frame alone)");
+  }
+
+  /* So do the map renderer's failed frames, which hand theirs back in two
+     places of their own: the map with its tiles, and a batch alone. */
+  {
+    TestBatch line;
+    line.primitive(MBV_DRAW_LINE_STRIP, {{0, 0, 0}, {0.5f, 0, 0}}, 1, 0, 0);
+    for (const bool map : {true, false}) {
+      mbvq::OffscreenRenderer fresh(mbvq::OffscreenRenderer::Api::Null);
+      const auto render = [&] {
+        return map ? fresh.render_map(instance, 320, 240, options, nullptr, 1)
+                   : fresh.render_batch(&line.b, kIdentity, kIdentity, 200, 200, options, nullptr);
+      };
+      const int tries = 70;
+      options.fail_buffers = true;
+      int failures = 0;
+      for (int f = 0; f < tries; f++)
+        failures += !render() && fresh.stats().failed;
+      options.fail_buffers = false;
+      const bool redrawn = render();
+      const mbvq::RenderStats after = fresh.stats();
+      check(failures == tries && redrawn && !after.failed && (map ? after.tiles_drawn > 0 : after.draws == 1),
+            std::string("6c Null: failed frames of ") + (map ? "the map" : "a batch alone") +
+                " hand back their update batches (" + std::to_string(failures) + " of " + std::to_string(tries) +
+                " failed in a row): the next frame draws " +
+                (map ? std::to_string(after.tiles_drawn) + " tiles" : std::to_string(after.draws) + " strip"));
+    }
   }
   mbvq_c_profile_show(instance, false);
   close_instance(instance);
@@ -9913,6 +10806,7 @@ int test_model() {
   model_levels();
   model_edit_beside();
   model_oblique();
+  model_cache_budget();
   model_drag_budget();
   model_costs();
   model_split();
@@ -9926,6 +10820,8 @@ int test_model() {
   model_strip_runs();
   model_glu();
   model_map_6c();
+  /* the batch kept while the mouse only moves the camera */
+  model_camera_motions();
   /* 6d: the profile and 3D soundings views */
   model_soundings_plan();
   model_soundings_frame();
@@ -9944,6 +10840,7 @@ int test_model() {
   model_profile_files();
   /* 7c: the rule of the GPU-time fallback and the map's stride loop with
      its marks */
+  model_late_frames();
   model_gpu_fallback();
   /* the drag rule: the fallback's measure and mark on OpenGL and Direct3D 11 */
   model_present_rule();
@@ -10743,12 +11640,14 @@ void null_levels() {
   }
 
   /* The drag budget of the views (prep_budget_ms < 0): 1000/60 ms less the
-     cost of the frame before outside its preparing and gathering (its whole
-     time on the CPU less that work here, without a window), less 2 ms. */
+     lesser cost of the two frames before outside their preparing and
+     gathering (their whole time on the CPU less that work here, without a
+     window), less 2 ms. */
   {
     mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
     mbvq::RenderOptions options;
     renderer.render_map(a, 2400, 1800, options, nullptr);
+    const mbvq::RenderStats still = renderer.stats();
     options.drag = true;
     options.node_ns_colour = 1000.0;
     options.node_ns_z = 1.0;
@@ -10761,12 +11660,14 @@ void null_levels() {
     core_release(a, 3);
     options.drag = false;
     renderer.render_map(a, 2400, 1800, options, nullptr);
-    const double outside = std::max(0.0, first.render_ms - first.work_ms);
-    check(outside > 0.0 && second.outside_ms == outside && second.budget_ms == rhi::drag_budget_ms(outside) &&
-              first.budget_ms == rhi::drag_budget_ms(first.outside_ms) && second.estimated_ms <= second.budget_ms,
-          "the views' drag budget: the second frame of a drag leaves room for the first's " + text("%.3f", outside) +
-              " ms outside its preparing and gathering: " + text("%.3f", second.budget_ms) + " ms (stride " +
-              std::to_string(second.stride) + ")");
+    const double before = std::max(0.0, still.render_ms - still.work_ms);
+    const double outside = std::min(before, std::max(0.0, first.render_ms - first.work_ms));
+    check(outside > 0.0 && first.outside_ms == before && second.outside_ms == outside &&
+              second.budget_ms == rhi::drag_budget_ms(outside) && first.budget_ms == rhi::drag_budget_ms(before) &&
+              second.estimated_ms <= second.budget_ms,
+          "the views' drag budget: the second frame of a drag leaves room for the lesser of the two before, " +
+              text("%.3f", outside) + " ms outside their preparing and gathering: " + text("%.3f", second.budget_ms) +
+              " ms (stride " + std::to_string(second.stride) + ")");
   }
 
   /* Eviction across two renderers: B's frame evicts A's least recently drawn
@@ -10800,6 +11701,151 @@ void null_levels() {
     camera_2d(a, 1.0, 0.0, 0.0);
   }
   close_instance(b);
+  close_instance(a);
+}
+
+/* Late frames and missing memory through the renderer: a shading drag whose
+   stride 1 needs 6 ms, with the frames' other costs given (outside_ms). */
+void null_late_frames() {
+  Grid grid;
+  grid.columns = 300;
+  grid.rows = 200;
+  size_t a = MBV_NO_WINDOW;
+  check(open_grid(grid, nullptr, &a), "Null: a 300 x 200 grid opens for the late frames");
+  mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+  /* a press: for each frame its other cost at stride 1 (3 ms at a coarser
+     one), and the stride it must draw. The time a frame took for the tiles'
+     bounds is measured and counts too: a press with a frame descheduled
+     there is done again. */
+  struct Frame {
+    double fine_ms;
+    int stride;
+  };
+  const auto one_press = [&](const std::vector<Frame> &frames, std::string *strides, double *bounds_ms) {
+    mbvq::RenderOptions options;
+    options.outside_ms = 3.0;
+    for (int f = 0; f < 2; f++)
+      renderer.render_map(a, 2400, 1800, options, nullptr);
+    options.drag = true;
+    options.node_ns_colour = 100.0;
+    options.node_ns_z = 1.0;
+    bool as_expected = renderer.stats().stride == 1;
+    for (size_t f = 0; f < frames.size(); f++) {
+      options.outside_ms = frames[f].stride == 1 ? frames[f].fine_ms : 3.0;
+      core_drag(a, MBV_MOUSE_SHADE, 3, 1, 20 + 5 * static_cast<int>(f % 7));
+      renderer.render_map(a, 2400, 1800, options, nullptr);
+      const mbvq::RenderStats s = renderer.stats();
+      as_expected = as_expected && s.stride == frames[f].stride && s.tiles_waiting == 0 &&
+                    s.drag_budget == (frames[f].stride > 1);
+      *strides += std::to_string(s.stride);
+      *bounds_ms = std::max(*bounds_ms, s.bounds_ms);
+    }
+    core_release(a, 3);
+    return as_expected;
+  };
+  const auto press = [&one_press](const std::vector<Frame> &frames, std::string *strides) {
+    bool as_expected = false;
+    double bounds_ms = 5.0;
+    for (int n = 0; n < 10 && bounds_ms >= 5.0; n++) {
+      strides->clear();
+      bounds_ms = 0.0;
+      as_expected = one_press(frames, strides, &bounds_ms);
+    }
+    return as_expected;
+  };
+  std::string single, pair, slow, turns;
+  const bool one_late = press({{3, 1}, {3, 1}, {20, 1}, {3, 1}, {3, 1}, {3, 1}}, &single);
+  const bool two_late = press({{3, 1}, {3, 1}, {20, 1}, {20, 1}, {3, 2}, {3, 1}, {3, 1}}, &pair);
+  const bool from_start = press({{20, 1}, {20, 1}, {20, 2}, {20, 2}, {20, 2}, {20, 2}, {20, 2}}, &slow);
+  /* slow from the fifth frame on: tried again after each coarser frame,
+     until eight frames in a row at stride 1 were slow */
+  std::vector<Frame> frames = {{3, 1}, {3, 1}, {3, 1}, {3, 1}};
+  for (int f = 0; f < 4; f++)
+    frames.insert(frames.end(), {{20, 1}, {20, 1}, {20, 2}});
+  frames.insert(frames.end(), {{20, 2}, {20, 2}, {20, 2}});
+  const bool in_mid_drag = press(frames, &turns);
+  check(one_late && two_late && from_start && in_mid_drag,
+        "Null: one late frame costs a drag no detail (strides " + single + "), two in a row one coarser frame (" +
+            pair + "); a stride 1 slow from the start is left after two frames (" + slow + "), one that turns slow in "
+            "mid-drag after eight (" + turns + ")");
+
+  /* the GPU-time fallback: a pan at stride 1 in time, then late frames; no
+     drag budget, so that only the fake times count */
+  mbvq::RenderOptions pan;
+  pan.prep_budget_ms = 1000.0;
+  pan.node_ns_colour = 0.0;
+  pan.node_ns_z = 0.0;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  pan.drag = true;
+  pan.gpu_wait_ms = 2.0;
+  pan.gpu_total_ms = 8.0;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  pan.gpu_wait_ms = 10.0;
+  pan.gpu_total_ms = 16.0;
+  int late = 0;
+  while (renderer.stats().stride == 1 && late < 30) {
+    renderer.render_map(a, 2400, 1800, pan, nullptr);
+    late++;
+  }
+  const bool marked = renderer.stats().gpu_coarser;
+  pan.drag = false;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  const int released = renderer.stats().stride;
+  /* two more pans: late frames alone; then a frame in time, the release, and
+     late frames from the next press on */
+  const auto late_pan = [&] {
+    pan.drag = true;
+    pan.gpu_wait_ms = 10.0;
+    pan.gpu_total_ms = 16.0;
+    int n = 0;
+    do {
+      renderer.render_map(a, 2400, 1800, pan, nullptr);
+      n++;
+    } while (renderer.stats().stride == 1 && n < 30);
+    pan.drag = false;
+    renderer.render_map(a, 2400, 1800, pan, nullptr);
+    return n - 1;
+  };
+  const int alone = late_pan();
+  pan.drag = true;
+  pan.gpu_wait_ms = 2.0;
+  pan.gpu_total_ms = 8.0;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  pan.drag = false;
+  renderer.render_map(a, 2400, 1800, pan, nullptr);
+  const int known = late_pan();
+  check(marked && late == rhi::kGpuDoubtFrames + 1 && released == 1 && alone == rhi::kGpuSlowFrames &&
+            known == rhi::kGpuDoubtFrames,
+        "Null: after a frame in time a pan keeps stride 1 through " + std::to_string(late - 1) +
+            " GPU-slow frames, then draws coarser until the release; the next pan through " + std::to_string(alone) +
+            ", since the level was marked, and one after another frame in time through " + std::to_string(known));
+
+  /* A budget above 512 MB whose buffers cannot be made: the frame fails and
+     the budget is 512 MB; the next frame draws. At 512 MB a failure changes
+     nothing. */
+  const size_t budget = mbvq::cache_budget();
+  mbvq::set_cache_budget(2 * rhi::kCacheBudget);
+  mbvq::RenderOptions options;
+  options.fail_buffers = true;
+  mbvq::OffscreenRenderer second(mbvq::OffscreenRenderer::Api::Null);
+  const bool drawn_short = second.render_map(a, 2400, 1800, options, nullptr);
+  const mbvq::RenderStats first_failure = second.stats();
+  const size_t after = mbvq::cache_budget();
+  options.fail_buffers = false;
+  const bool drawn = second.render_map(a, 2400, 1800, options, nullptr);
+  const mbvq::RenderStats next = second.stats();
+  options.fail_buffers = true;
+  camera_2d(a, 0.02, 0.0, 0.0);
+  const bool drawn_again = second.render_map(a, 2400, 1800, options, nullptr);
+  const mbvq::RenderStats second_failure = second.stats();
+  check(!drawn_short && first_failure.failed && first_failure.budget_lowered && after == rhi::kCacheBudget && drawn &&
+            !next.failed && !next.budget_lowered && next.stride == 1 && next.tiles_drawn == 6 && !drawn_again &&
+            second_failure.failed && !second_failure.budget_lowered && mbvq::cache_budget() == rhi::kCacheBudget,
+        "Null: a terrain level whose buffers cannot be made lowers a budget of 1024 MB to " +
+            std::to_string(after >> 20) + " MB, and the next frame draws " + std::to_string(next.tiles_drawn) +
+            " tiles; a failure at 512 MB, for the levels of another zoom, lowers nothing");
+  camera_2d(a, 1.0, 0.0, 0.0);
+  mbvq::set_cache_budget(budget);
   close_instance(a);
 }
 
@@ -11505,6 +12551,7 @@ void native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
         for (int i = 0; i < n; i++) {
           struct mbview_profilepoint_struct &p = data->profile.points[i];
           p.boundary = i == 0 || i == 3 || i == n - 1;
+          p.gap = 0;
           p.distance = 100.0 * i;
           p.zdata = z[i];
           p.slope = i % 2 == 0 ? 0.1 : 0.9;
@@ -11852,19 +12899,25 @@ void null_gpu_fallback() {
   const std::vector<int> under_mark = {0, 0, 1, 1, 1, 1, 2, 2, 2};
   for (const bool map : {true, false}) {
     const std::string name = std::string("drag rule Null ") + (map ? "map" : "soundings");
-    mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+    const auto api = mbvq::OffscreenRenderer::Api::Null;
+    auto renderer = std::make_unique<mbvq::OffscreenRenderer>(api);
     mbvq::RenderOptions options = map ? map_options : soundings_options;
-    bool one = render(renderer, map, options);
+    bool one = render(*renderer, map, options);
     const auto call = [&](bool press, bool present, double wait, double total) {
       options.drag = press;
       options.gpu_present = present;
       options.gpu_wait_ms = wait;
       options.gpu_total_ms = total;
-      one = render(renderer, map, options) && one && renderer.last_frames() == 1 && !renderer.stats().failed;
-      return renderer.stats();
+      one = render(*renderer, map, options) && one && renderer->last_frames() == 1 && !renderer->stats().failed;
+      return renderer->stats();
     };
-    /* the levels of a press's frames, and whether they are as expected */
+    /* the levels of a press's frames, and whether they are as expected; each
+       press in a renderer of its own, since what one draws in time stays
+       known to the next */
     const auto press = [&](bool present, const std::vector<int> &expected, double wait, double extra, double gain) {
+      renderer = std::make_unique<mbvq::OffscreenRenderer>(api);
+      options = map ? map_options : soundings_options;
+      one = render(*renderer, map, options) && one;
       std::vector<int> levels;
       bool as_expected = true;
       for (size_t f = 0; f < expected.size(); f++) {
@@ -12278,7 +13331,9 @@ int test_render_null() {
 
   close_instance(instance);
   null_levels();
+  null_late_frames();
   null_batch();
+  null_camera_motions();
   null_buffers();
   /* 7e2: runs of line strips of one state: their draws, slots and lists,
      the lists kept, the switches, failures and releases, the groups apart */
@@ -13471,6 +14526,7 @@ void metal_profile() {
   for (int i = 0; i < n; i++) {
     struct mbview_profilepoint_struct &p = data->profile.points[i];
     p.boundary = i == 0 || i == 3 || i == n - 1;
+    p.gap = 0;
     p.distance = 100.0 * i;
     p.zdata = z[i];
     p.slope = i % 2 == 0 ? 0.1 : 0.9;
@@ -15454,6 +16510,7 @@ int test_render_metal(const char *save) {
   close_instance(instance);
   metal_levels();
   metal_batch();
+  metal_camera_motions();
   metal_buffers();
   metal_points();
   metal_point_quads();
@@ -15739,6 +16796,44 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
               ", * where a marked level was passed over, the new press after |)");
   }
 
+  /* a frame of the window whose buffers cannot be made while the terrain's
+     memory budget is above 512 MB: the budget is 512 MB, and the view draws
+     again by itself, without the failure's notice */
+  {
+    const size_t budget = mbvq::cache_budget();
+    const int messages = mbvq::failure_messages();
+    mbvq::set_cache_budget(2 * rhi::kCacheBudget);
+    std::vector<mbvq::RenderStats> frames;
+    const QMetaObject::Connection submitted =
+        QObject::connect(static_cast<QRhiWidget *>(view), &QRhiWidget::frameSubmitted, view,
+                         [&] { frames.push_back(mbvq::view_stats(view)); });
+    /* a zoom far out, whose levels no frame has drawn: they need buffers */
+    const float size2d = mbviews[instance].size2d, offset3d_z = mbviews[instance].offset3d_z;
+    mbviews[instance].size2d = size2d / 40.0f;
+    mbviews[instance].offset3d_z = offset3d_z - 100.0f * static_cast<float>(MBV_OPENGL_WIDTH);
+    mbvq::fail_next_frame(view);
+    view->update();
+    timer.restart();
+    while (timer.elapsed() < 5000 && (frames.empty() || frames.back().failed || frames.back().tiles_waiting > 0))
+      spin(10);
+    const bool failed = !frames.empty() && frames.front().failed && frames.front().budget_lowered;
+    const bool drawn = frames.size() > 1 && !frames.back().failed && frames.back().tiles_drawn > 0;
+    check(failed && drawn && mbvq::cache_budget() == rhi::kCacheBudget && mbvq::failure_messages() == messages,
+          "a frame of the window whose buffers cannot be made with a budget of 1024 MB for the terrain (failed: " +
+              std::string(failed ? "yes" : "no") + ") sets it to " + std::to_string(mbvq::cache_budget() >> 20) +
+              " MB, and the view draws its " + std::to_string(frames.empty() ? 0 : frames.back().tiles_drawn) +
+              " tiles again by itself, " + std::to_string(frames.size()) + " frames in all, without a notice");
+    mbvq::set_cache_budget(budget);
+    mbviews[instance].size2d = size2d;
+    mbviews[instance].offset3d_z = offset3d_z;
+    const size_t n = frames.size();
+    view->update();
+    timer.restart();
+    while (timer.elapsed() < 5000 && (frames.size() == n || frames.back().tiles_waiting > 0))
+      spin(10);
+    QObject::disconnect(submitted);
+  }
+
   /* 6c: the overlays and contours of the batch, with the sizes scaled by the
      view's own pixel ratio (devicePixelRatioF(), not the render target's):
      contours (1 logical px) are thin while they stay 1 physical px (below
@@ -15830,6 +16925,45 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
       const std::string path = std::string(save) + ".overlays.png";
       check(with.save(QString::fromStdString(path)), "picture with the overlays saved as " + path);
     }
+  }
+
+  /* The kept batch in a window: a pan and a zoom with real mouse events over
+     the routes and contours above. Each motion brings one frame that keeps
+     the batch; the frame after the release fills. */
+  {
+    const auto send = [&](QEvent::Type type, const QPointF &at, Qt::MouseButton button, Qt::MouseButtons buttons) {
+      QMouseEvent event(type, at, view->mapToGlobal(at), button, buttons, Qt::NoModifier);
+      QApplication::sendEvent(view, &event);
+    };
+    const auto wait = [&](const std::function<bool()> &until) {
+      timer.restart();
+      while (!until() && timer.elapsed() < 3000)
+        spin(5);
+      return until();
+    };
+    mbvq_c_set_mouse_mode(instance, MBV_MOUSE_MOVE);
+    spin(300);
+    bool kept = true, filled = true;
+    std::string counts;
+    for (const Qt::MouseButton button : {Qt::MiddleButton, Qt::RightButton}) {
+      const mbvq::RenderStats before = mbvq::view_stats(view);
+      send(QEvent::MouseButtonPress, centre, button, button);
+      for (int m = 1; m <= 8; m++) {
+        const int held = mbvq::view_stats(view).kept;
+        send(QEvent::MouseMove, centre + QPointF(2.0 * m, 3.0 * m), Qt::NoButton, button);
+        kept = wait([&] { return mbvq::view_stats(view).kept > held; }) && kept;
+      }
+      const mbvq::RenderStats during = mbvq::view_stats(view);
+      send(QEvent::MouseButtonRelease, centre + QPointF(16.0, 24.0), button, Qt::NoButton);
+      filled = wait([&] { return mbvq::view_stats(view).fills > during.fills; }) && filled;
+      kept = kept && during.kept - before.kept == 8 && during.fill_rez == MBVQ_REZ_FULL && during.marker_draws > 0;
+      counts += std::string(button == Qt::MiddleButton ? "a pan " : ", a zoom ") +
+                std::to_string(during.kept - before.kept) + " of 8 motions kept it, " +
+                std::to_string(during.fills - before.fills) + " fills, the pick marks drawn again in " +
+                std::to_string(during.pick_draws - before.pick_draws);
+    }
+    check(kept && filled, "kept batch: with real mouse events over a route and contours the batch is kept while only "
+                          "the camera moves (" + counts + "), and filled after the release");
   }
 
   /* 7e2-d1: a GIS polyline layer (as mbgrdviz adds one for a GIS file) of
@@ -18201,6 +19335,13 @@ void report_frames(const char *scenario, const FrameProbe &probe, const std::vec
                 probe.frames[indices.back()].stats.fallback_fills - probe.frames[first].stats.fallback_fills,
                 indices.size());
   }
+  /* the frames that kept the batch while only the camera moved */
+  if (!indices.empty()) {
+    const mbvq::RenderStats &before = probe.frames[indices.front() > 0 ? indices.front() - 1 : 0].stats;
+    const mbvq::RenderStats &after = probe.frames[indices.back()].stats;
+    std::printf("info\t%s\tkept_batches\t%d in %zu frames, the pick marks drawn again in %d\n", scenario,
+                after.kept - before.kept, indices.size(), after.pick_draws - before.pick_draws);
+  }
   report(scenario, "render", render);
   report(scenario, "fill", fill);
   report(scenario, "marks", marks);
@@ -19078,7 +20219,11 @@ int bench_soundings(int count, int steps, double point_size, int files, bool til
     report_end("end erase_profiles", "after erase_profiles");
   int error = MB_ERROR_NO_ERROR;
   mb3dsoundings_end(0, &error);
-  spin(200);
+  /* as bench() ends: the closed window is deleted at aboutToQuit. Left to
+     the program's exit, its Vulkan surface goes before its swapchain, which
+     Vulkan's validation layer reports. */
+  QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+  QApplication::exec();
   return 0;
 }
 }  // namespace

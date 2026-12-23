@@ -674,7 +674,31 @@ The \fBmbprocess\fP commands found in parameter files are:
         data of formats 56 and 57) [0]. Copy EM3002 data
         of format 56 to format 57 first (mbcopy -F56/57):
         format 56 files keep neither the reduced sidescan
-        nor the record of what was applied
+        nor the record of what was applied. R2Sonic
+        GSF files (format 121): the beam amplitudes
+        are reduced with the gain the sonar logged
+        (time varying gain of at most 90 dB plus the
+        source level), once converted to dB
+        (mbcopy --amplitude-to-db); amplitudes still
+        in linear magnitudes are left as they are.
+        The levels have no receiver sensitivity and so
+        an arbitrary offset. Give the receive and
+        transmit beamwidths of each frequency with
+        BSLEVELBEAMWIDTH, and the absorption with
+        BSLEVELABSORPTIONFILE where the sonar logged
+        none (0 dB/km, as for one frequency of
+        MultiMode). The snippets (sidescan) converted
+        by mbcopy --amplitude-to-db are reduced in the
+        same way; snippets of flagged beams and
+        snippet samples outside the footprint of
+        their beam, which are not reduced, are then
+        stored as no value. Each ping records the
+        reduction in MB-System's own flags
+        (application flags 0x4000 and 0x8000 of the
+        ping flags, and flags
+        0x40000000 and 0x20000000 of the snippets'
+        applied_corrections), so reduced values are
+        never reduced again
           0: off
           1: on
    BSLEVELSLOPE mode
@@ -713,8 +737,9 @@ The \fBmbprocess\fP commands found in parameter files are:
              (Francois and Garrison, pH 8), averaged
              from the sonar down to each beam's depth;
              for formats that log their absorption
-             (Kongsberg kmall and .all: 261, 58, 59, and
-             EM3002 data of 56 and 57);
+             (Kongsberg kmall and .all: 261, 58, 59,
+             EM3002 data of 56 and 57, and R2Sonic
+             pings in GSF files, 121);
              the logged absorption still rebuilds a
              gain the data do not record
    BSLEVELABSORPTIONFILE filename

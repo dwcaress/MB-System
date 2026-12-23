@@ -35,12 +35,18 @@
 #include <limits>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
+
 extern "C" {
 #include "mb_define.h"
 #include "mb_status.h"
 #include "mbview.h"
 }
 
+#include "mbvq_choice.h"
 #include "mbvq_rhi.h"
 
 namespace mbvq {
@@ -147,6 +153,14 @@ class TerrainCache {
         plan->evicted_callback_();
   }
 
+  /* the budget is less from now on, which a frame of by found: the other
+     visible plans are asked for a frame, which keeps to it */
+  void lowered(const TerrainPlan *by) {
+    for (TerrainPlan *plan : plans)
+      if (plan != by && plan->visible_ && plan->evicted_callback_)
+        plan->evicted_callback_();
+  }
+
   /* bytes the other visible plans keep from eviction: the levels they drew in
      their latest frame, those they upload over frames, and, while a map
      mouse button is down, those of their last frame before the press */
@@ -224,7 +238,7 @@ class TerrainCache {
         plans[p]->evicted_callback_();
   }
 
-  size_t budget = kCacheBudget;
+  size_t budget = default_cache_budget();
   uint64_t frame = 0; /* frames planned by every plan, for the least recently drawn */
   std::vector<TerrainPlan *> plans;
 };
@@ -253,6 +267,49 @@ int fill_resolution(int pending, int lastdrawrez, bool contours_shown, bool full
 }
 
 double drag_budget_ms(double outside_ms) { return std::max(kDragMinimumMs, kDragFrameMs - outside_ms - kDragMarginMs); }
+
+size_t cache_budget_for(uint64_t memory) {
+  const uint64_t share = memory > kCacheReserve ? (memory - kCacheReserve) / 8 : 0;
+  const uint64_t most = std::numeric_limits<size_t>::max();
+  return std::max(kCacheBudget, static_cast<size_t>(std::min(share, most)));
+}
+
+size_t default_cache_budget() {
+  uint64_t memory = 0;
+#if defined(__APPLE__)
+  size_t size = sizeof(memory);
+  if (this_platform() != Platform::AppleSilicon || sysctlbyname("hw.memsize", &memory, &size, nullptr, 0) != 0)
+    memory = 0;
+#endif
+  return cache_budget_for(memory);
+}
+
+void DragCosts::start() {
+  std::fill(counts_, counts_ + kLevels, 0);
+  last_level_ = -1;
+}
+
+void DragCosts::frame(int level, double ms) {
+  before_ = last_;
+  last_ = ms;
+  last_level_ = level >= 0 && level < kLevels ? level : -1;
+  if (last_level_ >= 0)
+    costs_[last_level_][counts_[last_level_]++ % kDragCosts] = last_;
+}
+
+void DragCosts::add(double ms) {
+  last_ += ms;
+  if (last_level_ >= 0)
+    costs_[last_level_][(counts_[last_level_] - 1) % kDragCosts] = last_;
+}
+
+double DragCosts::of(int level) const {
+  const double latest = std::max(0.0, before_ >= 0.0 ? std::min(last_, before_) : last_);
+  if (level < 0 || level >= kLevels || counts_[level] < 2)
+    return latest;
+  const double *costs = costs_[level];
+  return std::max(latest, *std::min_element(costs, costs + std::min(counts_[level], kDragCosts)));
+}
 
 bool gpu_wait_counts(WaitApi api, bool fake) {
   return fake || api == WaitApi::Metal || api == WaitApi::Vulkan || api == WaitApi::Direct3D12;
@@ -380,11 +437,15 @@ bool GpuFallback::slow(const GpuInput &input) {
 }
 
 void GpuFallback::start() {
-  for (Zoom &z : zooms_)
+  for (Zoom &z : zooms_) {
+    const unsigned in_time = z.in_time;
     z = Zoom();
+    z.in_time = in_time;
+  }
   last_level_ = -1;
   last_zoom_ = -1;
   settle_ = 0;
+  first_ = 0;
 }
 
 int GpuFallback::zoom_index(int zoom) { return std::min(std::max(zoom, 0), kLevels - 1); }
@@ -415,6 +476,12 @@ void GpuFallback::frame(int level, const GpuInput &input, bool skipped, int zoom
     return;
   }
   Zoom &z = zooms_[zoom_index(zoom)];
+  /* the press's first frames find an idle GPU: with a lag, what they take
+     can fall in the waits of later frames */
+  if (first_ < input.lag)
+    first_++;
+  else if (input.total_ms <= input.mark_ms || input.wait_ms < input.least_wait_ms)
+    z.in_time |= 1u << level;
   /* a stopped zoom marks nothing more, nor is a marked level counted again */
   if (z.stuck || (z.marks >> level & 1u) != 0)
     return;
@@ -439,7 +506,11 @@ void GpuFallback::frame(int level, const GpuInput &input, bool skipped, int zoom
     return;
   z.count++;
   z.count_wait += wait_ms;
-  if (z.count >= kGpuSlowFrames) {
+  /* where this level or a finer one was in time here before, more frames
+     must say otherwise, and then that no longer counts */
+  const bool doubt = (z.in_time & ((2u << level) - 1u)) != 0;
+  if (z.count >= (doubt ? kGpuDoubtFrames : kGpuSlowFrames)) {
+    z.in_time = 0;
     z.marks |= 1u << level;
     z.reference = z.count_wait / z.count;
     z.reference_level = level;
@@ -2317,6 +2388,15 @@ void pair_colours(const SoundingsPlan &plan, const std::vector<uint32_t> &black,
 }  // namespace rhi
 
 /*--------------------------------------------------------------------*/
+bool rhi::lower_cache_budget(const TerrainPlan *by) {
+  TerrainCache &cache = TerrainCache::get();
+  if (cache.budget <= kCacheBudget)
+    return false;
+  cache.budget = kCacheBudget;
+  cache.lowered(by);
+  return true;
+}
+
 /* the process-wide memory budget of the tile levels (mbvq_rhi.h) */
 void set_cache_budget(size_t bytes) { rhi::TerrainCache::get().budget = bytes; }
 

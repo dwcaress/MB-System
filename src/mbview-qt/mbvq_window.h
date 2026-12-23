@@ -54,6 +54,7 @@ class QVBoxLayout;
 namespace mbvq {
 
 class ControlDialogs;
+class MessageDialog;
 class ProfileWindow;
 
 class MapWidget final : public QWidget {
@@ -141,8 +142,7 @@ class MapWidget final : public QWidget {
   ControlDialogs *dialogs_ = nullptr;
   ProfileWindow *profile_ = nullptr;
   QDialog *about_ = nullptr;
-  QDialog *message_ = nullptr;
-  QLabel *message_label_ = nullptr;
+  MessageDialog *message_ = nullptr;
   std::vector<QAction *> actions_;
 };
 

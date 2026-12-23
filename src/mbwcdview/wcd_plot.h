@@ -166,7 +166,8 @@ class WcdPlot {
   /* mesh for SwathGL::upload() and SwathRhi::upload(); changes with the data and the depth window */
   bool meshChanged() const { return mesh_dirty_; }
   void requestMesh() { mesh_dirty_ = true; }  // a new OpenGL context or QRhi has no mesh yet
-  void buildMesh(std::vector<float> &vertices, std::vector<unsigned int> &indices);
+  /* on nthreads threads, or on as many as the work is worth (0) */
+  void buildMesh(std::vector<float> &vertices, std::vector<unsigned int> &indices, int nthreads = 0);
 
   /* the image area in device pixels, from the bottom left corner as OpenGL and QRhi count */
   QRect deviceViewport(const QSize &size, double dpr) const;

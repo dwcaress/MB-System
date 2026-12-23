@@ -286,6 +286,7 @@ class WaterColumnWidget : public QWidget {
   QString current_path_;
   int current_format_ = 0;
   wcd::Line line_;
+  wcd::RayModels ray_models_;  // of the swaths drawn; the 3D export traces on its thread with its own
   std::vector<std::pair<std::string, int>> files_;  // the files of a datalist with their formats
   int file_index_ = -1;
   QString list_label_;

@@ -167,7 +167,6 @@ class MbeditQtTest(unittest.TestCase):
     self.assertEqual(sorted(os.listdir(os.path.join(d, "mbhistory"))), history)
     self.assertFalse(os.path.exists(os.path.join(d, "line.kmall.lck")))
 
-  @unittest.skipIf(sys.platform == "win32", "the replay has no abort on Windows")
   def test_crash_and_recover(self):
     d = self.folder("crash")
     self.replay(d, "open line.kmall 261 0 edit\ntoggle 600 200\nquit\n")
@@ -180,9 +179,11 @@ class MbeditQtTest(unittest.TestCase):
     want = re.findall(r"^flags: .* crc (\d+)", out, re.M)[-1]
     with open(os.path.join(d, "line.kmall.esf"), "rb") as f:
       self.assertEqual(f.read(), before)
-    self.assertTrue(os.path.exists(os.path.join(d, "line.kmall.lck")))
-    out = self.replay(d, "open line.kmall 261 1 edit\nquit\n")
-    self.assertRegex(out, r"(?m)^open\s+status 0")
+    # the lock stays and keeps the file from being opened; lock files are off on Windows (mb_uselockfiles)
+    if sys.platform != "win32":
+      self.assertTrue(os.path.exists(os.path.join(d, "line.kmall.lck")))
+      out = self.replay(d, "open line.kmall 261 1 edit\nquit\n")
+      self.assertRegex(out, r"(?m)^open\s+status 0")
     out = self.replay(d, "unlock line.kmall\nrecover line.kmall 261 1 edit\nflags\nquit\n")
     self.assertEqual(re.findall(r"^flags: .* crc (\d+)", out, re.M)[-1], want)
     self.assertEqual(len(records(os.path.join(d, "line.kmall.esf"))), 2)
@@ -305,7 +306,7 @@ class MbeditQtTest(unittest.TestCase):
     env["PATH"] = os.path.dirname(os.environ["MBCLEAN"]) + os.pathsep + env.get("PATH", "")
     grid = self.grid(d, "a.kmall", "reference", "-A2")
     result = subprocess.run([os.environ["MBEDIT_QT_WINDOW_TEST"], first, second, grid], cwd=d, capture_output=True, text=True, errors="replace", env=env, timeout=300)
-    self.assertEqual(result.returncode, 0, "\n".join(l for l in result.stdout.splitlines() if l.startswith("FAIL") or "checks" in l))
+    self.assertEqual(result.returncode, 0, "\n".join(l for l in result.stdout.splitlines() if l.startswith(("FAIL", "mbclean preview:")) or "checks" in l))
 
   def test_sessions_in_one_process(self):
     d = self.folder("sessions")
@@ -322,7 +323,7 @@ class MbeditQtTest(unittest.TestCase):
     env = {key: value for key, value in os.environ.items() if key != "MB_HISTORY"}
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     files = [os.path.join(d, name) for name in ("line.kmall", "second.kmall", "third.kmall")]
-    result = subprocess.run([os.environ["MBEDIT_QT_EMBED_TEST"], "261"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace")
+    result = subprocess.run([os.environ["MBEDIT_QT_EMBED_TEST"], "261"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace", timeout=180)
     self.assertEqual(result.returncode, 0, result.stdout)
 
   def grid(self, folder, swath, name, kind):

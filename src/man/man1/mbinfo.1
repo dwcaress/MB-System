@@ -153,11 +153,13 @@ Christian do Santos Ferreira
 .TP
 .B \-\-backscatter
 Adds a Backscatter section to the output for formats that record how their
-backscatter was processed (Kongsberg formats 58, 59 and 261, and EM3002 data
-of formats 56 and 57): which corrections
+backscatter was processed (Kongsberg formats 58, 59 and 261, EM3002 data
+of formats 56 and 57, and R2Sonic pings in GSF files of format 121): which corrections
 are already applied to the beam amplitude and to the sidescan (source level,
 receiver sensitivity, range loss, flat-seafloor area, the manufacturer's angle
-model, calibration, true-seafloor area, beam pattern table), with the number of pings for each combination, and the
+model, calibration, true-seafloor area, beam pattern table; "gain: range law
+and source level" for values still carrying the sonar's own time varying gain
+and source level, as R2Sonic beam amplitudes in dB do), with the number of pings for each combination, and the
 ranges of the transmit sector frequencies, pulse lengths, absorption
 coefficients, applied source levels and receiver sensitivities, the Kongsberg
 BSN and BSO levels and the calibration offset. The section is not written to

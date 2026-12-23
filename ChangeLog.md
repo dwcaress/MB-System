@@ -21,7 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
-- Version 5.8.3beta37    December 21, 2026
+- Version 5.8.3beta37    December 23, 2026
 - Version 5.8.3beta36    December 17, 2026
 - Version 5.8.3beta35    December 13, 2026
 - Version 5.8.3beta34    December 11, 2026
@@ -94,7 +94,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 
 ---
 
-#### 5.8.3beta37 (December 21, 2026)
+#### 5.8.3beta37 (December 23, 2026)
 
 Build systems (CMakeLists.txt, configure.ac, mbcmake.sh, BuildAndInstall.md): removed
 the old Qt prototype programs built with the CMake option -DbuildQt=ON (src/qt-guilib,
@@ -115,8 +115,8 @@ file option values of the programs, the paths in theme files, mbset -P values,
 mbnavadjust projects and Qt test replay scripts are now read whole, and the paths put
 into the shell commands run by the programs and by the mbm\_\* Perl macros are quoted
 with the new function mb\_shell\_quote(). mbdatalist --copy now also works for folders
-named with blanks or shell characters such as raw(1). Datalist entries still cannot
-contain blanks. Reported by Peter Feldens (IOW). Contributed by Christian Ferreira.
+named with blanks or shell characters such as raw(1). Reported by Peter Feldens (IOW).
+Contributed by Christian Ferreira.
 
 MBIO library and program mbsvpbest (src/mbio/mb\_format.c, mb\_process.c,
 src/svptools): Windows paths with backslashes and drive letters are now handled in
@@ -194,7 +194,123 @@ Claude Code instructions (CLAUDE.md): added rules for running the whole test sui
 before a pull request, for GUI tests, for testing with real data and for keeping fixes
 in proportion to the problem. Contributed by Christian Ferreira.
 
-The above work was done with the assistance of the AI coding assistant Claude Opus 5.5 (Anthropic, model claude-opus-5-5), operating as Claude Code under developer supervision and review.
+MBIO format 121 (GSF) and programs mblist and mbcopy (src/mbio/mbsys\_gsf.c,
+src/utilities/mblist.cc, mbcopy.cc): the settings R2Sonic sonars log for each ping
+(frequency, power, gain, pulse length, absorption and others) are now read from GSF
+files and can be listed with mblist, including the new output code .h for the sonar
+frequency. The new mbcopy option --frequency-range (-K) copies only the pings in a
+frequency range, to split R2Sonic MultiMode files into one file per frequency.
+Contributed by Christian Ferreira.
+
+MBIO format 121 (GSF) and programs mbprocess and mbcopy (src/mbio/mbsys\_gsf.c,
+mb\_process.c, mb\_status.h, src/utilities/mbcopy.cc): backscatter level reduction
+(BSLEVELMODE) now works for the beam amplitudes and snippets of R2Sonic GSF files.
+Values stored as linear magnitudes must first be converted to dB with the new mbcopy
+option --amplitude-to-db (-A); other GSF software does not know the dB encoding used
+for the snippets. R2Sonic snippets read as sidescan are now placed with their own
+sample rate and limited to the footprint of their beam; before, they were squeezed
+into less than a meter around each sounding. Also fixed were changes to the stored
+snippets of flagged beams when a GSF file was processed, and the scaling of negative
+amplitudes. Contributed by Christian Ferreira.
+
+Program mbwcdview (src/mbwcdview): a 3D export made while the window stepped through
+pings could hang or write some beams in wrong places; this is fixed, and files
+exported that way since 5.8.3beta33 should be exported again. The rays of a swath are
+now traced on several threads, which makes stepping through deep water pings four to
+five times faster. Contributed by Christian Ferreira.
+
+Tests (test/mbview-qt): added checks that failed map frames and merged line strips do
+not use up resources in the QRhi renderer. Contributed by Christian Ferreira.
+
+MBIO library and macros (src/mbio/mb\_format.c, src/svptools/mbsvpbest.c, src/macros):
+datalist entries can now have blanks in their file paths; before, such entries were
+skipped without a message. The datalist format does not change: a path is read up to
+its first blank, and further only if that is not an existing file of a known format.
+Also, when an entry with a prefix (R:, P: or A:) was skipped because its file was
+missing, the prefix was applied to the next entry; it now applies only to its own
+entry (reported by Peter Feldens, IOW). Contributed by Christian Ferreira.
+
+Programs mbgrid and mbmosaic (src/utilities/mbgrid.cc, mbmosaic.cc): the units of the
+grid spacing (-E) now work with projected grids (-J), where they were ignored, and
+after a single value; more unit names are recognized, and values that cannot be read
+stop the program. Grids too large for the background (-K) or spline (-C) interpolation
+are now refused with a message. In mbmosaic, fixed crashes with files that have fewer
+amplitudes than beams, with -A6 and -A7 mosaics using -F, and with -C when no cell has
+a usable value; with -F the output datalist no longer lists each file twice. Reported
+in part by Peter Feldens (IOW). Contributed by Christian Ferreira.
+
+Program mbareaclean (src/utilities/mbareaclean.cc): files or .fbt files starting with
+comment records were not cleaned at all, without an error; this is fixed. Reported by
+Peter Feldens (IOW). Contributed by Christian Ferreira.
+
+MBIO format 89 (src/mbio/mbr\_reson7k3.c): when files joined with cat were copied or
+processed, the position of the file catalog could be written into the wrong place,
+overwriting part of another record; it now always goes into the first file header.
+Records are also read in the same order on every platform. Reported by Peter Feldens
+(IOW). Contributed by Christian Ferreira.
+
+Library mbview-qt and programs mbgrdviz-qt, mbeditviz-qt and mbnavadjust-qt
+(src/mbview-qt): moving the view of a map with many lines on it is now smooth, large
+grids are shown in full detail in 3D on Macs with Apple silicon and more than 8 GB of
+memory, and a late picture no longer makes the map coarser for the rest of a drag.
+mbeditviz-qt and mbgrdviz-qt load many files faster. Contributed by Christian
+Ferreira.
+
+Windows support (src/mbnavadjust, src/mbedit-qt, src/svptools, src/mbmesh, test): on
+Windows, mbnavadjust projects can now be given with Windows paths, and grid updates
+and project merges run; the mbclean preview of mbedit-qt works for ordinary users; and
+the test suite now builds and passes with MinGW-w64. Reported in part by Peter Feldens
+(IOW). Contributed by Christian Ferreira.
+
+Programs mbgrid and mbmosaic (src/utilities/mbgrid.cc, mbmosaic.cc, src/mbio/mb\_proj.c):
+projections with coordinates in units other than meters (-J), such as the US State Plane
+systems in feet (e.g. EPSG:3452), now work properly. Before, their coordinates were taken
+as meters, so the grid spacing was wrong, and so were the results of the mbgrid footprint
+(-F5, -F6) and CUBE (-F9) algorithms. All calculations are now done in meters, and the
+output grid is written in the units of the projection. Spacing values (-E) without units
+are always in meters, also for projections in feet.
+
+Programs mbgrid and mbmosaic (src/utilities, src/mbio/mb\_proj.c, src/mbaux/mb\_readwritegrd.c):
+-J now also takes geographic coordinate systems. EPSG:4326 (WGS84) gives the same grid as
+leaving out -J. For another datum, such as EPSG:4267 (NAD27), the WGS84 input positions are
+converted to it, -R is in that datum, and the grid remark names it; an area where the datum
+is not defined is an error. Background grids (-K) and CUBE predicted surfaces may be in
+another datum too. Other programs still treat geographic grids as WGS84.
+
+Programs mbgrid, mbmosaic and mbswath2las (src/utilities): a local Transverse Mercator
+projection with an origin given in lower case (e.g. -Jltm-120/39) is no longer refused.
+mbmosaic now returns a nonzero exit status when it stops because of an error; in many
+cases, such as an unknown projection, it returned 0.
+
+Library mbview-qt and programs mbgrdviz-qt, mbeditviz-qt and mbnavadjust-qt
+(src/mbview-qt, src/mbview): large grids now open faster, because their projection and
+slopes are calculated on several cores; with 12 cores, a grid of 79 million nodes opens
+in 2.6 s instead of 11.3 s. Part of the cores is left free for other programs, and the
+results are unchanged. The Motif programs still use one core. Contributed by Christian
+Ferreira.
+
+Program mbeditviz-qt (src/mbeditviz/mbeditviz\_prog.c): the soundings are also projected
+on several cores when gridding, which shortens the wait with many swath files. The
+results are unchanged. Contributed by Christian Ferreira.
+
+MBIO library (src/mbio/mb\_proj.c, src/man/man3/mbio.3): added functions mb\_proj\_copy()
+and mb\_proj\_copy\_free(), which make and free copies of a projection for use by several
+threads. Contributed by Christian Ferreira.
+
+Library mbview-qt and programs mbgrdviz-qt and mbeditviz-qt (src/mbview-qt): the
+projections of a map are now set up as soon as it opens, not at its first drawing.
+Before, View > Draped Navigation in mbeditviz-qt could show no tracks for some or all
+swath files, and sites or route points added right after a map opened could be refused.
+The message window shown during long work now shows its first text at once; it often
+stayed empty. Contributed by Christian Ferreira.
+
+Tests (test/gsf, test/utilities, test/python): 40 test cases that were always skipped on
+Windows, because programs were looked for without .exe, now run there. Contributed by
+Christian Ferreira.
+
+The above work was done with the assistance of the AI coding assistants Claude Opus 5.5
+(Anthropic, model claude-opus-5-5) and Claude Opus 5.6 (Anthropic, model
+claude-opus-5-6), operating as Claude Code under developer supervision and review.
 
 Build system (build-utils/FindGMT.cmake): when GMT was built with glib-2.0 threading
 support (HAVE\_GLIB\_GTHREAD in gmt\_config.h), as on Fedora, glib-2.0 is now added to

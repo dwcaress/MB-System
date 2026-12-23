@@ -8675,8 +8675,13 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
   //
   //  - records associated with pings have nonzero ping_number values
 
-  // deal with FileHeader
-  if (aa->record_type == R7KRECID_FileHeader) {
+  // deal with FileHeader - joined files can have more than one, which stay
+  // in file order (see the end)
+  if (aa->record_type == R7KRECID_FileHeader
+    && bb->record_type == R7KRECID_FileHeader) {
+    result = 0;
+  }
+  else if (aa->record_type == R7KRECID_FileHeader) {
     result = -1;
   }
   else if (bb->record_type == R7KRECID_FileHeader) {
@@ -8744,9 +8749,13 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
       result = 1;
     }
 
-    // case of records from the same ping
+    // case of records from the same ping - records of the same type stay in
+    // file order (see the end), the rules below would put each one first
     else {
-      if (aa->record_type == R7KRECID_SonarSettings)
+      if (aa->record_type == bb->record_type)
+        result = 0;
+
+      else if (aa->record_type == R7KRECID_SonarSettings)
         result = -1;
       else if (bb->record_type == R7KRECID_SonarSettings)
         result = 1;
@@ -8839,14 +8848,18 @@ int mbr_reson7k3_FileCatalog_compare(const void *a, const void *b) {
     result = -1;
   else if (aa->pingrecord)
     result = 1;
-
-  /* other records of equal time stay in file order */
-  else if (aa->sequence < bb->sequence)
-    result = -1;
-  else if (aa->sequence > bb->sequence)
-    result = 1;
   else
     result = 0;
+
+  /* qsort() needs a consistent order and is not stable, so that it orders
+     equal entries differently on different platforms - keep equal entries
+     in file order */
+  if (result == 0) {
+    if (aa->sequence < bb->sequence)
+      result = -1;
+    else if (aa->sequence > bb->sequence)
+      result = 1;
+  }
 
   return(result);
 };
@@ -22258,13 +22271,18 @@ int mbr_reson7k3_wr_data(int verbose, void *mbio_ptr, void *store_ptr, int *erro
     write_len = (size_t)size;
     status = mbr_reson7k3_FileCatalog_update(verbose, mbio_ptr, store_ptr, write_len, &store->FileHeader.header, error);
     status = mb_fileio_put(verbose, mbio_ptr, buffer, &write_len, error);
-    (*fileheaders)++;
 
     // Save byte offset in record to the value that will contain the byte offset
     // in the file to the start of the FileCatalog record at the end of the file
     // This value won't be defined until the file is finished, and so will be
-    // overwritten just before the file is closed.
-    *filecatalogoffsetoffset = store->FileHeader.header.OptionalDataOffset;
+    // overwritten just before the file is closed. Only the first FileHeader
+    // counts: it is the first record of the file, so that the offset in the
+    // record is also the offset in the file. Files joined together have more
+    // than one FileHeader, and in a later one the offset counts from the start
+    // of that record.
+    if (*fileheaders == 0)
+      *filecatalogoffsetoffset = store->FileHeader.header.OptionalDataOffset;
+    (*fileheaders)++;
 
     for (int i = 0; i < ostore->n_saved_comments; i++) {
       store->type = R7KRECID_SystemEventMessage;

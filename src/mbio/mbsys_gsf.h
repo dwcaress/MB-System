@@ -57,6 +57,31 @@
 #include "gsf_ft.h"
 #include "gsf_enc.h"
 
+/* MB-System's own flags recording the level state of R2Sonic beam amplitudes
+    and snippets (mbsys_gsf_extract_radiometry(), mbsys_gsf_insert_radiometry()).
+    Beam amplitudes: three of the application flags of the ping_flags field
+    (GSF_PING_USER_FLAG_13 to _15), unused in the R2Sonic files written by Qimera:
+    - AMP_DB: the amplitudes were converted from magnitudes to dB by
+      mbcopy --amplitude-to-db (mbsys_gsf_amplitude_to_db())
+    - AMP_REDUCED: they have been reduced to backscattering strength by mbprocess
+      (BSLEVELMODE), with the area of the actual seafloor
+    - AMP_PATTERN: the residual beam pattern table was subtracted (BSPATTERNMODE)
+    Snippets (BRB intensity): flags of the applied_corrections field, above the
+    GSF_INTENSITY_* flags of the GSF library:
+    - DB: the samples hold dB values, stored as
+        sample = (dB + MBSYS_GSF_INTENSITY_DB_OFFSET) * MBSYS_GSF_INTENSITY_DB_SCALE
+      in fields of at least 16 bits, 0 meaning no value; set by
+      mbcopy --amplitude-to-db
+    - REDUCED and PATTERN: as for the amplitudes */
+#define MBSYS_GSF_PING_AMP_DB 0x2000u
+#define MBSYS_GSF_PING_AMP_REDUCED 0x4000u
+#define MBSYS_GSF_PING_AMP_PATTERN 0x8000u
+#define MBSYS_GSF_INTENSITY_DB 0x80000000u
+#define MBSYS_GSF_INTENSITY_REDUCED 0x40000000u
+#define MBSYS_GSF_INTENSITY_PATTERN 0x20000000u
+#define MBSYS_GSF_INTENSITY_DB_OFFSET 300.0
+#define MBSYS_GSF_INTENSITY_DB_SCALE 100.0
+
 /* internal data structure */
 struct mbsys_gsf_struct {
 	int kind;
@@ -86,6 +111,20 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
                      double *angles_forward, double *angles_null, double *heave, double *alongtrack_offset, double *draft,
                      double *ssv, int *error);
 int mbsys_gsf_detects(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, int *detects, int *error);
+int mbsys_gsf_gains(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *transmit_gain, double *pulse_length,
+                    double *receive_gain, int *error);
+int mbsys_gsf_sonarsettings(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *frequency,
+                            double *sample_rate, double *tx_pulse_width, double *power_selection, double *gain_selection,
+                            double *absorption, double *spreading, double *sound_velocity, double *beamwidth_tx,
+                            double *beamwidth_rx, int *error);
+int mbsys_gsf_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int nbeams_alloc, int *kind, int *nbeams,
+                                 int *amp_state, int *ss_state, double *bs_normal, double *bs_oblique,
+                                 double *crossover_angle, double *range_normal, double *calibration_offset,
+                                 double *soundspeed, int *sector, double *frequency, double *pulse_length,
+                                 double *absorption, double *source_level, double *receive_sensitivity, double *tvg,
+                                 double *ss_mean, double *rx_angle, int *error);
+int mbsys_gsf_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, int amp_state, int ss_state, int *error);
+int mbsys_gsf_amplitude_to_db(int verbose, void *store_ptr, int *error);
 int mbsys_gsf_extract_altitude(int verbose, void *mbio_ptr, void *store_ptr, int *kind, double *transducer_depth,
                                double *altitude, int *error);
 int mbsys_gsf_insert_altitude(int verbose, void *mbio_ptr, void *store_ptr, double transducer_depth, double altitude, int *error);

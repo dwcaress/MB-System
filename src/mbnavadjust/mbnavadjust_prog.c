@@ -82,6 +82,17 @@ static const char usage_message[] =
     "\t--verbose {-V}\n"
     "\t--help {-H}]";
 
+/* The last directory separator in a project path: '/' and, on Windows, also '\\'. */
+static char *mbnavadjust_lastslash(char *path) {
+  char *lastslash = strrchr(path, '/');
+#ifdef _WIN32
+  char *lastbackslash = strrchr(path, '\\');
+  if (lastbackslash != NULL && (lastslash == NULL || lastbackslash > lastslash))
+    lastslash = lastbackslash;
+#endif
+  return lastslash;
+}
+
 /* status variables */
 int error = MB_ERROR_NO_ERROR;
 mb_pathplusplus message;
@@ -490,7 +501,7 @@ int mbnavadjust_file_new(char *projectname) {
 
   /* get filenames and see if they can be generated */
   else {
-    char *slashptr = strrchr(projectname, '/');
+    char *slashptr = mbnavadjust_lastslash(projectname);
     char *nameptr = slashptr != NULL ? slashptr + 1 : projectname;
     if (strlen(nameptr) > 4 && strcmp(&nameptr[strlen(nameptr) - 4], ".nvh") == 0)
       nameptr[strlen(nameptr) - 4] = '\0';
@@ -643,7 +654,7 @@ int mbnavadjust_file_open(char *projectname) {
     status = MB_FAILURE;
   } else {
     /* get filenames and see if they can be generated */
-    char *slashptr = strrchr(projectname, '/');
+    char *slashptr = mbnavadjust_lastslash(projectname);
     char *nameptr = slashptr != NULL ? slashptr + 1 : projectname;
     if (strlen(nameptr) > 4 && strcmp(&nameptr[strlen(nameptr) - 4], ".nvh") == 0)
       nameptr[strlen(nameptr) - 4] = '\0';

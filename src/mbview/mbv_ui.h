@@ -129,6 +129,19 @@ void mbv_ui_destroy_window(size_t instance);
    last instance is destroyed (mbview_destroy) */
 void mbv_ui_close_lists(void);
 
+/* Long work that several threads can share (mbeditviz_prog.c calls these two
+   functions as well).
+   mbv_ui_threads() gives the number of threads worth using for an amount of
+   work of which each thread is to get least or more: 1 to MBV_UI_THREADS_MAX,
+   always 1 where the user interface does not use threads (Motif).
+   mbv_ui_run_parts() calls part(context, i, thread) once for each i from 0 to
+   parts - 1, from that many threads at the same time (thread is 0 to
+   threads - 1, 0 the calling one), and returns when all parts are done. The
+   parts may not depend on each other. */
+#define MBV_UI_THREADS_MAX 64
+int mbv_ui_threads(size_t work, size_t least);
+void mbv_ui_run_parts(int threads, int parts, void (*part)(void *context, int i, int thread), void *context);
+
 #ifdef __cplusplus
 }
 #endif

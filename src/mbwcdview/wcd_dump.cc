@@ -162,6 +162,7 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
   std::vector<double> ratio[2], across[2];
   double seconds = 0.0;
   int traced_pings = 0, by_fraction = 0, by_whole_angle = 0, by_whole_direction = 0;
+  RayModels models;
   for (size_t i = 0; i < wc.size(); i += 10) {
     const int j = line.survey_index(i);
     if (j < 0)
@@ -201,7 +202,7 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
     const std::vector<double> &ba = (size_t)j < line.survey.beam_angles.size() ? line.survey.beam_angles[j] : none;
     {
       SwathGeometry g;
-      swath_geometry(p, beams, p.nsamples_max(), draft, nullptr, g, nullptr);
+      swath_geometry(p, beams, p.nsamples_max(), draft, nullptr, models, g, nullptr);
       std::vector<std::pair<double, size_t>> direction;
       for (size_t k = 0; k < bz.size() && k < bt.size(); k++)
         if (!mb_beam_check_flag_null(bf[k]) && std::isfinite(bt[k]))
@@ -298,7 +299,7 @@ int dump(const std::string &path, int format, int ping_index, const CurtainOptio
     for (int mode = 0; mode < 2; mode++) {
       SwathGeometry g;
       const auto t0 = std::chrono::steady_clock::now();
-      swath_geometry(p, beams, p.nsamples_max(), draft, mode == 1 ? line.svp(p.time_d) : nullptr, g, nullptr);
+      swath_geometry(p, beams, p.nsamples_max(), draft, mode == 1 ? line.svp(p.time_d) : nullptr, models, g, nullptr);
       if (mode == 1) {
         seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         traced_pings++;

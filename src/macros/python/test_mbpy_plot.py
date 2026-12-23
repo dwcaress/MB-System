@@ -5,6 +5,7 @@ controls, bounds expansion), then an end-to-end run of the CLI on the
 small swath test file in the repo (navigation, contours and a color
 fill through `gmt mbswath`/`gmt mbcontour` in a modern-mode session).
 """
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -80,12 +81,21 @@ def cli_tests():
     print(f"scratch dir: {tmp}")
     datalist = tmp / "datalist.mb-1"
     datalist.write_text(f"{TESTDATA} 21\n")
+    blank_file = tmp / "leg 2" / "line 21 a.mb21"
+    blank_file.parent.mkdir()
+    shutil.copy(TESTDATA, blank_file)
+    blank_datalist = tmp / "my list.mb-1"
+    blank_datalist.write_text("leg 2/line 21 a.mb21 21 1.0\n")
+    listed = script.list_swath_files(str(blank_datalist), -1)
+    ok &= check("datalist entry with blanks in its path",
+                len(listed) == 1 and blank_file.samefile(listed[0][0]) and listed[0][1] == 21, str(listed))
 
     cases = {
         "nav": [],
         "contour": ["-C", "5", "-N", "0.01/0.05"],
         "fill": ["-G1", "--coast", "--coast-resolution", "l"],
         "single": ["-I", str(TESTDATA), "-G2"],
+        "blanks": ["-I", str(blank_datalist), "-G1"],
     }
     for tag, extra in cases.items():
         cmd = [sys.executable, str(CLI), "-I", str(datalist), "-O", tag, "--format", "png", "-X"] + extra

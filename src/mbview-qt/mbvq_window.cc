@@ -47,6 +47,7 @@
 #include "mbvq_backend.h"
 #include "mbvq_dialogs.h"
 #include "mbvq_lists.h"
+#include "mbvq_message.h"
 #include "mbvq_profile.h"
 
 namespace mbvq {
@@ -338,24 +339,12 @@ void MapWidget::delete_map_view() {
 }
 
 void MapWidget::show_message(const QString &text, bool on) {
-  if (message_ == nullptr) {
-    message_ = new QDialog(this);
-    message_->setWindowTitle(title_);
-    auto *layout = new QVBoxLayout(message_);
-    message_label_ = new QLabel;
-    layout->addWidget(message_label_);
-    layout->addWidget(new QLabel(tr("Thank you for your patience.")));
-  }
-  if (on) {
-    message_label_->setText(text);
-    message_->show();
-    message_->raise();
-    /* as XSync and XmUpdateDisplay: show the message before the work goes on */
-    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-  }
-  else {
+  if (message_ == nullptr)
+    message_ = new MessageDialog(title_, tr("Thank you for your patience."), false, this);
+  if (on)
+    message_->show_text(text);
+  else
     message_->hide();
-  }
 }
 
 void MapWidget::show_about() {

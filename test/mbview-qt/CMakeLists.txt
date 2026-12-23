@@ -103,10 +103,10 @@ set_tests_properties(mbview_qt_choice_restart PROPERTIES SKIP_RETURN_CODE 77)
 
 # The QRhi backend, where it is built (src/mbview-qt sets MBVQ_RHI): four
 # headless modes on the offscreen platform, each with its own watchdog. The
-# Metal mode returns 77 (skipped) where no Metal QRhi can be made. --display
-# and --bench (frame times, also of the legacy OpenGL backend where the legacy
-# OpenGL drawing is built) draw in a window and need a display; they are not
-# run by ctest.
+# Metal mode returns 77 (skipped) where no Metal QRhi can be made. --display,
+# --quit and the two benches, --bench and --bench-soundings (frame times, also
+# of the legacy OpenGL backend where the legacy OpenGL drawing is built), draw
+# in a window and need a display; they are not run by ctest.
 if(MBVQ_RHI)
   add_executable(mbview_qt_rhi_test mbview_qt_rhi_test.cc)
   set_target_properties(mbview_qt_rhi_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

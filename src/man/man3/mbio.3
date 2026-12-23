@@ -1,4 +1,4 @@
-.TH mbio 3 "7 September 2026" "MB-System 5.8" "MB-System 5.8"
+.TH mbio 3 "20 December 2026" "MB-System 5.8" "MB-System 5.8"
 
 .SH NAME
 \fBmbio\fP \- Format independent input/output library for swath mapping sonar data.
@@ -177,7 +177,8 @@ returns information about the specified format
 
 Some \fBMB-System\fP programs can process multiple data
 files specified in "datalist" files. Each line of a datalist
-file contains a file path and the corresponding \fBMBIO\fP
+file contains a file path, which may contain blanks, and the
+corresponding \fBMBIO\fP
 format id. Datalist files can be recursive and can contain
 comments. The functions used to extract input swath data
 file paths from datalist files
@@ -540,7 +541,9 @@ The following swath mapping sonar data formats are supported in this version of
     MBIO Data Format ID:  121
     Format name:          MBF_GSFGENMB
     Informal Description: Leidos Generic Sensor Format (GSF) version GSF-v03.11
-    Attributes:           variable beams,  bathymetry and amplitude,
+    Attributes:           variable beams,  bathymetry, amplitude and
+                          sidescan (beam snippets; for R2Sonic only the
+                          samples inside the footprint of their beam),
                           binary, single files, Leidos (formerly SAIC).
 
     MBIO Data Format ID:  131
@@ -2815,6 +2818,23 @@ receive beam widths) in effect for the current data record. This
 functionality is available for only a subset of the supported
 sonars; if the corresponding low level routine is undefined,
 \fI*error\fP will be set to MB_ERROR_BAD_SYSTEM (14).
+The frequency and sample rate are in Hz, the pulse width in seconds,
+the absorption in dB/km, the sound velocity in m/s and the beam widths
+in radians. The power and gain selections and the spreading are
+returned in the units the sonar logs them:
+.br
+ 	format 89 (Reson 7k3): power selection in dB re 1 uPa, gain selection
+ 	and spreading in dB;
+.br
+ 	format 121 (GSF, R2Sonic pings only): transmit power in dB re 1 uPa
+ 	at 1 m, receiver gain setting as logged, spreading as the coefficient
+ 	N of N log10(R); the receive beam width is not logged and is NaN.
+.br
+For survey records the sonar did not log these settings for (in GSF
+files, pings of other sonars), \fI*error\fP is set to
+MB_ERROR_UNINTELLIGIBLE; this is not fatal. The same holds for
+\fBmb_gains\fP, which in format 121 returns the transmit power,
+the pulse length and the receiver gain of R2Sonic pings.
 
 \---------------------------------------------------------
 .br
@@ -3096,6 +3116,10 @@ pattern of a reference-area table subtracted, set by \fBmbprocess\fP; see
 \fBMB_RADIO_GAIN_MODEL\fP in \fI*amp_state\fP is no correction of the values: the
 gain in \fItvg\fP holds the manufacturer's angle model although the amplitudes
 have lost it in processing, while the sidescan is still to be reduced.
+\fBMB_RADIO_GAIN_RANGE\fP is no correction either: the gain in \fItvg\fP is
+the sonar's time varying gain plus its source level, with no insonified area,
+and \fBmbprocess\fP reduces such values as it does values carrying
+\fBMB_RADIO_RANGE_LOSS\fP and \fBMB_RADIO_AREA_FLAT\fP.
 Per ping, \fI*bs_normal\fP and \fI*bs_oblique\fP (dB),
 \fI*crossover_angle\fP (degrees from vertical) and \fI*range_normal\fP (m)
 describe the manufacturer's angular response model, and
@@ -3144,6 +3168,29 @@ and beam angle from the raw range and beam angle datagram. The beams and sectors
 of the second head of a dual head EM3002 follow those of the first. The level
 state is unknown, and no sectors and beam angles are returned, if a head lacks
 one of its datagrams.
+For R2Sonic pings in GSF files (format 121) the beam amplitude, once in dB
+(\fBmbcopy \-\-amplitude\-to\-db\fP), carries the sonar's time varying gain
+2 a R / 1000 + S log10(R) + 2 G (dB), with the absorption a (dB/km), spreading
+coefficient S and receiver gain step G the ping logs and R the range from the
+travel time and the logged sound speed, never more than 90 dB, and the source
+level (the logged transmit power); \fItvg[i]\fP returns their sum, and
+\fI*amp_state\fP is \fBMB_RADIO_GAIN_RANGE\fP. Amplitudes stored with the scale
+multiplier 1 are taken as linear magnitudes and their state is
+\fBMB_RADIO_UNKNOWN\fP, as are mean calibrated amplitudes. Amplitudes reduced by
+\fBmbprocess\fP have the state \fBMB_RADIO_SOURCE_LEVEL\fP,
+\fBMB_RADIO_RANGE_LOSS\fP and \fBMB_RADIO_AREA_TRUE\fP, with
+\fBMB_RADIO_BEAM_PATTERN\fP after a beam pattern table, recorded in MB-System's
+application flags of the ping flags (\fBMBSYS_GSF_PING_AMP_DB\fP,
+\fBMBSYS_GSF_PING_AMP_REDUCED\fP and \fBMBSYS_GSF_PING_AMP_PATTERN\fP,
+mbsys_gsf.h). The snippets (sidescan) have the same states, taken from
+MB-System's flags in their applied_corrections field
+(\fBMBSYS_GSF_INTENSITY_DB\fP for dB samples, stored as (dB + 300) x 100 with 0
+for no value, \fBMBSYS_GSF_INTENSITY_REDUCED\fP and
+\fBMBSYS_GSF_INTENSITY_PATTERN\fP); snippets in magnitudes have the state
+\fBMB_RADIO_UNKNOWN\fP. \fItvg[i]\fP is NAN when
+neither needs the gain. Receive sensitivity, the angular response model and the
+calibration offset are not recorded. Survey pings of other sonars return
+\fBMB_FAILURE\fP with \fI*error\fP set to \fBMB_ERROR_BAD_SYSTEM\fP.
 This function is not implemented for all data formats; it then returns
 \fBMB_FAILURE\fP with \fI*error\fP set to \fBMB_ERROR_BAD_SYSTEM\fP.
 
@@ -3162,8 +3209,8 @@ the level states (\fBMB_RADIO_*\fP bits) of the beam amplitude and sidescan
 after a program has changed the values, so that \fBmb_extract_radiometry\fP
 reports them when the written file is read again. A state of 0 means the values
 as recorded by the sonar. Implemented for Kongsberg kmall data (format 261),
-processed Kongsberg third generation data (format 59) and processed EM3002 data
-(format 57); other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
+processed Kongsberg third generation data (format 59), processed EM3002 data
+(format 57) and R2Sonic pings in GSF files (format 121); other formats return \fBMB_FAILURE\fP with \fI*error\fP set to
 \fBMB_ERROR_BAD_SYSTEM\fP.
 
 \---------------------------------------------------------
@@ -4699,6 +4746,33 @@ file associated with the data file, if one is specified in the
 datalist. The value \fI*astatus\fP indicates whether an alternative
 navigation file was found (\fBMB_ALTNAV_USE\fP) or not
 (\fBMB_ALTNAV_NONE\fP).
+
+\---------------------------------------------------------
+.br
+int \fBmb_datalist_scan\fP(
+ 		int \fIverbose\fP,
+ 		const char \fI*listpath\fP,
+ 		const char \fI*line\fP,
+ 		char \fI*path\fP,
+ 		int \fI*format\fP,
+ 		double \fI*weight\fP,
+ 		char \fI*apath\fP);
+
+The function \fBmb_datalist_scan\fP reads the values of one
+entry of the datalist file \fIlistpath\fP from the text \fIline\fP:
+a file path, optionally followed by a format id, a gridding weight
+and, if \fIapath\fP is not NULL, the path of an alternative
+navigation file. The \fBmb_datalist_read\fP functions read each
+entry with it, after any "R:", "P:" or "A:" prefix. The path ends at
+the first blank if that is a file, relative to the folder of
+\fIlistpath\fP unless it is absolute, and its format is given or can
+be recognized. Otherwise the path may contain blanks: it is the
+shortest longer one that is such a file and that is followed by
+nothing, by a format id, or by a format id and a weight. The strings
+\fIpath\fP and \fIapath\fP must hold \fBMB_PATH_MAXLINE\fP
+characters, and \fIpath\fP is returned as written, without the
+folder. The return value is the number of values read, zero or less
+if the line is empty; the other arguments are left unchanged.
 
 \---------------------------------------------------------
 .br
@@ -6248,6 +6322,40 @@ to the initialized projection in \fI*pjptr\fP for use by
 
 \---------------------------------------------------------
 .br
+int \fBmb_proj_copy\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		int \fIn\fP,
+ 		void \fI**contexts\fP,
+ 		void \fI**copies\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_copy\fP makes \fIn\fP copies of the
+projection \fIpjptr\fP (initialized by \fBmb_proj_init\fP) for
+use in \fIn\fP threads at the same time: only one thread at a time
+may use a projection, so each needs a copy of its own. The arrays
+\fIcontexts\fP and \fIcopies\fP hold \fIn\fP pointers each. The
+pointers in \fIcopies\fP are used with \fBmb_proj_forward\fP and
+\fBmb_proj_inverse\fP like \fIpjptr\fP, those in \fIcontexts\fP
+are only needed to free the copies. If \fIpjptr\fP is NULL the copies
+are NULL too. The function fails and makes no copy if the
+\fBlibproj\fP library cannot copy the projection; the caller then
+uses \fIpjptr\fP in one thread.
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_copy_free\fP(
+ 		int \fIverbose\fP,
+ 		int \fIn\fP,
+ 		void \fI**contexts\fP,
+ 		void \fI**copies\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_copy_free\fP deallocates the \fIn\fP
+copies of a projection made by \fBmb_proj_copy\fP.
+
+\---------------------------------------------------------
+.br
 int \fBmb_proj_free\fP(
  		int \fIverbose\fP,
  		void \fI**pjptr\fP,
@@ -6256,6 +6364,27 @@ int \fBmb_proj_free\fP(
 The function \fBmb_proj_free\fP deallocates a projection
 previously initialized by \fBmb_proj_init\fP and pointed to by
 \fI*pjptr\fP.
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_units\fP(
+ 		int \fIverbose\fP,
+ 		char \fI*projection\fP,
+ 		double \fI*meters_per_unit\fP,
+ 		char \fI*units\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_units\fP returns the units of the eastings
+and northings of the map projection described by \fIprojection\fP
+(as given to \fBmb_proj_init\fP): \fI*meters_per_unit\fP is the
+length of one unit in meters, and \fIunits\fP, a string of at least
+MB_NAME_LENGTH characters, the name of the units (for example 1.0 and
+"meters" for UTM, or 0.304800609601219 and "US survey feet" for some
+US State Plane systems). For a geographic coordinate system such as
+EPSG:4326, \fI*meters_per_unit\fP is 0.0 and \fIunits\fP is
+"degrees". The function fails with the error MB_ERROR_BAD_PROJECTION
+if \fIprojection\fP is neither a projected nor a geographic
+coordinate system.
 
 \---------------------------------------------------------
 .br
@@ -6271,8 +6400,8 @@ int \fBmb_proj_forward\fP(
 The function \fBmb_proj_forward\fP applies the forward map
 projection \fIpjptr\fP (initialized by \fBmb_proj_init\fP) to
 convert geographic longitude \fIlon\fP and latitude \fIlat\fP
-(degrees) into projected \fI*easting\fP and \fI*northing\fP
-(meters).
+(degrees) into projected \fI*easting\fP and \fI*northing\fP, in the
+units of the projection (see \fBmb_proj_units\fP).
 
 \---------------------------------------------------------
 .br
@@ -6287,8 +6416,67 @@ int \fBmb_proj_inverse\fP(
 
 The function \fBmb_proj_inverse\fP applies the inverse of the map
 projection \fIpjptr\fP (initialized by \fBmb_proj_init\fP) to
-convert projected \fIeasting\fP and \fInorthing\fP (meters) back
-into geographic \fI*lon\fP and \fI*lat\fP (degrees).
+convert projected \fIeasting\fP and \fInorthing\fP, in the units of
+the projection (see \fBmb_proj_units\fP), back into geographic
+\fI*lon\fP and \fI*lat\fP (degrees).
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_init\fP(
+ 		int \fIverbose\fP,
+ 		char \fI*datum\fP,
+ 		void \fI**pjptr\fP,
+ 		char \fI*datum_id\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_datum_init\fP initializes the change of datum from
+WGS84 to the geographic coordinate system \fIdatum\fP (e.g. "EPSG:4267" for
+NAD27). The name of the system is returned in \fIdatum_id\fP, a string of at
+least MB_PATH_MAXLINE characters. If the system is WGS84 no change is needed:
+\fI*pjptr\fP is NULL and \fIdatum_id\fP is "EPSG:4326". The function fails
+with the error MB_ERROR_BAD_PROJECTION if \fIdatum\fP is not a geographic
+coordinate system or if \fBPROJ\fP has no transformation to it.
+\fI*pjptr\fP is released with \fBmb_proj_free\fP.
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_forward\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		double \fI*lon\fP,
+ 		double \fI*lat\fP,
+ 		int \fI*error\fP);
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_inverse\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		double \fI*lon\fP,
+ 		double \fI*lat\fP,
+ 		int \fI*error\fP);
+
+The functions \fBmb_proj_datum_forward\fP and \fBmb_proj_datum_inverse\fP
+convert the position \fI*lon\fP, \fI*lat\fP (degrees) in place, from WGS84 to
+the datum of \fIpjptr\fP and back. The longitude stays in the range it was
+given in. If a position cannot be converted it is not changed and the
+functions fail with the error MB_ERROR_BAD_PROJECTION.
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_bounds\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		bool \fIforward\fP,
+ 		double \fIbounds\fP[4],
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_datum_bounds\fP converts \fIbounds\fP (minimum and
+maximum longitude, minimum and maximum latitude) in place to the bounds of the
+same area in the other datum, from WGS84 if \fIforward\fP is true and to
+WGS84 otherwise. It fails with the error MB_ERROR_BAD_PROJECTION if the area is
+not inside the area of use of the datum. Callers should check this first, because
+\fBPROJ\fP applies unsuitable transformations outside of that area.
 
 \---------------------------------------------------------
 .br

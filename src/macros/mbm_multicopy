@@ -104,10 +104,11 @@ if ($verbose)
 while (@mbdatalist)
 	{
 	$line = shift @mbdatalist;
-	if ($line =~ /(\S+)\s+(\S+)/)
+	# path, format and weight: the path may contain blanks
+	if ($line =~ /(\S.*)\s+(\S+)\s+\S+/)
 		{
 		($file_mb,$format_mb) =
-			$line =~ /(\S+)\s+(\S+)/;
+			$line =~ /(\S.*)\s+(\S+)\s+\S+/;
 		push(@files_data, $file_mb);
 		push(@formats, $format_mb);
 		}
@@ -130,7 +131,7 @@ foreach $file_mb (@files_data)
 
 	# get file root
 	$line = `mbformat -K -I@{[shell_quote($file_mb)]}`;
-	($root,$format_mb) = $line =~ /(\S+)\s+(\S+)/;
+	($root,$format_mb) = $line =~ /(\S.*)\s+(\S+)/;
 	$iformat = $formats[$cnt];
 	if ($oformat)
 		{

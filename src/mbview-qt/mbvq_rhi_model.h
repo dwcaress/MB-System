@@ -111,18 +111,63 @@ constexpr size_t kUploadBudget = static_cast<size_t>(64) << 20;
 /* the GPU memory of the tile levels of all maps of the process (512 MB), by
    default; every copy a QRhi keeps of a buffer counts */
 constexpr size_t kCacheBudget = static_cast<size_t>(512) << 20;
+/* The same where the GPU works in the computer's own memory (memory, in
+   bytes; 0: it does not, or not known): an eighth of what the computer has
+   beyond kCacheReserve (4 GB, for the system and the data of the programs),
+   at least kCacheBudget: 512 MB of 8 GB, 1.5 GB of 16 GB, 4 GB of 36 GB. */
+constexpr uint64_t kCacheReserve = static_cast<uint64_t>(4) << 30;
+size_t cache_budget_for(uint64_t memory);
+/* the budget this computer starts with: cache_budget_for() its memory on
+   Apple Silicon, kCacheBudget elsewhere (Qt does not tell what a graphics
+   card of its own has) */
+size_t default_cache_budget();
+/* a level's buffers could not be made, by a frame of by: a budget above
+   kCacheBudget is set to it (true), and the other maps shown are asked for a
+   frame, which keeps to it */
+class TerrainPlan;
+bool lower_cache_budget(const TerrainPlan *by = nullptr);
 
 /* The drag budget: while a map mouse button is down, a frame aims at 60 Hz.
    The time left for preparing and gathering nodes is a frame of 60 Hz, less
-   the previous frame's measured cost outside its preparing and gathering
-   (during a drag the latest such cost of a frame at the stride in question,
-   if larger, since uploads, recording and the GPU wait grow with the
-   stride's bytes), less a margin for the wait before the paint and the
-   spread of the frames, and at least the minimum. */
+   what the frames before cost outside their preparing and gathering
+   (DragCosts), less a margin for the wait before the paint and the spread
+   of the frames, and at least the minimum. */
 constexpr double kDragFrameMs = 1000.0 / 60.0;
 constexpr double kDragMarginMs = 2.0;
 constexpr double kDragMinimumMs = 4.0;
 double drag_budget_ms(double outside_ms);
+
+/* What a map's frames cost outside their preparing and gathering (ms): the
+   uploads, the recording, the wait for the GPU and the way to the window,
+   for the drag budget. They grow with the bytes of a stride, so during a
+   drag a stride is weighed with its own costs in that drag, where they are
+   more than those of the frames just before.
+   One late frame says little about a stride: the display, the window's
+   composition or another program can have held it up. A stride passed over
+   for it would not be drawn again, so nothing would correct its cost before
+   the button's release. So a cost counts only where other frames had it
+   too: the least of the last two frames' counts, and of the last kDragCosts
+   frames' at the stride in the drag, once it has two. */
+constexpr int kDragCosts = 8;
+class DragCosts {
+ public:
+  DragCosts() { start(); }
+  /* a drag starts: no stride has a cost of its own yet */
+  void start();
+  /* a frame's cost, with the level it drew (< 0: no terrain) */
+  void frame(int level, double ms);
+  /* more of the last frame's cost: the time to its window's submission */
+  void add(double ms);
+  /* the cost to weigh a level with (< 0: that of the last two frames) */
+  double of(int level = -1) const;
+
+ private:
+  double last_ = -1.0;   /* the last frame's cost (< 0: no frame yet) */
+  double before_ = -1.0; /* that of the frame before it */
+  int last_level_ = -1;  /* the level whose cost the last frame's is */
+  double costs_[kLevels][kDragCosts];
+  int counts_[kLevels]; /* the drag's frames at each level */
+};
 
 /* The GPU-time fallback. During a view's press (the map: a map mouse button
    down; the 3D soundings: a camera press, the middle or right button down
@@ -139,10 +184,15 @@ double drag_budget_ms(double outside_ms);
    level of that zoom mark the level there for the rest of the press, and
    its next frames draw a coarser level; a step to a level coarser than the
    one last marked there must cut the wait of the frames that marked it by
-   kGpuGainShare or more, or that zoom keeps its level. */
+   kGpuGainShare or more, or that zoom keeps its level. Where the view has
+   drawn that level, or a finer one, in time at that zoom, in this press or
+   one before (a total within the mark, or a wait under the least wait),
+   late frames say less about the GPU than about the display or other
+   programs, and it takes kGpuDoubtFrames of them in a row. */
 constexpr double kGpuMarkMs = kDragFrameMs - kDragMarginMs;
 constexpr double kGpuMinimumMs = 4.0;
 constexpr int kGpuSlowFrames = 2;
+constexpr int kGpuDoubtFrames = 8;
 constexpr double kGpuGainShare = 0.1;
 /* where the present is measured, the frames whose wait may still hold the
    work of frames drawn before them (GpuInput::lag) */
@@ -285,8 +335,10 @@ SplatBlock splat_block(const SplatFrame &frame, SplatPass pass, int first = 0, i
    the map's stride of the zoom; the soundings have only zoom 0), each on
    its own, so that waits are compared only at one scale of the drawing and
    what one zoom found never changes another's levels. At a zoom, GPU-slow
-   frames in a row at one level mark it (frames at other zooms neither count
-   nor reset there); a step to a level coarser than the one last marked
+   frames in a row at one level mark it, more of them where it or a finer
+   one was drawn in time there, in this press or one before, since a level
+   was last marked there (frames at other zooms neither count nor reset
+   there); a step to a level coarser than the one last marked
    there is judged by the waits that marked that one, and a step without the
    gain stops that zoom (stuck) at the level reached; a frame at a finer
    level (where 6b's drag budget or the memory budget admits one again) is
@@ -296,17 +348,20 @@ SplatBlock splat_block(const SplatFrame &frame, SplatPass pass, int first = 0, i
    (one level past its own where they admit every level; they can skip a
    level, since one with nothing to prepare costs nothing in 6b's drag
    test), as long as they admit no finer level again in the press: a finer
-   level they admit after two GPU-slow frames at a coarser one is marked
+   level they admit after GPU-slow frames marked a coarser one is marked
    too, without a judged step, so budgets that relax in such steps can take
    the zoom further, up to the coarsest level. Where the input has a lag,
    that many frames after a change of the level or zoom drawn, or after a
    skipped frame, neither count nor reset, so that a wait that still holds
-   the work of earlier frames judges no level. The caller feeds the frames
-   of a press only, and calls start() at each press. */
+   the work of earlier frames judges no level, and that many frames from the
+   press's start show no level in time: their own work can still be ahead.
+   The caller feeds the frames of a press only, and calls start() at each
+   press. */
 class GpuFallback {
  public:
   explicit GpuFallback(int coarsest) : coarsest_(coarsest) { start(); }
-  /* a press starts: no level marked, nothing counted, at every zoom */
+  /* a press starts: no level marked, nothing counted, at every zoom; the
+     levels drawn in time stay known */
   void start();
   /* a frame of the press drawn at level, with its input (gpu_input()), at
      the zoom's level (0 to kLevels - 1, others clamped); skipped: its wait
@@ -336,6 +391,7 @@ class GpuFallback {
     double count_wait = 0.0;  /* their summed wait */
     double reference = -1.0;  /* the mean wait of the frames that marked the last level (-1: none) */
     int reference_level = -1; /* ... and that level */
+    unsigned in_time = 0;     /* the levels drawn in time since the last mark, bit l for level l */
     bool stuck = false;
   };
   static int zoom_index(int zoom);
@@ -347,6 +403,7 @@ class GpuFallback {
   int last_level_ = -1;
   int last_zoom_ = -1;
   int settle_ = 0;
+  int first_ = 0; /* the press's first frames judged, up to the lag */
 };
 
 /* The stride of the zoom: 1 where a stride-1 cell covers kCellPixels

@@ -124,6 +124,11 @@ int main(int argc, char **argv) {
      argv, a bad one stays for getopt_long to reject (wcd_plot.h) */
   const mbvq::RendererOption renderer = wcd::take_renderer_option(&argc, argv);
 
+  /* files are loaded, curtains made and 3D exports written on threads of their own, and the list of allocated
+     memory in mb_mem.c is not thread safe */
+  int error = MB_ERROR_NO_ERROR;
+  mb_mem_list_disable(0, &error);
+
   static struct option options[] = {{"input", required_argument, nullptr, 'I'},
                                     {"format", required_argument, nullptr, 'F'},
                                     {"ping", required_argument, nullptr, 'P'},
@@ -663,9 +668,10 @@ int main(int argc, char **argv) {
     const int s = (swath >= 0 && std::find(swaths.begin(), swaths.end(), swath) != swaths.end()) ? swath
                                                                                                     : swaths.front();
     scene.raytrace = scene.raytrace && line.svp(line.wc.pings[i].time_d) != nullptr;
+    wcd::RayModels models;
     wcd::PlotData data;
     wcd::SceneInfo info;
-    wcd::build_scene(line, i, s, scene, data, info);
+    wcd::build_scene(line, i, s, scene, models, data, info);
     wcd::WcdPlot plot;
     plot.setPalette(palette);
     plot.setBeamRange(curtain.first_beam, curtain.last_beam);

@@ -5235,7 +5235,11 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
    reduced are left as they are and not counted; values whose state already has
    MB_RADIO_AREA_TRUE are not reduced again. The new
    states keep the source level, receiver sensitivity and calibration bits and
-   set MB_RADIO_RANGE_LOSS and MB_RADIO_AREA_TRUE. */
+   set MB_RADIO_RANGE_LOSS and MB_RADIO_AREA_TRUE.
+   A state with MB_RADIO_GAIN_RANGE in place of RANGE_LOSS and AREA_FLAT (R2Sonic
+   GSF) says that tvg is the sonar's time varying gain plus its source level, with no
+   area: the values are reduced in the same way, and their new state also sets
+   MB_RADIO_SOURCE_LEVEL. */
 int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
                         double beamwidth_across, double soundspeed, bool remove_lambert, double bs_normal, double bs_oblique,
                         double crossover_angle, double range_normal, int amp_state, int ss_state, int nbeams,
@@ -5269,8 +5273,13 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 	*ss_state_new = ss_state;
 	const int keep = MB_RADIO_SOURCE_LEVEL | MB_RADIO_RX_SENSITIVITY | MB_RADIO_CALIBRATION | MB_RADIO_BEAM_PATTERN;
 	const int gain_flat = MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_FLAT;
-	const bool amp_has_gain = (amp_state & gain_flat) == gain_flat && !(amp_state & MB_RADIO_AREA_TRUE);
-	const bool ss_has_gain = (ss_state & gain_flat) == gain_flat && !(ss_state & MB_RADIO_AREA_TRUE);
+	const bool amp_has_gain = ((amp_state & gain_flat) == gain_flat || (amp_state & MB_RADIO_GAIN_RANGE)) &&
+	                          !(amp_state & MB_RADIO_AREA_TRUE);
+	const bool ss_has_gain = ((ss_state & gain_flat) == gain_flat || (ss_state & MB_RADIO_GAIN_RANGE)) &&
+	                         !(ss_state & MB_RADIO_AREA_TRUE);
+	/* a recorded gain that holds the source level (MB_RADIO_GAIN_RANGE) removes it too */
+	const int amp_gain_sl = ((amp_has_gain ? amp_state : ss_state) & MB_RADIO_GAIN_RANGE) ? MB_RADIO_SOURCE_LEVEL : 0;
+	const int ss_gain_sl = (ss_has_gain && (ss_state & MB_RADIO_GAIN_RANGE)) ? MB_RADIO_SOURCE_LEVEL : 0;
 	/* amplitudes already reduced are kept, also when the sidescan was made anew and is not reduced */
 	const bool amp_reduce = amp_has_gain || (ss_has_gain && !(amp_state & MB_RADIO_AREA_TRUE));
 
@@ -5339,8 +5348,8 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 		}
 		if (*namp_reduced > 0)
 			/* the mean samples have not had the beam pattern table subtracted */
-			*amp_state_new = (amp_state & (amp_has_gain ? keep : keep & ~MB_RADIO_BEAM_PATTERN)) | MB_RADIO_RANGE_LOSS |
-			                 MB_RADIO_AREA_TRUE;
+			*amp_state_new = (amp_state & (amp_has_gain ? keep : keep & ~MB_RADIO_BEAM_PATTERN)) | amp_gain_sl |
+			                 MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE;
 	}
 
 	/* sidescan pixels: gain and acquisition values of the beam nearest across track */
@@ -5373,7 +5382,7 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			}
 		}
 		if (*nss_reduced > 0)
-			*ss_state_new = (ss_state & keep) | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE;
+			*ss_state_new = (ss_state & keep) | ss_gain_sl | MB_RADIO_RANGE_LOSS | MB_RADIO_AREA_TRUE;
 	}
 
 	if (verbose >= 2) {

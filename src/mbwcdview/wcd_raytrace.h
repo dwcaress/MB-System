@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "wcd_data.h"
+#include "wcd_threads.h"
 
 namespace wcd {
 
@@ -47,13 +48,19 @@ struct SwathGeometry {
   bool traced = false;
 };
 
-/* svp == nullptr: straight rays */
-bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamples_max, double draft,
-                    const Svp *svp, SwathGeometry &geometry, std::string *message);
+class RayModels;
 
-/* Ray tracing model of one sound velocity profile (wraps mb_rt_init/mb_rt_deall) */
+/* svp == nullptr: straight rays. The beams are shared out over threads; the positions do not depend on their number */
+bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamples_max, double draft,
+                    const Svp *svp, RayModels &models, SwathGeometry &geometry, std::string *message);
+
+/* Ray tracing model of one sound velocity profile (wraps mb_rt_init/mb_rt_deall). mb_rt() keeps the ray being
+   traced in it: a model serves one thread only */
 class RayModel {
  public:
+  RayModel() = default;
+  RayModel(const RayModel &) = delete;
+  RayModel &operator=(const RayModel &) = delete;
   ~RayModel();
   bool init(const Svp &svp, std::string *message);
   bool same_profile(const Svp &svp) const {
@@ -61,12 +68,29 @@ class RayModel {
   }
   size_t nodes() const { return depth_.size(); }
   void *model() const { return model_; }
-  double speed_at(double depth) const;  // sound speed of the (extended) profile at depth
+  /* sound speed of the (extended) profile at depth; k (1 at first) is the node below the depth of the call before,
+     where the search starts: the points of a ray come in order, so it is the same node or one beside it */
+  double speed_at(double depth, size_t &k) const;
 
  private:
   void *model_ = nullptr;
   Svp source_;  // copy of the profile the model was built from
   std::vector<double> depth_, velocity_;  // profile extended to the surface and to depth
+};
+
+/* The models of the threads of one caller of swath_geometry(), which keeps them between calls: they are set up again
+   only when the profile changes */
+class RayModels {
+ public:
+  /* nthreads: that many threads, or as many as the work is worth (0) */
+  explicit RayModels(int nthreads = 0) : nthreads_(std::min(nthreads, THREADS_MAX)) {}
+  int threads(size_t work, size_t least) const { return nthreads_ > 0 ? nthreads_ : thread_count(work, least); }
+  bool init(const Svp &svp, int n, std::string *message);  // the first n models
+  RayModel &operator[](int i) { return models_[i]; }
+
+ private:
+  int nthreads_;
+  RayModel models_[THREADS_MAX];
 };
 
 }  // namespace wcd

@@ -25,6 +25,7 @@
 #include "wcd_raytrace.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -39,15 +40,6 @@ namespace {
 
 constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double SVP_DEPTH_MAX = 12000.0;  // profile extended to this depth with its last speed
-
-/* the model of the profile last used, rebuilt only when the profile changes */
-RayModel &cached_model(const Svp *svp, bool &ok, std::string *message) {
-  static RayModel model;
-  ok = true;
-  if (!model.same_profile(*svp))
-    ok = model.init(*svp, message);
-  return model;
-}
 
 }  // namespace
 
@@ -100,35 +92,37 @@ bool RayModel::init(const Svp &svp, std::string *message) {
 }
 
 /*--------------------------------------------------------------------*/
-double RayModel::speed_at(double depth) const {
+double RayModel::speed_at(double depth, size_t &k) const {
   if (depth <= depth_.front())
     return velocity_.front();
   if (depth >= depth_.back())
     return velocity_.back();
-  const size_t k = (size_t)(std::upper_bound(depth_.begin(), depth_.end(), depth) - depth_.begin());
+  while (depth_[k] <= depth)
+    k++;
+  while (depth_[k - 1] > depth)
+    k--;
   const double f = (depth - depth_[k - 1]) / (depth_[k] - depth_[k - 1]);
   return velocity_[k - 1] + f * (velocity_[k] - velocity_[k - 1]);
 }
 
 /*--------------------------------------------------------------------*/
-bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamples_max, double draft,
-                    const Svp *svp, SwathGeometry &g, std::string *message) {
-  g.nbeams = (int)beams.size();
-  g.nsamples_max = nsamples_max;
-  g.across.assign((size_t)g.nbeams * nsamples_max, std::numeric_limits<float>::quiet_NaN());
-  g.depth.assign((size_t)g.nbeams * nsamples_max, std::numeric_limits<float>::quiet_NaN());
-  g.detect_across.assign(g.nbeams, NaN);
-  g.detect_depth.assign(g.nbeams, NaN);
-  g.traced = false;
+/* on the caller's thread: mb_rt_init() allocates with mb_mallocd(), whose list of blocks is not thread safe */
+bool RayModels::init(const Svp &svp, int n, std::string *message) {
+  for (int i = 0; i < n; i++)
+    if (!models_[i].same_profile(svp) && !models_[i].init(svp, message))
+      return false;
+  return true;
+}
 
-  bool ok = false;
-  RayModel *model = svp != nullptr ? &cached_model(svp, ok, message) : nullptr;
-  if (model != nullptr && !ok)
-    model = nullptr;
-  g.traced = model != nullptr;
+/*--------------------------------------------------------------------*/
+namespace {
 
+/* one thread's part of a swath: the rows of g that next hands out, traced with its model (nullptr: straight rays) */
+void trace_beams(const WcPing &ping, const std::vector<int> &beams, double draft, const RayModel *model,
+                 std::atomic<int> &next, SwathGeometry &g) {
+  const int nsamples_max = g.nsamples_max;
   std::vector<double> xplot, zplot, tplot;
-  for (int r = 0; r < g.nbeams; r++) {
+  for (int r = next++; r < g.nbeams; r = next++) {
     const int b = beams[r];
     const double a = DTR * ping.angle_across[b];
     const double t_along = DTR * ping.angle_along[b];
@@ -177,16 +171,20 @@ bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamp
         nplot < 2)
       continue;
     tplot[0] = 0.0;
+    size_t node = 1;
     for (int k = 1; k < nplot; k++)
       tplot[k] = tplot[k - 1] + std::hypot(xplot[k] - xplot[k - 1], zplot[k] - zplot[k - 1]) /
-                                    model->speed_at(0.5 * (zplot[k] + zplot[k - 1]));
+                                    model->speed_at(0.5 * (zplot[k] + zplot[k - 1]), node);
+    int k1 = 1;  // the path point after a time; the samples come in order, so the search starts at the last one
     auto locate = [&](double t, double &px, double &pz) {
       /* the summed path time may end a little short of the traced time */
       if (t < tplot[0] || t > tplot[nplot - 1] + 1.0e-5)
         return false;
       t = std::min(t, tplot[nplot - 1]);
-      const int k = (int)(std::upper_bound(tplot.begin(), tplot.begin() + nplot, t) - tplot.begin());
-      const int k1 = std::min(std::max(k, 1), nplot - 1);
+      while (k1 < nplot - 1 && tplot[k1] <= t)
+        k1++;
+      while (k1 > 1 && tplot[k1 - 1] > t)
+        k1--;
       const double dt = tplot[k1] - tplot[k1 - 1];
       const double f = dt > 0.0 ? (t - tplot[k1 - 1]) / dt : 0.0;
       px = xplot[k1 - 1] + f * (xplot[k1] - xplot[k1 - 1]);
@@ -206,6 +204,29 @@ bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamp
       g.detect_depth[r] = pz;
     }
   }
+}
+
+}  // namespace
+
+/*--------------------------------------------------------------------*/
+bool swath_geometry(const WcPing &ping, const std::vector<int> &beams, int nsamples_max, double draft,
+                    const Svp *svp, RayModels &models, SwathGeometry &g, std::string *message) {
+  g.nbeams = (int)beams.size();
+  g.nsamples_max = nsamples_max;
+  g.across.assign((size_t)g.nbeams * nsamples_max, std::numeric_limits<float>::quiet_NaN());
+  g.depth.assign((size_t)g.nbeams * nsamples_max, std::numeric_limits<float>::quiet_NaN());
+  g.detect_across.assign(g.nbeams, NaN);
+  g.detect_depth.assign(g.nbeams, NaN);
+
+  /* a thread is worth its start for 16 traced beams, or for 500,000 samples on straight rays */
+  int nthreads = svp != nullptr ? models.threads(beams.size(), 16) : 1;
+  g.traced = svp != nullptr && models.init(*svp, nthreads, message);
+  if (!g.traced)
+    nthreads = models.threads(g.across.size(), 500000);
+
+  /* the threads take the beams one by one, so that those on fast and on slow cores end together */
+  std::atomic<int> next(0);
+  on_threads(nthreads, [&](int t) { trace_beams(ping, beams, draft, g.traced ? &models[t] : nullptr, next, g); });
   return true;
 }
 

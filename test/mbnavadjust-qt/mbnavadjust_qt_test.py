@@ -100,19 +100,20 @@ class MbnavadjustQtTest(unittest.TestCase):
         shutil.rmtree(cls.top, ignore_errors=True)
 
     def project(self):
-        """A fresh copy of the project; the project file holds its own location."""
+        """A fresh copy of the project, in a folder with a blank; the project file holds its own location."""
         cls = type(self)
         cls.count += 1
-        work = os.path.join(cls.top, "run%d" % cls.count)
+        work = os.path.join(cls.top, "run %d" % cls.count)
         os.makedirs(work)
         shutil.copy(os.path.join(cls.base, "p.nvh"), work)
         shutil.copytree(os.path.join(cls.base, "p.dir"), os.path.join(work, "p.dir"))
         path = os.path.join(work, "p.nvh")
         with open(path, encoding="latin-1") as stream:
             text = stream.read()
-        text = re.sub(r"^PATH\t.*$", "PATH\t" + work + "/", text, count=1, flags=re.M)
-        text = re.sub(r"^HOME\t.*$", "HOME\t" + path, text, count=1, flags=re.M)
-        text = re.sub(r"^DATADIR\t.*$", "DATADIR\t" + work + "/p.dir", text, count=1, flags=re.M)
+        # functions as replacements: the paths are literal text (a Windows path has backslashes)
+        text = re.sub(r"^PATH\t.*$", lambda m: "PATH\t" + work + "/", text, count=1, flags=re.M)
+        text = re.sub(r"^HOME\t.*$", lambda m: "HOME\t" + path, text, count=1, flags=re.M)
+        text = re.sub(r"^DATADIR\t.*$", lambda m: "DATADIR\t" + work + "/p.dir", text, count=1, flags=re.M)
         with open(path, "w", encoding="latin-1") as stream:
             stream.write(text)
         return path
@@ -124,7 +125,7 @@ class MbnavadjustQtTest(unittest.TestCase):
         return script
 
     def replay(self, path, commands):
-        script = self.script(path, "open " + path + "\n" + commands)
+        script = self.script(path, "open \"" + path + "\"\n" + commands)
         run = subprocess.run([PROGRAM, "--replay=" + script], cwd=os.path.dirname(path), env=self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stdout[-2000:])
@@ -221,7 +222,7 @@ class MbnavadjustQtTest(unittest.TestCase):
         # Opening a project opened its log file a second time and left the first stream open until the
         # program ended, which then wrote that stream's lines after everything else.
         path = self.project()
-        self.replay(path, "close\nopen %s\nclose\n" % path)
+        self.replay(path, "close\nopen \"%s\"\nclose\n" % path)
         with open(os.path.join(os.path.dirname(path), "p.dir", "log.txt"), encoding="latin-1") as stream:
             lines = [line.rstrip("\n") for line in stream if line.strip()]
         self.assertRegex(lines[-1], r"^Log file .*/log\.txt closed$", "\n".join(lines[-14:]))
@@ -239,7 +240,7 @@ class MbnavadjustQtTest(unittest.TestCase):
 
     def test_contours_from_layers_match_shared_code(self):
         path = self.project()
-        run = subprocess.run([PROGRAM, "--replay=" + self.script(path, "open %s\nlist crossings\nclick 2\ncontourcheck\n"
+        run = subprocess.run([PROGRAM, "--replay=" + self.script(path, "open \"%s\"\nlist crossings\nclick 2\ncontourcheck\n"
                                                                        "contpress 1 300 300\ncontmove 330 280\n"
                                                                        "contrelease 1 330 280\ncontourcheck\n" % path)],
                              cwd=os.path.dirname(path), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

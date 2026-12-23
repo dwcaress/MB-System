@@ -50,7 +50,9 @@
  * run, with GLU's meshes (mbvq_rhi_glu.h). Line widths, point sizes and
  * stipple factors are scaled by the view's device pixel ratio (Style). The
  * batch's vertices and instances go up in the frame that filled them, whole:
- * a batch is drawn in the frame that filled it. They, what the plan made of
+ * a batch is drawn in the frame that filled it, and again, without an upload,
+ * in the frames that keep it for a new camera, where only other pick marks
+ * in it send it up again (mbvq_rhi_frame.h). They, what the plan made of
  * them and the contours are dynamic buffers of exactly the size of their
  * data, and the uniform ring one grown by doubling; each is always written
  * whole. The runs' lists, per group of the batch (its thin runs' index list,
@@ -298,6 +300,9 @@ class BatchRenderer : public ViewRenderer {
   /* the GPU-time fallback's fake wait for the next frames
      (RenderOptions::gpu_wait_ms; a view's, mbvq::set_gpu_wait) */
   void set_gpu_wait(double wait_ms) { options_.gpu_wait_ms = wait_ms; }
+  /* whether the next frames' buffers can be made (RenderOptions::fail_buffers;
+     a map view's next frame, mbvq::fail_next_frame) */
+  void set_fail_buffers(bool fail) { options_.fail_buffers = fail; }
   /* the view's press ended (its release, or a lost one), whatever frames
      come: the next pressed frame starts a new press, also where no frame
      without the press came between (a release and a new press before the
@@ -611,16 +616,14 @@ class MapRenderer final : public BatchRenderer {
   /* the levels the last frame draws, with their triangles' index counts */
   std::vector<LevelKey> drawn_;
   std::vector<uint32_t> drawn_counts_;
-  /* the previous frame's cost outside its preparing and gathering (ms), the
-     level it drew, and whether its window's submission is still to come;
-     during a drag the latest such cost of a frame at each level (< 0: none) */
-  double outside_ms_ = 0.0;
-  int outside_level_ = -1;
+  /* what the frames cost outside their preparing and gathering, those at
+     each level since the drag's first frame, and whether the last frame's
+     window submission is still to come */
+  DragCosts costs_;
   bool submission_due_ = false;
   bool dragging_ = false;
-  double outside_level_ms_[kLevels];
   /* the GPU-time fallback over the terrain's levels, a rule for each
-     zoom's level (started at a drag's first frame, with outside_level_ms_),
+     zoom's level (started at a drag's first frame, as costs_),
      the zoom's level of the last frame (whose rule its waits are fed to),
      and whether the last frame's wait holds uploads, which it then does not
      count */

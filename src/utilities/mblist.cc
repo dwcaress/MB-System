@@ -725,7 +725,7 @@ int mb_get_raw_simrad3(int verbose, void *mbio_ptr, int *mode, int *ipulse_lengt
 Method to get fields from raw data, similar to mb_get_all.
 */
 int mb_get_raw(int verbose, void *mbio_ptr, int *mode, int *ipulse_length, int *png_count, int *sample_rate, double *absorption,
-               int *max_range, int *r_zero, int *r_zero_corr, int *tvg_start, int *tvg_stop, double *bsn, double *bso, int *tx,
+               double *frequency, int *max_range, int *r_zero, int *r_zero_corr, int *tvg_start, int *tvg_stop, double *bsn, double *bso, int *tx,
                int *tvg_crossover, int *nbeams_ss, int *npixels, int *beam_samples, int *start_sample, int *range,
                double *depression, double *bs, double *ss_pixels, int *error) {
   struct mb_io_struct *mb_io_ptr;
@@ -744,6 +744,7 @@ int mb_get_raw(int verbose, void *mbio_ptr, int *mode, int *ipulse_length, int *
   *png_count = 0;
   *sample_rate = 0;
   *absorption = 0;
+  *frequency = NAN;
   *max_range = 0;
   *r_zero = 0;
   *r_zero_corr = 0;
@@ -794,6 +795,29 @@ int mb_get_raw(int verbose, void *mbio_ptr, int *mode, int *ipulse_length, int *
       *sample_rate = (int)(ss_sample_rate + 0.5);
       *absorption = ss_absorption;
       *ipulse_length = (int)(ss_tx_pulse_width * 1.0e6 + 0.5);  /* seconds -> usec (as for .L) */
+      *frequency = ss_frequency;
+    }
+    }
+    break;
+  case MBF_GSFGENMB:
+    {
+    /* GSF: the settings logged in the sensor specific subrecord, through the
+       format-independent mb_sonarsettings() accessor (R2Sonic pings only). Pings
+       from other sensors keep their place in the listing with these values unknown. */
+    double ss_frequency, ss_sample_rate, ss_tx_pulse_width, ss_power, ss_gain;
+    double ss_absorption, ss_spreading, ss_sound_velocity, ss_beamwidth_tx, ss_beamwidth_rx;
+    int ss_kind = MB_DATA_NONE;
+    int ss_error = MB_ERROR_NO_ERROR;
+    if (mb_sonarsettings(verbose, mbio_ptr, mb_io_ptr->store_data, &ss_kind, &ss_frequency, &ss_sample_rate,
+                         &ss_tx_pulse_width, &ss_power, &ss_gain, &ss_absorption, &ss_spreading, &ss_sound_velocity,
+                         &ss_beamwidth_tx, &ss_beamwidth_rx, &ss_error) == MB_SUCCESS) {
+      *sample_rate = (int)(ss_sample_rate + 0.5);
+      *absorption = ss_absorption;
+      *ipulse_length = (int)(ss_tx_pulse_width * 1.0e6 + 0.5);  /* seconds -> usec (as for .L) */
+      *frequency = ss_frequency;
+    }
+    else {
+      *absorption = NAN;
     }
     }
     break;
@@ -809,6 +833,7 @@ int mb_get_raw(int verbose, void *mbio_ptr, int *mode, int *ipulse_length, int *
     fprintf(stderr, "dbg2       png_count:       %d\n", *png_count);
     fprintf(stderr, "dbg2       sample_rate:     %d\n", *sample_rate);
     fprintf(stderr, "dbg2       absorption:      %f\n", *absorption);
+    fprintf(stderr, "dbg2       frequency:       %f\n", *frequency);
     fprintf(stderr, "dbg2       max_range:       %d\n", *max_range);
     fprintf(stderr, "dbg2       r_zero:          %d\n", *r_zero);
     fprintf(stderr, "dbg2       r_zero_corr:     %d\n", *r_zero_corr);
@@ -1592,6 +1617,7 @@ int main(int argc, char **argv) {
   int png_count;
   int sample_rate;
   double absorption;
+  double frequency;
   int max_range;
   int r_zero;
   int r_zero_corr;
@@ -2911,6 +2937,30 @@ int main(int argc, char **argv) {
           raw_next_value = false;
           break;
 
+        case 'h': /* sonar frequency */
+          strcpy(variable, "frequency");
+          if (signflip_next_value)
+            strcat(variable, "-");
+          if (invert_next_value)
+            strcat(variable, "_");
+
+          fprintf(output[i], "\t%s = ", variable);
+
+          fprintf(outfile, "\tfloat %s(data);\n", variable);
+          fprintf(outfile, "\t\t%s:long_name = \"Sonar frequency\";\n", variable);
+          fprintf(outfile, "\t\t%s:units = \"", variable);
+          if (signflip_next_value)
+            fprintf(outfile, "-");
+          if (invert_next_value)
+            fprintf(outfile, "1/");
+          fprintf(outfile, "Hz\";\n");
+
+          signflip_next_value = false;
+          invert_next_value = false;
+          ttimes_next_value = false;
+          raw_next_value = false;
+          break;
+
         case 'a': /* absorption */
           strcpy(variable, "absorption");
           if (signflip_next_value)
@@ -3671,7 +3721,7 @@ int main(int argc, char **argv) {
 
         /* if use_raw extract raw values */
         if (error == MB_ERROR_NO_ERROR && use_raw) {
-          status = mb_get_raw(verbose, mbio_ptr, &mode, &ipulse_length, &png_count, &sample_rate, &absorption, &max_range,
+          status = mb_get_raw(verbose, mbio_ptr, &mode, &ipulse_length, &png_count, &sample_rate, &absorption, &frequency, &max_range,
                               &r_zero, &r_zero_corr, &tvg_start, &tvg_stop, &bsn, &bso, &tx, &tvg_crossover, &nbeams_ss,
                               &npixels, beam_samples, start_sample, range, depression, bs, ss_pixels, &error);
         }
@@ -3679,6 +3729,16 @@ int main(int argc, char **argv) {
         /* if use_gains extract gain values */
         if (error == MB_ERROR_NO_ERROR && use_gains) {
           status = mb_gains(verbose, mbio_ptr, store_ptr, &kind, &transmit_gain, &pulse_length, &receive_gain, &error);
+
+          /* GSF pings from sensors whose gains are not logged keep their place in the listing */
+          if (kind == MB_DATA_DATA && error == MB_ERROR_UNINTELLIGIBLE
+              && ((struct mb_io_struct *)mbio_ptr)->format == MBF_GSFGENMB) {
+            transmit_gain = NAN;
+            pulse_length = NAN;
+            receive_gain = NAN;
+            error = MB_ERROR_NO_ERROR;
+            status = MB_SUCCESS;
+          }
         }
       }
 
@@ -4836,6 +4896,12 @@ if (error == MB_ERROR_NO_ERROR)
                   raw_next_value = false;
                   break;
 
+                case 'h': /* sonar frequency */
+                  printsimplevalue(verbose, output[i], frequency, 8, 0, ascii, &invert_next_value,
+                                   &signflip_next_value, &error);
+                  raw_next_value = false;
+                  break;
+
                 case 'a': /* absorption */
                   printsimplevalue(verbose, output[i], absorption, 5, 2, ascii, &invert_next_value,
                                    &signflip_next_value, &error);
@@ -5764,6 +5830,12 @@ if (error == MB_ERROR_NO_ERROR)
 
                 case 'A': /* backscatter */
                   printsimplevalue(verbose, output[i], bs[beam_vertical], 5, 1, ascii, &invert_next_value,
+                                   &signflip_next_value, &error);
+                  raw_next_value = false;
+                  break;
+
+                case 'h': /* sonar frequency */
+                  printsimplevalue(verbose, output[i], frequency, 8, 0, ascii, &invert_next_value,
                                    &signflip_next_value, &error);
                   raw_next_value = false;
                   break;

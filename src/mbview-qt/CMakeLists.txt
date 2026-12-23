@@ -133,10 +133,13 @@ add_library(
   mbvq_input.h
   mbvq_lists.cc
   mbvq_lists.h
+  mbvq_message.cc
+  mbvq_message.h
   mbvq_profile.cc
   mbvq_profile.h
   mbvq_soundings.cc
   mbvq_soundings.h
+  mbvq_threads.cc
   mbvq_ui.cc
   mbvq_window.cc
   mbvq_window.h)
@@ -159,6 +162,9 @@ else()
 endif()
 
 target_link_libraries(mbview-qt PUBLIC mbio Qt6::Widgets PRIVATE ${mbvq_opengl})
+# mbvq_threads.cc starts threads, for which glibc before 2.34 needs a library
+find_package(Threads REQUIRED)
+target_link_libraries(mbview-qt PRIVATE Threads::Threads)
 # the choice library, PUBLIC: the programs and the tests call it too
 target_link_libraries(mbview-qt PUBLIC mbrenderer)
 # mb_define.h includes mb_xdr_win32.h on Windows (src/mbaux); mbio links that
