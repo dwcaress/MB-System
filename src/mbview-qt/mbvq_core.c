@@ -225,6 +225,14 @@ int mbvq_c_open(int verbose, size_t instance, int *error) {
 	view->glx_init = mbvq_qt_drawable();
 	view->aspect_ratio = ((float)data->width) / ((float)data->height);
 
+	/* The Motif version projects the data with the first plot, which
+	   mbview_update() makes at once. Here the first plot comes later, but the
+	   tracks, sites and routes that a program adds before it need the
+	   projections, and the background work needs the slopes to colour the
+	   nodes: project the data now. */
+	view->plot_done = false;
+	mbview_projectdata(instance);
+
 	return (MB_SUCCESS);
 }
 
@@ -242,15 +250,6 @@ void mbvq_c_resize(size_t instance, int width, int height) {
 
 /*------------------------------------------------------------------------------*/
 int mbvq_c_plot(size_t instance, int rez) {
-	/* The background work can colour grid nodes before the first drawing of a
-	   map has called mbview_projectdata(), from slopes and a scale that are not
-	   computed yet, and mbview_projectdata() clears only the z-scale. Forget
-	   those colours before the first drawing; the drawing and the background
-	   work colour the nodes again. */
-	const struct mbview_world_struct *view = &(mbviews[instance]);
-	if (!view->projected && view->lastdrawrez == MBV_REZ_NONE)
-		mbview_colorclear(instance);
-
 	if (rez == MBV_REZ_LOW)
 		return (mbview_plotlow(instance));
 	if (rez == MBV_REZ_HIGH)

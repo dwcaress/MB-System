@@ -530,6 +530,19 @@ void mbv_ui_close_lists(void) {
 
 	mbview_gislist_popdownall();
 }
+/*------------------------------------------------------------------------------*/
+/* the Motif programs do long work in one thread, with their event checks */
+int mbv_ui_threads(size_t work, size_t least) {
+	(void)work;
+	(void)least;
+	return (1);
+}
+/*------------------------------------------------------------------------------*/
+void mbv_ui_run_parts(int threads, int parts, void (*part)(void *context, int i, int thread), void *context) {
+	(void)threads;
+	for (int i = 0; i < parts; i++)
+		(*part)(context, i, 0);
+}
 
 /*------------------------------------------------------------------------------*/
 /* show the rows of the core in a Motif list (the list is empty) */

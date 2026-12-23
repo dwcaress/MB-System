@@ -59,3 +59,14 @@ if(Python3_FOUND)
   set_tests_properties(mbeditviz_qt_usage_test PROPERTIES ENVIRONMENT
                        "MBEDITVIZ_QT=$<TARGET_FILE:mbeditviz-qt>;QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 endif()
+
+# the positions of the soundings in the grid from one thread and from several,
+# with the pings of a real file 40 times over; with a datalist instead of
+# --repeat also with other swath data (not run by ctest)
+add_executable(mbeditviz_qt_threads_test mbeditviz_qt_threads_test.cc)
+set_target_properties(mbeditviz_qt_threads_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(mbeditviz_qt_threads_test PRIVATE mbeditviz-qt-ui)
+add_test(NAME mbeditviz_qt_threads_test
+         COMMAND mbeditviz_qt_threads_test --repeat $<TARGET_FILE:mbinfo>
+                 "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb56/nbp1403-filtered-em120.mb56" 56 40)
+set_tests_properties(mbeditviz_qt_threads_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)

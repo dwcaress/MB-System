@@ -930,6 +930,8 @@ int mb_unfix_y2k(int verbose, int year_long, int *year_short);
 
 /* Function prototypes from mb_proj.c */
 int mb_proj_init(int verbose, char *projection, void **pjptr, int *error);
+int mb_proj_copy(int verbose, void *pjptr, int n, void **contexts, void **copies, int *error);
+int mb_proj_copy_free(int verbose, int n, void **contexts, void **copies, int *error);
 int mb_proj_free(int verbose, void **pjptr, int *error);
 int mb_proj_units(int verbose, char *projection, double *meters_per_unit, char *units, int *error);
 int mb_proj_forward(int verbose, void *pjptr, double lon, double lat, double *easting, double *northing, int *error);

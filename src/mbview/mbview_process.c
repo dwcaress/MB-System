@@ -77,14 +77,112 @@
 #include "mbview.h"
 #include "mbviewprivate.h"
 #include "mbv_draw.h"
+#include "mbv_ui.h"
+
+/*------------------------------------------------------------------------------*/
+/* mbview_projectgrid2ll(), mbview_projectll2display() and
+   mbview_projectforward() with the given projections instead of those of the
+   view: only one thread at a time may use a projection */
+static int mbview_projectgrid2ll_with(size_t instance, void *primary_pjptr, double xgrid, double ygrid, double *xlon,
+                                      double *ylat);
+static int mbview_projectll2display_with(size_t instance, void *display_pjptr, double xlon, double ylat, double zdata,
+                                         double *xdisplay, double *ydisplay, double *zdisplay);
+static int mbview_projectforward_with(size_t instance, void *primary_pjptr, void *display_pjptr, bool needlonlat,
+                                      double xgrid, double ygrid, double zdata, double *xlon, double *ylat,
+                                      double *xdisplay, double *ydisplay, double *zdisplay);
+
+/*------------------------------------------------------------------------------*/
+/* the display coordinates of the nodes in one column of the primary grid */
+static void mbview_projectcolumn(size_t instance, void *primary_pjptr, void *display_pjptr, int i) {
+	struct mbview_struct *data = &(mbviews[instance].data);
+	double xlon, ylat, xdisplay, ydisplay, zdisplay;
+
+	for (int j = 0; j < data->primary_n_rows; j++) {
+		/* get raw values in grid */
+		const int k = i * data->primary_n_rows + j;
+		const double xgrid = data->primary_xmin + i * data->primary_dx;
+		const double ygrid = data->primary_ymin + j * data->primary_dy;
+
+		/* reproject positions into display coordinates */
+		mbview_projectforward_with(instance, primary_pjptr, display_pjptr, false, xgrid, ygrid, data->primary_data[k], &xlon,
+		                           &ylat, &xdisplay, &ydisplay, &zdisplay);
+
+		/* insert into plotting arrays */
+		data->primary_x[k] = (float)xdisplay;
+		data->primary_y[k] = (float)ydisplay;
+		data->primary_z[k] = (float)zdisplay;
+	}
+}
+
+/*------------------------------------------------------------------------------*/
+/* The nodes of the primary grid shared out over threads: parts of 16 columns,
+   and 10000 nodes (about 1 ms of work) are worth a thread. */
+#define MBV_PROJECT_COLUMNS 16
+#define MBV_PROJECT_NODES 10000
+struct mbview_projectwork {
+	size_t instance;
+	/* copies of the projections, one for each thread */
+	void *primary_contexts[MBV_UI_THREADS_MAX];
+	void *primary_pjptrs[MBV_UI_THREADS_MAX];
+	void *display_contexts[MBV_UI_THREADS_MAX];
+	void *display_pjptrs[MBV_UI_THREADS_MAX];
+};
+
+static void mbview_projectcolumns(void *context, int part, int thread) {
+	const struct mbview_projectwork *work = (const struct mbview_projectwork *)context;
+	const int n_columns = mbviews[work->instance].data.primary_n_columns;
+
+	for (int i = part * MBV_PROJECT_COLUMNS; i < MIN((part + 1) * MBV_PROJECT_COLUMNS, n_columns); i++)
+		mbview_projectcolumn(work->instance, work->primary_pjptrs[thread], work->display_pjptrs[thread], i);
+}
+
+static void mbview_derivativecolumns(void *context, int part, int thread) {
+	const struct mbview_projectwork *work = (const struct mbview_projectwork *)context;
+	const struct mbview_struct *data = &(mbviews[work->instance].data);
+	(void)thread;
+
+	for (int i = part * MBV_PROJECT_COLUMNS; i < MIN((part + 1) * MBV_PROJECT_COLUMNS, data->primary_n_columns); i++)
+		for (int j = 0; j < data->primary_n_rows; j++)
+			mbview_derivative(work->instance, i, j);
+}
+
+/* projects the nodes and calculates their derivatives in several threads;
+   returns false, with nothing done, if the calling thread is to do it alone */
+static bool mbview_projectgrid_threads(size_t instance) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	struct mbview_struct *data = &(view->data);
+	struct mbview_projectwork work;
+	int error = MB_ERROR_NO_ERROR;
+
+	const int threads = mbv_ui_threads((size_t)data->primary_n_columns * (size_t)data->primary_n_rows, MBV_PROJECT_NODES);
+	if (threads < 2 || mbv_verbose >= 2 || view->plot_done)
+		return (false);
+
+	work.instance = instance;
+	bool done = false;
+	if (mb_proj_copy(mbv_verbose, view->primary_pjptr, threads, work.primary_contexts, work.primary_pjptrs, &error) ==
+	    MB_SUCCESS) {
+		if (mb_proj_copy(mbv_verbose, view->display_pjptr, threads, work.display_contexts, work.display_pjptrs, &error) ==
+		    MB_SUCCESS) {
+			const int parts = (data->primary_n_columns + MBV_PROJECT_COLUMNS - 1) / MBV_PROJECT_COLUMNS;
+			mbv_ui_run_parts(threads, parts, mbview_projectcolumns, &work);
+			mbv_ui_run_parts(threads, parts, mbview_derivativecolumns, &work);
+			done = true;
+			mb_proj_copy_free(mbv_verbose, threads, work.display_contexts, work.display_pjptrs, &error);
+		}
+		mb_proj_copy_free(mbv_verbose, threads, work.primary_contexts, work.primary_pjptrs, &error);
+	}
+
+	return (done);
+}
 
 /*------------------------------------------------------------------------------*/
 int mbview_projectdata(size_t instance) {
 	int error = MB_ERROR_NO_ERROR;
 	int proj_status = MB_SUCCESS;
-	double xgrid, ygrid, xlon, ylat, xdisplay, ydisplay, zdisplay;
+	double zdisplay;
 	double xlonmin, xlonmax, ylatmin, ylatmax;
-	int i, j, k;
+	int i, j;
 	char *message;
 
 	if (mbv_verbose >= 2) {
@@ -298,40 +396,30 @@ __FILE__, __LINE__, __FUNCTION__, xlonmin, xlonmax, ylatmin, ylatmax);
 	fprintf(stderr,"  Display origin: %f %f %f\n", view->xorigin, view->yorigin, view->zorigin);
 	fprintf(stderr,"  Display scale: %f\n", view->scale);*/
 
+	/* set projection for secondary grid if needed */
+	if (data->secondary_nxy > 0 && data->secondary_grid_projection_mode == MBV_PROJECTION_PROJECTED) {
+		/* set projection for getting lon lat */
+		proj_status = mb_proj_init(mbv_verbose, data->secondary_grid_projection_id, &(view->secondary_pjptr), &error);
+		if (proj_status == MB_SUCCESS)
+			view->secondary_pj_init = true;
+
+		/* quit if projection fails */
+		if (proj_status != MB_SUCCESS) {
+			mb_error(mbv_verbose, error, &message);
+			fprintf(stderr, "\nMBIO Error initializing projection:\n%s\n", message);
+			fprintf(stderr, "\nProgram terminated in <%s>\n", __func__);
+			mb_memory_clear(mbv_verbose, &error);
+			exit(error);
+		}
+	}
+
+	/* the two loops over the grid, in several threads where the user interface
+	   uses them */
+	const bool grid_done = mbview_projectgrid_threads(instance);
+
 	/* set x and y arrays */
-	for (i = 0; i < data->primary_n_columns; i++) {
-		for (j = 0; j < data->primary_n_rows; j++) {
-			/* get raw values in grid */
-			k = i * data->primary_n_rows + j;
-			xgrid = data->primary_xmin + i * data->primary_dx;
-			ygrid = data->primary_ymin + j * data->primary_dy;
-
-			/* reproject positions into display coordinates */
-			mbview_projectforward(instance, false, xgrid, ygrid, data->primary_data[k], &xlon, &ylat, &xdisplay, &ydisplay,
-			                      &zdisplay);
-
-			/* insert into plotting arrays */
-			data->primary_x[k] = (float)xdisplay;
-			data->primary_y[k] = (float)ydisplay;
-			data->primary_z[k] = (float)zdisplay;
-		}
-
-		/* set projection for secondary grid if needed */
-		if (data->secondary_nxy > 0 && data->secondary_grid_projection_mode == MBV_PROJECTION_PROJECTED) {
-			/* set projection for getting lon lat */
-			proj_status = mb_proj_init(mbv_verbose, data->secondary_grid_projection_id, &(view->secondary_pjptr), &error);
-			if (proj_status == MB_SUCCESS)
-				view->secondary_pj_init = true;
-
-			/* quit if projection fails */
-			if (proj_status != MB_SUCCESS) {
-				mb_error(mbv_verbose, error, &message);
-				fprintf(stderr, "\nMBIO Error initializing projection:\n%s\n", message);
-				fprintf(stderr, "\nProgram terminated in <%s>\n", __func__);
-				mb_memory_clear(mbv_verbose, &error);
-				exit(error);
-			}
-		}
+	for (i = 0; i < data->primary_n_columns && !grid_done; i++) {
+		mbview_projectcolumn(instance, view->primary_pjptr, view->display_pjptr, i);
 
 		/* check for pending event */
 		if (!view->plot_done && view->plot_interrupt_allowed && i % MBV_EVENTCHECKCOARSENESS == 0)
@@ -343,7 +431,7 @@ __FILE__, __LINE__, __FUNCTION__, xlonmin, xlonmax, ylatmin, ylatmax);
 	}
 
 	/* calculate derivatives of primary data */
-	for (i = 0; i < data->primary_n_columns; i++) {
+	for (i = 0; i < data->primary_n_columns && !grid_done; i++) {
 		for (j = 0; j < data->primary_n_rows; j++) {
 			mbview_derivative(instance, i, j);
 		}
@@ -1167,6 +1255,14 @@ int mbview_zscale(size_t instance) {
 /*------------------------------------------------------------------------------*/
 int mbview_projectforward(size_t instance, bool needlonlat, double xgrid, double ygrid, double zdata, double *xlon, double *ylat,
                           double *xdisplay, double *ydisplay, double *zdisplay) {
+	const struct mbview_world_struct *view = &(mbviews[instance]);
+	return (mbview_projectforward_with(instance, view->primary_pjptr, view->display_pjptr, needlonlat, xgrid, ygrid, zdata,
+	                                   xlon, ylat, xdisplay, ydisplay, zdisplay));
+}
+/*------------------------------------------------------------------------------*/
+static int mbview_projectforward_with(size_t instance, void *primary_pjptr, void *display_pjptr, bool needlonlat,
+                                      double xgrid, double ygrid, double zdata, double *xlon, double *ylat,
+                                      double *xdisplay, double *ydisplay, double *zdisplay) {
 	double xx, yy, zz;
 
 	if (mbv_verbose >= 2) {
@@ -1188,7 +1284,7 @@ int mbview_projectforward(size_t instance, bool needlonlat, double xgrid, double
 
 	/* get positions into geographic coordinates if necessary */
 	if (needlonlat || data->primary_grid_projection_mode != MBV_PROJECTION_ALREADYPROJECTED) {
-		status = mbview_projectgrid2ll(instance, xgrid, ygrid, xlon, ylat);
+		status = mbview_projectgrid2ll_with(instance, primary_pjptr, xgrid, ygrid, xlon, ylat);
 	}
 
 	/* get positions in the display projection */
@@ -1201,7 +1297,7 @@ int mbview_projectforward(size_t instance, bool needlonlat, double xgrid, double
 		*zdisplay = view->scale * (zz - view->zorigin);
 	}
 	else {
-		status = mbview_projectll2display(instance, *xlon, *ylat, zdata, xdisplay, ydisplay, zdisplay);
+		status = mbview_projectll2display_with(instance, display_pjptr, *xlon, *ylat, zdata, xdisplay, ydisplay, zdisplay);
 	}
 
 	if (mbv_verbose >= 2) {
@@ -1309,6 +1405,11 @@ int mbview_projectfromlonlat(size_t instance, double xlon, double ylat, double z
 
 /*------------------------------------------------------------------------------*/
 int mbview_projectgrid2ll(size_t instance, double xgrid, double ygrid, double *xlon, double *ylat) {
+	return (mbview_projectgrid2ll_with(instance, mbviews[instance].primary_pjptr, xgrid, ygrid, xlon, ylat));
+}
+/*------------------------------------------------------------------------------*/
+static int mbview_projectgrid2ll_with(size_t instance, void *primary_pjptr, double xgrid, double ygrid, double *xlon,
+                                      double *ylat) {
 	int error = MB_ERROR_NO_ERROR;
 
 	if (mbv_verbose >= 2) {
@@ -1327,7 +1428,7 @@ int mbview_projectgrid2ll(size_t instance, double xgrid, double ygrid, double *x
 	/* get positions into geographic coordinates */
 	if (data->primary_grid_projection_mode == MBV_PROJECTION_PROJECTED ||
 	    data->primary_grid_projection_mode == MBV_PROJECTION_ALREADYPROJECTED) {
-		mb_proj_inverse(mbv_verbose, view->primary_pjptr, xgrid, ygrid, xlon, ylat, &error);
+		mb_proj_inverse(mbv_verbose, primary_pjptr, xgrid, ygrid, xlon, ylat, &error);
 	}
 	else if (data->primary_grid_projection_mode == MBV_PROJECTION_GEOGRAPHIC) {
 		*xlon = xgrid;
@@ -1481,8 +1582,17 @@ __FILE__, __LINE__, __FUNCTION__, xlon, ylat);
 /*------------------------------------------------------------------------------*/
 int mbview_projectll2display(size_t instance, double xlon, double ylat, double zdata, double *xdisplay, double *ydisplay,
                              double *zdisplay) {
+	return (mbview_projectll2display_with(instance, mbviews[instance].display_pjptr, xlon, ylat, zdata, xdisplay, ydisplay,
+	                                      zdisplay));
+}
+/*------------------------------------------------------------------------------*/
+static int mbview_projectll2display_with(size_t instance, void *display_pjptr, double xlon, double ylat, double zdata,
+                                         double *xdisplay, double *ydisplay, double *zdisplay) {
 	int error = MB_ERROR_NO_ERROR;
-	double xx, yy, zz;
+	/* until the display projection is set up mb_proj_forward() gives no result,
+	   and xx and yy stay 0; the first plot calculates all positions again
+	   (mbview_projectglobaldata) */
+	double xx = 0.0, yy = 0.0, zz;
 	double effective_topography;
 
 	if (mbv_verbose >= 2) {
@@ -1506,7 +1616,7 @@ if (ylat > 90.0) {
 fprintf(stderr, "%s:%d:%s: Warning: calling mb_proj_forward with invalid latitude: lon: %f lat: %f\n",
 __FILE__, __LINE__, __FUNCTION__, xlon, ylat);
 }
-		mb_proj_forward(mbv_verbose, view->display_pjptr, xlon, ylat, &xx, &yy, &error);
+		mb_proj_forward(mbv_verbose, display_pjptr, xlon, ylat, &xx, &yy, &error);
 		zz = data->exaggeration * zdata;
 		/* fprintf(stderr,"pos: %f %f %f   raw: %f %f %f ",
 		xlon, ylat, zdata, xx, yy, zz); */
