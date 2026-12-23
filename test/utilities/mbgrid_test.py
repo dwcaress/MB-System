@@ -31,6 +31,11 @@ def depth_errors(path, truth):
   return errors, len(values)
 
 
+def built(program):
+  """Whether a program was built. On Windows its file name ends in .exe."""
+  return os.path.exists(program) or os.path.exists(program + '.exe')
+
+
 class MbGridTest(unittest.TestCase):
 
   def setUp(self):
@@ -475,7 +480,7 @@ class MbGridTest(unittest.TestCase):
     return output
 
   def testCubeFlatSeafloor(self):
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmp:
       output = self.runCube(tmp, 'flat', 100, 0, 'flat', ['-F9', '-E2/2/meters', '-M'])
@@ -496,7 +501,7 @@ class MbGridTest(unittest.TestCase):
           self.assertLessEqual(strength[k], 5.0)
 
   def testCubeRejectsSpikes(self):
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmp:
       self.runCube(tmp, 'spikes', 100, 0, 'cube', ['-F9', '-E2/2/meters'])
@@ -515,7 +520,7 @@ class MbGridTest(unittest.TestCase):
     self.assertIn('needs a predicted surface', output)
 
   def testCubeMedianPrediction(self):
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmp:
       # sparse data (a few soundings per 2 m node): the median is taken on a
@@ -530,7 +535,7 @@ class MbGridTest(unittest.TestCase):
       self.assertLess(errors[int(0.99 * len(errors))], 0.3)
 
   def testCubeGridTitle(self):
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     if shutil.which('gmt') is None:
       self.skipTest('gmt not found')
@@ -541,7 +546,7 @@ class MbGridTest(unittest.TestCase):
       self.assertIn('Bathymetry Grid (CUBE, IHO S-44 Ed. 5 Order 1a)', info)
 
   def testCubeDepthBelowSonar(self):
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmp:
       # AUV 50 m above a 3000 m seafloor with spikes: uncertainties scaled by
@@ -556,7 +561,7 @@ class MbGridTest(unittest.TestCase):
       self.assertGreater(surface_errors[-1], 1.0)
 
   def testCubePredictionGridSign(self):
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmp:
       # a grid of heights (-A2) is the predicted surface of a topography
@@ -601,7 +606,7 @@ class MbGridTest(unittest.TestCase):
   def testFootprintGriddingOutputInSubfolder(self):
     # the second pass of -F5, -F7 and -F8 must read the input datalist, not
     # the output datalist, whose relative entries do not resolve from its folder
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmp:
       subprocess.check_output([self.synthetic, os.path.join(tmp, 'flat.mb71'), 'flat', '100', '0'])

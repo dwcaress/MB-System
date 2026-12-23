@@ -126,7 +126,7 @@ class MbmosaicTest(unittest.TestCase):
     # the beam angle, slope and priority arrays hold one value per bathymetry
     # beam, also for a file without amplitudes (format 71 from mbcube_synthetic)
     synthetic = os.path.abspath('mbcube_synthetic')
-    if not os.path.exists(synthetic):
+    if not os.path.exists(synthetic) and not os.path.exists(synthetic + '.exe'):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmpdir:
       subprocess.check_output([synthetic, os.path.join(tmpdir, 'flat.mb71'), 'flat', '100', '0'])
