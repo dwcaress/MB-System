@@ -418,6 +418,14 @@ esac
         ok &= check("the inputs of mbmesh are the datalist and the files it names, the processed ones too",
                     script.datalist_files(str(fresh / "lidar" / "datalistp.mb-1")) ==
                     [str(fresh / "lidar" / n) for n in ("datalistp.mb-1", "datalist.mb-1", "swath1.mb88", "swath1p.mb88")])
+        blank = Path(tmp) / "a survey"
+        for name in ("leg 2/line 88 a.mb88", "leg 2/line 88 ap.mb88", "line.mb88"):
+            touch(blank / name)
+        (blank / "datalist.mb-1").write_text("line.mb88 88 1.0\nleg 2/my list.mb-1 -1\n")
+        (blank / "leg 2" / "my list.mb-1").write_text("P:line 88 a.mb88 88 1.0\nmissing line.mb88 88 1.0\n")
+        ok &= check("a datalist and the files and datalists that it names may have blanks in their paths",
+                    script.datalist_files(str(blank / "datalist.mb-1")) ==
+                    [str(blank / n) for n in ("datalist.mb-1", "line.mb88", "leg 2/my list.mb-1", "leg 2/line 88 a.mb88", "leg 2/line 88 ap.mb88")])
 
         print("\n=== GeoOrigin and lift ===")
         info = "x.grd\t-122.31\t-122.3\t36.39\t36.4\t-846.2\t-800\t0.001\t0.001\t11\t11\t-842.845\t10\t842.9\t0\t0\n"

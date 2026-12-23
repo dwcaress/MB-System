@@ -1,8 +1,9 @@
 // See README file for copying and redistribution conditions.
 
 // Tests of file paths with blanks in parameter files (mb_pr_readpar,
-// mb_pr_writepar, mb_pr_get_ofile) and of mb_shell_quote(), on
-// synthetic files in a temporary folder whose name contains blanks.
+// mb_pr_writepar, mb_pr_get_ofile), in datalists (mb_datalist_read3,
+// mb_datalist_scan) and of mb_shell_quote(), on synthetic files in a
+// temporary folder whose name contains blanks.
 
 #include <cstdio>
 #include <cstring>
@@ -116,6 +117,86 @@ TEST(MbProcessPathsTest, WriteAndReadParRoundTrip) {
   EXPECT_STREQ(edit.c_str(), back.mbp_editfile);
   EXPECT_EQ(MBP_TIDE_ON, back.mbp_tide_mode);
   EXPECT_EQ(MBP_EDIT_ON, back.mbp_edit_mode);
+}
+
+TEST(MbDatalistPathsTest, ReadEntriesWithBlanks) {
+  BlankFolder folder;
+  fs::create_directories(folder.path("leg 2"));
+  for (const char *name : {"line 88 a.mb88", "line 88 a.mb88.nav", "leg 2/line 1.mb89", "plain.mb88"})
+    std::ofstream(folder.path(name)) << "x";
+  const std::string nav = folder.path("line 88 a.mb88.nav");
+  std::ofstream(folder.path("top.mb-1")) << "A:line 88 a.mb88 88 1.0 " << nav << "\n"
+                                         << "leg 2/my list.mb-1 -1 3.0\n"
+                                         << "plain.mb88 88 2.0 remark\n";
+  std::ofstream(folder.path("leg 2/my list.mb-1")) << "missing line.mb89 89\n"
+                                                   << "R:line 1.mb89 89 1.0\n";
+
+  void *datalist = nullptr;
+  mb_path path;
+  mb_path ppath;
+  mb_path apath;
+  mb_path dpath;
+  snprintf(path, sizeof(path), "%s", folder.path("top.mb-1").c_str());
+  int pstatus = 0;
+  int astatus = 0;
+  int format = 0;
+  double weight = 0.0;
+  int error = MB_ERROR_NO_ERROR;
+  ASSERT_EQ(MB_SUCCESS, mb_datalist_open(0, &datalist, path, MB_DATALIST_LOOK_NO, &error));
+  const auto read = [&] {
+    return mb_datalist_read3(0, datalist, &pstatus, path, ppath, &astatus, apath, dpath, &format, &weight, &error);
+  };
+
+  ASSERT_EQ(MB_SUCCESS, read());
+  EXPECT_EQ(folder.path("line 88 a.mb88"), path);
+  EXPECT_EQ(88, format);
+  EXPECT_EQ(MB_ALTNAV_USE, astatus);
+  EXPECT_EQ(nav, apath);
+
+  ASSERT_EQ(MB_SUCCESS, read());
+  EXPECT_EQ(folder.path("leg 2/line 1.mb89"), path);
+  EXPECT_EQ(folder.path("leg 2/my list.mb-1"), dpath);
+  EXPECT_EQ(89, format);
+  EXPECT_EQ(1.0, weight);
+
+  ASSERT_EQ(MB_SUCCESS, read());
+  EXPECT_EQ(folder.path("plain.mb88"), path);
+  EXPECT_EQ(88, format);
+  EXPECT_EQ(2.0, weight);
+
+  EXPECT_EQ(MB_FAILURE, read());
+  EXPECT_EQ(MB_SUCCESS, mb_datalist_close(0, &datalist, &error));
+}
+
+TEST(MbDatalistPathsTest, ScanEntries) {
+  BlankFolder folder;
+  std::ofstream(folder.path("line 1.mb88")) << "x";
+  const std::string list = folder.path("list.mb-1");
+  mb_path path;
+  int format = 0;
+  double weight = 0.0;
+  const auto scan = [&](const char *line) {
+    path[0] = '\0';
+    return mb_datalist_scan(0, list.c_str(), line, path, &format, &weight, nullptr);
+  };
+
+  EXPECT_EQ(1, scan("line 1.mb88\n"));
+  EXPECT_STREQ("line 1.mb88", path);
+  EXPECT_EQ(2, scan("  line 1.mb88\t88 \r\n"));
+  EXPECT_STREQ("line 1.mb88", path);
+  EXPECT_EQ(88, format);
+  EXPECT_EQ(3, scan("line 1.mb88 88 2.5 remark\n"));
+  EXPECT_STREQ("line 1.mb88", path);
+  EXPECT_EQ(2.5, weight);
+
+  // the path of a missing file ends before the format
+  EXPECT_EQ(3, scan("line 2.mb89 89 1.5\n"));
+  EXPECT_STREQ("line 2.mb89", path);
+  EXPECT_EQ(89, format);
+  EXPECT_EQ(1.5, weight);
+  EXPECT_EQ(3, scan("missing.mb88 88 2.5 remark\n"));
+  EXPECT_STREQ("missing.mb88", path);
+  EXPECT_GT(1, scan("\n"));
 }
 
 }  // namespace

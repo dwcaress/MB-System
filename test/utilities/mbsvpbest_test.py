@@ -188,6 +188,17 @@ class MbsvpbestRunTest(unittest.TestCase):
     output = self.run_tool('-I', input_path, code=1)
     self.assertIn(expected, output)
 
+  def testDatalistPathsWithBlanks(self):
+    folder = os.path.join(self.dir, 'leg 2')
+    os.mkdir(folder)
+    swath = os.path.join(folder, 'line 58 a.all')
+    shutil.copy(self.swath, swath)
+    with open(os.path.join(folder, 'my list.mb-1'), 'w') as f:
+      f.write('line 58 a.all 58\n')
+    self.run_tool('-I', self.write_list('leg 2/my list.mb-1 -1'), '-P', 'none', '-R', '01')
+    self.assertEqual([os.path.realpath(swath)], self.ranking()['inputs'])
+    self.failing(self.write_list('leg 2/no such line.all 58'), 'no such line.all')
+
   def testInputErrors(self):
     self.failing(os.path.join(self.dir, 'missing.all'), 'Input does not exist')
     self.failing(self.write_list('missing.all 58'), 'Input does not exist')

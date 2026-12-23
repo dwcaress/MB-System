@@ -926,10 +926,11 @@ else
 	while (@mbdatalist)
 		{
 		$line = shift @mbdatalist;
-		if ($line =~ /(\S+)\s+(\S+)/)
+		# path, format and weight: the path may contain blanks
+		if ($line =~ /(\S.*)\s+(\S+)\s+\S+/)
 			{
 			($file_mb,$format_mb) =
-				$line =~ /(\S+)\s+(\S+)/;
+				$line =~ /(\S.*)\s+(\S+)\s+\S+/;
 			push(@files_data, $file_mb);
 			push(@formats, $format_mb);
 			}
@@ -1865,7 +1866,7 @@ if ($length_scale && $length_scale =~ /\S+center\S+/)
 $cmdfile = "$root.cmd";
 $psfile = "$root.ps";
 # a datalist (format -1) or a single swath file, given to mbswath and
-# mbcontour directly with its format (a datalist entry cannot hold a blank)
+# mbcontour directly with its format
 $file_list = "\"\$INPUT_FILE\"";
 if ($format == -1)
 	{

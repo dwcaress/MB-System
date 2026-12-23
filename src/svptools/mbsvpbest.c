@@ -213,7 +213,8 @@ static int check_datalist(int verbose, const char *path, const char **active, in
       text += 2;
     mb_path child;
     int format = 0;
-    const int nscan = sscanf(text, "%1023s %d", child, &format);
+    double weight = 0.0;
+    const int nscan = mb_datalist_scan(verbose, resolved, text, child, &format, &weight, NULL);
     if (nscan < 1)
       continue;
     mb_path full;
