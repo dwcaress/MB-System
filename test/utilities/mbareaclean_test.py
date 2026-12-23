@@ -78,6 +78,29 @@ class MbAreaCleanTest(unittest.TestCase):
       for edit in before:
         self.assertIn(edit, after)
 
+  def testCommentRecords(self):
+    # comment records, which mbcopy writes at the start of its output, must
+    # not stop mbareaclean from evaluating the pings that follow them
+    synthetic = os.path.abspath('mbcube_synthetic')
+    if not os.path.exists(synthetic):
+      self.skipTest('mbcube_synthetic not built')
+    cmd_dir = os.path.dirname(os.path.abspath(self.cmd))
+    with tempfile.TemporaryDirectory() as tmpdir:
+      subprocess.check_output([synthetic, os.path.join(tmpdir, 'flat.mb71'), 'flat', '100', '0'])
+      subprocess.check_output(
+          [os.path.join(cmd_dir, 'mbcopy'), '--input=flat.mb71', '--output=comments.mb71', '--format=71/71'],
+          stderr=subprocess.STDOUT, cwd=tmpdir)
+      pings = {}
+      for name in ('flat', 'comments'):
+        with open(os.path.join(tmpdir, name + '.mb-1'), 'w') as datalist:
+          datalist.write(name + '.mb71 71\n')
+        output = subprocess.check_output(
+            [os.path.abspath(self.cmd), '--input=' + name + '.mb-1', '--bin-size=20', '--median-filter=0.5/2'],
+            stderr=subprocess.STDOUT, cwd=tmpdir).decode()
+        pings[name] = [line.split()[0] for line in output.splitlines() if 'total pings processed' in line]
+      self.assertEqual(['600'], pings['flat'])
+      self.assertEqual(pings['flat'], pings['comments'])
+
   # TODO(schwehr): Add more tests of actual usage.
 
 
