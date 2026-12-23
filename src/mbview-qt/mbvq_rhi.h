@@ -123,10 +123,12 @@ struct RenderOptions {
      would (tests; a view takes this from its mouse events) */
   bool camera_motion = false;
   /* the drag budget's time for preparing and gathering the nodes of a frame
-     in ms; < 0: 1000/60 ms less the previous frame's other costs (during a
-     drag those of the latest frame at the stride, if larger) and a margin,
-     at least 4 ms (the views) */
+     in ms; < 0: 1000/60 ms less the other costs of the frames before
+     (RenderStats::outside_ms) and a margin, at least 4 ms (the views) */
   double prep_budget_ms = -1.0;
+  /* those other costs of the next frames in ms, in place of the measured
+     ones (tests; < 0: measured) */
+  double outside_ms = -1.0;
   /* the whole cost of a lattice node in ns (preparing, gathering and its
      share of the index list), where its colours are made (node_ns_colour)
      and where only z or nothing is computed (node_ns_z), in place of the
@@ -255,6 +257,9 @@ struct RenderStats {
      batch, contours, uniform ring) or, after a ring it could not restore,
      its pipelines could not be made */
   bool failed = false;
+  /* ... for want of memory for the terrain's levels, whose budget was above
+     512 MB and is 512 MB now: a map view draws again at once */
+  bool budget_lowered = false;
   int held_after_failure = 0; /* resources a renderer held right after its create() failed */
   /* buffers and textures Qt reported made without their native objects
      (outside the splat path), and those of them that stayed registered with
@@ -278,10 +283,10 @@ struct RenderStats {
   bool over_memory_budget = false;
   /* the drag budget of the last frame's planned stride for preparing and
      gathering nodes in ms (-1: no map mouse button down), the other costs it
-     came from (those of the frame before, or during a drag the latest of a
-     frame at that stride if larger), and the last frame's preparing and
-     gathering, estimated and measured, both with the time it took the
-     tiles' bounds (bounds_ms) */
+     came from (the least of the two frames' before, or of the latest frames'
+     at that stride in the drag if more: rhi::DragCosts), and the last
+     frame's preparing and gathering, estimated and measured, both with the
+     time it took the tiles' bounds (bounds_ms) */
   double budget_ms = -1.0;
   double outside_ms = 0.0;
   double estimated_ms = 0.0;
@@ -642,6 +647,9 @@ void set_fell_back(QWidget *view, bool fell_back);
    the frame's total, and acts on every API (< 0: measured, the default);
    nothing for any other widget */
 void set_gpu_wait(QWidget *view, double wait_ms);
+/* for tests: no buffer of the next frame of a QRhi map view can be made
+   (RenderOptions::fail_buffers); nothing for any other widget */
+void fail_next_frame(QWidget *view);
 /* for tests and the hand mode: how the program's 3D soundings view splats
    (RenderOptions::splat; Auto, the default), for its next frames, also for
    a view made later and before its first frame */
@@ -657,8 +665,11 @@ int failure_messages();
    from a QRhi the view had left, by floating or docking (QTBUG-151834) */
 int stale_callbacks_removed();
 
-/* The GPU memory budget of the terrain levels of every map of the process
-   (512 MB), shared by the views and the offscreen renderers: beyond it the
+/* The GPU memory budget of the terrain levels of every map of the process,
+   shared by the views and the offscreen renderers: 512 MB, on Apple Silicon,
+   whose GPU works in the computer's memory, an eighth of that memory beyond
+   4 GB if more (4 GB of 36 GB), until a level's buffers cannot be made, then
+   512 MB (RenderStats::budget_lowered). Beyond it the
    least recently drawn levels are evicted, never those another visible map
    drew in its latest frame or uploads, and a frame whose levels do not fit
    beside those is drawn at the finest stride that fits. For tests. The

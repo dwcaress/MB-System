@@ -468,6 +468,8 @@ class RhiMapView final : public RhiView {
   RenderStats stats() const override;
   /* for tests (mbvq::set_fell_back, mbvq_rhi.h) */
   void set_fell_back(bool fell_back) { frame_.set_fell_back(fell_back); }
+  /* for tests (mbvq::fail_next_frame, mbvq_rhi.h) */
+  void fail_next_frame() { fail_next_ = true; }
 
  protected:
   std::unique_ptr<rhi::BatchRenderer> make_renderer(QRhi *qrhi) override;
@@ -498,6 +500,7 @@ class RhiMapView final : public RhiView {
   bool upload_failed_ = false; /* a buffer could not be made: wait for the core's next request */
   bool shown_ = true;          /* not hidden: the renderer's latest levels are kept from other views' evictions */
   int requests_ = 0;           /* frames asked for by ask_frame() */
+  bool fail_next_ = false;     /* a test: no buffer of the next frame can be made */
 };
 
 RhiMapView *views[MBVQ_MAX_WINDOWS] = {};
@@ -664,6 +667,8 @@ void RhiMapView::render(QRhiCommandBuffer *cb) {
      ratio, read in every frame (a window moved to another screen) */
   renderer->set_pixel_ratio(devicePixelRatioF());
   renderer->set_gpu_wait(gpu_wait_ms());
+  renderer->set_fail_buffers(fail_next_);
+  fail_next_ = false;
   shown_ = true;
   renderer->set_visible(true);
   const rhi::Prepared prepared = renderer->frame(&frame_, updates, continued_ && !must_fill_, pixels);
@@ -675,6 +680,11 @@ void RhiMapView::render(QRhiCommandBuffer *cb) {
        if a uniform ring it could not restore took them */
     cb->beginPass(renderTarget(), Qt::white, {1.0f, 0});
     cb->endPass();
+    if (renderer->stats().budget_lowered) {
+      /* the terrain must do with less memory from now on: at once */
+      update();
+      return;
+    }
     upload_failed_ = true;
     report_failure();
     return;
@@ -1155,6 +1165,11 @@ ViewState view_state(QWidget *view) {
 void set_fell_back(QWidget *view, bool fell_back) {
   if (auto *map = dynamic_cast<rhi_backend::RhiMapView *>(view))
     map->set_fell_back(fell_back);
+}
+
+void fail_next_frame(QWidget *view) {
+  if (auto *map = dynamic_cast<rhi_backend::RhiMapView *>(view))
+    map->fail_next_frame();
 }
 
 void set_gpu_wait(QWidget *view, double wait_ms) {
