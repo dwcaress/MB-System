@@ -23,12 +23,13 @@
 #------------------------------------------------------------------------------
 
 # Tests of mbgrdviz-qt. mbgrdviz_qt_test runs without drawing (null backend,
-# offscreen platform): the main window menus, and sites and routes saved and
-# read again through the shared mbgrdviz core; with --gl (the legacy OpenGL
-# backend) or --rhi (QRhi), which need a display and are not run by ctest,
-# also the comparison with files the Motif mbgrdviz saved; each mode exits
-# with 77 (skipped) where the build lacks its backend; without drawing it also
-# checks that a tool it starts gets --renderer's value as MB_RENDERER.
+# offscreen platform): the main window menus, sites and routes saved and read
+# again through the shared mbgrdviz core, and the navigation of 40 copies of a
+# real file; with --gl (the legacy OpenGL backend) or --rhi (QRhi), which need a
+# display and are not run by ctest, also the comparison with files the Motif
+# mbgrdviz saved; each mode exits with 77 (skipped) where the build lacks its
+# backend; without drawing it also checks that a tool it starts gets
+# --renderer's value as MB_RENDERER.
 # mbgrdviz_qt_test.py checks the usage text, a bad option and --renderer
 # (60 s per run).
 
@@ -41,8 +42,10 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 add_executable(mbgrdviz_qt_test mbgrdviz_qt_test.cc)
 set_target_properties(mbgrdviz_qt_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbgrdviz_qt_test PRIVATE mbgrdviz-qt-ui)
+target_include_directories(mbgrdviz_qt_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../mbview-qt")
 
-add_test(NAME mbgrdviz_qt_test COMMAND mbgrdviz_qt_test ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME mbgrdviz_qt_test COMMAND mbgrdviz_qt_test ${CMAKE_CURRENT_BINARY_DIR}
+         "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb56/nbp1403-filtered-em120.mb56" 56)
 set_tests_properties(mbgrdviz_qt_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 find_package(Python3 COMPONENTS Interpreter)

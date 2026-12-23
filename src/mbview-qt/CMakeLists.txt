@@ -133,6 +133,8 @@ add_library(
   mbvq_input.h
   mbvq_lists.cc
   mbvq_lists.h
+  mbvq_message.cc
+  mbvq_message.h
   mbvq_profile.cc
   mbvq_profile.h
   mbvq_soundings.cc
