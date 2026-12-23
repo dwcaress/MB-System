@@ -600,16 +600,16 @@ Prepared BatchRenderer::prepare_batch(QRhiResourceUpdateBatch *updates, const Fr
   }
 
   /* The batch's vertices and instances and what the plan made of them, in
-     the frame that filled them (or after a new renderer, a new size or a new
-     ratio, which change the stipple), whole: the batch is drawn in this
-     frame. Each buffer has exactly the size of its data, so that each write
-     covers the whole buffer (mbvq_rhi_renderer.h). The camera changes the
-     stipple values too: a frame that draws the previous batch with a new
-     camera (after a refused fill, or one that reuses the batch) writes them
-     again. */
+     the frame that filled them or drew the pick marks in them again (or
+     after a new renderer, a new size or a new ratio, which change the
+     stipple), whole: the batch is drawn in this frame. Each buffer has
+     exactly the size of its data, so that each write covers the whole buffer
+     (mbvq_rhi_renderer.h). The camera changes the stipple values too: a
+     frame that draws the previous batch with a new camera (after a refused
+     fill, or one that keeps the batch) writes them again. */
   const bool same_camera = std::equal(input.camera, input.camera + 16, stipple_camera_) &&
                            std::equal(input.projection, input.projection + 16, stipple_projection_);
-  if (input.filled || !batch_ready_ || pixels != batch_pixels_ || style_.ratio != batch_ratio_) {
+  if (input.filled || input.pick_drawn || !batch_ready_ || pixels != batch_pixels_ || style_.ratio != batch_ratio_) {
     struct Upload {
       std::unique_ptr<QRhiBuffer> *buffer;
       const void *data;
@@ -1477,6 +1477,8 @@ Prepared MapRenderer::frame(MapFrame *frame, QRhiResourceUpdateBatch *updates, b
   stats_.refills = frame->refills();
   stats_.fallback_fills = frame->fallback_fills();
   stats_.pick_sizings = frame->pick_sizings();
+  stats_.kept = frame->kept();
+  stats_.pick_draws = frame->pick_draws();
   stats_.gather_ms = milliseconds(start, Clock::now()) - stats_.prepare_ms;
   set_pass_times(0.0, 0.0, 0.0, -1.0, 0.0, 0.0);
   if (prepared == Prepared::Failed) {
@@ -3039,6 +3041,8 @@ bool OffscreenRenderer::render_map(size_t instance, int width, int height, const
   /* the frames as while a map mouse button is down, or not */
   d.frame->set_drag(options.drag);
   d.frame->set_fill_fallback_ms(options.fill_fallback_ms);
+  if (options.camera_motion)
+    d.frame->request(MBVQ_REZ_LOW, true);
   /* the steps of a view's frame; the frames after the first only continue
      uploads, and reuse the batch while nothing changed */
   return d.frames(pixels, max_frames, image, [&](QRhiResourceUpdateBatch *updates, int f) {

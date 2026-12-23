@@ -4651,6 +4651,605 @@ void model_map_6c() {
 }
 
 /*--------------------------------------------------------------------*/
+/* The batch kept while the mouse only moves the camera (MapFrame::keep) */
+
+/* where two batches differ in what a renderer reads of them, number by
+   number; empty where they do not */
+std::string batch_difference(const struct mbv_draw_batch &a, const struct mbv_draw_batch &b) {
+  if (a.failed || b.failed)
+    return "a batch without memory";
+  if (a.num_commands != b.num_commands || a.num_vertices != b.num_vertices || a.num_shapes != b.num_shapes ||
+      a.num_instances != b.num_instances)
+    return std::to_string(a.num_commands) + " against " + std::to_string(b.num_commands) + " commands, " +
+           std::to_string(a.num_vertices) + " against " + std::to_string(b.num_vertices) + " vertices, " +
+           std::to_string(a.num_shapes) + " against " + std::to_string(b.num_shapes) + " shapes, " +
+           std::to_string(a.num_instances) + " against " + std::to_string(b.num_instances) + " markers";
+  for (int c = 0; c < a.num_commands; c++) {
+    const struct mbv_draw_command &p = a.commands[c], &q = b.commands[c];
+    if (p.kind != q.kind || p.primitive != q.primitive || p.first != q.first || p.count != q.count ||
+        p.line_width != q.line_width || p.point_size != q.point_size || p.stipple != q.stipple ||
+        p.stipple_factor != q.stipple_factor || p.stipple_pattern != q.stipple_pattern ||
+        p.depth_test != q.depth_test || p.camera != q.camera)
+      return "command " + std::to_string(c);
+  }
+  for (int v = 0; v < a.num_vertices; v++)
+    if (std::memcmp(&a.vertices[v], &b.vertices[v], sizeof(struct mbv_draw_vertex)) != 0)
+      return "vertex " + std::to_string(v);
+  for (int i = 0; i < a.num_instances; i++)
+    if (std::memcmp(&a.instances[i], &b.instances[i], sizeof(struct mbv_draw_instance)) != 0)
+      return "marker " + std::to_string(i);
+  for (int s = 0; s < a.num_shapes; s++) {
+    const struct mbv_draw_shape &p = a.shapes[s], &q = b.shapes[s];
+    if (p.list != q.list || p.kind != q.kind || p.outer != q.outer || p.inner != q.inner || p.slices != q.slices ||
+        p.ring_slices != q.ring_slices || p.stacks != q.stacks ||
+        !std::equal(p.ring_color, p.ring_color + 3, q.ring_color))
+      return "shape " + std::to_string(s);
+  }
+  return "";
+}
+
+/* the radii of a batch's marker shapes */
+std::vector<double> shape_radii(const struct mbv_draw_batch &batch) {
+  std::vector<double> radii;
+  for (int s = 0; s < batch.num_shapes; s++)
+    radii.push_back(batch.shapes[s].outer);
+  return radii;
+}
+
+/* the commands a batch has in the group of an overlay (MBV_DRAW_GROUP_*) */
+int group_commands(const struct mbv_draw_batch &batch, int group) {
+  int commands = 0;
+  bool inside = false;
+  for (int c = 0; c < batch.num_commands; c++) {
+    if (batch.commands[c].kind == MBV_DRAW_GROUP)
+      inside = batch.commands[c].primitive == group;
+    else if (inside)
+      commands++;
+  }
+  return commands;
+}
+
+/* one or more of every layer the core draws over the synthetic grid: sites,
+   a route, a track of navigation with its swath bounds, a vector, and GIS
+   lines, areas and points. The maps share them, and the last one closed
+   takes them with it. */
+bool add_layers(size_t instance) {
+  int error = MB_ERROR_NO_ERROR;
+  bool added = true;
+  double lon[3] = {10.05, 10.15, 10.1}, lat[3] = {54.05, 54.1, 54.12}, z[3] = {-1000.0, -1100.0, -900.0};
+  int color[3] = {MBV_COLOR_RED, MBV_COLOR_BLUE, MBV_COLOR_GREEN}, size[3] = {1, 2, 1};
+  mb_path names[3] = {"a", "b", "c"};
+  added = mbview_addsites(0, instance, 2, lon, lat, z, color, size, names, &error) == MB_SUCCESS && added;
+  mbview_enableviewsites(0, instance, &error);
+  int waypoints[3] = {MBV_ROUTE_WAYPOINT_SIMPLE, MBV_ROUTE_WAYPOINT_TRANSIT, MBV_ROUTE_WAYPOINT_SIMPLE};
+  char route_name[] = "route";
+  int route = 0;
+  added = mbview_addroute(0, instance, 3, lon, lat, waypoints, MBV_COLOR_RED, 2, 0, route_name, &route, &error) ==
+              MB_SUCCESS && added;
+  mbview_enableviewroutes(0, instance, &error);
+
+  constexpr int kPoints = 60;
+  std::vector<double> v[10];
+  std::vector<double> data;
+  for (int k = 0; k < kPoints; k++) {
+    const double x = 10.02 + 0.0026 * k, y = 54.03 + 0.0014 * k;
+    const double values[10] = {1.6e9 + 10.0 * k, x, y, 0.0, 60.0, 8.0, x - 0.004, y + 0.006, x + 0.004, y - 0.006};
+    for (int c = 0; c < 10; c++)
+      v[c].push_back(values[c]);
+    data.push_back(k / static_cast<double>(kPoints));
+  }
+  std::vector<unsigned int> zero(kPoints, 0);
+  mb_path nav_name = "nav", nav_raw = "raw", nav_processed = "processed";
+  added = mbview_addnav(0, instance, kPoints, v[0].data(), v[1].data(), v[2].data(), v[3].data(), v[4].data(),
+                        v[5].data(), v[6].data(), v[7].data(), v[8].data(), v[9].data(), zero.data(), zero.data(),
+                        zero.data(), MBV_COLOR_BLACK, 1, nav_name, 0, nav_raw, nav_processed, 59, true, true, false,
+                        false, 1, &error) == MB_SUCCESS && added;
+  mbview_enableviewnavs(0, instance, &error);
+  mb_path vector_name = "vector";
+  added = mbview_addvector(0, instance, kPoints, v[1].data(), v[2].data(), v[3].data(), data.data(), MBV_COLOR_BLUE, 1,
+                           vector_name, 0.0, 1.0, &error) == MB_SUCCESS && added;
+  mbview_enableviewvectors(0, instance, &error);
+
+  int layers[3] = {-1, -1, -1}, item = -1;
+  const int types[3] = {MBV_GISLAYER_POLYLINE, MBV_GISLAYER_POLYGON, MBV_GISLAYER_GISPOINT};
+  for (int l = 0; l < 3; l++)
+    added = mbview_addgislayer(0, instance, types[l], false, "layer", &layers[l], &error) == MB_SUCCESS && added;
+  int starts[2] = {0, 2};
+  double line_lon[5] = {10.03, 10.17, 10.16, 10.1, 10.04}, line_lat[5] = {54.02, 54.04, 54.13, 54.11, 54.13};
+  added = mbview_addpolyline(0, instance, 2, starts, 5, line_lon, line_lat, nullptr, MBV_COLOR_GREEN, 1, "line",
+                             layers[0], &item, &error) == MB_SUCCESS && added;
+  mbview_enableviewpolylines(0, instance, &error);
+  double area_lon[5] = {10.12, 10.18, 10.18, 10.12, 10.12}, area_lat[5] = {54.03, 54.03, 54.06, 54.06, 54.03};
+  added = mbview_addpolygon(0, instance, 1, starts, nullptr, 5, area_lon, area_lat, nullptr, MBV_COLOR_BLUE, 1,
+                            MBV_COLOR_YELLOW, "area", layers[1], &item, &error) == MB_SUCCESS && added;
+  mbview_enableviewpolygons(0, instance, &error);
+  int point_layers[3] = {layers[2], layers[2], layers[2]};
+  double point_lon[3] = {10.03, 10.09, 10.17}, point_lat[3] = {54.1, 54.02, 54.09};
+  added = mbview_addgispoints(0, instance, 3, point_lon, point_lat, z, color, size, point_layers, names, &error) ==
+              MB_SUCCESS && added;
+  mbview_enableviewgispoints(0, instance, &error);
+  return added;
+}
+
+/* the layers of a map shown, those drawn with markers (sites, routes,
+   vectors, GIS points) or not, as the View menu does */
+void show_layers(size_t instance, bool markers) {
+  for (const int item : {MBVQ_VIEW_NAV, MBVQ_VIEW_NAVSWATHBOUNDS, MBVQ_VIEW_NAVDRAPE, MBVQ_VIEW_POLYLINE,
+                         MBVQ_VIEW_POLYGON})
+    mbvq_c_view(instance, item, true);
+  for (const int item : {MBVQ_VIEW_SITE, MBVQ_VIEW_ROUTE, MBVQ_VIEW_VECTOR, MBVQ_VIEW_GISPOINT})
+    mbvq_c_view(instance, item, markers);
+}
+
+/* Two maps of one grid with the same layers get the same mouse events: the
+   frames of one are told of the motions that only move the camera, as a
+   view's are, those of the other fill every time. After every event both
+   have the same batch, number by number, and the same view bounds and
+   counter in the core. In 2D and 3D, on the map projection and the
+   spheroid, with and without markers, and with no pick, one point and two
+   points; 30 motions each, so that the core finds the view bounds again
+   (every 25 motions) in each drag. */
+void model_camera_motions() {
+  const struct mbv_render_ops recording = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                           record_drawing, mbvq_pick_cpu_terrain, mbvq_pick_cpu_viewbounds};
+  Grid grid;
+  size_t a = MBV_NO_WINDOW, b = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &a) && open_grid(grid, nullptr, &b) && add_layers(a);
+  mbv_render_set_ops(&recording);
+  /* what fills every time: the other map, or a second user of the first map
+     (one_map: after edits of sites, routes and navigation, which the maps
+     share, so that the same event in both does not leave them the same) */
+  rhi::MapFrame keeps(a), fills_b(b), fills_a(a);
+  rhi::MapFrame *fills = &fills_b;
+  bool one_map = false;
+  rhi::FrameInput ka, kb;
+
+  std::string first; /* the first difference, and where */
+  int compared = 0;
+  const auto compare = [&](const std::string &where) {
+    compared++;
+    std::string difference = batch_difference(keeps.batch(), fills->batch());
+    if (difference.empty() && (!std::equal(ka.camera, ka.camera + 16, kb.camera) || ka.rez != kb.rez ||
+                               ka.terrain_slot != kb.terrain_slot || ka.depth_test != kb.depth_test))
+      difference = "the renderer's input";
+    const size_t other = fills->instance();
+    if (difference.empty() &&
+        !std::equal(data_of(a)->viewbounds, data_of(a)->viewbounds + 4, data_of(other)->viewbounds))
+      difference = "the view bounds";
+    if (difference.empty() && mbviews[a].viewboundscount != mbviews[other].viewboundscount)
+      difference = "the counter of the view bounds";
+    if (!difference.empty() && first.empty())
+      first = where + ": " + difference;
+    return difference.empty();
+  };
+  /* an event in both maps, then the frames their cores asked for; whether it
+     was a motion of the camera alone */
+  const auto send = [&](int type, int button, int x, int y) {
+    const struct mbv_input_event event = {type, button, x, y, 0};
+    const bool camera = type == MBV_INPUT_MOTION && mbvq_c_camera_drag(a);
+    for (const size_t map : {a, b}) {
+      asked_drawings.clear();
+      if (map == b && one_map)
+        break;
+      mbview_input(map, &event);
+      for (const auto &drawing : asked_drawings) {
+        if (drawing.first == a)
+          keeps.request(drawing.second, camera && map == a);
+        if (drawing.first == fills->instance())
+          fills->request(drawing.second);
+      }
+    }
+    asked_drawings.clear();
+    if (keeps.requested())
+      keeps.begin(false, 640, 480, &ka);
+    if (fills->requested())
+      fills->begin(false, 640, 480, &kb);
+    return camera;
+  };
+  /* the frames after a release, which fill in both maps, or a drawing at low
+     resolution asked for in both */
+  bool ask_low = false;
+  const auto fill_both = [&]() {
+    if (ask_low) {
+      keeps.request(MBVQ_REZ_LOW);
+      fills->request(MBVQ_REZ_LOW);
+    }
+    keeps.request_fill();
+    keeps.begin(false, 640, 480, &ka);
+    fills->begin(false, 640, 480, &kb);
+  };
+
+  struct Case {
+    const char *name;
+    int mode;
+    int button;
+    bool camera;
+    int step = 4; /* pixels up or down per motion */
+  };
+  const Case camera_cases[] = {{"pan", MBV_MOUSE_MOVE, 2, true},
+                               {"zoom", MBV_MOUSE_MOVE, 3, true},
+                               {"orbit", MBV_MOUSE_ROTATE, 2, true},
+                               {"viewpoint", MBV_MOUSE_VIEWPOINT, 2, true},
+                               {"viewpoint zoom", MBV_MOUSE_VIEWPOINT, 3, true}};
+  /* a drag of 30 motions (5 where more than the camera changes), right and
+     down, with the right button up in the second half, compared after every
+     event; the frames of the first map in it:
+     kept where only the camera moved and the markers keep their sizes (as
+     the other map's fill shows), filled otherwise */
+  int kept = 0, resized = 0, moved_pick = 0, longer_pick = 0;
+  bool counted = true, told = true;
+  const auto drag = [&](const Case &c, const std::string &where) {
+    mbvq_c_set_mouse_mode(a, c.mode);
+    mbvq_c_set_mouse_mode(b, c.mode);
+    fill_both();
+    bool same = compare(where + ", before");
+    send(MBV_INPUT_PRESS, c.button, 300, 200);
+    same = compare(where + ", press") && same;
+    for (int m = 1; m <= (c.camera ? 30 : 5); m++) {
+      const std::vector<double> radii = shape_radii(fills->batch());
+      const int filled_before = keeps.fills(), kept_before = keeps.kept(), pick_before = keeps.pick_draws();
+      const int asked_before = fills->fills(), vertices_before = keeps.batch().num_vertices;
+      const bool camera = send(MBV_INPUT_MOTION, 0, 300 + 5 * m, 200 + c.step * (c.button == 3 && m > 15 ? 15 - m : m));
+      told = told && camera == c.camera;
+      same = compare(where + ", motion " + std::to_string(m)) && same;
+      const bool asked = fills->fills() > asked_before;
+      const bool sizes = shape_radii(fills->batch()) != radii;
+      const bool keep = c.camera && asked && !sizes;
+      counted = counted && keeps.kept() - kept_before == (keep ? 1 : 0) &&
+                (keeps.fills() > filled_before) == (asked && !keep);
+      kept += keep;
+      resized += c.camera && asked && sizes;
+      moved_pick += keep && keeps.pick_draws() > pick_before;
+      longer_pick += keep && keeps.batch().num_vertices != vertices_before;
+    }
+    send(MBV_INPUT_RELEASE, c.button, 450, 320);
+    fill_both();
+    return compare(where + ", after") && same;
+  };
+
+  const auto reset_views = [&]() {
+    for (const size_t map : {a, b})
+      mbvq_c_resetview(map);
+    fill_both();
+  };
+
+  bool all_layers = true, picks = true, same = true;
+  for (const bool mode3d : {false, true})
+    for (const int projection : {1, 2})
+      for (const bool markers : {true, false}) {
+        for (const size_t map : {a, b}) {
+          mbvq_c_view(map, mode3d ? MBVQ_VIEW_DISPLAY_3D : MBVQ_VIEW_DISPLAY_2D, true);
+          mbvq_c_setprojection(map, projection);
+          show_layers(map, markers);
+        }
+        for (const int points : {0, 1, 2}) {
+          for (const size_t map : {a, b}) {
+            mbvq_c_resetview(map);
+            mbvq_c_clearpicks(map);
+            mbvq_c_set_mouse_mode(map, MBV_MOUSE_MOVE);
+          }
+          fill_both();
+          fill_both();
+          if (points > 0) {
+            send(MBV_INPUT_PRESS, 1, 280, 210);
+            if (points == 2)
+              send(MBV_INPUT_MOTION, 0, 380, 260);
+            send(MBV_INPUT_RELEASE, 1, points == 2 ? 380 : 280, points == 2 ? 260 : 210);
+            fill_both();
+          }
+          const int pick_types[3] = {MBV_PICK_NONE, MBV_PICK_ONEPOINT, MBV_PICK_TWOPOINT};
+          picks = picks && data_of(a)->pick_type == pick_types[points] && data_of(b)->pick_type == pick_types[points] &&
+                  (group_commands(fills->batch(), MBV_DRAW_GROUP_PICK) > 0) == (points > 0);
+          for (const int group : {MBV_DRAW_GROUP_NAV, MBV_DRAW_GROUP_POLYLINE, MBV_DRAW_GROUP_POLYGON})
+            all_layers = all_layers && group_commands(fills->batch(), group) > 0;
+          for (const int group :
+               {MBV_DRAW_GROUP_SITE, MBV_DRAW_GROUP_ROUTE, MBV_DRAW_GROUP_VECTOR, MBV_DRAW_GROUP_GISPOINT})
+            all_layers = all_layers && (group_commands(fills->batch(), group) > 0) == markers;
+          for (const Case &c : camera_cases)
+            same = drag(c, std::string(mode3d ? "3D" : "2D") + (projection == 2 ? " spheroid" : "") +
+                               (markers ? " markers " : " ") + std::to_string(points) + " points, " + c.name) && same;
+        }
+      }
+  check(opened && all_layers && picks && same,
+        "kept batch: two maps with every layer, one keeping its batch while only the camera moves and one filling in "
+        "every frame, have the same batch, view bounds and camera after each of " + std::to_string(compared) +
+            " events: pans, zooms, orbits and viewpoint drags in 2D and 3D, on the map projection and the spheroid, "
+            "with and without markers and pick marks" + (first.empty() ? "" : " (first difference: " + first + ")"));
+  check(told && counted && kept > 0 && resized > 0 && moved_pick > 0 && longer_pick > 0,
+        "kept batch: every such motion keeps the batch (" + std::to_string(kept) +
+            " frames), except where the core gives the markers another size (" + std::to_string(resized) +
+            " fills); the pick marks are drawn again in it (" + std::to_string(moved_pick) + " frames, " +
+            std::to_string(longer_pick) + " with another number of vertices)");
+
+  /* The same with the fills at the resolution asked for (the 12 ms fallback,
+     here at 0 ms), in 3D, where the view bounds are then those of the zoomed
+     view and the navigation is decimated: a kept batch stays at that
+     resolution. */
+  {
+    for (rhi::MapFrame *map : {&keeps, fills}) {
+      map->set_drag(true);
+      map->set_fill_fallback_ms(0.0);
+    }
+    for (const size_t map : {a, b}) {
+      mbvq_c_setprojection(map, 1);
+      show_layers(map, true);
+    }
+    first.clear();
+    const int kept_before = kept, resized_before = resized;
+    bool low = true;
+    ask_low = true;
+    for (Case c : {camera_cases[0], camera_cases[1], camera_cases[2]}) {
+      reset_views();
+      c.step = 16;
+      low = drag(c, c.name) && low;
+      low = low && ka.rez == MBVQ_REZ_LOW && kb.rez == MBVQ_REZ_LOW;
+    }
+    ask_low = false;
+    for (rhi::MapFrame *map : {&keeps, fills}) {
+      map->set_drag(false);
+      map->set_fill_fallback_ms(12.0);
+    }
+    check(low && counted && kept > kept_before && resized > resized_before,
+          "kept batch: filled at the resolution asked for, it stays the same as filled in every frame (" +
+              std::to_string(kept - kept_before) + " frames kept, " + std::to_string(resized - resized_before) +
+              " fills for other marker sizes)" + (first.empty() ? "" : " (first difference: " + first + ")"));
+  }
+
+  /* every other drag, in 3D with everything shown, in one map with the two
+     kinds of frames: its motions change more than the camera, or could, and
+     fill */
+  {
+    const Case others[] = {{"exaggeration", MBV_MOUSE_ROTATE, 3, false},
+                           {"shading direction", MBV_MOUSE_SHADE, 2, false},
+                           {"shading magnitude", MBV_MOUSE_SHADE, 3, false},
+                           {"pick", MBV_MOUSE_MOVE, 1, false},
+                           {"region", MBV_MOUSE_AREA, 1, false},
+                           {"area", MBV_MOUSE_AREA, 2, false},
+                           {"area aspect", MBV_MOUSE_AREA, 3, false},
+                           {"site moved", MBV_MOUSE_SITE, 1, false},
+                           {"site added", MBV_MOUSE_SITE, 2, false},
+                           {"route point moved", MBV_MOUSE_ROUTE, 1, false},
+                           {"route point added", MBV_MOUSE_ROUTE, 2, false},
+                           {"navigation picked", MBV_MOUSE_NAV, 2, false},
+                           {"navigation left", MBV_MOUSE_NAV, 3, false}};
+    one_map = true;
+    fills = &fills_a;
+    first.clear();
+    const int kept_before = kept;
+    bool equal = true;
+    std::string names;
+    int over[3] = {0, 0, 0}; /* the pans over an area, a region and navigation picked */
+    for (const Case &c : others) {
+      reset_views();
+      equal = drag(c, c.name) && equal;
+      /* a pan after it, over what it left */
+      equal = drag(camera_cases[0], std::string("a pan after ") + c.name) && equal;
+      over[0] += group_commands(keeps.batch(), MBV_DRAW_GROUP_AREA) > 0;
+      over[1] += group_commands(keeps.batch(), MBV_DRAW_GROUP_REGION) > 0;
+      over[2] += group_commands(keeps.batch(), MBV_DRAW_GROUP_NAVPICK) > 0;
+      names += std::string(names.empty() ? "" : ", ") + c.name;
+    }
+    check(equal && told && counted && over[0] > 0 && over[1] > 0 && over[2] > 0 &&
+              kept == kept_before + 30 * static_cast<int>(sizeof(others) / sizeof(others[0])),
+          "kept batch: no other drag keeps the batch (" + names + "), and a pan after each keeps it, the same as "
+          "filled in every frame, also with an area (" + std::to_string(over[0]) + " pans), a region (" +
+              std::to_string(over[1]) + ") and navigation picked (" + std::to_string(over[2]) + ")" +
+              (first.empty() ? "" : " (first difference: " + first + ")"));
+    /* a second button beside the left one: the core takes the left one */
+    mbvq_c_set_mouse_mode(a, MBV_MOUSE_MOVE);
+    const bool none = !mbvq_c_camera_drag(a);
+    mbviews[a].button2down = true;
+    const bool middle = mbvq_c_camera_drag(a);
+    mbviews[a].button1down = true;
+    const bool left = !mbvq_c_camera_drag(a);
+    mbviews[a].button1down = mbviews[a].button2down = false;
+    check(none && middle && left, "kept batch: no button down is no camera motion, and the left button beside the "
+                                  "middle one neither (the core moves a pick then)");
+  }
+
+  /* What else fills in the middle of a camera drag: another drawing asked
+     for, a new size, the frame after a release, a frame nobody asked for, a
+     risen change mark, a batch whose memory has no room for the pick marks,
+     and one that ran out of memory. A frame that only continues uploads
+     reuses the batch as before. A frame inside another fill draws what it
+     has, and the next one keeps it. */
+  {
+    mbvq_c_clearpicks(a);
+    fill_both();
+    bool drawn = false;
+    const auto frame = [&](bool camera, bool other, bool continued, int width) {
+      if (camera)
+        keeps.request(MBVQ_REZ_LOW, true);
+      if (other)
+        keeps.request(MBVQ_REZ_LOW);
+      const int filled = keeps.fills(), held = keeps.kept();
+      drawn = keeps.begin(continued, width, 480, &ka);
+      return std::string(!drawn                   ? "refused"
+                         : keeps.fills() > filled ? "filled"
+                         : keeps.kept() > held    ? "kept"
+                                                  : "reused");
+    };
+    bool all = true;
+    std::string steps;
+    const auto step = [&](const char *name, const std::string &got, const char *expected) {
+      all = all && got == expected;
+      steps += std::string(steps.empty() ? "" : ", ") + name + ": " + got;
+    };
+    step("a motion", frame(true, false, false, 640), "kept");
+    step("with another drawing asked for", frame(true, true, false, 640), "filled");
+    step("while uploads continue", frame(true, false, true, 640), "kept");
+    step("uploads alone", frame(false, false, true, 640), "reused");
+    step("a frame nobody asked for", frame(false, false, false, 640), "filled");
+    step("at a new size", frame(true, false, false, 600), "filled");
+    keeps.request_fill();
+    step("after a release", frame(true, false, false, 600), "filled");
+    mbview_setcolorparms(a);
+    mbview_colorclear(a);
+    step("after a change of the colours", frame(true, false, false, 600), "filled");
+    auto &memory = const_cast<struct mbv_draw_batch &>(keeps.batch());
+    memory.num_vertices_alloc = memory.num_vertices - 1;
+    step("without room in the batch", frame(true, false, false, 600), "filled");
+    memory.failed = true;
+    step("after a fill that ran out of memory", frame(true, false, false, 600), "filled");
+    TestBatch other;
+    mbv_draw_set_target(&other.b);
+    step("inside another fill", frame(true, false, false, 600), "refused");
+    mbv_draw_set_target(nullptr);
+    step("the frame after it", frame(false, false, false, 600), "kept");
+    check(all, "kept batch: a motion of the camera in a drag, " + steps);
+  }
+
+  /* A frame drawn while the window is being shown: the core draws nothing
+     yet, and the view bounds are those a new grid starts with, one past its
+     last node, where nothing may be read (an address sanitizer tells). It
+     keeps nothing, and the first drawing after it fills. */
+  {
+    struct mbview_struct *data = data_of(a);
+    const int start[4] = {0, data->primary_n_columns, 0, data->primary_n_rows};
+    std::copy(start, start + 4, data->viewbounds);
+    mbviews[a].viewboundscount = 0;
+    mbviews[a].glx_init = false;
+    rhi::MapFrame shown(a);
+    bool empty = shown.begin(false, 640, 480, &ka) && shown.batch().num_commands == 0;
+    shown.request(MBVQ_REZ_LOW, true);
+    empty = shown.begin(false, 640, 480, &ka) && shown.batch().num_commands == 0 && empty;
+    const int kept_early = shown.kept(), filled_early = shown.fills();
+    mbviews[a].glx_init = true;
+    shown.request(MBVQ_REZ_FULL);
+    const bool drawn = shown.begin(false, 640, 480, &ka) && shown.batch().num_commands > 0;
+    check(empty && kept_early == 0 && filled_early == 2 && drawn && shown.fills() == 3,
+          "kept batch: frames drawn before the core draws keep nothing (" + std::to_string(filled_early) +
+              " fills of nothing), and the first one after them fills");
+  }
+  mbvq::rhi_backend::install();
+  close_instance(b);
+  close_instance(a);
+}
+
+/* a click with the left button through the core's input, in the move mode */
+void core_click(size_t instance, int x, int y) {
+  mbvq_c_set_mouse_mode(instance, MBV_MOUSE_MOVE);
+  struct mbv_input_event event = {MBV_INPUT_PRESS, 1, x, y, 0};
+  mbview_input(instance, &event);
+  event.type = MBV_INPUT_RELEASE;
+  mbview_input(instance, &event);
+}
+
+/* The kept batch with a Null QRhi: a frame that keeps it uploads nothing of
+   it, and the whole batch once where the pick marks changed (a zoom in 2D
+   with a point picked); a frame after it that fills uploads again. */
+void null_camera_motions() {
+  Grid grid;
+  size_t instance = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &instance) && add_layers(instance);
+  show_layers(instance, true);
+  mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
+  mbvq::RenderOptions fill, motion;
+  motion.camera_motion = true;
+  std::vector<mbvq::RenderStats> s;
+  bool rendered = opened;
+  const auto render = [&](const mbvq::RenderOptions &options) {
+    rendered = renderer.render_map(instance, 640, 480, options, nullptr) && rendered;
+    s.push_back(renderer.stats());
+  };
+  render(fill);
+  core_drag(instance, MBV_MOUSE_MOVE, 2, 3, 5);
+  render(motion); /* 1: a pan */
+  core_release(instance, 2);
+  core_drag(instance, MBV_MOUSE_MOVE, 3, 3, 5);
+  render(motion); /* 2: a zoom; the view bounds are due after the release */
+  core_release(instance, 3);
+  core_click(instance, 320, 240);
+  render(fill); /* 3 */
+  core_drag(instance, MBV_MOUSE_MOVE, 3, 3, -5);
+  render(motion); /* 4: a zoom with a point picked */
+  core_release(instance, 3);
+  render(fill); /* 5 */
+  const auto step = [&](size_t i, int kept, int fills, int picks, int uploads) {
+    return s[i].kept - s[i - 1].kept == kept && s[i].fills - s[i - 1].fills == fills &&
+           s[i].pick_draws - s[i - 1].pick_draws == picks && s[i].batch_uploads - s[i - 1].batch_uploads == uploads &&
+           (uploads > 0) == (s[i].batch_bytes > s[i - 1].batch_bytes) && !s[i].failed;
+  };
+  const size_t whole = s[3].batch_bytes - s[2].batch_bytes, again = s[4].batch_bytes - s[3].batch_bytes;
+  check(rendered && data_of(instance)->pick_type == MBV_PICK_ONEPOINT && step(1, 1, 0, 0, 0) && step(3, 0, 1, 0, 1) &&
+            step(4, 1, 0, 1, 1) && step(5, 0, 1, 0, 1) && again == whole && s[1].draws == s[0].draws &&
+            s[4].draws == s[3].draws && s[1].draws > 0,
+        "kept batch Null: a pan uploads nothing of the batch (" + std::to_string(s[1].draws) +
+            " draws), a zoom with a point picked the batch with the new pick marks (" + std::to_string(again) +
+            " bytes, as the fill before it), a frame that fills the whole batch");
+  close_instance(instance);
+}
+
+/* The kept batch with Metal: during drags of 30 motions, two renderers of
+   one map with every layer and two points picked, one keeping its batch and
+   one filling in every frame, draw the same picture, pixel by pixel */
+void metal_camera_motions() {
+  struct Case {
+    const char *name;
+    bool mode3d;
+    int mode;
+    int button;
+  };
+  const Case cases[] = {{"2D pan", false, MBV_MOUSE_MOVE, 2},         {"2D zoom", false, MBV_MOUSE_MOVE, 3},
+                        {"3D orbit", true, MBV_MOUSE_ROTATE, 2},      {"3D pan", true, MBV_MOUSE_MOVE, 2},
+                        {"3D zoom", true, MBV_MOUSE_MOVE, 3},         {"3D viewpoint", true, MBV_MOUSE_VIEWPOINT, 2}};
+  Grid grid;
+  size_t instance = MBV_NO_WINDOW;
+  const bool opened = open_grid(grid, nullptr, &instance) && add_layers(instance);
+  show_layers(instance, true);
+  mbvq::OffscreenRenderer keeps(mbvq::OffscreenRenderer::Api::Metal), fills(mbvq::OffscreenRenderer::Api::Metal);
+  mbvq::RenderOptions fill, motion;
+  motion.camera_motion = true;
+  int pictures = 0, kept = 0, different = 0, moved = 0;
+  bool rendered = opened;
+  std::string where;
+  for (const Case &c : cases) {
+    mbvq_c_view(instance, c.mode3d ? MBVQ_VIEW_DISPLAY_3D : MBVQ_VIEW_DISPLAY_2D, true);
+    mbvq_c_resetview(instance);
+    QImage before, picture, expected;
+    rendered = keeps.render_map(instance, 640, 480, fill, &before) && rendered;
+    core_click(instance, 280, 210);
+    struct mbv_input_event event = {MBV_INPUT_PRESS, 1, 280, 210, 0};
+    mbview_input(instance, &event);
+    event = {MBV_INPUT_MOTION, 0, 380, 260, 0};
+    mbview_input(instance, &event);
+    event = {MBV_INPUT_RELEASE, 1, 380, 260, 0};
+    mbview_input(instance, &event);
+    rendered = keeps.render_map(instance, 640, 480, fill, &before) && rendered;
+    rendered = data_of(instance)->pick_type == MBV_PICK_TWOPOINT && rendered;
+    mbvq_c_set_mouse_mode(instance, c.mode);
+    event = {MBV_INPUT_PRESS, c.button, 300, 200, 0};
+    mbview_input(instance, &event);
+    for (int m = 1; m <= 30; m++) {
+      event = {MBV_INPUT_MOTION, 0, 300 + 4 * m, 200 + 3 * m, 0};
+      mbview_input(instance, &event);
+      if (m % 5 != 0)
+        continue;
+      const int held = keeps.stats().kept;
+      rendered = keeps.render_map(instance, 640, 480, motion, &picture) && rendered;
+      rendered = fills.render_map(instance, 640, 480, fill, &expected) && rendered;
+      kept += keeps.stats().kept - held;
+      pictures++;
+      moved += picture != before;
+      if (picture != expected) {
+        different++;
+        if (where.empty())
+          where = std::string(" (first: ") + c.name + ", motion " + std::to_string(m) + ")";
+      }
+      before = picture;
+    }
+    event = {MBV_INPUT_RELEASE, c.button, 420, 290, 0};
+    mbview_input(instance, &event);
+    mbvq_c_set_mouse_mode(instance, MBV_MOUSE_MOVE);
+  }
+  check(rendered && different == 0 && moved == pictures && kept >= pictures - 2,
+        "kept batch Metal: " + std::to_string(pictures) + " pictures during pans, zooms, an orbit and a viewpoint drag "
+        "with every layer and two points picked, " + std::to_string(kept) + " of them with the batch kept: " +
+            std::to_string(different) + " differ from those of a renderer that fills in every frame" + where);
+  close_instance(instance);
+}
+
+/*--------------------------------------------------------------------*/
 /* 6c on a Null QRhi: every kind of draw of the batch, the contours uploaded
    once */
 void null_batch() {
@@ -8509,6 +9108,7 @@ void null_failures() {
     for (int i = 0; i < n; i++) {
       struct mbview_profilepoint_struct &p = data->profile.points[i];
       p.boundary = i == 0 || i == 3 || i == n - 1;
+      p.gap = 0;
       p.distance = 100.0 * i;
       p.zdata = z[i];
       p.slope = i % 2 == 0 ? 0.1 : 0.9;
@@ -10004,6 +10604,8 @@ int test_model() {
   model_strip_runs();
   model_glu();
   model_map_6c();
+  /* the batch kept while the mouse only moves the camera */
+  model_camera_motions();
   /* 6d: the profile and 3D soundings views */
   model_soundings_plan();
   model_soundings_frame();
@@ -11583,6 +12185,7 @@ void native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
         for (int i = 0; i < n; i++) {
           struct mbview_profilepoint_struct &p = data->profile.points[i];
           p.boundary = i == 0 || i == 3 || i == n - 1;
+          p.gap = 0;
           p.distance = 100.0 * i;
           p.zdata = z[i];
           p.slope = i % 2 == 0 ? 0.1 : 0.9;
@@ -12357,6 +12960,7 @@ int test_render_null() {
   close_instance(instance);
   null_levels();
   null_batch();
+  null_camera_motions();
   null_buffers();
   /* 7e2: runs of line strips of one state: their draws, slots and lists,
      the lists kept, the switches, failures and releases, the groups apart */
@@ -13549,6 +14153,7 @@ void metal_profile() {
   for (int i = 0; i < n; i++) {
     struct mbview_profilepoint_struct &p = data->profile.points[i];
     p.boundary = i == 0 || i == 3 || i == n - 1;
+    p.gap = 0;
     p.distance = 100.0 * i;
     p.zdata = z[i];
     p.slope = i % 2 == 0 ? 0.1 : 0.9;
@@ -15532,6 +16137,7 @@ int test_render_metal(const char *save) {
   close_instance(instance);
   metal_levels();
   metal_batch();
+  metal_camera_motions();
   metal_buffers();
   metal_points();
   metal_point_quads();
@@ -15908,6 +16514,45 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
       const std::string path = std::string(save) + ".overlays.png";
       check(with.save(QString::fromStdString(path)), "picture with the overlays saved as " + path);
     }
+  }
+
+  /* The kept batch in a window: a pan and a zoom with real mouse events over
+     the routes and contours above. Each motion brings one frame that keeps
+     the batch; the frame after the release fills. */
+  {
+    const auto send = [&](QEvent::Type type, const QPointF &at, Qt::MouseButton button, Qt::MouseButtons buttons) {
+      QMouseEvent event(type, at, view->mapToGlobal(at), button, buttons, Qt::NoModifier);
+      QApplication::sendEvent(view, &event);
+    };
+    const auto wait = [&](const std::function<bool()> &until) {
+      timer.restart();
+      while (!until() && timer.elapsed() < 3000)
+        spin(5);
+      return until();
+    };
+    mbvq_c_set_mouse_mode(instance, MBV_MOUSE_MOVE);
+    spin(300);
+    bool kept = true, filled = true;
+    std::string counts;
+    for (const Qt::MouseButton button : {Qt::MiddleButton, Qt::RightButton}) {
+      const mbvq::RenderStats before = mbvq::view_stats(view);
+      send(QEvent::MouseButtonPress, centre, button, button);
+      for (int m = 1; m <= 8; m++) {
+        const int held = mbvq::view_stats(view).kept;
+        send(QEvent::MouseMove, centre + QPointF(2.0 * m, 3.0 * m), Qt::NoButton, button);
+        kept = wait([&] { return mbvq::view_stats(view).kept > held; }) && kept;
+      }
+      const mbvq::RenderStats during = mbvq::view_stats(view);
+      send(QEvent::MouseButtonRelease, centre + QPointF(16.0, 24.0), button, Qt::NoButton);
+      filled = wait([&] { return mbvq::view_stats(view).fills > during.fills; }) && filled;
+      kept = kept && during.kept - before.kept == 8 && during.fill_rez == MBVQ_REZ_FULL && during.marker_draws > 0;
+      counts += std::string(button == Qt::MiddleButton ? "a pan " : ", a zoom ") +
+                std::to_string(during.kept - before.kept) + " of 8 motions kept it, " +
+                std::to_string(during.fills - before.fills) + " fills, the pick marks drawn again in " +
+                std::to_string(during.pick_draws - before.pick_draws);
+    }
+    check(kept && filled, "kept batch: with real mouse events over a route and contours the batch is kept while only "
+                          "the camera moves (" + counts + "), and filled after the release");
   }
 
   /* 7e2-d1: a GIS polyline layer (as mbgrdviz adds one for a GIS file) of
@@ -18278,6 +18923,13 @@ void report_frames(const char *scenario, const FrameProbe &probe, const std::vec
     std::printf("info\t%s\tfallback_fills\t%d in %zu frames\n", scenario,
                 probe.frames[indices.back()].stats.fallback_fills - probe.frames[first].stats.fallback_fills,
                 indices.size());
+  }
+  /* the frames that kept the batch while only the camera moved */
+  if (!indices.empty()) {
+    const mbvq::RenderStats &before = probe.frames[indices.front() > 0 ? indices.front() - 1 : 0].stats;
+    const mbvq::RenderStats &after = probe.frames[indices.back()].stats;
+    std::printf("info\t%s\tkept_batches\t%d in %zu frames, the pick marks drawn again in %d\n", scenario,
+                after.kept - before.kept, indices.size(), after.pick_draws - before.pick_draws);
   }
   report(scenario, "render", render);
   report(scenario, "fill", fill);
