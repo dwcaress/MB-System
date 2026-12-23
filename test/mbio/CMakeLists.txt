@@ -7,6 +7,7 @@ set(tests mb_defaults_test mb_error_test mb_format_test mb_history_test
           mb_segy_test mb_time_test mbr_kemkmall_index_test)
 
 list(APPEND tests mbr_reson7k3_catalog_bounds_test)
+list(APPEND tests mbr_reson7k3_catalog_pointer_test)
 
 foreach(test ${tests})
   add_executable(${test} ${test}.cc)
