@@ -504,7 +504,7 @@ int mbr_3dwissl2_rd_data
 			}
 		}
 
-	else if (PacketID == SRIAT_RECORD_ID_COMMENT)
+	else if (PacketID == SRIAT_RECORD_ID_COMMENT && SizeBytes >= SRIAT_RECORD_SIZE_COMMENT_HEADER)
   	{
 
 	  read_index = 10;
@@ -523,7 +523,12 @@ int mbr_3dwissl2_rd_data
 			mb_get_binary_int(true, (void *)&buffer[index], &comment->SizeBytes); index += 4;
 					
 			mb_get_binary_short(true, (void *)&buffer[index], &(comment->comment_len)); index += 2;
+
+			/* the length comes from the file: limit it to the record and to the comment array */
+			comment->comment_len = MIN(comment->comment_len, MIN(SizeBytes - SRIAT_RECORD_SIZE_COMMENT_HEADER, MB_COMMENT_MAXLINE));
+			memset((void *)comment->comment, 0, MB_COMMENT_MAXLINE);
 			memcpy(comment->comment, &(buffer[index]), (size_t)comment->comment_len); index += comment->comment_len;
+			comment->comment[MB_COMMENT_MAXLINE - 1] = '\0';
 
 			/* print out contents of the data record */
 #ifndef MBF_3DWISSLP_DEBUG
@@ -1302,6 +1307,10 @@ int mbr_3dwissl2_wr_data
   else if (store->kind == MB_DATA_COMMENT) 
   	{
   	struct mbsys_3ddwissl2_comment_struct *comment = &store->comment;
+
+		/* set the sync word and packet id by which the record is found and recognized when read */
+		comment->SyncWord = SRIAT_SYNC_WORD;
+		comment->PacketID = SRIAT_RECORD_ID_COMMENT;
 
   	/* print out contents of the data record */
 #ifndef MBF_3DWISSLP_DEBUG

@@ -26,6 +26,7 @@ set(tests
     mbhistogram_test
     mbhistory_test
     mbinfo_test
+    mbio_comments_test
     mblevitus_test
     mblist_test
     mbmakedatalist_test
