@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <getopt.h>
 #include <sys/stat.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -144,6 +145,10 @@ constexpr int MBMOSAIC_INTERP_GAP = 1;
 constexpr int MBMOSAIC_INTERP_NEAR = 2;
 constexpr int MBMOSAIC_INTERP_ALL = 3;
 
+/* most data points the spline interpolation takes: mb_zgrid() holds three
+   floats per point in one array indexed with int */
+constexpr int MBMOSAIC_ZGRID_POINTS_MAX = (std::numeric_limits<int>::max() - 3) / 3;
+
 constexpr int MBMOSAIC_FOOTPRINT_REAL = 0;
 constexpr int MBMOSAIC_FOOTPRINT_SPACING = 1;
 
@@ -164,7 +169,7 @@ constexpr char help_message[] =
 constexpr char usage_message_old[] =
     "mbmosaic -Ifilelist -Oroot\n"
     "    [-Rwest/east/south/north -Rfactor -Adatatype\n"
-    "    -Bborder -Cclip/mode/tension -Dxdim/ydim -Edx/dy/units\n"
+    "    -Bborder -Cclip/mode/tension -Dxdim/ydim -Edx[/dy][/units][!]\n"
     "    -Fpriority_range -Ggridkind -H -Jprojection -Llonflip -M -N -Ppings\n"
     "    -Sspeed -Ttopogrid -Ubearing/factor[/mode] -V -Wscale -Xextend\n"
     "    -Ypriority_source -Zbathdef]";
@@ -181,7 +186,7 @@ constexpr char usage_message[] =
     "\t--extra-grids {-M}\n"
     "\t--grid-dimensions=xdim/ydim {-Dxdim/ydim}\n"
     "\t--grid-format=gridkind {-Ggridkind}\n"
-    "\t--grid-spacing=dx/dy/units {-Edx/dy/units}\n"
+    "\t--grid-spacing=dx[/dy][/units][!] {-Edx[/dy][/units][!]}\n"
     "\t--help {-H}\n"
     "\t--input=filelist {-Ifilelist}\n"
     "\t--longitude-domain=lonflip {-Llonflip}\n"
@@ -1356,6 +1361,96 @@ static void mbmosaic_bsinfo_file(int verbose, struct mbmosaic_bsinfo *bs, int da
 }
 
 /*--------------------------------------------------------------------*/
+/* Read the argument dx[/dy][/units] of -E (without a trailing !): a single
+   value sets both dx and dy, and the units, meters if none are given, may
+   follow either value, after a slash or right after the value; returns
+   false if the argument cannot be read, also with units on both values
+   (10m/20m), where the second would be lost. */
+static bool mbmosaic_read_spacing(const char *arg, double *dx, double *dy, char *units, size_t units_size) {
+	char *end = nullptr;
+	const double x = strtod(arg, &end);
+	if (end == arg)
+		return false;
+	double y = x;
+	const char *rest = end;
+	if (rest[0] == '/') {
+		const double y_read = strtod(rest + 1, &end);
+		if (end != rest + 1) {
+			y = y_read;
+			rest = end;
+		}
+	}
+	if (rest[0] == '/')
+		rest++;
+	const char *slash = strchr(rest, '/');
+	if ((rest[0] != '\0' && !isalpha((unsigned char)rest[0])) || (slash != nullptr && slash[1] != '\0'))
+		return false;
+	*dx = x;
+	*dy = y;
+	snprintf(units, units_size, "%s", rest[0] != '\0' ? rest : "meters");
+	return true;
+}
+
+/*--------------------------------------------------------------------*/
+/* Set the units of the grid spacing (-E) to "meters", "km", "feet",
+   "degrees", "arcmin" or "arcsec", converting spacings in miles, nautical
+   miles, centimeters and millimeters to meters; the unit names are matched
+   in any case, and any other word is read as before, by its first letter
+   (m meters, k km, f feet) or as degrees, with a warning. */
+static void mbmosaic_spacing_units(FILE *outfp, char *units, size_t units_size, double *dx, double *dy) {
+	/* the unit names, matched in any case, the units they are read as, and the
+	   factors that convert miles, nautical miles, cm and mm to meters */
+	static const struct {
+		const char *name;
+		const char *units;
+		double factor;
+	} unit_names[] = {{"m", "meters", 1.0}, {"meter", "meters", 1.0}, {"meters", "meters", 1.0},
+	                  {"metre", "meters", 1.0}, {"metres", "meters", 1.0},
+	                  {"km", "km", 1.0}, {"kilometer", "km", 1.0}, {"kilometers", "km", 1.0},
+	                  {"kilometre", "km", 1.0}, {"kilometres", "km", 1.0},
+	                  {"ft", "feet", 1.0}, {"foot", "feet", 1.0}, {"feet", "feet", 1.0},
+	                  {"mi", "meters", 1609.344}, {"mile", "meters", 1609.344}, {"miles", "meters", 1609.344},
+	                  {"nmi", "meters", 1852.0}, {"cm", "meters", 0.01}, {"mm", "meters", 0.001},
+	                  {"deg", "degrees", 1.0}, {"degree", "degrees", 1.0}, {"degrees", "degrees", 1.0},
+	                  {"arcmin", "arcmin", 1.0}, {"arcminute", "arcmin", 1.0}, {"arcminutes", "arcmin", 1.0},
+	                  {"min", "arcmin", 1.0}, {"minute", "arcmin", 1.0}, {"minutes", "arcmin", 1.0},
+	                  {"arcsec", "arcsec", 1.0}, {"arcsecond", "arcsec", 1.0}, {"arcseconds", "arcsec", 1.0},
+	                  {"sec", "arcsec", 1.0}, {"second", "arcsec", 1.0}, {"seconds", "arcsec", 1.0}};
+
+	/* the word in lower case, cut short if longer than any unit name */
+	char word[16];
+	size_t n = 0;
+	for (; n < sizeof(word) - 1 && units[n] != '\0'; n++)
+		word[n] = (char)tolower((unsigned char)units[n]);
+	word[n] = '\0';
+
+	if (units[n] == '\0') {
+		for (const auto &unit_name : unit_names) {
+			if (strcmp(word, unit_name.name) == 0) {
+				*dx *= unit_name.factor;
+				*dy *= unit_name.factor;
+				snprintf(units, units_size, "%s", unit_name.units);
+				return;
+			}
+		}
+	}
+
+	const char *read_as = "degrees";
+	if (word[0] == 'm')
+		read_as = "meters";
+	else if (word[0] == 'k')
+		read_as = "km";
+	else if (word[0] == 'f')
+		read_as = "feet";
+	else if (strncmp(word, "arcmin", 6) == 0)
+		read_as = "arcmin";
+	else if (strncmp(word, "arcsec", 6) == 0)
+		read_as = "arcsec";
+	fprintf(outfp, "\nWarning: the grid spacing units \"%s\" (-E) are not known; read as %s\n", units, read_as);
+	snprintf(units, units_size, "%s", read_as);
+}
+
+/*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
 	int verbose = 0;
@@ -1497,11 +1592,13 @@ int main(int argc, char **argv) {
 						spacing_priority = true;
 						optarg[strlen(optarg) - 1] = '\0';
 					}
-					const int n = sscanf(optarg, "%lf/%lf/%1023s", &dx_set, &dy_set, units);
-					if (n > 1)
+					if (mbmosaic_read_spacing(optarg, &dx_set, &dy_set, units, sizeof(units))) {
 						set_spacing = true;
-					if (n < 3)
-						strcpy(units, "meters");
+					}
+					else {
+						fprintf(stdout, "Invalid grid spacing option: --grid-spacing=%s\n\n", optarg);
+						errflg = true;
+					}
 				}
 				else if (strcmp("priority-range", options[option_index].name) == 0) {
 					sscanf(optarg, "%lf/%d", &priority_range, &weight_priorities);
@@ -1737,11 +1834,13 @@ int main(int argc, char **argv) {
 					spacing_priority = true;
 					optarg[strlen(optarg) - 1] = '\0';
 				}
-				const int n = sscanf(optarg, "%lf/%lf/%1023s", &dx_set, &dy_set, units);
-				if (n > 1)
+				if (mbmosaic_read_spacing(optarg, &dx_set, &dy_set, units, sizeof(units))) {
 					set_spacing = true;
-				if (n < 3)
-					strcpy(units, "meters");
+				}
+				else {
+					fprintf(stdout, "Invalid grid spacing option: -E%s\n\n", optarg);
+					errflg = true;
+				}
 				break;
 			}
 			case 'F':
@@ -2123,6 +2222,10 @@ int main(int argc, char **argv) {
 	double deglontokm;
 	double deglattokm;
 
+	/* read the units of the grid spacing */
+	if (set_spacing)
+		mbmosaic_spacing_units(outfp, units, sizeof(units), &dx_set, &dy_set);
+
 	/* deal with projected gridding */
 	if (projection_pars_f) {
 		/* check for UTM with undefined zone */
@@ -2263,8 +2366,34 @@ int main(int argc, char **argv) {
 			gbnd[3] = std::max(gbnd[3], yy);
 		}
 
-		/* calculate grid properties */
+		/* calculate grid properties: projected coordinates are in meters, so the
+		   spacing is converted to meters, angles with the lengths of a degree of
+		   longitude and of latitude at the central latitude of the grid */
 		if (set_spacing) {
+			if (strcmp(units, "km") == 0) {
+				dx_set = 1000.0 * dx_set;
+				dy_set = 1000.0 * dy_set;
+			}
+			else if (strcmp(units, "feet") == 0) {
+				dx_set = 0.3048 * dx_set;
+				dy_set = 0.3048 * dy_set;
+			}
+			else if (strcmp(units, "meters") != 0) {
+				double mtodeglon_center;
+				double mtodeglat_center;
+				mb_coor_scale(verbose, 0.5 * (obnd[2] + obnd[3]), &mtodeglon_center, &mtodeglat_center);
+				if (strcmp(units, "arcmin") == 0) {
+					dx_set = dx_set / 60.0;
+					dy_set = dy_set / 60.0;
+				}
+				else if (strcmp(units, "arcsec") == 0) {
+					dx_set = dx_set / 3600.0;
+					dy_set = dy_set / 3600.0;
+				}
+				dx_set = dx_set / mtodeglon_center;
+				dy_set = dy_set / mtodeglat_center;
+			}
+			strcpy(units, "meters");
 			xdim = lrint((gbnd[1] - gbnd[0]) / dx_set + 1);
 			if (dy_set <= 0.0)
 				dy_set = dx_set;
@@ -2273,24 +2402,6 @@ int main(int argc, char **argv) {
 				gbnd[1] = gbnd[0] + dx_set * (xdim - 1);
 				gbnd[3] = gbnd[2] + dy_set * (ydim - 1);
 			}
-			if (units[0] == 'M' || units[0] == 'm')
-				strcpy(units, "meters");
-			else if (units[0] == 'K' || units[0] == 'k')
-				strcpy(units, "km");
-			else if (units[0] == 'F' || units[0] == 'f')
-				strcpy(units, "feet");
-			else if (strncmp(units, "arcmin", 6) == 0) {
-				dx_set = dx_set / 60.0;
-				dy_set = dy_set / 60.0;
-				strcpy(units, "degrees");
-			}
-			else if (strncmp(units, "arcsec", 6) == 0) {
-				dx_set = dx_set / 3600.0;
-				dy_set = dy_set / 3600.0;
-				strcpy(units, "degrees");
-			}
-			else
-				strcpy(units, "unknown");
 		}
 
 		fprintf(stderr, " Projected coordinates on: proj_status:%d  projection:%s\n", proj_status, projection_id);
@@ -4082,18 +4193,36 @@ int main(int argc, char **argv) {
 			}
 	}
 
-	/* if clip set do smooth interpolation */
+	/* count the points for the spline interpolation: the cells with values below
+	   clipvalue, the value that marks cells without data, and the border points;
+	   counting in long long as the count may not fit in an int */
+	long long npoints = 0;
 	if (clipmode != MBMOSAIC_INTERP_NONE && clip > 0 && nbinset > 0) {
-		/* set up data vector */
-		int ndata = 0;
-		if (border > 0.0)
-			ndata = 2 * gxdim + 2 * gydim - 2;
 		for (int i = 0; i < gxdim; i++)
 			for (int j = 0; j < gydim; j++) {
 				const int kgrid = i * gydim + j;
 				if (grid[kgrid] < clipvalue)
-					ndata++;
+					npoints++;
 			}
+		if (npoints == 0)
+			fprintf(outfp, "\nSpline interpolation (-C) skipped: no cell has a value below %.0f,\n"
+			               "the value that marks cells without data\n", clipvalue);
+		else if (border > 0.0)
+			npoints += 2LL * gxdim + 2LL * gydim - 2;
+	}
+
+	/* if clip set do smooth interpolation */
+	if (npoints > 0) {
+		/* set up data vector */
+		if (npoints > MBMOSAIC_ZGRID_POINTS_MAX) {
+			fprintf(outfp, "\nToo many points for the spline interpolation (-C): %lld\n", npoints);
+			fprintf(outfp, "The spline interpolation takes at most %d points (filled cells and border points);\n"
+			               "use larger cells or leave out -C\n", MBMOSAIC_ZGRID_POINTS_MAX);
+			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+			mb_memory_clear(verbose, &error);
+			exit(MB_ERROR_BAD_PARAMETER);
+		}
+		int ndata = (int)npoints;
 
 		/* allocate and initialize sgrid */
 		status = mb_mallocd(verbose, __FILE__, __LINE__, 3 * ndata * sizeof(float), (void **)&sdata, &error);

@@ -21,7 +21,7 @@ Version 5.0
 .br
 --grid-dimensions=xdim/ydim {-Dxdim/ydim}
 .br
---grid-spacing=dx/dy/units {-Edx/dy/units}
+--grid-spacing=dx[/dy][/units][!] {-Edx[/dy][/units][!]}
 .br
 --priority-range=priority_range[/weight] {-Fpriority_range[/weight]}
 .br
@@ -358,6 +358,10 @@ with free edges; this is a pure Laplacian solution. A nonzero
 the interpolation toward the edges; a \fItension\fP of infinity
 yields a pure spline solution. The \fItension\fP must be zero or
 greater.
+The spline interpolation takes at most 715827881 data points: the filled
+cells of the internal grid (see \fB\-X\fP), plus its edge cells when a
+border is set with \fB\-B\fP; \fBmbmosaic\fP stops with a message when
+there are more.
 Default: \fIclip\fP = 0, \fImode\fP = 0, \fItension\fP = 0.0.
 .TP
 .B \-\-grid\-dimensions=xdim/ydim \-Dxdim/ydim
@@ -365,26 +369,54 @@ Sets the dimensions of the output grid.  This option is superceded
 if the user specifies the grid spacing with the \fB\-E\fP option.
 Default:  \fIxdim\fP = \fIydim\fP = 101.
 .TP
-.B \-\-grid\-spacing=dx/dy/units \-Edx/dy/units
+.B \-\-grid\-spacing=dx[/dy][/units][!] \-Edx[/dy][/units][!]
 Sets the grid cell spacing to \fIdx\fP in longitude and \fIdy\fP
-in latitude. If \fIunits\fP is not specified, the \fIdx\fP
-and \fIdy\fP values are assumed to be in meters. Valid values
-for \fIunits\fP include "km", "meters", "feet", "degrees", "arcmin", and "arcsec".
-If not in degrees, the grid cell spacing values are converted to
-degrees. For "km" and "meters", the conversion to degrees is made using the
-distance per degree latitude calculated for the Earth's surface at the central
-latitude of the grid. If \fIdy\fP = 0.0, then the latitude cell spacing will
-be set equal to the longitude cell spacing (after conversion to degrees, if
-necessary). By default, the grid spacing is calculated from
+in latitude, or in easting and northing for a projected grid (\fB\-J\fP).
+If only \fIdx\fP is given (\fB\-E\fP\fIdx\fP or \fB\-E\fP\fIdx/units\fP),
+\fIdy\fP is set to the same value in the same units.
+The units are given once, for both values; they may also follow the last
+value without a slash (\fB\-E\fP\fI10/10km\fP).
+If \fIdy\fP = 0.0, then the latitude cell
+spacing will be set equal to the longitude cell spacing (after conversion
+to degrees, if necessary); the cells of a geographic grid are then square
+in degrees, not in meters.
+If \fIunits\fP is not specified, the \fIdx\fP
+and \fIdy\fP values are assumed to be in meters, also for a geographic
+grid: \fB\-E\fP\fI0.001/0.001\fP asks for cells of 1 mm, and
+\fB\-E\fP\fI0.001/0.001/degrees\fP for cells of roughly 100 m.
+Valid values for \fIunits\fP, in upper or lower case, are
+"meters" (or "m", "meter", "metre", "metres"),
+"km" ("kilometer", "kilometers", "kilometre", "kilometres"),
+"feet" ("ft", "foot"), "mi" (statute miles; "mile", "miles"),
+"nmi" (nautical miles), "cm", "mm",
+"degrees" ("deg", "degree"),
+"arcmin" ("arcminute", "arcminutes", "min", "minute", "minutes"), and
+"arcsec" ("arcsecond", "arcseconds", "sec", "second", "seconds").
+Any other word is read as before by its first letter, as meters (m),
+km (k) or feet (f), as arcmin or arcsec if it begins with one of these
+names, and otherwise as degrees, and \fBmbmosaic\fP prints a warning.
+For a geographic grid, spacing values not in degrees are converted to
+degrees using the lengths of a degree of longitude and of a degree of
+latitude at the central latitude of the grid. For a projected grid,
+spacing values are converted to meters, angles with the same lengths of
+a degree. \fBmbmosaic\fP takes projected coordinates to be in meters, as
+they are in UTM. For a projection with coordinates in feet (some US State
+Plane systems, for example), give the spacing without units, in feet; it
+is then used as it is (the axis names of the grid still say meters).
+By default, the grid spacing is calculated from
 the grid bounds and the grid dimensions. When the user
 uses the \fB\-E\fP option to set the cell spacings, the
 grid dimensions are calculated using the grid bounds and
-grid cell spacings. However, slight adjustments to the
+grid cell spacings. However, adjustments to the
 grid cell spacings are usually required to keep
-the grid bounds as specified. Appending an ! to the end of
+the grid bounds as specified; they are slight for large grids
+but can be large for grids of few cells. Appending an ! to the end of
 the \fB\-E\fP arguments forces \fBmbmosaic\fP to use the
-exact grid cell spacing values specified by adjusting the
-grid bounds.
+exact grid cell spacing values specified by moving the east and
+north grid bounds.
+A grid needs at least 2 x 2 cells, and the internal grid (the output
+grid with the extension set by \fB\-X\fP) can have at most
+2147483647 cells; \fBmbmosaic\fP stops with a message otherwise.
 Default: If neither the \fB\-E\fP or \fB\-D\fP options are specified,
 the program sets the grid cell spacing to be 0.02 times the maximum
 sonar altitude in the input files.
@@ -730,13 +762,22 @@ function is given by half of the grid spacing times \fIscale\fP.
 Default: \fIscale\fP = 1.0
 .TP
 .B \-\-extend=extend \-Xextend
-Extends the size of the internal grid so that the output grid is a
+Extends the size of the internal (working) grid so that the output grid is a
 subset from the center of a larger grid.   This allows data outside
-the output grid to guide the spline interpolation of data gaps which
-happen to lie at the the edge of the output grid.  The amount of
-extension is \fIextend\fP times the grid width/height to each side.
-Thus, if \fIextend\fP=1.0, then the internal grid will have dimensions
-three times the output grid.
+the output grid to guide the spline interpolation (\fB\-C\fP) of data gaps which
+happen to lie at the edge of the output grid. Data are read only from
+pings whose navigation lies within the bounds of the internal grid (with
+a small margin for a projected grid), so the extension also adds
+data near the edges of the output grid from pings outside it, which
+can change the cells near the edges.
+The amount of extension is \fIextend\fP times the grid width/height to each
+side, rounded down to whole cells: \fIextend\fP is a fraction, not a
+distance or a number of cells. Thus, if \fIextend\fP=0.1, then the internal
+grid will have 1.2 times the width and height of the output grid (1.44 times
+as many cells), and if \fIextend\fP=1.0, then the internal grid will have
+dimensions three times the output grid (nine times as many cells).
+The internal grid needs memory for all of its cells, and can have at most
+2147483647 cells.
 Default: \fIextend\fP = 0.0
 .TP
 .B \-\-priority\-source=priority_source \-Ypriority_source

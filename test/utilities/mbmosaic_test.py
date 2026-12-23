@@ -221,6 +221,134 @@ class MbmosaicTest(unittest.TestCase):
       self.assertEqual(len(cells), 23 * 28)
       self.assertGreater(sum(1 for v in cells if v != nodata), 20)
 
+  def testSplineInterpolation(self):
+    # spline interpolation (-C) takes every cell set from the data as a point, fills
+    # empty cells within clip cells of the data (mode 2) and leaves the cells set
+    # from the data as they are
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--priority-range=1',
+           '--bounds=-120.0121/-120.0108/39.2139/39.2155', '--grid-spacing=0.00006/0.00006/degrees',
+           '--grid-format=4']
+
+    def cells(tmpdir, root):
+      with open(os.path.join(tmpdir, root + '.asc')) as asc:
+        lines = asc.read().split('\n')
+      header = {line.split()[0].lower(): line.split()[1] for line in lines[:6]}
+      return [float(v) for line in lines[6:] for v in line.split()], float(header['nodata_value'])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+      subprocess.check_output(cmd + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmpdir)
+      output = subprocess.check_output(cmd + ['--spline-interpolation=3/2', '--verbose', '--output=clip'],
+                                       stderr=subprocess.STDOUT, cwd=tmpdir).decode()
+      plain, nodata = cells(tmpdir, 'plain')
+      clip, _ = cells(tmpdir, 'clip')
+      nset = sum(1 for v in plain if v != nodata)
+      self.assertGreater(nset, 20)
+      self.assertIn('spline interpolation with %d data points' % nset, output)
+      self.assertEqual(len(clip), len(plain))
+      self.assertGreater(sum(1 for v in clip if v != nodata), 2 * nset)
+      for p, c in zip(plain, clip):
+        if p != nodata:
+          self.assertEqual(p, c)
+
+  def testSplineInterpolationNoValues(self):
+    # spline interpolation (-C) uses only cells with values below 99999, the value
+    # that marks cells without data; MB-System reads the amplitudes of the format 42
+    # test file as infinite, so no cell has such a value: mbmosaic then skips the
+    # interpolation and writes the grid it writes without -C (it used to crash)
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb42')
+    swath = 'TN136HS.309.snipped.mb42'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--grid-format=4']
+
+    def cells(tmpdir, root):
+      with open(os.path.join(tmpdir, root + '.asc')) as asc:
+        lines = asc.read().split('\n')
+      header = {line.split()[0].lower(): line.split()[1] for line in lines[:6]}
+      return [float(v) for line in lines[6:] for v in line.split()], float(header['nodata_value'])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 42\n')
+      subprocess.check_output(cmd + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmpdir)
+      plain, nodata = cells(tmpdir, 'plain')
+      nset = sum(1 for v in plain if v != nodata)
+      if nset == 0 or any(v < nodata for v in plain):
+        self.skipTest('the format 42 test file no longer gives only cells without a value below 99999')
+      result = subprocess.run(cmd + ['--spline-interpolation=3', '--output=clip'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, cwd=tmpdir)
+      self.assertEqual(result.returncode, 0)
+      self.assertIn('Spline interpolation (-C) skipped: no cell has a value below 99999', result.stdout.decode())
+      clip, _ = cells(tmpdir, 'clip')
+      self.assertEqual(clip, plain)
+
+  def testGridSpacingUnits(self):
+    # -E takes one value for both directions, the units after either value (also
+    # without a slash) and the unit names in any case; a projected grid (-J)
+    # converts every unit to meters. mbmosaic used to ignore -E with one value,
+    # read the units by their first letter ("minutes" as meters, "ARCSEC" as
+    # degrees) and use the values of a projected grid as meters whatever their
+    # units
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3', '--priority-range=1',
+           '--bounds=-120.0121/-120.0108/39.2139/39.2155', '--grid-format=1']
+
+    def grid(tmpdir, options):
+      # the grid without the two header lines that name the user and the time
+      output = subprocess.check_output(cmd + options + ['--output=grid'], stderr=subprocess.STDOUT,
+                                       cwd=tmpdir).decode()
+      with open(os.path.join(tmpdir, 'grid.asc')) as asc:
+        return asc.read().split('\n')[2:], output
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      # geographic grids
+      meters, _ = grid(tmpdir, ['--grid-spacing=10/10/meters'])
+      self.assertEqual(meters[0].split(), ['12', '19'])
+      for option in ('--grid-spacing=10', '--grid-spacing=10/m', '--grid-spacing=10m', '--grid-spacing=10/10m',
+                     '--grid-spacing=0.01/0.01/KM', '--grid-spacing=0.01/0.01km', '--grid-spacing=10/10/Metres'):
+        self.assertEqual(grid(tmpdir, [option])[0], meters, option)
+      arcsec, _ = grid(tmpdir, ['--grid-spacing=0.3/0.3/arcsec'])
+      self.assertNotEqual(arcsec[0], meters[0])
+      for option in ('--grid-spacing=0.3/arcsec', '--grid-spacing=0.3/0.3/ARCSEC', '--grid-spacing=0.3/0.3/sec',
+                     '--grid-spacing=0.005/0.005/minutes'):
+        self.assertEqual(grid(tmpdir, [option])[0], arcsec, option)
+
+      # an unknown word is read as before, by its first letter, with a warning
+      unknown, output = grid(tmpdir, ['--grid-spacing=10/10/metric'])
+      self.assertEqual(unknown, meters)
+      self.assertIn('units "metric" (-E) are not known; read as meters', output)
+
+      # projected grids: every unit is converted to meters, angles at the central
+      # latitude; 0.36 arcsec are about 8.6 m east-west and 11.1 m north-south
+      projected = ['--projection=UTM10N']
+      meters, _ = grid(tmpdir, projected + ['--grid-spacing=10/10/meters'])
+      for option in ('--grid-spacing=10', '--grid-spacing=0.01/0.01/km', '--grid-spacing=0.01/km',
+                     '--grid-spacing=0.01/0.01km',
+                     '--grid-spacing=32.808398950131235/32.808398950131235/feet'):
+        self.assertEqual(grid(tmpdir, projected + [option])[0], meters, option)
+      _, output = grid(tmpdir, projected + ['--grid-spacing=0.36/0.36/arcsec'])
+      lines = output.split('\n')
+      spacing = [line.split() for line in lines if line.startswith('Specified E') or line.startswith('Specified N')]
+      self.assertEqual([s[-1] for s in spacing], ['meters', 'meters'])
+      self.assertAlmostEqual(float(spacing[0][-2]), 8.6, delta=0.1)
+      self.assertAlmostEqual(float(spacing[1][-2]), 11.1, delta=0.1)
+
+      # an argument that cannot be read stops mbmosaic (it used to be ignored)
+      for option in ('--grid-spacing=abc', '--grid-spacing=10m/20m'):
+        result = subprocess.run(cmd + [option, '--output=refused'], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, cwd=tmpdir)
+        self.assertEqual(result.returncode, 9, option)
+        self.assertIn('Invalid grid spacing option: ' + option, result.stdout.decode())
+
 
 if __name__ == '__main__':
   unittest.main()
