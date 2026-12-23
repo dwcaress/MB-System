@@ -299,13 +299,11 @@ int replay(const std::string &path, int verbose) {
         printf("(command returned non zero)\n");
       continue;
     }
-#ifndef _WIN32
     if (c == "abort") {
       printf("abort: leaving without closing anything, as a crash would\n");
       fflush(stdout);
-      _exit(9);
+      std::_Exit(9);  // no exit handlers, no closing: on every platform
     }
-#endif
     if (c == "unlock") {
       path_arg(rest, a1, sizeof(a1));
       printf("unlock: %d\n", mbe::Session::removeLock(a1) ? 1 : 0);

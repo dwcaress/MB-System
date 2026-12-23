@@ -75,7 +75,7 @@ class MbpreprocessTest(unittest.TestCase):
       ofile = os.path.splitext(src_name)[0] + '.mb57'
       self.assertTrue(os.path.exists(os.path.join(tmpdir, ofile)))
       cmd = [os.path.join(cmd_dir, 'mbinfo'), '-F57', '-I' + ofile]
-      output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmpdir, env=env).decode()
+      output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmpdir, env=env, text=True)
       self.assertRegex(output, r'Number of Records: +%d\n' % records)
       self.assertRegex(output, r'Number of Good Beams: +%d ' % good_beams)
       # beams flagged in the source stay flagged

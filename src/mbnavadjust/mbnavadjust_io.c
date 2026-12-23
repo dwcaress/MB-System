@@ -43,6 +43,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <errno.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>  // GetModuleFileNameA
+#endif
 
 #include "mb_aux.h"
 #include "mb_define.h"
@@ -70,6 +74,104 @@ extern int isnanf(float x);
 #endif
 
 static const char program_name[] = "mbnavadjust i/o functions";
+
+/*--------------------------------------------------------------------*/
+/* The last directory separator in a path: '/' and, on Windows, also '\\'. */
+static char *mbna_lastslash(char *path) {
+  char *lastslash = strrchr(path, '/');
+#ifdef _WIN32
+  char *lastbackslash = strrchr(path, '\\');
+  if (lastbackslash != NULL && (lastslash == NULL || lastbackslash > lastslash))
+    lastslash = lastbackslash;
+#endif
+  return lastslash;
+}
+
+/* An absolute path starts with '/' and, on Windows, also with '\\' or a
+   drive letter ("C:"). */
+static bool mbna_absolute(const char *path) {
+  if (path[0] == '/')
+    return true;
+#ifdef _WIN32
+  if (path[0] == '\\' || (path[0] != '\0' && path[1] == ':'))
+    return true;
+#endif
+  return false;
+}
+
+/*--------------------------------------------------------------------*/
+/* Run a POSIX shell command line (cd, ';', chmod, mv, cat, redirection).
+   On Windows system() uses cmd.exe, which cannot run these, so the command
+   goes to the MSYS2 bash shipped with MB-System, found under MBSYSTEM_HOME
+   or next to the program (..\msys\usr\bin\bash.exe); a bash found by name
+   alone could be the WSL one. The commands must not rely on backslash
+   escapes: on Windows every '\\' becomes '/', so that Windows paths work. */
+int mbnavadjust_system(int verbose, const char *command) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBnavadjust function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       command: %s\n", command);
+  }
+
+#ifdef _WIN32
+  mb_path bash = "";
+  bool found = false;
+  const char *home = getenv("MBSYSTEM_HOME");
+  if (home != NULL && home[0] != '\0') {
+    const size_t len = strlen(home);
+    const bool sep = home[len - 1] == '\\' || home[len - 1] == '/';
+    snprintf(bash, sizeof(bash), "%s%smsys\\usr\\bin\\bash.exe", home, sep ? "" : "\\");
+    found = access(bash, 0) == 0;
+  }
+  if (!found) {
+    mb_path program = "";
+    const DWORD len = GetModuleFileNameA(NULL, program, sizeof(program));
+    char *lastslash = mbna_lastslash(program);
+    if (len > 0 && len < sizeof(program) && lastslash != NULL) {
+      *lastslash = '\0';
+      snprintf(bash, sizeof(bash), "%s\\..\\msys\\usr\\bin\\bash.exe", program);
+      found = access(bash, 0) == 0;
+    }
+  }
+  if (!found) {
+    fprintf(stderr, "\nCannot run in a shell: %s\n", command);
+    fprintf(stderr, "This needs the MSYS2 bash shipped with MB-System: run from the MB-System Shell.\n");
+    return -1;
+  }
+
+  /* cmd.exe line: ""<bash>" -c "export PATH=\"/usr/bin:$PATH\"; <command>"";
+     the outer quotes are removed by cmd.exe, the C runtime turns \" into ". */
+  const char prefix[] = "export PATH=\\\"/usr/bin:$PATH\\\"; ";
+  const size_t size = strlen(bash) + strlen(prefix) + 2 * strlen(command) + 16;
+  char *line = (char *)malloc(size);
+  if (line == NULL)
+    return -1;
+  size_t n = (size_t)snprintf(line, size, "\"\"%s\" -c \"%s", bash, prefix);
+  for (const char *c = command; *c != '\0' && n + 3 < size; c++) {
+    if (*c == '"') {
+      line[n++] = '\\';
+      line[n++] = '"';
+    }
+    else
+      line[n++] = *c == '\\' ? '/' : *c;
+  }
+  line[n++] = '"';
+  line[n++] = '"';
+  line[n] = '\0';
+  const int shellstatus = system(line);
+  free(line);
+#else
+  const int shellstatus = system(command);
+#endif
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBnavadjust function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       shellstatus: %d\n", shellstatus);
+  }
+
+  return (shellstatus);
+}
 
 /*--------------------------------------------------------------------*/
 int mbnavadjust_new_project(int verbose, char *projectpath, double section_length, int section_soundings, double cont_int,
@@ -116,7 +218,7 @@ int mbnavadjust_new_project(int verbose, char *projectpath, double section_lengt
   mb_path projectpath_local;
   snprintf(projectpath_local, sizeof(projectpath_local), "%s", projectpath);
   char *nameptr = NULL;
-  char *slashptr = strrchr(projectpath_local, '/');
+  char *slashptr = mbna_lastslash(projectpath_local);
   if (slashptr != NULL)
     nameptr = slashptr + 1;
   else
@@ -446,7 +548,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
   /* work on a local copy so the caller's path is not modified */
   mb_path projectpath_local;
   snprintf(projectpath_local, sizeof(projectpath_local), "%s", projectpath);
-  char *slashptr = strrchr(projectpath_local, '/');
+  char *slashptr = mbna_lastslash(projectpath_local);
   char *nameptr = slashptr != NULL ?slashptr + 1 :projectpath_local;
   if (strlen(nameptr) > 4 && strcmp(&nameptr[strlen(nameptr) - 4], ".nvh") == 0)
     nameptr[strlen(nameptr) - 4] = '\0';
@@ -985,7 +1087,7 @@ int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project
           /* set file->path as absolute path
               - file->file may be a relative path */
           if (status == MB_SUCCESS) {
-            if (file->file[0] == '/')
+            if (mbna_absolute(file->file))
               strcpy(file->path, file->file);
             else {
               snprintf(file->path, sizeof(file->path), "%s%s", project->path, file->file);
@@ -2143,7 +2245,11 @@ int mbnavadjust_write_project(int verbose, struct mbna_project *project,
   /* attempt to rename the existing *nvh file as a saved version before starting to write 
   	  the new version */
   mb_pathplus projectsave;
-  sprintf(projectsave, "%s.last", project->home);
+  snprintf(projectsave, sizeof(projectsave), "%s.last", project->home);
+#ifdef _WIN32
+  /* rename() does not replace an existing file on Windows */
+  remove(projectsave);
+#endif
   int rename_status = rename(project->home, projectsave);
   if (rename_status != 0 && rename_status != 2)
   	fprintf(stderr, "Saving old project file %s as %s failed with error %d\n", project->home, projectsave, errno);
@@ -5463,7 +5569,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
   }
 
   /* turn on message */
-  char *root = (char *)strrchr(ipath, '/');
+  char *root = mbna_lastslash(ipath);
   if (root == NULL)
     root = ipath;
   mb_pathplus message;
@@ -6300,9 +6406,9 @@ int mbnavadjust_update_file(int verbose, struct mbna_project *project,
       mb_pr_get_ofile(verbose, project->files[ifile].path, &ofile_specified, ipath, error);
       if (ofile_specified == MB_YES) {
         int len = 0;
-		if (strlen(ipath) > 0 && ipath[0] != '/' 
-			&& strrchr(project->files[ifile].path, '/') != NULL 
-			&& (len = strrchr(project->files[ifile].path, '/') - project->files[ifile].path + 1) > 1) {
+		if (strlen(ipath) > 0 && !mbna_absolute(ipath) 
+			&& mbna_lastslash(project->files[ifile].path) != NULL 
+			&& (len = mbna_lastslash(project->files[ifile].path) - project->files[ifile].path + 1) > 1) {
           mb_path tmpstr;
 		  snprintf(tmpstr, sizeof(tmpstr), "%s", ipath);
 		  snprintf(ipath, sizeof(ipath), "%.*s%s", len, project->files[ifile].path, tmpstr);
@@ -7119,8 +7225,8 @@ int mbnavadjust_import_reference(int verbose, struct mbna_project *project, char
   if (status == MB_SUCCESS) {
     if (project->num_refgrids < MBNA_REFGRID_NUM_MAX) {
       mb_path name;
-      if (strrchr(path, '/') != NULL) {
-        strncpy(name, strrchr(path, '/')+1, sizeof(name));
+      if (mbna_lastslash(path) != NULL) {
+        strncpy(name, mbna_lastslash(path)+1, sizeof(name));
       } else {
         strncpy(name, path, sizeof(name));
       }

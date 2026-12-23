@@ -23,6 +23,24 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// setenv() and unsetenv() are POSIX; Windows has _putenv_s(), where an
+// empty value removes the variable.
+int SetEnv(const char *name, const char *value) {
+#ifdef _WIN32
+  return _putenv_s(name, value);
+#else
+  return setenv(name, value, 1);
+#endif
+}
+
+void UnsetEnv(const char *name) {
+#ifdef _WIN32
+  _putenv_s(name, "");
+#else
+  unsetenv(name);
+#endif
+}
+
 // Make an empty scratch directory for one test.
 fs::path MakeScratchDir(const std::string &name) {
   const fs::path dir = fs::temp_directory_path() / ("mb_history_test_" + name);
@@ -233,10 +251,10 @@ TEST(MbHistoryTest, EsfOpenSnapshot) {
   const fs::path esf2 = scratch / "line2.mb88.esf";
   WriteEsf(esf2, 3, MBP_EDIT_FLAG);
   snprintf(esffile, sizeof(esffile), "%s", esf2.string().c_str());
-  ASSERT_EQ(0, setenv(MB_HISTORY_ENV, "off", 1));
+  ASSERT_EQ(0, SetEnv(MB_HISTORY_ENV, "off"));
   ASSERT_EQ(MB_SUCCESS, mb_esf_open(0, "test", esffile, true, MBP_ESF_WRITE, &esf_struct, &error));
   mb_esf_close(0, &esf_struct, &error);
-  unsetenv(MB_HISTORY_ENV);
+  UnsetEnv(MB_HISTORY_ENV);
   EXPECT_EQ(1, CountSnapshots(history));
 
   fs::remove_all(scratch);
@@ -274,10 +292,10 @@ TEST(MbHistoryTest, EsfOpenNewFile) {
   // A different new file with MB_HISTORY=off: no snapshot.
   const fs::path esf2 = scratch / "line2.mb88.esf";
   snprintf(esffile, sizeof(esffile), "%s", esf2.string().c_str());
-  ASSERT_EQ(0, setenv(MB_HISTORY_ENV, "off", 1));
+  ASSERT_EQ(0, SetEnv(MB_HISTORY_ENV, "off"));
   ASSERT_EQ(MB_SUCCESS, mb_esf_open(0, "test", esffile, false, MBP_ESF_WRITE, &esf_struct, &error));
   mb_esf_close(0, &esf_struct, &error);
-  unsetenv(MB_HISTORY_ENV);
+  UnsetEnv(MB_HISTORY_ENV);
   EXPECT_EQ(1, CountSnapshots(history));
 
   fs::remove_all(scratch);

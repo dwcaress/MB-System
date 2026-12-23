@@ -221,7 +221,13 @@ static bool run_project_command(Session &session, const std::string &command, co
 static bool run_command(Session &session, PlotSet &plots, const std::string &line) {
   std::istringstream in(line);
   std::string command, arg;
-  in >> command >> arg;
+  in >> command >> std::ws;
+  /* a path in double quotes may contain blanks, as in the scripts of mbedit-qt */
+  if (in.peek() == '"') {
+    in.get();
+    std::getline(in, arg, '"');
+  } else
+    in >> arg;
   if (command.empty() || command[0] == '#')
     return true;
   int a = 0, b = 0, c = 0;

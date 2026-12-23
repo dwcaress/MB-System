@@ -3616,7 +3616,7 @@ int mbnavadjust_updategrid(int verbose, struct mbna_project *project_ptr) {
 
     snprintf(command, sizeof(command), "chmod +x %s/mbgrid_adj.cmd", shell_word(project.datadir, qdir, sizeof(qdir)));
     fprintf(stderr, "Executing:\n%s\n\n", command);
-    /* const int shellstatus = */ system(command);
+    /* const int shellstatus = */ mbnavadjust_system(mbna_verbose, command);
 
     /* run mbdatalist to create datalistp.mb-1, update ancillary files,
         and clear any processing lock files */
@@ -3627,11 +3627,11 @@ int mbnavadjust_updategrid(int verbose, struct mbna_project *project_ptr) {
       fprintf(stderr, "%s", message);
     snprintf(command, sizeof(command), "cd %s ; mbdatalist -Idatalist.mb-1 -O -Y -Z -V", shell_word(project.datadir, qdir, sizeof(qdir)));
     fprintf(stderr, "Executing:\n%s\n\n", command);
-    /* const int shellstatus = */ system(command);
+    /* const int shellstatus = */ mbnavadjust_system(mbna_verbose, command);
     for (int isurvey = 0; isurvey < project.num_surveys; isurvey++) {
       snprintf(command, sizeof(command), "cd %s ; mbdatalist -Idatalist_%4.4d.mb-1 -Z -V", shell_word(project.datadir, qdir, sizeof(qdir)), isurvey);
       fprintf(stderr, "Executing:\n%s\n\n", command);
-      /* const int shellstatus = */ system(command);
+      /* const int shellstatus = */ mbnavadjust_system(mbna_verbose, command);
     }
 
     if (project.inversion_status != MBNA_INVERSION_NONE) {
@@ -3797,7 +3797,7 @@ int mbnavadjust_updategrid(int verbose, struct mbna_project *project_ptr) {
         fprintf(stderr, "%s", message);
       snprintf(command, sizeof(command), "cd %s ; mbprocess -C4", shell_word(project.datadir, qdir, sizeof(qdir)));
       fprintf(stderr, "Executing:\n%s\n\n", command);
-      /* const int shellstatus = */ system(command);
+      /* const int shellstatus = */ mbnavadjust_system(mbna_verbose, command);
     }
 
     if (project.grid_status != MBNA_GRID_CURRENT) {
@@ -3807,9 +3807,14 @@ int mbnavadjust_updategrid(int verbose, struct mbna_project *project_ptr) {
         fprintf(stderr, "%s\n", message);
       if (mbna_verbose == 0)
         fprintf(stderr, "%s", message);
+#ifdef _WIN32
+      /* MSYS2 hands files named *.cmd to cmd.exe: run the script with sh */
+      snprintf(command, sizeof(command), "cd %s ; sh ./mbgrid_adj.cmd", shell_word(project.datadir, qdir, sizeof(qdir)));
+#else
       snprintf(command, sizeof(command), "cd %s ; ./mbgrid_adj.cmd", shell_word(project.datadir, qdir, sizeof(qdir)));
+#endif
       fprintf(stderr, "Executing:\n%s\n\n", command);
-      /* const int shellstatus = */ system(command);
+      /* const int shellstatus = */ mbnavadjust_system(mbna_verbose, command);
       project.grid_status = MBNA_GRID_CURRENT;
 
       /* write current project */

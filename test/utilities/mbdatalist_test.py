@@ -59,8 +59,9 @@ class MbdatalistTest(unittest.TestCase):
           out.write(contents)
       cmd = [os.path.abspath(self.cmd), '-F-1', '-I', datalist]
       result = subprocess.run(cmd, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, cwd=directory)
-      return result.returncode, result.stdout.decode(errors='replace')
+                              stderr=subprocess.STDOUT, cwd=directory,
+                              text=True, errors='replace')
+      return result.returncode, result.stdout
 
   def testRecursiveDatalist(self):
     returncode, output = self.RunInDirectory({
