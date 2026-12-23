@@ -103,6 +103,9 @@ extern "C" {
 /* mbview_qt_test_core.c */
 extern "C" bool mbview_qt_test_project(size_t instance);
 extern "C" void mbview_qt_test_unproject(size_t instance);
+extern "C" bool mbview_qt_test_unprojected_position(size_t instance);
+extern "C" void mbview_qt_test_uncolor(size_t instance);
+extern "C" bool mbview_qt_test_colored(size_t instance);
 
 namespace {
 
@@ -161,7 +164,7 @@ int dismiss(size_t instance) {
 }
 
 /* open one mbview instance the way mbgrdviz does, with a synthetic or a GMT grid */
-bool open_view(bool mode3d, const char *grdfile, size_t *instance) {
+bool open_view(bool mode3d, const char *grdfile, size_t *instance, bool utm = false) {
   const int verbose = 0;
   int error = MB_ERROR_NO_ERROR;
   if (mbview_init(verbose, instance, &error) != MB_SUCCESS)
@@ -195,6 +198,17 @@ bool open_view(bool mode3d, const char *grdfile, size_t *instance) {
         zmin = std::min(zmin, z);
         zmax = std::max(zmax, z);
       }
+    if (utm) {
+      /* the same values as a grid in UTM coordinates */
+      grid_projection_mode = MBV_PROJECTION_PROJECTED;
+      std::snprintf(grid_projection_id, sizeof(grid_projection_id), "EPSG:32632");
+      xmin = 565000.0;
+      ymin = 5983000.0;
+      dx = 50.0;
+      dy = 90.0;
+      xmax = xmin + (n_columns - 1) * dx;
+      ymax = ymin + (n_rows - 1) * dy;
+    }
   }
 
   /* display projection as in do_mbgrdviz_openprimary */
@@ -550,6 +564,52 @@ void test_axes(size_t instance, QWidget *window) {
   mbview_qt_test_unproject(instance);
   item->trigger();
   check(!item->isChecked() && !painter->shown(), "the axes hidden again");
+}
+
+/* A map before its first drawing, which the null backend never makes: the tracks,
+   sites and routes a program adds then need its projections, and the background
+   work needs its slopes */
+void test_opened_map() {
+  size_t instance = MBV_NO_WINDOW;
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  check(open_view(false, nullptr, &instance, true) && mbview_getdataptr(0, instance, &data, &error) == MB_SUCCESS,
+        "a map of a grid in UTM coordinates opens");
+  if (data == nullptr)
+    return;
+
+  double time_d[] = {0.0, 1.0, 2.0}, lon[] = {10.02, 10.08, 10.14}, lat[] = {54.02, 54.06, 54.10}, zero[] = {0.0, 0.0, 0.0};
+  unsigned int number[] = {0, 1, 2};
+  mb_path name = "track";
+  int track = 0, pings = 0, points = 0;
+  mbview_getnavcount(0, instance, &track, &error);
+  mbview_addnav(0, instance, 3, time_d, lon, lat, zero, zero, zero, lon, lat, lon, lat, number, number, number,
+                MBV_COLOR_BLACK, 2, name, 0, name, name, 0, false, false, false, false, 1, &error);
+  mbview_getnavpointcount(0, instance, track, &pings, &points, &error);
+  check(pings == 3 && points > 200,
+        "a track of 3 pings has its line on the seafloor, with " + std::to_string(points) + " points between them");
+
+  const auto colours = [instance, data]() {
+    QElapsedTimer timer;
+    timer.start();
+    while (!mbview_qt_test_colored(instance) && timer.elapsed() < 10000)
+      spin(10);
+    std::vector<float> values;
+    for (const float *array : {data->primary_r, data->primary_g, data->primary_b})
+      values.insert(values.end(), array, array + data->primary_nxy);
+    return values;
+  };
+  const std::vector<float> first = colours();
+  mbview_qt_test_project(instance);
+  mbview_qt_test_uncolor(instance);
+  check(first == colours() && mbview_qt_test_colored(instance),
+        "the background work gives the nodes the colours they have after a drawing");
+
+  check(mbview_qt_test_unprojected_position(instance),
+        "a point has a position without the projections too, not a leftover of the memory");
+  if (QWidget *window = mbvq::window(instance))
+    window->close();
+  spin(100);
 }
 
 int test_null() {
@@ -1047,6 +1107,8 @@ int test_null() {
     window2->close();
   spin(100);
   check(dismissed == 2 && mbvq::window(second) == nullptr, "closing the window dismisses the instance once");
+
+  test_opened_map();
   return failures == 0 ? 0 : 1;
 }
 

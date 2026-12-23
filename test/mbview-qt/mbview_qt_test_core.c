@@ -24,9 +24,11 @@
 /*
  * What mbview_qt_test needs from the private part of the mbview core, whose
  * Motif-shaped headers its C++ does not include: the projection of an
- * instance's data as a plot makes it, which the null backend never does.
+ * instance's data as a plot makes it, the position of a point without the
+ * projections, and the colours that the background work gives the nodes.
  */
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -71,4 +73,37 @@ bool mbview_qt_test_project(size_t instance) {
    display projection does (the next plot projects them). */
 void mbview_qt_test_unproject(size_t instance) {
 	mbviews[instance].projected = false;
+}
+
+/* Leaves "not a number" in the memory where the functions called next keep
+   their variables. */
+static void leave_nan(void) {
+	volatile double memory[4096];
+	for (int i = 0; i < 4096; i++)
+		memory[i] = NAN;
+	(void)memory[0];
+}
+
+/* Whether a point gets a position while the instance has no display projection.
+   It may not depend on what is left in memory. */
+bool mbview_qt_test_unprojected_position(size_t instance) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	void (*volatile leave)(void) = leave_nan; /* called through a variable, it is not made part of this function */
+	void *display_pjptr = view->display_pjptr;
+	double x = NAN, y = NAN, z = NAN;
+	view->display_pjptr = NULL;
+	(*leave)();
+	mbview_projectll2display(instance, 10.0, 54.0, -1000.0, &x, &y, &z);
+	view->display_pjptr = display_pjptr;
+	return (isfinite(x) && isfinite(y) && isfinite(z));
+}
+
+/* Forgets the colours of the nodes; the background work makes them again. */
+void mbview_qt_test_uncolor(size_t instance) {
+	mbview_colorclear(instance);
+}
+
+/* Whether the background work has coloured all nodes. */
+bool mbview_qt_test_colored(size_t instance) {
+	return (mbviews[instance].colordonecount >= mbviews[instance].data.primary_nxy - 1);
 }

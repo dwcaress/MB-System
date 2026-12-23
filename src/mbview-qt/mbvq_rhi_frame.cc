@@ -107,7 +107,7 @@ bool MapFrame::fill(bool again) {
   const Clock::time_point start = Clock::now();
 
   /* the position mark before the plot: a plot that raises it projected the
-     data (a view's first drawing, a new exaggeration or projection) */
+     data (a new exaggeration or projection) */
   uint64_t position = 0;
   {
     uint64_t color = 0;
@@ -176,17 +176,18 @@ bool MapFrame::fill(bool again) {
   marks_ms_ += milliseconds(recorded, Clock::now());
 
   /* The time of one full-resolution plot for the fallback, without the
-     one-off costs: a fill that projected the data or made the
-     full-resolution contours keeps the time measured before (none at first:
-     the first drag after opening a view fills at full resolution, and the
-     plot of the fill it makes is measured). The sizing of the 3D pick marks
-     before the plot (every MBV_BOUNDSFREQUENCY mouse events, and in the frame
-     after most releases) is left out of the time, so that the frame after a
-     release measures it again. The spheroid's second fill is not timed: a
-     frame that will fill twice is judged by twice this time (above). */
+     one-off costs: a view's first fill, and one that projected the data or
+     made the full-resolution contours, keep the time measured before (none
+     at first: the first drag after opening a view fills at full resolution,
+     and the plot of the fill it makes is measured). The sizing of the 3D
+     pick marks before the plot (every MBV_BOUNDSFREQUENCY mouse events, and
+     in the frame after most releases) is left out of the time, so that the
+     frame after a release measures it again. The spheroid's second fill is
+     not timed: a frame that will fill twice is judged by twice this time
+     (above). */
   const bool projected = marks_[0] != position;
   const bool contoured = grid.contours && !full_contours && mbvq_c_contours_made(instance_, MBVQ_REZ_FULL);
-  const bool timed = rez == MBVQ_REZ_FULL && !projected && !contoured && !again;
+  const bool timed = rez == MBVQ_REZ_FULL && fills_ > 1 && !projected && !contoured && !again;
   if (timed)
     last_full_ms_ = plot_time;
   return true;

@@ -1482,7 +1482,10 @@ __FILE__, __LINE__, __FUNCTION__, xlon, ylat);
 int mbview_projectll2display(size_t instance, double xlon, double ylat, double zdata, double *xdisplay, double *ydisplay,
                              double *zdisplay) {
 	int error = MB_ERROR_NO_ERROR;
-	double xx, yy, zz;
+	/* until the display projection is set up mb_proj_forward() gives no result,
+	   and xx and yy stay 0; the first plot calculates all positions again
+	   (mbview_projectglobaldata) */
+	double xx = 0.0, yy = 0.0, zz;
 	double effective_topography;
 
 	if (mbv_verbose >= 2) {

@@ -86,6 +86,7 @@
 #include <cmath>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "mbeditviz_qt_bridge.h"
 #include "mbvq_bridge.h"
@@ -272,6 +273,31 @@ void check_help() {
 const QString kViewAll = mbvq::label_text(":::t\"View\":t\"All\"\"Files\"");
 const QString kViewSelected = mbvq::label_text(":::t\"View\":t\"Selected\"\"Files\"");
 const QString kRemove = mbvq::label_text(":::t\"Remove\":t\"Selected\"\"Files\"");
+
+/* The map has the track of each file. A track's line on the seafloor has points
+   between two pings that lie in different cells of the grid. */
+void check_tracks(int files) {
+  struct mbview_struct *data = nullptr;
+  int tracks = 0, crossing = 0, draped = 0, error = MB_ERROR_NO_ERROR;
+  mbview_getdataptr(0, 0, &data, &error);
+  mbview_getnavcount(0, 0, &tracks, &error);
+  const auto cell = [data](const mbev_ping_struct &ping) {
+    return std::make_pair(static_cast<int>((ping.navlonx - data->primary_xmin) / data->primary_dx),
+                          static_cast<int>((ping.navlaty - data->primary_ymin) / data->primary_dy));
+  };
+  for (int i = 0; i < files; i++) {
+    bool crosses = false;
+    for (int j = 1; j < mbev_files[i].num_pings; j++)
+      crosses = crosses || cell(mbev_files[i].pings[j]) != cell(mbev_files[i].pings[j - 1]);
+    crossing += crosses ? 1 : 0;
+    int pings = 0, points = 0;
+    mbview_getnavpointcount(0, 0, i, &pings, &points, &error);
+    draped += points > 0 ? 1 : 0;
+  }
+  check(tracks == files && draped == crossing,
+        "the map has the tracks of the " + std::to_string(files) + " files, " + std::to_string(draped) + " of the " +
+            std::to_string(crossing) + " that cross grid cells with their line on the seafloor");
+}
 
 }  // namespace
 
@@ -559,6 +585,7 @@ int main(int argc, char **argv) {
       button(grid, QStringLiteral("Apply"))->click();
       spin(300);
       check(mbev_grid.status == MBEV_GRID_VIEWED && mbvq::window(0) != nullptr, "Apply makes the grid and opens the map");
+      check_tracks(files);
       check(label_containing(&window, "Grid:").contains(QStringLiteral("Dimensions:")), "the status shows the grid");
       check(!button(&window, kViewAll)->isEnabled() && menu_action(&window, "Options", "Generate New Grid")->isEnabled(),
             "with a grid only Generate New Grid is possible");
