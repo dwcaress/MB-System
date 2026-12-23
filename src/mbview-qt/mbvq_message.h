@@ -52,8 +52,7 @@ class MessageDialog final : public QDialog {
   void show_text(const QString &text);
 
  protected:
-  /* notes when a text is drawn: a dialog just shown is drawn a moment later
-     on some platforms */
+  /* notes when a text is drawn: a dialog just opened is drawn a moment later */
   bool eventFilter(QObject *object, QEvent *event) override;
 
  private:

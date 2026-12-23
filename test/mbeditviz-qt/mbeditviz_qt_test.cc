@@ -561,8 +561,9 @@ int main(int argc, char **argv) {
     work.start();
     button(&window, kViewAll)->click();
     qint64 work_ms = work.elapsed();
-    check(drawn.texts.value(1).startsWith(QStringLiteral("Loading file ")),
-          "the second message drawn counts the files: " + drawn.texts.value(1).toStdString());
+    check(drawn.texts.value(0) == QStringLiteral("Loading files...") &&
+              drawn.texts.value(1).startsWith(QStringLiteral("Loading file 1 of ")),
+          "the first two messages are drawn: " + drawn.texts.mid(0, 2).join(QStringLiteral(" ")).toStdString());
     spin(200);
     QDialog *grid = visible_dialog(&window, "Grid Parameters");
     check(grid != nullptr, "View All shows the grid parameters dialog");
