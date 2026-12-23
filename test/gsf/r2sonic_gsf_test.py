@@ -107,7 +107,7 @@ class R2SonicGsfTest(unittest.TestCase):
     self.mbset = os.path.abspath('../../src/utilities/mbset')
     self.mbprocess = os.path.abspath('../../src/utilities/mbprocess')
     for program in (self.writer, self.mblist, self.mbcopy, self.mbinfo, self.mbset, self.mbprocess):
-      if not os.path.exists(program):
+      if not os.path.exists(program) and not os.path.exists(program + '.exe'):
         self.skipTest(os.path.basename(program) + ' not built')
     self.tmpdir = tempfile.mkdtemp()
     self.addCleanup(shutil.rmtree, self.tmpdir)
@@ -163,7 +163,7 @@ class R2SonicGsfTest(unittest.TestCase):
       self.assertEqual(3 * BEAMS - 3, len(rows))
       self.assertEqual(expected, rows)
 
-      info = subprocess.check_output([self.mbinfo, '-F121', '-I', out]).decode()
+      info = subprocess.check_output([self.mbinfo, '-F121', '-I', out], text=True)
       self.assertRegex(info, r'Number of Records:\s+3\n')
       self.assertRegex(info, r'Number of Flagged Beams:\s+3 ')
 
@@ -231,7 +231,7 @@ class R2SonicGsfTest(unittest.TestCase):
 
   def level_state(self, path, values):
     info = subprocess.check_output([self.mbinfo, '-F121', '-I', path, '--backscatter'],
-                                   stderr=subprocess.DEVNULL).decode()
+                                   stderr=subprocess.DEVNULL, text=True)
     match = re.search(r'Applied to %s \(\d+ pings\):\s+(.*)\n' % values, info)
     self.assertIsNotNone(match, info)
     return match.group(1)

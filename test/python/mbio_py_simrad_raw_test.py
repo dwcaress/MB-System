@@ -358,12 +358,12 @@ class SimradRawTest(unittest.TestCase):
     binary = os.environ.get("MB_BINARY_DIR", "")
     mbinfo = os.path.join(binary, "src", "utilities", "mbinfo")
     mbcopy = os.path.join(binary, "src", "utilities", "mbcopy")
-    if not os.path.exists(mbinfo):
+    if not os.path.exists(mbinfo) and not os.path.exists(mbinfo + ".exe"):
       self.skipTest("mbinfo not built")
     out = subprocess.run([mbinfo, "-I", self.ek60], capture_output=True, text=True, timeout=60).stdout
     self.assertIn("MBIO Data Format ID:  177", out)
     self.assertIn("Number of Records:                           %d" % S.NPINGS, out)
-    if os.path.exists(mbcopy):
+    if os.path.exists(mbcopy) or os.path.exists(mbcopy + ".exe"):
       target = os.path.join(self.tmp.name, "copy.raw")
       subprocess.run([mbcopy, "-F177/177", "-I", self.ek60, "-O", target], capture_output=True, text=True, timeout=60)
       self.assertEqual(os.path.getsize(target) if os.path.exists(target) else 0, 0)

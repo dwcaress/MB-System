@@ -82,7 +82,7 @@ class MbAreaCleanTest(unittest.TestCase):
     # comment records, which mbcopy writes at the start of its output, must
     # not stop mbareaclean from evaluating the pings that follow them
     synthetic = os.path.abspath('mbcube_synthetic')
-    if not os.path.exists(synthetic):
+    if not os.path.exists(synthetic) and not os.path.exists(synthetic + '.exe'):
       self.skipTest('mbcube_synthetic not built')
     cmd_dir = os.path.dirname(os.path.abspath(self.cmd))
     with tempfile.TemporaryDirectory() as tmpdir:

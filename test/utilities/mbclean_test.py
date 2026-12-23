@@ -27,6 +27,11 @@ def read_esf_filter_edits(path):
   return edits
 
 
+def built(program):
+  """Whether a program was built. On Windows its file name ends in .exe."""
+  return os.path.exists(program) or os.path.exists(program + '.exe')
+
+
 class MbCleanTest(unittest.TestCase):
 
   def setUp(self):
@@ -170,7 +175,7 @@ class MbCleanTest(unittest.TestCase):
     return output, {name: len(flagged & keys) / len(keys) for name, keys in groups.items()}
 
   def testCubeNadirShallow(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mblist):
+    if not built(self.synthetic) or not built(self.mblist):
       self.skipTest('mbcube_synthetic or mblist not built')
     with tempfile.TemporaryDirectory() as tmp:
       output, flagged = self.runCubeNadir(tmp, ['--cube-flag-nadir=8/5', '--cube-flag-threshold=50'])
@@ -188,7 +193,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertLess(max(angles), 8.0)
 
   def testCubeNadirBoth(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mblist):
+    if not built(self.synthetic) or not built(self.mblist):
       self.skipTest('mbcube_synthetic or mblist not built')
     with tempfile.TemporaryDirectory() as tmp:
       output, flagged = self.runCubeNadir(tmp, ['--cube-flag-nadir=8/5/both', '--cube-flag-threshold=50'])
@@ -201,7 +206,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertLess(flagged['good'], 0.005)
 
   def testCubeNadirOff(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mblist):
+    if not built(self.synthetic) or not built(self.mblist):
       self.skipTest('mbcube_synthetic or mblist not built')
     with tempfile.TemporaryDirectory() as tmp:
       # without the option one threshold applies to all soundings, and the
@@ -214,7 +219,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertTrue(all(len(line.split()) == 11 for line in output.splitlines() if line.startswith('c: ')))
 
   def testCubeFlagsSpikes(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mblist):
+    if not built(self.synthetic) or not built(self.mblist):
       self.skipTest('mbcube_synthetic or mblist not built')
     with tempfile.TemporaryDirectory() as tmp:
       output, detected, false = self.runCubeSpikes(tmp, ['--cube-order=special'])
@@ -236,7 +241,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertEqual(false, false_again)
 
   def testCubeFlagsSpikesWithMedianPrediction(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mblist):
+    if not built(self.synthetic) or not built(self.mblist):
       self.skipTest('mbcube_synthetic or mblist not built')
     with tempfile.TemporaryDirectory() as tmp:
       output, detected, false = self.runCubeSpikes(
@@ -247,7 +252,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertLess(false, 0.002)
 
   def testCubeHypothesisOnly(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mblist):
+    if not built(self.synthetic) or not built(self.mblist):
       self.skipTest('mbcube_synthetic or mblist not built')
     with tempfile.TemporaryDirectory() as tmp:
       output, detected, false = self.runCubeSpikes(tmp, ['--cube-order=special', '--cube-flag=hypothesis'])
@@ -256,7 +261,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertLess(false, 0.001)
 
   def testCubeSingleFile(self):
-    if not os.path.exists(self.synthetic):
+    if not built(self.synthetic):
       self.skipTest('mbcube_synthetic not built')
     with tempfile.TemporaryDirectory() as tmp:
       swath = os.path.join(tmp, 'spikes.mb71')
@@ -268,7 +273,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertGreater(len(read_esf_filter_edits(swath + '.esf')), 1200)
 
   def testCubePredictionGridBlunders(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mbgrid):
+    if not built(self.synthetic) or not built(self.mbgrid):
       self.skipTest('mbcube_synthetic or mbgrid not built')
     with tempfile.TemporaryDirectory() as tmp:
       # a predicted surface 30 m too shallow: the blunder test rejects the
@@ -294,7 +299,7 @@ class MbCleanTest(unittest.TestCase):
       self.assertGreater(blunders[0], 0)
 
   def testCubePredictionGridSign(self):
-    if not os.path.exists(self.synthetic) or not os.path.exists(self.mbgrid):
+    if not built(self.synthetic) or not built(self.mbgrid):
       self.skipTest('mbcube_synthetic or mbgrid not built')
     with tempfile.TemporaryDirectory() as tmp:
       # the 100 m seafloor of the spike data as a grid of depths (-A1) and

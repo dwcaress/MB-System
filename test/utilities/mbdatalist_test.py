@@ -154,7 +154,7 @@ class MbdatalistTest(unittest.TestCase):
     # the alternate navigation of a skipped A: entry must not be applied to
     # the next entry; mbinfo reads its datalist with mb_datalist_read3()
     synthetic = os.path.abspath('mbcube_synthetic')
-    if not os.path.exists(synthetic):
+    if not os.path.exists(synthetic) and not os.path.exists(synthetic + '.exe'):
       self.skipTest('mbcube_synthetic not built')
     mbinfo = os.path.join(os.path.dirname(os.path.abspath(self.cmd)), 'mbinfo')
     with tempfile.TemporaryDirectory() as tmpdir:
