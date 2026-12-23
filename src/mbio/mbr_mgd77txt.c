@@ -54,8 +54,9 @@
  *      followed by 120 byte data records. The header consists
  *      of 24 80 byte records. The first character of the first
  *      header record is either 1 (pre-Y2K fix) or 4 (post-Y2K fix).
- *      MB-System treats the header as 16 120 byte records and
- *      provides no means of modifying the header.
+ *      MB-System provides no means of modifying the header.
+ *      In files that mbcopy made from format 161 (MBF_MGD77DAT)
+ *      the header consists of 16 120 byte records.
  *   3. The data records are each 120 bytes long. The first
  *      character of each data record is either
  *      3 (pre-Y2K fix) or 5 (post-Y2K fix).
@@ -66,8 +67,10 @@
  *
  */
 
-/* header and data record in bytes */
-static const int MBF_MGD77TXT_HEADER_NUM = 16;
+/* number of header records, also if made from format 161, and data record in bytes */
+static const int MBF_MGD77TXT_HEADER_NUM = 24;
+static const int MBF_MGD77TXT_HEADER_NUM_161 = 16;
+static const int MBF_MGD77TXT_RECORD_LEN = 120;
 static const int MBF_MGD77TXT_DATA_LEN = 128;
 
 struct mbf_mgd77txt_struct {
@@ -347,8 +350,9 @@ int mbr_alm_mgd77txt(int verbose, void *mbio_ptr, int *error) {
 	struct mbf_mgd77txt_struct *data = (struct mbf_mgd77txt_struct *)mb_io_ptr->raw_data;
 	char *data_ptr = (char *)data;
 
-	/* set number of header records read to zero */
+	/* set number of header records read and expected to zero */
 	mb_io_ptr->save1 = 0;
+	mb_io_ptr->save2 = 0;
 
 	/* initialize everything to zeros */
 	mbr_zero_mgd77txt(verbose, data_ptr, error);
@@ -404,6 +408,7 @@ int mbr_mgd77txt_rd_data(int verbose, void *mbio_ptr, int *error) {
 	/* get pointer to raw data structure */
 	struct mbf_mgd77txt_struct *data = (struct mbf_mgd77txt_struct *)mb_io_ptr->raw_data;
 	int *header_read = (int *)&mb_io_ptr->save1;
+	int *header_num = (int *)&mb_io_ptr->save2;
 
 	/* initialize everything to zeros */
 	mbr_zero_mgd77txt(verbose, mb_io_ptr->raw_data, error);
@@ -431,8 +436,14 @@ int mbr_mgd77txt_rd_data(int verbose, void *mbio_ptr, int *error) {
 	/* the end of the line is not part of a header or comment */
 	line[strcspn(line, "\r\n")] = '\0';
 
+	/* a data record ends a header of 24 lines early, because there are also files
+	    that have only the first 16 of them - header lines have 80 characters then */
+	const bool full_len = (int)strlen(line) >= MBF_MGD77TXT_RECORD_LEN;
+	if (full_len && (line[0] == '3' || line[0] == '5') && *header_num == MBF_MGD77TXT_HEADER_NUM)
+		*header_read = 0;
+
 	/* handle the data */
-	if (status == MB_SUCCESS && *header_read > 0 && *header_read < MBF_MGD77TXT_HEADER_NUM) {
+	if (status == MB_SUCCESS && *header_read > 0 && *header_read < *header_num) {
 		data->kind = MB_DATA_HEADER;
 		(*header_read)++;
 		strncpy(data->comment, line, MB_COMMENT_MAXLINE - 2);
@@ -440,6 +451,7 @@ int mbr_mgd77txt_rd_data(int verbose, void *mbio_ptr, int *error) {
 	else if (status == MB_SUCCESS && (line[0] == '1' || line[0] == '4')) {
 		data->kind = MB_DATA_HEADER;
 		(*header_read) = 1;
+		(*header_num) = full_len ? MBF_MGD77TXT_HEADER_NUM_161 : MBF_MGD77TXT_HEADER_NUM;
 		strncpy(data->comment, line, MB_COMMENT_MAXLINE - 2);
 	}
 	else if (status == MB_SUCCESS && line[0] == '#') {
@@ -899,9 +911,10 @@ int mbr_mgd77txt_wr_data(int verbose, void *mbio_ptr, void *data_ptr, int *error
 		line[shift] = '\0';
 	}
 
+	/* only EOF is an error, 0 is not: some systems return it for an empty line */
 	const int write_status = fputs(line, mb_io_ptr->mbfp);
 	int status = MB_SUCCESS;
-	if (write_status > 0) {
+	if (write_status != EOF) {
 		*error = MB_ERROR_NO_ERROR;
 		status = MB_SUCCESS;
 	}
