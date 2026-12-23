@@ -42,6 +42,14 @@
  *   mbeditviz_qt_test [--gl | --rhi] --copies FILE FORMAT N
  *                                  the same with N copies of FILE and its .inf
  *                                  file, made in a temporary directory
+ *   mbeditviz_qt_test --bounds FILE FORMAT [FILE FORMAT ...]
+ *                                  View All with copies of the FILEs and their
+ *                                  .inf files, then the port and starboard
+ *                                  points of each ping: its outermost usable
+ *                                  beams, or the ship's position if it has no
+ *                                  usable beam; the files together must have
+ *                                  pings with usable beams, with unusable
+ *                                  beams only and without beams
  *   mbeditviz_qt_test [--rhi] --parity-qt LIST EDITS N [OFFSET]
  *                                  edit parity, Qt side (the legacy OpenGL
  *                                  backend, where it is built, 77 elsewhere,
@@ -431,6 +439,75 @@ int parity_ref(const char *datalist, const char *edits_file) {
   return failures == 0 ? 0 : 1;
 }
 
+/* The port and starboard points of all pings. The positions of unusable beams
+   are never calculated, so a ping without a usable beam has only the ship's.
+   arguments: file, format, file, format, ... */
+int swath_bounds(int count, char **arguments) {
+  QTemporaryDir copies;
+  std::string datalist = copies.filePath(QStringLiteral("copies.mb-1")).toLocal8Bit().toStdString();
+  std::ofstream list(datalist);
+  for (int i = 0; i + 1 < count; i += 2) {
+    const QFileInfo file(QString::fromLocal8Bit(arguments[i]));
+    const QString copy = copies.filePath(file.fileName()), inf = QStringLiteral(".inf");
+    check(QFile::copy(file.filePath(), copy) && QFile::copy(file.filePath() + inf, copy + inf),
+          file.fileName().toStdString() + " and its .inf file are copied");
+    list << file.fileName().toStdString() << ' ' << arguments[i + 1] << '\n';
+  }
+  list.close();
+  int qt_argc = 1;
+  char name[] = "mbeditviz_qt_test";
+  char *qt_argv[] = {name, nullptr};
+  QApplication app(qt_argc, qt_argv);
+  MbeditvizWindow window;
+  window.show();
+  char program[] = "mbeditviz-qt";
+  char opt_i[] = "-I";
+  char *args[] = {program, opt_i, datalist.data(), nullptr};
+  window.controller()->init(3, args);
+  spin(200);
+  window.controller()->setEditMode(false);
+  button(&window, kViewAll)->click();
+  spin(200);
+  check(mbev_num_files == count / 2 && mbev_num_files_loaded == mbev_num_files,
+        "View All loads " + std::to_string(mbev_num_files_loaded) + " files");
+
+  const char *kinds[] = {"pings with usable beams have their points at the outermost ones",
+                         "pings with unusable beams only have their points at the ship",
+                         "pings without beams have their points at the ship"};
+  int pings[3] = {0, 0, 0}, right[3] = {0, 0, 0};
+  for (int i = 0; i < mbev_num_files; i++)
+    for (int j = 0; j < mbev_files[i].num_pings; j++) {
+      const struct mbev_ping_struct &ping = mbev_files[i].pings[j];
+      int port = -1, stbd = -1;
+      for (int k = 0; k < ping.beams_bath; k++) {
+        if (mb_beam_check_flag_unusable(ping.beamflag[k]))
+          continue;
+        if (port < 0 || ping.bathacrosstrack[k] < ping.bathacrosstrack[port])
+          port = k;
+        if (stbd < 0 || ping.bathacrosstrack[k] > ping.bathacrosstrack[stbd])
+          stbd = k;
+      }
+      const int kind = port >= 0 ? 0 : (ping.beams_bath > 0 ? 1 : 2);
+      const double *lon = ping.bathlon, *lat = ping.bathlat;
+      pings[kind]++;
+      if (ping.portlon == (kind == 0 ? lon[port] : ping.navlon) && ping.portlat == (kind == 0 ? lat[port] : ping.navlat) &&
+          ping.stbdlon == (kind == 0 ? lon[stbd] : ping.navlon) && ping.stbdlat == (kind == 0 ? lat[stbd] : ping.navlat))
+        right[kind]++;
+      else
+        std::printf("      file %d ping %d: ship %f %f, port %g %g, starboard %g %g\n", i, j, ping.navlon, ping.navlat,
+                    ping.portlon, ping.portlat, ping.stbdlon, ping.stbdlat);
+    }
+  for (int kind = 0; kind < 3; kind++)
+    check(pings[kind] > 0 && right[kind] == pings[kind],
+          std::to_string(right[kind]) + " of " + std::to_string(pings[kind]) + " " + kinds[kind]);
+
+  window.close();
+  spin(200);
+  check(mbev_num_files_loaded == 0, "Quit unloads the files");
+  std::printf("%d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   /* --rhi: the QRhi backend for the modes that draw */
@@ -459,6 +536,11 @@ int main(int argc, char **argv) {
     mbvq::set_backend(mbvq::Backend::Null);
     return parity_ref(argv[2], argv[3]);
   }
+  if (argc >= 4 && argc % 2 == 0 && std::strcmp(argv[1], "--bounds") == 0) {
+    mbvq::set_backend(mbvq::Backend::Null);
+    start_watchdog(100);
+    return swath_bounds(argc - 2, argv + 2);
+  }
   const char *datalist = nullptr;
   bool gl = argc > 1 && std::strcmp(argv[1], "--gl") == 0;
   if (gl) {
@@ -485,7 +567,8 @@ int main(int argc, char **argv) {
   }
   else if (argc != 1 || gl || rhi) {
     std::fprintf(stderr, "usage: mbeditviz_qt_test [[--gl | --rhi] (--data datalist | --copies file format n)] | "
-                         "[--rhi] --parity-qt list edits n [offset] | --parity-ref list edits\n");
+                         "--bounds file format [file format ...] | [--rhi] --parity-qt list edits n [offset] | "
+                         "--parity-ref list edits\n");
     return 2;
   }
   /* before any backend or QApplication: asks_for_help() is pure */

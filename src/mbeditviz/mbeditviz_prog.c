@@ -1104,7 +1104,9 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
           																NULL, NULL, NULL, &mbev_error);
 
             mb_coor_scale(mbev_verbose, ping->navlat, &mtodeglon, &mtodeglat);
-            if (icenter >= 0) {
+            /* only usable beams have positions: for a ping without one mb_swathbounds()
+               returns the middle beam, and for a ping without beams it sets no index */
+            if (ping->beams_bath > 0 && !mb_beam_check_flag_unusable(ping->beamflag[icenter])) {
               ping->portlon = ping->bathlon[iport];
               ping->portlat = ping->bathlat[iport];
               ping->stbdlon = ping->bathlon[istbd];
