@@ -6333,6 +6333,27 @@ previously initialized by \fBmb_proj_init\fP and pointed to by
 
 \---------------------------------------------------------
 .br
+int \fBmb_proj_units\fP(
+ 		int \fIverbose\fP,
+ 		char \fI*projection\fP,
+ 		double \fI*meters_per_unit\fP,
+ 		char \fI*units\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_units\fP returns the units of the eastings
+and northings of the map projection described by \fIprojection\fP
+(as given to \fBmb_proj_init\fP): \fI*meters_per_unit\fP is the
+length of one unit in meters, and \fIunits\fP, a string of at least
+MB_NAME_LENGTH characters, the name of the units (for example 1.0 and
+"meters" for UTM, or 0.304800609601219 and "US survey feet" for some
+US State Plane systems). For a geographic coordinate system such as
+EPSG:4326, \fI*meters_per_unit\fP is 0.0 and \fIunits\fP is
+"degrees". The function fails with the error MB_ERROR_BAD_PROJECTION
+if \fIprojection\fP is neither a projected nor a geographic
+coordinate system.
+
+\---------------------------------------------------------
+.br
 int \fBmb_proj_forward\fP(
  		int \fIverbose\fP,
  		void \fI*pjptr\fP,
@@ -6345,8 +6366,8 @@ int \fBmb_proj_forward\fP(
 The function \fBmb_proj_forward\fP applies the forward map
 projection \fIpjptr\fP (initialized by \fBmb_proj_init\fP) to
 convert geographic longitude \fIlon\fP and latitude \fIlat\fP
-(degrees) into projected \fI*easting\fP and \fI*northing\fP
-(meters).
+(degrees) into projected \fI*easting\fP and \fI*northing\fP, in the
+units of the projection (see \fBmb_proj_units\fP).
 
 \---------------------------------------------------------
 .br
@@ -6361,8 +6382,67 @@ int \fBmb_proj_inverse\fP(
 
 The function \fBmb_proj_inverse\fP applies the inverse of the map
 projection \fIpjptr\fP (initialized by \fBmb_proj_init\fP) to
-convert projected \fIeasting\fP and \fInorthing\fP (meters) back
-into geographic \fI*lon\fP and \fI*lat\fP (degrees).
+convert projected \fIeasting\fP and \fInorthing\fP, in the units of
+the projection (see \fBmb_proj_units\fP), back into geographic
+\fI*lon\fP and \fI*lat\fP (degrees).
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_init\fP(
+ 		int \fIverbose\fP,
+ 		char \fI*datum\fP,
+ 		void \fI**pjptr\fP,
+ 		char \fI*datum_id\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_datum_init\fP initializes the change of datum from
+WGS84 to the geographic coordinate system \fIdatum\fP (e.g. "EPSG:4267" for
+NAD27). The name of the system is returned in \fIdatum_id\fP, a string of at
+least MB_PATH_MAXLINE characters. If the system is WGS84 no change is needed:
+\fI*pjptr\fP is NULL and \fIdatum_id\fP is "EPSG:4326". The function fails
+with the error MB_ERROR_BAD_PROJECTION if \fIdatum\fP is not a geographic
+coordinate system or if \fBPROJ\fP has no transformation to it.
+\fI*pjptr\fP is released with \fBmb_proj_free\fP.
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_forward\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		double \fI*lon\fP,
+ 		double \fI*lat\fP,
+ 		int \fI*error\fP);
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_inverse\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		double \fI*lon\fP,
+ 		double \fI*lat\fP,
+ 		int \fI*error\fP);
+
+The functions \fBmb_proj_datum_forward\fP and \fBmb_proj_datum_inverse\fP
+convert the position \fI*lon\fP, \fI*lat\fP (degrees) in place, from WGS84 to
+the datum of \fIpjptr\fP and back. The longitude stays in the range it was
+given in. If a position cannot be converted it is not changed and the
+functions fail with the error MB_ERROR_BAD_PROJECTION.
+
+\---------------------------------------------------------
+.br
+int \fBmb_proj_datum_bounds\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*pjptr\fP,
+ 		bool \fIforward\fP,
+ 		double \fIbounds\fP[4],
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_datum_bounds\fP converts \fIbounds\fP (minimum and
+maximum longitude, minimum and maximum latitude) in place to the bounds of the
+same area in the other datum, from WGS84 if \fIforward\fP is true and to
+WGS84 otherwise. It fails with the error MB_ERROR_BAD_PROJECTION if the area is
+not inside the area of use of the datum. Callers should check this first, because
+\fBPROJ\fP applies unsuitable transformations outside of that area.
 
 \---------------------------------------------------------
 .br

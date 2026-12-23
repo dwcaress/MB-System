@@ -7,6 +7,7 @@
 """Tests for mbgrid command line app."""
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -284,6 +285,129 @@ class MbGridTest(unittest.TestCase):
                                 stderr=subprocess.STDOUT, cwd=tmp)
         self.assertEqual(result.returncode, 9, option)
         self.assertIn('Invalid grid spacing option: ' + option, result.stdout.decode())
+
+  def testProjectionInFeet(self):
+    # a projection in feet (EPSG:2226, California zone 2 in US survey feet) gives the
+    # grids of the same projection in meters (EPSG:26942) with the bounds and the cell
+    # spacing in feet. mbgrid used to take the feet as meters: -E1/1/meters made cells
+    # of 1 foot, and the footprint (-F5, -F6) and CUBE (-F9) algorithms mixed feet
+    # with depths in meters
+    foot = 1200.0 / 3937.0
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--output-format=1']
+    lonlat = ['--bounds=-120.0119/-120.0110/39.2140/39.2154']
+
+    def grid(tmp, epsg, options, root='grid'):
+      # the bounds, cell spacing and values of the grid
+      output = subprocess.check_output(cmd + ['--projection=EPSG:' + epsg, '--output=' + root] + options,
+                                       stderr=subprocess.STDOUT, cwd=tmp).decode()
+      path = os.path.join(tmp, root + '.asc')
+      with open(path) as f:
+        lines = f.read().split('\n')
+      nx, ny = (int(v) for v in lines[2].split())
+      bounds = [float(v) for v in lines[3].split()]
+      spacing = [(bounds[1] - bounds[0]) / (nx - 1), (bounds[3] - bounds[2]) / (ny - 1)]
+      return bounds, spacing, read_ascii_grid(path), output
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      for options in (['--algorithm=1'], ['--algorithm=2'], ['--algorithm=5'], ['--algorithm=6'], ['--algorithm=9'],
+                      ['--algorithm=1', '--shift=10/20'], ['--algorithm=1', '--shift=10/20/2']):
+        options = lonlat + ['--spacing=1/1/meters!'] + options
+        bounds, spacing, meters, _ = grid(tmp, '26942', options)
+        bounds_ft, spacing_ft, feet, output = grid(tmp, '2226', options)
+        self.assertIn('Projection units: US survey feet', output)
+        for i in range(4):
+          self.assertAlmostEqual(bounds_ft[i] * foot, bounds[i], delta=0.001, msg=str(options))
+        for i in range(2):
+          self.assertAlmostEqual(spacing[i], 1.0, delta=0.0001)
+          self.assertAlmostEqual(spacing_ft[i], 1.0 / foot, delta=0.0001)
+        self.assertGreater(sum(1 for v in meters if v < 99990.0), 40, str(options))
+        self.assertEqual(len(feet), len(meters))
+        for m, ft in zip(meters, feet):
+          self.assertAlmostEqual(m, ft, delta=0.02, msg=str(options))
+
+      # feet are the feet of the projection; values without units are meters
+      _, spacing, _, _ = grid(tmp, '2226', lonlat + ['--spacing=3/3/feet!'])
+      self.assertAlmostEqual(spacing[0], 3.0, delta=1.0e-6)
+      _, spacing, _, _ = grid(tmp, '2226', lonlat + ['--spacing=2!'])
+      self.assertAlmostEqual(spacing[0], 2.0 / foot, delta=0.0001)
+
+      # bounds as eastings and northings are in the units of the projection
+      bounds, _, _, _ = grid(tmp, '2226', ['--bounds=7124892/7125158/2210101/2210617', '--spacing=1/1/meters'])
+      for value, expected in zip(bounds, (7124892.0, 7125158.0, 2210101.0, 2210617.0)):
+        self.assertAlmostEqual(value, expected, delta=0.001)
+
+      # LTM in lower case is the same projection; with an origin it used to be refused
+      local, _, _, _ = grid(tmp, '2226', lonlat + ['--spacing=1', '--projection=LTM-120.01/39.21'])
+      lower, _, _, _ = grid(tmp, '2226', lonlat + ['--spacing=1', '--projection=ltm-120.01/39.21'])
+      self.assertEqual(lower, local)
+      self.assertLess(abs(lower[0]), 1000.0)
+
+      # WGS84 given with -J is the same as no -J
+      subprocess.check_output(cmd + lonlat + ['--spacing=1', '--output=geographic'], stderr=subprocess.STDOUT, cwd=tmp)
+      with open(os.path.join(tmp, 'geographic.asc')) as f:
+        geographic = f.read().split('\n')[2:]
+      grid(tmp, '4326', lonlat + ['--spacing=1'])
+      with open(os.path.join(tmp, 'grid.asc')) as f:
+        self.assertEqual(f.read().split('\n')[2:], geographic)
+
+  def testGeographicDatum(self):
+    # a geographic coordinate system in another datum (EPSG:4267, NAD27): the bounds
+    # are in that datum, and the grid has the values of the WGS84 grid of the same area.
+    # The shift was calculated with cs2cs from PROJ: 89 m east and 10 m north
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--spacing=1']
+    wgs84 = ['--bounds=-120.0119/-120.0110/39.2140/39.2154']
+    nad27 = ['--bounds=-120.0108694135/-120.0099693971/39.2140881540/39.2154881571', '--projection=EPSG:4267']
+    wide = ['--bounds=-120.016/-120.007/39.211/39.219', '--spacing=5', '--clip=20', '--algorithm=1']
+    wide27 = ['--bounds=-120.0149694/-120.0059693/39.2110881/39.2190881', '--projection=EPSG:4267',
+              '--spacing=5', '--clip=20', '--algorithm=1']
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(os.path.join(testdata, swath), tmp)
+      with open(os.path.join(tmp, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      def grid(options):
+        output = subprocess.check_output(cmd + options + ['--output-format=1', '--output=grid'],
+                                         stderr=subprocess.STDOUT, cwd=tmp).decode()
+        return read_ascii_grid(os.path.join(tmp, 'grid.asc')), output
+
+      def compare(options, options27, delta, name):
+        values, _ = grid(wgs84 + options)
+        values27, output = grid(nad27 + options27)
+        self.assertIn('Grid projection: EPSG:4267', output)
+        self.assertGreater(sum(1 for v in values if v < 99990.0), 40, name)
+        self.assertEqual(len(values), len(values27))
+        for v, v27 in zip(values, values27):
+          self.assertAlmostEqual(v, v27, delta=delta, msg=name)
+
+      for algorithm in ('1', '2', '6', '9'):
+        options = ['--algorithm=' + algorithm]
+        compare(options, options, 0.01, 'algorithm ' + algorithm)
+
+      # a CUBE predicted surface in either datum
+      for root, options in (('wide', wide), ('wide27', wide27)):
+        subprocess.check_output(cmd + options + ['--output=' + root], stderr=subprocess.STDOUT, cwd=tmp)
+      cube = ['--algorithm=9', '--cube-extractor=predicted']
+      compare(cube + ['--cube-prediction=wide.grd'], cube + ['--cube-prediction=wide27.grd'], 0.1, 'predictions')
+      compare(cube + ['--cube-prediction=wide27.grd'], cube + ['--cube-prediction=wide.grd'], 0.1, 'other predictions')
+
+      # without -R the bounds are those of the data, converted to the datum
+      _, output = grid(['--algorithm=1', '--projection=EPSG:4267'])
+      self.assertGreater(int(re.search(r'Bins set using data: +(\d+)', output).group(1)), 40)
+
+      # an area outside the area of use of the datum is an error (EPSG:4230, European Datum 1950)
+      result = subprocess.run(cmd + wgs84 + ['--algorithm=1', '--projection=EPSG:4230', '--output=refused'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmp)
+      self.assertNotEqual(result.returncode, 0)
+      self.assertIn('not inside the area of use', result.stdout.decode())
 
   def testCubeInvalidOption(self):
     cmd = [self.cmd, '-F9', '--cube-order=4']

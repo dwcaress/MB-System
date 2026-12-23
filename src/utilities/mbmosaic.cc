@@ -1451,6 +1451,32 @@ static void mbmosaic_spacing_units(FILE *outfp, char *units, size_t units_size, 
 }
 
 /*--------------------------------------------------------------------*/
+/* the map projection with eastings and northings in meters whatever the units
+   of the projection, which are meters_per_unit meters long */
+static void mbmosaic_proj_forward(int verbose, void *pjptr, double meters_per_unit, double lon, double lat, double *easting,
+                                  double *northing, int *error) {
+	/* geographic coordinates (no units of length): change of datum */
+	if (meters_per_unit <= 0.0) {
+		*easting = lon;
+		*northing = lat;
+		/* a position without a transformation is placed outside of any grid */
+		if (mb_proj_datum_forward(verbose, pjptr, easting, northing, error) != MB_SUCCESS) {
+			*northing = -91.0;
+			*error = MB_ERROR_NO_ERROR;
+		}
+		return;
+	}
+	mb_proj_forward(verbose, pjptr, lon, lat, easting, northing, error);
+	*easting *= meters_per_unit;
+	*northing *= meters_per_unit;
+}
+
+static void mbmosaic_proj_inverse(int verbose, void *pjptr, double meters_per_unit, double easting, double northing, double *lon,
+                                  double *lat, int *error) {
+	mb_proj_inverse(verbose, pjptr, easting / meters_per_unit, northing / meters_per_unit, lon, lat, error);
+}
+
+/*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
 	int verbose = 0;
@@ -2146,8 +2172,10 @@ int main(int argc, char **argv) {
 	}
 
 	int error = MB_ERROR_NO_ERROR;
+	int memclear_error = MB_ERROR_NO_ERROR;
 
 	/* if bounds not set get bounds of input data */
+	const bool bounds_from_data = !gbndset;
 	if (!gbndset) {
 		int formatread = -1;
 		int formatmakeinf = formatread;
@@ -2215,6 +2243,9 @@ int main(int argc, char **argv) {
 	double reference_lat;
 	mb_path projection_id = "Geographic";
 	bool use_projection = false;
+	bool use_datum = false; /* output in a geographic datum other than WGS84 */
+	double meters_per_unit = 1.0;
+	char projection_units[MB_NAME_LENGTH] = "meters";
 	void *pjptr = nullptr;
 	double obnd[4];
 	double mtodeglon = 0.0;
@@ -2225,6 +2256,38 @@ int main(int argc, char **argv) {
 	/* read the units of the grid spacing */
 	if (set_spacing)
 		mbmosaic_spacing_units(outfp, units, sizeof(units), &dx_set, &dy_set);
+
+	/* a geographic coordinate system given with -J: the grid is in longitude and
+		 latitude as without -J, in the datum of that system if it is not WGS84 */
+	if (projection_pars_f && strlen(projection_pars) > 3 && strncmp(projection_pars, "UTM", 3) != 0
+			&& strncmp(projection_pars, "LTM", 3) != 0 && strncmp(projection_pars, "ltm", 3) != 0) {
+		if (mb_proj_units(verbose, projection_pars, &meters_per_unit, projection_units, &error) == MB_SUCCESS
+				&& meters_per_unit <= 0.0) {
+			projection_pars_f = false;
+			mb_path datum_id = "";
+			if (mb_proj_datum_init(verbose, projection_pars, &pjptr, datum_id, &error) != MB_SUCCESS) {
+				fprintf(outfp, "\nNo transformation from WGS84 to the geographic coordinate system %s is available\n", projection_pars);
+				fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+				mb_memory_clear(verbose, &memclear_error);
+				exit(MB_ERROR_BAD_PARAMETER);
+			}
+			use_datum = pjptr != nullptr;
+			if (use_datum) {
+				snprintf(projection_id, sizeof(projection_id), "%s", datum_id);
+
+				/* bounds taken from the data are in WGS84, those of -R in the output datum */
+				if (bounds_from_data && mb_proj_datum_bounds(verbose, pjptr, true, gbnd, &error) != MB_SUCCESS) {
+					fprintf(outfp, "\nThe data are not inside the area of use of the geographic coordinate system %s\n", projection_id);
+					fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+					mb_memory_clear(verbose, &memclear_error);
+					exit(MB_ERROR_BAD_PARAMETER);
+				}
+			}
+			else
+				meters_per_unit = 1.0;
+		}
+		error = MB_ERROR_NO_ERROR;
+	}
 
 	/* deal with projected gridding */
 	if (projection_pars_f) {
@@ -2249,7 +2312,7 @@ int main(int argc, char **argv) {
 		  double reference_lat;
 		  if (sscanf(projection_pars, "LTM%lf/%lf", &reference_lon, &reference_lat) == 2
 				|| sscanf(projection_pars, "ltm%lf/%lf", &reference_lon, &reference_lat) == 2) {
-			strncpy(projection_id, projection_pars, sizeof(projection_id));
+			snprintf(projection_id, sizeof(projection_id), "LTM%s", &projection_pars[3]);
 		  }
 		  else {
 			reference_lon = 0.5 * (gbnd[0] + gbnd[1]);
@@ -2269,19 +2332,33 @@ int main(int argc, char **argv) {
 			fprintf(outfp, "\nOutput projection %s not found in database\n", projection_id);
 			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
 			error = MB_ERROR_BAD_PARAMETER;
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(error);
+		}
+
+		/* get the units of the projection: all calculations are done with eastings
+		   and northings in meters, and the output grids are in the units of the
+		   projection */
+		if (mb_proj_units(verbose, projection_id, &meters_per_unit, projection_units, &error) != MB_SUCCESS) {
+			fprintf(outfp, "\nOutput projection %s is not a projected coordinate system with units of length\n", projection_id);
+			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+			mb_memory_clear(verbose, &memclear_error);
+			exit(MB_ERROR_BAD_PARAMETER);
 		}
 
 		/* translate lon lat bounds from UTM if required */
 		if (gbnd[0] < -360.0 || gbnd[0] > 360.0 || gbnd[1] < -360.0 || gbnd[1] > 360.0 || gbnd[2] < -90.0 || gbnd[2] > 90.0 ||
 		    gbnd[3] < -90.0 || gbnd[3] > 90.0) {
+			/* bounds given as eastings and northings are in the units of the projection */
+			for (int i = 0; i < 4; i++)
+				gbnd[i] *= meters_per_unit;
+
 			/* first point */
 			double xx = gbnd[0];
 			double yy = gbnd[2];
 			double xlon;
 			double ylat;
-			mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+			mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 			mb_apply_lonflip(verbose, lonflip, &xlon);
 			obnd[0] = xlon;
 			obnd[1] = xlon;
@@ -2291,7 +2368,7 @@ int main(int argc, char **argv) {
 			/* second point */
 			xx = gbnd[1];
 			yy = gbnd[2];
-			mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+			mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 			mb_apply_lonflip(verbose, lonflip, &xlon);
 			obnd[0] = std::min(obnd[0], xlon);
 			obnd[1] = std::max(obnd[1], xlon);
@@ -2301,7 +2378,7 @@ int main(int argc, char **argv) {
 			/* third point */
 			xx = gbnd[0];
 			yy = gbnd[3];
-			mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+			mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 			mb_apply_lonflip(verbose, lonflip, &xlon);
 			obnd[0] = std::min(obnd[0], xlon);
 			obnd[1] = std::max(obnd[1], xlon);
@@ -2311,7 +2388,7 @@ int main(int argc, char **argv) {
 			/* fourth point */
 			xx = gbnd[1];
 			yy = gbnd[3];
-			mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+			mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 			mb_apply_lonflip(verbose, lonflip, &xlon);
 			obnd[0] = std::min(obnd[0], xlon);
 			obnd[1] = std::max(obnd[1], xlon);
@@ -2332,7 +2409,7 @@ int main(int argc, char **argv) {
 			double ylat = obnd[2];
 			double xx;
 			double yy;
-			mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+			mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
 			gbnd[0] = xx;
 			gbnd[1] = xx;
 			gbnd[2] = yy;
@@ -2341,7 +2418,7 @@ int main(int argc, char **argv) {
 			/* second point */
 			xlon = obnd[1];
 			ylat = obnd[2];
-			mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+			mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
 			gbnd[0] = std::min(gbnd[0], xx);
 			gbnd[1] = std::max(gbnd[1], xx);
 			gbnd[2] = std::min(gbnd[2], yy);
@@ -2350,7 +2427,7 @@ int main(int argc, char **argv) {
 			/* third point */
 			xlon = obnd[0];
 			ylat = obnd[3];
-			mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+			mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
 			gbnd[0] = std::min(gbnd[0], xx);
 			gbnd[1] = std::max(gbnd[1], xx);
 			gbnd[2] = std::min(gbnd[2], yy);
@@ -2359,14 +2436,14 @@ int main(int argc, char **argv) {
 			/* fourth point */
 			xlon = obnd[1];
 			ylat = obnd[3];
-			mb_proj_forward(verbose, pjptr, xlon, ylat, &xx, &yy, &error);
+			mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, xlon, ylat, &xx, &yy, &error);
 			gbnd[0] = std::min(gbnd[0], xx);
 			gbnd[1] = std::max(gbnd[1], xx);
 			gbnd[2] = std::min(gbnd[2], yy);
 			gbnd[3] = std::max(gbnd[3], yy);
 		}
 
-		/* calculate grid properties: projected coordinates are in meters, so the
+		/* calculate grid properties: projected coordinates are used in meters, so the
 		   spacing is converted to meters, angles with the lengths of a degree of
 		   longitude and of latitude at the central latitude of the grid */
 		if (set_spacing) {
@@ -2375,8 +2452,11 @@ int main(int argc, char **argv) {
 				dy_set = 1000.0 * dy_set;
 			}
 			else if (strcmp(units, "feet") == 0) {
-				dx_set = 0.3048 * dx_set;
-				dy_set = 0.3048 * dy_set;
+				/* the foot of a projection in feet (e.g. the US survey foot), or
+				   else the international foot */
+				const double foot = meters_per_unit > 0.304 && meters_per_unit < 0.306 ? meters_per_unit : 0.3048;
+				dx_set = foot * dx_set;
+				dy_set = foot * dy_set;
 			}
 			else if (strcmp(units, "meters") != 0) {
 				double mtodeglon_center;
@@ -2474,8 +2554,8 @@ int main(int argc, char **argv) {
 	}
 
 	/* calculate other grid properties */
-	const double dx = (gbnd[1] - gbnd[0]) / (xdim - 1);
-	const double dy = (gbnd[3] - gbnd[2]) / (ydim - 1);
+	double dx = (gbnd[1] - gbnd[0]) / (xdim - 1);
+	double dy = (gbnd[3] - gbnd[2]) / (ydim - 1);
 	const double gaussian_factor = 4.0 / (scale * scale * dx * dy);
 	int offx = 0;
 	int offy = 0;
@@ -2509,6 +2589,13 @@ int main(int argc, char **argv) {
 		bounds[1] = wbnd[1];
 		bounds[2] = wbnd[2];
 		bounds[3] = wbnd[3];
+			/* the data are selected in WGS84 */
+		if (use_datum && mb_proj_datum_bounds(verbose, pjptr, false, bounds, &error) != MB_SUCCESS) {
+			fprintf(outfp, "\nThe grid is not inside the area of use of the geographic coordinate system %s\n", projection_id);
+			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
+			mb_memory_clear(verbose, &memclear_error);
+			exit(MB_ERROR_BAD_PARAMETER);
+		}
 	}
 	/* get min max of lon lat for data input from projected bounds */
 	else {
@@ -2517,7 +2604,7 @@ int main(int argc, char **argv) {
 		double yy = wbnd[2] - (wbnd[3] - wbnd[2]);
 		double xlon;
 		double ylat;
-		mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+		mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 		mb_apply_lonflip(verbose, lonflip, &xlon);
 		bounds[0] = xlon;
 		bounds[1] = xlon;
@@ -2527,7 +2614,7 @@ int main(int argc, char **argv) {
 		/* do second point */
 		xx = wbnd[0] + (wbnd[1] - wbnd[0]);
 		yy = wbnd[2] - (wbnd[3] - wbnd[2]);
-		mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+		mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 		mb_apply_lonflip(verbose, lonflip, &xlon);
 		bounds[0] = std::min(bounds[0], xlon);
 		bounds[1] = std::max(bounds[1], xlon);
@@ -2537,7 +2624,7 @@ int main(int argc, char **argv) {
 		/* do third point */
 		xx = wbnd[0] - (wbnd[1] - wbnd[0]);
 		yy = wbnd[2] + (wbnd[3] - wbnd[2]);
-		mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+		mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 		mb_apply_lonflip(verbose, lonflip, &xlon);
 		bounds[0] = std::min(bounds[0], xlon);
 		bounds[1] = std::max(bounds[1], xlon);
@@ -2547,7 +2634,7 @@ int main(int argc, char **argv) {
 		/* do fourth point */
 		xx = wbnd[0] + (wbnd[1] - wbnd[0]);
 		yy = wbnd[2] + (wbnd[3] - wbnd[2]);
-		mb_proj_inverse(verbose, pjptr, xx, yy, &xlon, &ylat, &error);
+		mbmosaic_proj_inverse(verbose, pjptr, meters_per_unit, xx, yy, &xlon, &ylat, &error);
 		mb_apply_lonflip(verbose, lonflip, &xlon);
 		bounds[0] = std::min(bounds[0], xlon);
 		bounds[1] = std::max(bounds[1], xlon);
@@ -2592,7 +2679,7 @@ int main(int argc, char **argv) {
 			error = MB_ERROR_OPEN_FAIL;
 			fprintf(stderr, "\nUnable to Open Angle Weights File <%s> for reading\n", pfile);
 			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(MB_ERROR_OPEN_FAIL);
 		}
 		n_priority_angle = 0;
@@ -2616,7 +2703,7 @@ int main(int argc, char **argv) {
 			mb_error(verbose, error, &message);
 			fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", message);
 			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(error);
 		}
 
@@ -2626,7 +2713,7 @@ int main(int argc, char **argv) {
 			error = MB_ERROR_OPEN_FAIL;
 			fprintf(stderr, "\nUnable to Open Angle Weights File <%s> for reading\n", pfile);
 			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(MB_ERROR_OPEN_FAIL);
 		}
 		n_priority_angle = 0;
@@ -2650,7 +2737,7 @@ int main(int argc, char **argv) {
 			mb_error(verbose, error, &message);
 			fprintf(stderr, "\nMBIO Error loading topography grid: %s\n%s\n", topogridfile, message);
 			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(error);
 		}
 	}
@@ -2680,12 +2767,14 @@ int main(int argc, char **argv) {
 		fprintf(outfp, "Grid projection: %s\n", projection_id);
 		if (use_projection) {
 			fprintf(outfp, "Projection ID: %s\n", projection_id);
+			if (meters_per_unit != 1.0)
+				fprintf(outfp, "Projection units: %s (%.12g m)\n", projection_units, meters_per_unit);
 		}
 		fprintf(outfp, "Grid dimensions: %d %d\n", xdim, ydim);
 		fprintf(outfp, "Grid bounds:\n");
 		if (use_projection) {
-			fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", gbnd[0], gbnd[1]);
-			fprintf(outfp, "  Northings: %9.4f %9.4f\n", gbnd[2], gbnd[3]);
+			fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", gbnd[0] / meters_per_unit, gbnd[1] / meters_per_unit);
+			fprintf(outfp, "  Northings: %9.4f %9.4f\n", gbnd[2] / meters_per_unit, gbnd[3] / meters_per_unit);
 			fprintf(outfp, "  Longitude: %9.4f %9.4f\n", obnd[0], obnd[1]);
 			fprintf(outfp, "  Latitude:  %9.4f %9.4f\n", obnd[2], obnd[3]);
 		}
@@ -2698,10 +2787,14 @@ int main(int argc, char **argv) {
 		fprintf(outfp, "Working grid dimensions: %d %d\n", gxdim, gydim);
 		if (use_projection) {
 			fprintf(outfp, "Working Grid bounds:\n");
-			fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", wbnd[0], wbnd[1]);
-			fprintf(outfp, "  Northings: %9.4f %9.4f\n", wbnd[2], wbnd[3]);
-			fprintf(outfp, "Easting interval:  %f %s\n", dx, units);
-			fprintf(outfp, "Northing interval: %f %s\n", dy, units);
+			fprintf(outfp, "  Eastings:  %9.4f %9.4f\n", wbnd[0] / meters_per_unit, wbnd[1] / meters_per_unit);
+			fprintf(outfp, "  Northings: %9.4f %9.4f\n", wbnd[2] / meters_per_unit, wbnd[3] / meters_per_unit);
+			fprintf(outfp, "Easting interval:  %f meters\n", dx);
+			fprintf(outfp, "Northing interval: %f meters\n", dy);
+			if (meters_per_unit != 1.0) {
+				fprintf(outfp, "Output Easting interval:  %f %s\n", dx / meters_per_unit, projection_units);
+				fprintf(outfp, "Output Northing interval: %f %s\n", dy / meters_per_unit, projection_units);
+			}
 			if (set_spacing) {
 				fprintf(outfp, "Specified Easting interval:  %f %s\n", dx_set, units);
 				fprintf(outfp, "Specified Northing interval: %f %s\n", dy_set, units);
@@ -2847,7 +2940,7 @@ int main(int argc, char **argv) {
 		mb_error(verbose, error, &message);
 		fprintf(outfp, "\nMBIO Error allocating data arrays:\n%s\n", message);
 		fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-		mb_memory_clear(verbose, &error);
+		mb_memory_clear(verbose, &memclear_error);
 		exit(MB_ERROR_MEMORY_FAIL);
 	}
 
@@ -2978,7 +3071,7 @@ int main(int argc, char **argv) {
 		if (mb_datalist_open(verbose, &datalist, filelist, look_processed, &error) != MB_SUCCESS) {
 			fprintf(outfp, "\nUnable to open data list file: %s\n", filelist);
 			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(MB_ERROR_OPEN_FAIL);
 		}
 		int pstatus;
@@ -3045,7 +3138,7 @@ int main(int argc, char **argv) {
 						fprintf(outfp, "\nMBIO Error returned from function <mb_read_init_altnav>:\n%s\n", message);
 						fprintf(outfp, "\nMultibeam File <%s> not initialized for reading\n", file);
 						fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-						mb_memory_clear(verbose, &error);
+						mb_memory_clear(verbose, &memclear_error);
 						exit(error);
 					}
 
@@ -3127,7 +3220,7 @@ int main(int argc, char **argv) {
 						mb_error(verbose, error, &message);
 						fprintf(outfp, "\nMBIO Error allocating data arrays:\n%s\n", message);
 						fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-						mb_memory_clear(verbose, &error);
+						mb_memory_clear(verbose, &memclear_error);
 						exit(error);
 					}
 
@@ -3216,13 +3309,13 @@ int main(int argc, char **argv) {
 									mbmosaic_get_beamslopes(verbose, beams_bath, beamflag, bath, bathacrosstrack, slopes, &error);
 
 								/* reproject beam positions if necessary */
-								if (use_projection) {
+								if (use_projection || use_datum) {
 									for (int ib = 0; ib < beams_amp; ib++)
 										if (mb_beam_ok(beamflag[ib])) {
-											mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+											mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
 											                &error);
 											for (int j = 0; j < 4; j++) {
-												mb_proj_forward(verbose, pjptr, footprints[ib].x[j], footprints[ib].y[j],
+												mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, footprints[ib].x[j], footprints[ib].y[j],
 												                &footprints[ib].x[j], &footprints[ib].y[j], &error);
 											}
 										}
@@ -3412,12 +3505,12 @@ int main(int argc, char **argv) {
 								                          gangles, priorities, &error);
 
 								/* reproject pixel positions if necessary */
-								if (use_projection) {
+								if (use_projection || use_datum) {
 									for (int ib = 0; ib < pixels_ss; ib++)
 										if (ss[ib] > MB_SIDESCAN_NULL) {
-											mb_proj_forward(verbose, pjptr, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
+											mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
 											for (int j = 0; j < 4; j++) {
-												mb_proj_forward(verbose, pjptr, footprints[ib].x[j], footprints[ib].y[j],
+												mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, footprints[ib].x[j], footprints[ib].y[j],
 												                &footprints[ib].x[j], &footprints[ib].y[j], &error);
 											}
 										}
@@ -3576,7 +3669,7 @@ int main(int argc, char **argv) {
 			error = MB_ERROR_OPEN_FAIL;
 			fprintf(outfp, "\nUnable to open data list file: %s\n", filelist);
 			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(MB_ERROR_OPEN_FAIL);
 		}
 		int pstatus;
@@ -3643,7 +3736,7 @@ int main(int argc, char **argv) {
 						fprintf(outfp, "\nMBIO Error returned from function <mb_read_init_altnav>:\n%s\n", message);
 						fprintf(outfp, "\nMultibeam File <%s> not initialized for reading\n", file);
 						fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-						mb_memory_clear(verbose, &error);
+						mb_memory_clear(verbose, &memclear_error);
 						exit(error);
 					}
 
@@ -3725,7 +3818,7 @@ int main(int argc, char **argv) {
 						mb_error(verbose, error, &message);
 						fprintf(outfp, "\nMBIO Error allocating data arrays:\n%s\n", message);
 						fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-						mb_memory_clear(verbose, &error);
+						mb_memory_clear(verbose, &memclear_error);
 						exit(error);
 					}
 
@@ -3814,13 +3907,13 @@ int main(int argc, char **argv) {
 									mbmosaic_get_beamslopes(verbose, beams_bath, beamflag, bath, bathacrosstrack, slopes, &error);
 
 								/* reproject beam positions if necessary */
-								if (use_projection) {
+								if (use_projection || use_datum) {
 									for (int ib = 0; ib < beams_amp; ib++)
 										if (mb_beam_ok(beamflag[ib])) {
-											mb_proj_forward(verbose, pjptr, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
+											mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, bathlon[ib], bathlat[ib], &bathlon[ib], &bathlat[ib],
 											                &error);
 											for (int j = 0; j < 4; j++) {
-												mb_proj_forward(verbose, pjptr, footprints[ib].x[j], footprints[ib].y[j],
+												mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, footprints[ib].x[j], footprints[ib].y[j],
 												                &footprints[ib].x[j], &footprints[ib].y[j], &error);
 											}
 										}
@@ -4023,12 +4116,12 @@ int main(int argc, char **argv) {
 								                          gangles, priorities, &error);
 
 								/* reproject pixel positions if necessary */
-								if (use_projection) {
+								if (use_projection || use_datum) {
 									for (int ib = 0; ib < pixels_ss; ib++)
 										if (ss[ib] > MB_SIDESCAN_NULL) {
-											mb_proj_forward(verbose, pjptr, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
+											mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, sslon[ib], sslat[ib], &sslon[ib], &sslat[ib], &error);
 											for (int j = 0; j < 4; j++) {
-												mb_proj_forward(verbose, pjptr, footprints[ib].x[j], footprints[ib].y[j],
+												mbmosaic_proj_forward(verbose, pjptr, meters_per_unit, footprints[ib].x[j], footprints[ib].y[j],
 												                &footprints[ib].x[j], &footprints[ib].y[j], &error);
 											}
 										}
@@ -4219,7 +4312,7 @@ int main(int argc, char **argv) {
 			fprintf(outfp, "The spline interpolation takes at most %d points (filled cells and border points);\n"
 			               "use larger cells or leave out -C\n", MBMOSAIC_ZGRID_POINTS_MAX);
 			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(MB_ERROR_BAD_PARAMETER);
 		}
 		int ndata = (int)npoints;
@@ -4239,7 +4332,7 @@ int main(int argc, char **argv) {
 			mb_error(verbose, MB_ERROR_MEMORY_FAIL, &message);
 			fprintf(outfp, "\nMBIO Error allocating interpolation work arrays:\n%s\n", message);
 			fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(MB_ERROR_MEMORY_FAIL);
 		}
 		memset((char *)sgrid, 0, gxdim * gydim * sizeof(float));
@@ -4575,8 +4668,8 @@ int main(int argc, char **argv) {
 
 	/* set plot label strings */
 	if (use_projection) {
-		snprintf(xlabel, sizeof(xlabel), "Easting (%s)", units);
-		snprintf(ylabel, sizeof(ylabel), "Northing (%s)", units);
+		snprintf(xlabel, sizeof(xlabel), "Easting (%s)", projection_units);
+		snprintf(ylabel, sizeof(ylabel), "Northing (%s)", projection_units);
 	}
 	else {
 		strcpy(xlabel, "Longitude");
@@ -4626,6 +4719,14 @@ int main(int argc, char **argv) {
 		strcpy(title, "Slope Grid");
 	}
 
+	/* convert projected bounds and cell sizes from meters to the units of the projection */
+	if (use_projection) {
+		for (int i = 0; i < 4; i++)
+			gbnd[i] /= meters_per_unit;
+		dx /= meters_per_unit;
+		dy /= meters_per_unit;
+	}
+
 	/* write first output file */
 	if (verbose > 0)
 		fprintf(outfp, "\nOutputting results...\n");
@@ -4670,7 +4771,7 @@ int main(int argc, char **argv) {
 		mb_error(verbose, error, &message);
 		fprintf(stderr, "\nError writing output file: %s\n%s\n", ofile, message);
 		fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-		mb_memory_clear(verbose, &error);
+		mb_memory_clear(verbose, &memclear_error);
 		exit(error);
 	}
 
@@ -4718,7 +4819,7 @@ int main(int argc, char **argv) {
 			mb_error(verbose, error, &message);
 			fprintf(stderr, "\nError writing output file: %s\n%s\n", ofile, message);
 			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(error);
 		}
 
@@ -4765,7 +4866,7 @@ int main(int argc, char **argv) {
 			mb_error(verbose, error, &message);
 			fprintf(stderr, "\nError writing output file: %s\n%s\n", ofile, message);
 			fprintf(stderr, "\nProgram <%s> Terminated\n", program_name);
-			mb_memory_clear(verbose, &error);
+			mb_memory_clear(verbose, &memclear_error);
 			exit(error);
 		}
 	}
@@ -4801,7 +4902,7 @@ int main(int argc, char **argv) {
 		mb_freed(verbose, __FILE__, __LINE__, (void **)&priority_angle_priority, &error);
 	}
 
-	if (use_projection) {
+	if (use_projection || use_datum) {
 		/* proj_status = */ mb_proj_free(verbose, &(pjptr), &error);
 	}
 

@@ -113,7 +113,7 @@ By default, \fBmbmosaic\fP generates mosaics in Geographic coordinates,
 meaning that position is defined in longitude and latitude using
 the WGS84 horizontal datum. The \fB\-J\fP option can be used to specify
 an alternate, projected coordinate system (PCS). When a PCS is used,
-position will be defined in eastings and northings (meters) relative
+position will be defined in eastings and northings (usually in meters) relative
 to the origin of the particular PCS. Universal Transverse Mercator
 is the most commonly used PCS in the oceanographic community, but
 \fBmbmosaic\fP supports a large number of other PCS as well. A list of
@@ -292,8 +292,8 @@ called "root_num.grd.cmd" and "root_sd.grd.cmd" are also output
 if the grids are in a \fBGMT\fP grid format.
 
 The \fB\-J\fP option can be used to specify grids in UTM eastings
-and northings (meters) rather than in geographic coordinates
-(longitude and latitude degrees).
+and northings (meters) or in other projected coordinates, rather than
+in geographic coordinates (longitude and latitude degrees).
 
 .SH MB-SYSTEM AUTHORSHIP
 David W. Caress
@@ -399,10 +399,16 @@ For a geographic grid, spacing values not in degrees are converted to
 degrees using the lengths of a degree of longitude and of a degree of
 latitude at the central latitude of the grid. For a projected grid,
 spacing values are converted to meters, angles with the same lengths of
-a degree. \fBmbmosaic\fP takes projected coordinates to be in meters, as
-they are in UTM. For a projection with coordinates in feet (some US State
-Plane systems, for example), give the spacing without units, in feet; it
-is then used as it is (the axis names of the grid still say meters).
+a degree. This holds whatever the units of the projection: values without
+units are always in meters. If the coordinates of the projection are not
+in meters (some US State Plane systems use feet, for example EPSG:3452),
+the calculations are still done in meters, and the bounds and the cell
+spacing of the output grid are then converted to the units of the
+projection, which are also named in the axis names of the grid: with such a
+projection \fB\-E\fP\fI3/3/feet!\fP gives cells of 3 feet, and
+\fB\-E\fP\fI1/1/meters!\fP cells of 1 m, or 3.280833 feet.
+"feet" are the feet of the projection if it is in feet (often US survey
+feet, 0.3048006 m), and otherwise international feet (0.3048 m).
 By default, the grid spacing is calculated from
 the grid bounds and the grid dimensions. When the user
 uses the \fB\-E\fP option to set the cell spacings, the
@@ -559,7 +565,7 @@ meaning that position is defined in longitude and latitude using
 the WGS84 geographic coordinate system.
 The \fB\-J\fP option can be used to specify
 an alternate, projected coordinate system (PCS). When a PCS is used,
-position will be defined in eastings and northings (meters) relative
+position will be defined in eastings and northings (usually in meters) relative
 to the origin of the particular PCS. Universal Transverse Mercator
 is the most commonly used PCS in the oceanographic community, but
 \fBmbmosaic\fP supports a large number of other PCS's as well.
@@ -584,6 +590,22 @@ or \fB\-J\fP\fIepsg32612\fP.
 When the projected coordinate system is fully specified
 by the \fB\-J\fP option, then the grid bounds may be specified using
 \fB\-R\fP in either longitude and latitude or in eastings and northings.
+Eastings and northings are given in the units of the projected coordinate
+system, which are feet for some US State Plane systems.
+
+If \fIprojection\fP is a geographic coordinate system (e.g. EPSG:4326),
+the grid is in longitude and latitude, as without \fB\-J\fP. The
+navigation of the input data is taken to be in the WGS84 datum. If the
+system has another datum (e.g. EPSG:4267 for NAD27 or EPSG:4269 for NAD83),
+the positions are converted to it with the transformation that \fBPROJ\fP
+selects for the area, bounds given with \fB\-R\fP are in that datum, and the
+system is named in the grid remark (e.g. "Projection: EPSG:4267").
+Such a transformation is typically accurate to a few meters, and for some
+datums (e.g. EPSG:6318, NAD83(2011)) \fBPROJ\fP defines no shift from WGS84.
+The program stops with an error if the grid is not inside the area of use of
+the system. Other \fBMB-System\fP programs treat the positions of
+geographic grids as WGS84, so a grid in another datum is displaced
+from the swath data there, by up to hundreds of meters for older datums.
 
 Alternatively, one may indicate a UTM projection without specifying the
 zone by using \fB\-J\fP\fIU\fP. In this case, the
@@ -695,6 +717,8 @@ the footprint of each amplitude or sidescan value on the seafloor. If
 this option is used, the acrosstrack distance versus grazing angle table
 used to position and size the beam or pixel footprints is derived from
 the specified topography grid rather than from a flat bottom assumption.
+The topography grid must be geographic in the WGS84 datum, whatever the
+coordinate system of the mosaic.
 By default, no topography grid is used.
 .TP
 .B \-\-directional\-priority=bearing/factor[/mode] \-Ubearing/factor[/mode]

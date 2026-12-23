@@ -349,6 +349,93 @@ class MbmosaicTest(unittest.TestCase):
         self.assertEqual(result.returncode, 9, option)
         self.assertIn('Invalid grid spacing option: ' + option, result.stdout.decode())
 
+  def testProjectionInFeet(self):
+    # a projection in feet (EPSG:2226, California zone 2 in US survey feet) gives the
+    # mosaics of the same projection in meters (EPSG:26942) with the bounds and the
+    # cell spacing in feet; mbmosaic used to take the feet as meters, so that
+    # -E1/1/meters made cells of 1 foot
+    foot = 1200.0 / 3937.0
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
+    swath = 'tahoe_98_134.0.em1000.mb51'
+    cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--grid-format=1']
+    lonlat = ['--bounds=-120.0119/-120.0110/39.2140/39.2154']
+
+    def mosaic(tmpdir, epsg, options):
+      # the bounds, cell spacing and values of the mosaic
+      output = subprocess.check_output(cmd + ['--projection=EPSG:' + epsg, '--output=grid'] + options,
+                                       stderr=subprocess.STDOUT, cwd=tmpdir).decode()
+      with open(os.path.join(tmpdir, 'grid.asc')) as asc:
+        lines = asc.read().split('\n')
+      nx, ny = (int(v) for v in lines[2].split())
+      bounds = [float(v) for v in lines[3].split()]
+      values = [float(v) for line in lines[4:] for v in line.split()]
+      spacing = [(bounds[1] - bounds[0]) / (nx - 1), (bounds[3] - bounds[2]) / (ny - 1)]
+      return bounds, spacing, values, output
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 51\n')
+
+      for datatype in ('3', '4'):
+        options = lonlat + ['--data-type=' + datatype, '--grid-spacing=1/1/meters!']
+        bounds, spacing, meters, _ = mosaic(tmpdir, '26942', options)
+        bounds_ft, spacing_ft, feet, output = mosaic(tmpdir, '2226', options)
+        self.assertIn('Projection units: US survey feet', output)
+        for i in range(4):
+          self.assertAlmostEqual(bounds_ft[i] * foot, bounds[i], delta=0.001)
+        for i in range(2):
+          self.assertAlmostEqual(spacing[i], 1.0, delta=0.0001)
+          self.assertAlmostEqual(spacing_ft[i], 1.0 / foot, delta=0.0001)
+        self.assertGreater(sum(1 for v in meters if v < 99990.0), 40)
+        self.assertEqual(len(feet), len(meters))
+        for m, ft in zip(meters, feet):
+          self.assertAlmostEqual(m, ft, delta=0.01)
+
+      # feet are the feet of the projection
+      _, spacing, _, _ = mosaic(tmpdir, '2226', lonlat + ['--data-type=4', '--grid-spacing=3/3/feet!'])
+      self.assertAlmostEqual(spacing[0], 3.0, delta=1.0e-6)
+
+      # LTM in lower case is the same projection; with an origin it used to be refused
+      upper = mosaic(tmpdir, '2226', lonlat + ['--data-type=4', '--grid-spacing=1', '--projection=LTM-120.01/39.21'])
+      lower = mosaic(tmpdir, '2226', lonlat + ['--data-type=4', '--grid-spacing=1', '--projection=ltm-120.01/39.21'])
+      self.assertEqual(lower[:3], upper[:3])
+
+      # an unknown projection is an error; the exit status used to be 0
+      result = subprocess.run(cmd + lonlat + ['--projection=EPSG:99999', '--grid-spacing=1', '--output=refused'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmpdir)
+      self.assertEqual(result.returncode, 12)
+      self.assertIn('not found in database', result.stdout.decode())
+
+      # WGS84 given with -J is the same as no -J
+      options = lonlat + ['--data-type=4', '--grid-spacing=1']
+      subprocess.check_output(cmd + options + ['--output=geographic'], stderr=subprocess.STDOUT, cwd=tmpdir)
+      with open(os.path.join(tmpdir, 'geographic.asc')) as asc:
+        geographic = asc.read().split('\n')[2:]
+      mosaic(tmpdir, '4326', options)
+      with open(os.path.join(tmpdir, 'grid.asc')) as asc:
+        self.assertEqual(asc.read().split('\n')[2:], geographic)
+
+      # in another datum (EPSG:4267, NAD27) the bounds are in that datum, and the mosaic
+      # has the values of the WGS84 mosaic of the same area. The shift was calculated with
+      # cs2cs from PROJ: 89 m east and 10 m north
+      for datatype in ('3', '4'):
+        options = ['--data-type=' + datatype, '--grid-spacing=1']
+        _, _, values, _ = mosaic(tmpdir, '4326', lonlat + options)
+        _, _, values27, output = mosaic(tmpdir, '4267', options +
+                                        ['--bounds=-120.0108694135/-120.0099693971/39.2140881540/39.2154881571'])
+        self.assertIn('Grid projection: EPSG:4267', output)
+        self.assertGreater(sum(1 for v in values if v < 99990.0), 40)
+        self.assertEqual(len(values), len(values27))
+        for v, v27 in zip(values, values27):
+          self.assertAlmostEqual(v, v27, delta=0.01)
+
+      # an area outside the area of use of the datum is an error (EPSG:4230, European Datum 1950)
+      result = subprocess.run(cmd + lonlat + ['--projection=EPSG:4230', '--grid-spacing=1', '--output=refused'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmpdir)
+      self.assertNotEqual(result.returncode, 0)
+      self.assertIn('not inside the area of use', result.stdout.decode())
+
 
 if __name__ == '__main__':
   unittest.main()
