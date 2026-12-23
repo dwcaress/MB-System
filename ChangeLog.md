@@ -282,6 +282,32 @@ projection with an origin given in lower case (e.g. -Jltm-120/39) is no longer r
 mbmosaic now returns a nonzero exit status when it stops because of an error; in many
 cases, such as an unknown projection, it returned 0.
 
+Library mbview-qt and programs mbgrdviz-qt, mbeditviz-qt and mbnavadjust-qt
+(src/mbview-qt, src/mbview): large grids now open faster, because their projection and
+slopes are calculated on several cores; with 12 cores, a grid of 79 million nodes opens
+in 2.6 s instead of 11.3 s. Part of the cores is left free for other programs, and the
+results are unchanged. The Motif programs still use one core. Contributed by Christian
+Ferreira.
+
+Program mbeditviz-qt (src/mbeditviz/mbeditviz\_prog.c): the soundings are also projected
+on several cores when gridding, which shortens the wait with many swath files. The
+results are unchanged. Contributed by Christian Ferreira.
+
+MBIO library (src/mbio/mb\_proj.c, src/man/man3/mbio.3): added functions mb\_proj\_copy()
+and mb\_proj\_copy\_free(), which make and free copies of a projection for use by several
+threads. Contributed by Christian Ferreira.
+
+Library mbview-qt and programs mbgrdviz-qt and mbeditviz-qt (src/mbview-qt): the
+projections of a map are now set up as soon as it opens, not at its first drawing.
+Before, View > Draped Navigation in mbeditviz-qt could show no tracks for some or all
+swath files, and sites or route points added right after a map opened could be refused.
+The message window shown during long work now shows its first text at once; it often
+stayed empty. Contributed by Christian Ferreira.
+
+Tests (test/gsf, test/utilities, test/python): 40 test cases that were always skipped on
+Windows, because programs were looked for without .exe, now run there. Contributed by
+Christian Ferreira.
+
 The above work was done with the assistance of the AI coding assistants Claude Opus 5.5
 (Anthropic, model claude-opus-5-5) and Claude Opus 5.6 (Anthropic, model
 claude-opus-5-6), operating as Claude Code under developer supervision and review.
