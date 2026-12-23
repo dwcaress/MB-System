@@ -3577,8 +3577,6 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
   struct stat file_status;
   int fstat;
   bool file_ok;
-  bool rawspecified = false;
-  bool processedspecified = false;
   int istart;
 
   /* loop over reading from datalist_ptr */
@@ -3622,6 +3620,10 @@ int mb_datalist_read2(int verbose, void *datalist_ptr, int *pstatus, char *path,
 
           /* get filename */
           else if (buffer[0] != '#') {
+            /* a prefix applies only to the entry it is on */
+            bool rawspecified = false;
+            bool processedspecified = false;
+
             /* check for R: and P: prefixes on paths. If either prefix is found,
                 then the file path is for a raw file, and the R: or P: indicates
                 whether the raw or processed file should be used. These prefixes
@@ -3860,9 +3862,6 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
   struct stat file_status;
   int fstat;
   bool file_ok;
-  bool rawspecified = false;
-  bool processedspecified = false;
-  bool altnavspecified = false;
   int istart;
 
   *astatus = MB_ALTNAV_NONE;
@@ -3915,6 +3914,12 @@ int mb_datalist_read3(int verbose, void *datalist_ptr,
 
           /* get filename */
           else if (buffer[0] != '#') {
+            /* a prefix and its alternate navigation apply only to the entry they are on */
+            bool rawspecified = false;
+            bool processedspecified = false;
+            bool altnavspecified = false;
+            *astatus = MB_ALTNAV_NONE;
+
             /* check for R: and P: prefixes on paths. If either prefix is found,
                 then the file path is for a raw file, and the R: or P: indicates
                 whether the raw or processed file should be used. These prefixes
