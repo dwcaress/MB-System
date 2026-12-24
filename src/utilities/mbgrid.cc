@@ -626,6 +626,28 @@ static void mbgrid_proj_inverse(int verbose, void *pjptr, double meters_per_unit
 }
 
 /*--------------------------------------------------------------------*/
+/*
+ * warn if the PROJ library lacks files for the best conversion between WGS84 and
+ * a coordinate system in an area, but not twice in a row with the same text
+ */
+static void mbgrid_missing_files(int verbose, char *projection, void *pjptr, double bounds[4]) {
+  static char message_last[MB_COMMENT_MAXLINE] = "";
+  char message[MB_COMMENT_MAXLINE] = "";
+  int error = MB_ERROR_NO_ERROR;
+  mb_proj_missing_files(verbose, projection, pjptr, bounds, message, &error);
+  if (strlen(message) > 0 && strcmp(message, message_last) != 0)
+    fprintf(outfp, "\n%s", message);
+  strcpy(message_last, message);
+}
+
+/* change of datum with that warning, which comes first if the change fails */
+static int mbgrid_datum_init(int verbose, char *datum, double bounds[4], void **pjptr, char *datum_id, int *error) {
+  const int status = mb_proj_datum_init(verbose, datum, pjptr, datum_id, error);
+  mbgrid_missing_files(verbose, datum, *pjptr, bounds);
+  return (status);
+}
+
+/*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
   int verbose = 0;
@@ -1461,7 +1483,7 @@ int main(int argc, char **argv) {
         && meters_per_unit <= 0.0) {
       projection_pars_f = false;
       mb_path datum_id = "";
-      if (mb_proj_datum_init(verbose, projection_pars, &pjptr, datum_id, &error) != MB_SUCCESS) {
+      if (mbgrid_datum_init(verbose, projection_pars, gbnd, &pjptr, datum_id, &error) != MB_SUCCESS) {
         fprintf(outfp, "\nNo transformation from WGS84 to the geographic coordinate system %s is available\n", projection_pars);
         fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
         mb_memory_clear(verbose, &memclear_error);
@@ -1634,6 +1656,8 @@ int main(int argc, char **argv) {
       gbnd[2] = std::min(gbnd[2], yy);
       gbnd[3] = std::max(gbnd[3], yy);
     }
+
+    mbgrid_missing_files(verbose, projection_id, pjptr, obnd);
 
     /* get local scaling of lon lat */
     mb_coor_scale(verbose, 0.5 * (obnd[2] + obnd[3]), &mtodeglon, &mtodeglat);
@@ -2356,7 +2380,7 @@ int main(int argc, char **argv) {
       if (strncmp(bg_projection_id, "EPSG:", 5) == 0) {
         int bg_error = MB_ERROR_NO_ERROR;
         mb_path bg_datum_id = "";
-        if (mb_proj_datum_init(verbose, bg_projection_id, &bg_pjptr, bg_datum_id, &bg_error) != MB_SUCCESS) {
+        if (mbgrid_datum_init(verbose, bg_projection_id, bounds, &bg_pjptr, bg_datum_id, &bg_error) != MB_SUCCESS) {
           fprintf(outfp, "\nNo transformation from the coordinate system %s of the background grid %s is available\n",
                   bg_projection_id, backgroundfile);
           fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
@@ -2386,10 +2410,12 @@ int main(int argc, char **argv) {
         }
         /* a geographic coordinate system needs no projection */
         bg_projected = bg_meters_per_unit > 0.0;
-        if (!bg_projected) {
+        if (bg_projected)
+          mbgrid_missing_files(verbose, bg_projection_id, bg_pjptr, bounds);
+        else {
           mb_proj_free(verbose, &bg_pjptr, &bg_error);
           mb_path bg_datum_id = "";
-          if (mb_proj_datum_init(verbose, bg_projection_id, &bg_pjptr, bg_datum_id, &bg_error) != MB_SUCCESS) {
+          if (mbgrid_datum_init(verbose, bg_projection_id, bounds, &bg_pjptr, bg_datum_id, &bg_error) != MB_SUCCESS) {
             fprintf(outfp, "\nNo transformation from the coordinate system %s of the background grid %s is available\n",
                     bg_projection_id, backgroundfile);
             fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
@@ -4718,7 +4744,7 @@ int main(int argc, char **argv) {
       if (!use_projection && strlen(pgrid_id) > 0) {
         double pgrid_bnd[4] = {bounds[0], bounds[1], bounds[2], bounds[3]};
         int pgrid_error = MB_ERROR_NO_ERROR;
-        if (mb_proj_datum_init(verbose, pgrid_id, &pgrid_datum, pgrid_datum_id, &pgrid_error) != MB_SUCCESS
+        if (mbgrid_datum_init(verbose, pgrid_id, bounds, &pgrid_datum, pgrid_datum_id, &pgrid_error) != MB_SUCCESS
             || (pgrid_datum != nullptr
                 && mb_proj_datum_bounds(verbose, pgrid_datum, true, pgrid_bnd, &pgrid_error) != MB_SUCCESS)) {
           fprintf(outfp, "\nThe coordinate system %s of the predicted surface %s cannot be used for the area of the grid\n",

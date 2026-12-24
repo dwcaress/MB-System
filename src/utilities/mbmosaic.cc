@@ -1477,6 +1477,17 @@ static void mbmosaic_proj_inverse(int verbose, void *pjptr, double meters_per_un
 }
 
 /*--------------------------------------------------------------------*/
+/* warn if the PROJ library lacks files for the best conversion between WGS84 and
+   a coordinate system in an area */
+static void mbmosaic_missing_files(FILE *outfp, int verbose, char *projection, void *pjptr, double bounds[4]) {
+	char message[MB_COMMENT_MAXLINE] = "";
+	int error = MB_ERROR_NO_ERROR;
+	mb_proj_missing_files(verbose, projection, pjptr, bounds, message, &error);
+	if (strlen(message) > 0)
+		fprintf(outfp, "\n%s", message);
+}
+
+/*--------------------------------------------------------------------*/
 
 int main(int argc, char **argv) {
 	int verbose = 0;
@@ -2265,7 +2276,9 @@ int main(int argc, char **argv) {
 				&& meters_per_unit <= 0.0) {
 			projection_pars_f = false;
 			mb_path datum_id = "";
-			if (mb_proj_datum_init(verbose, projection_pars, &pjptr, datum_id, &error) != MB_SUCCESS) {
+			const int datum_status = mb_proj_datum_init(verbose, projection_pars, &pjptr, datum_id, &error);
+			mbmosaic_missing_files(outfp, verbose, projection_pars, pjptr, gbnd);
+			if (datum_status != MB_SUCCESS) {
 				fprintf(outfp, "\nNo transformation from WGS84 to the geographic coordinate system %s is available\n", projection_pars);
 				fprintf(outfp, "\nProgram <%s> Terminated\n", program_name);
 				mb_memory_clear(verbose, &memclear_error);
@@ -2442,6 +2455,8 @@ int main(int argc, char **argv) {
 			gbnd[2] = std::min(gbnd[2], yy);
 			gbnd[3] = std::max(gbnd[3], yy);
 		}
+
+		mbmosaic_missing_files(outfp, verbose, projection_id, pjptr, obnd);
 
 		/* calculate grid properties: projected coordinates are used in meters, so the
 		   spacing is converted to meters, angles with the lengths of a degree of

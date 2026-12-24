@@ -6480,6 +6480,27 @@ not inside the area of use of the datum. Callers should check this first, becaus
 
 \---------------------------------------------------------
 .br
+int \fBmb_proj_missing_files\fP(
+ 		int \fIverbose\fP,
+ 		char \fI*projection\fP,
+ 		void \fI*pjptr\fP,
+ 		double \fIbounds\fP[4],
+ 		char \fI*message\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_proj_missing_files\fP checks if \fBPROJ\fP lacks files for
+the best conversion between WGS84 and the coordinate system \fIprojection\fP.
+\fBPROJ\fP then uses a less accurate conversion and reports no error.
+\fIpjptr\fP is the conversion from \fBmb_proj_init\fP or
+\fBmb_proj_datum_init\fP, or NULL if \fBmb_proj_datum_init\fP failed.
+\fIbounds\fP is the area in WGS84 (minimum and maximum longitude, minimum and
+maximum latitude). \fImessage\fP must have room for MB_COMMENT_MAXLINE
+characters. It returns a warning with the names of the missing files, the
+accuracy of the two conversions and the commands to get the files, or an empty
+string if no file is missing. It is always empty with \fBPROJ\fP older than 7.1.
+
+\---------------------------------------------------------
+.br
 int \fBmb_spline_init\fP(
  		int \fIverbose\fP,
  		const double \fI*x\fP,
