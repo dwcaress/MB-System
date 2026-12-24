@@ -1,4 +1,4 @@
-set(tests dump_gsf_test r2sonic_gsf_test gsf_beam_angles_test)
+set(tests dump_gsf_test r2sonic_gsf_test gsf_beam_angles_test gsf_kongsberg_test)
 
 foreach(test ${tests})
   add_test(NAME ${test} COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/${test}.py")

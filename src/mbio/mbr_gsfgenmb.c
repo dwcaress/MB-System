@@ -179,6 +179,7 @@ int mbr_dem_gsfgenmb(int verbose, void *mbio_ptr, int *error) {
 		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->time_d, error);
 		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->roll, error);
 		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->pitch, error);
+		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->heading, error);
 		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->saveptr1, error);
 	}
 
@@ -215,7 +216,8 @@ static int mbr_gsfgenmb_add_attitude(int verbose, struct mb_io_struct *mb_io_ptr
 			const size_t size = num_alloc * sizeof(double);
 			if (mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->time_d, error) != MB_SUCCESS ||
 			    mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->roll, error) != MB_SUCCESS ||
-			    mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->pitch, error) != MB_SUCCESS) {
+			    mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->pitch, error) != MB_SUCCESS ||
+			    mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->heading, error) != MB_SUCCESS) {
 				motion->num = 0;
 				motion->num_alloc = 0;
 				return (MB_FAILURE);
@@ -225,6 +227,10 @@ static int mbr_gsfgenmb_add_attitude(int verbose, struct mb_io_struct *mb_io_ptr
 		motion->time_d[motion->num] = time_d;
 		motion->roll[motion->num] = attitude->roll[i];
 		motion->pitch[motion->num] = attitude->pitch[i];
+		const double heading_last = motion->num > 0 ? motion->heading[motion->num - 1] : 0.0;
+		motion->heading[motion->num] = attitude->heading[i] == GSF_NULL_HEADING
+		                                   ? heading_last
+		                                   : heading_last + remainder(attitude->heading[i] - heading_last, 360.0);
 		motion->num++;
 	}
 	return (MB_SUCCESS);

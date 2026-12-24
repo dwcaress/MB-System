@@ -1,7 +1,7 @@
 // Writes a small synthetic GSF file (format 121, MBF_GSFGENMB) for the test of
 // the beam angles that MBIO reads from GSF files (gsf_beam_angles_test.py).
 //
-// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling]
+// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling|sonar_id]
 //
 // Four pings with 11 beams over +/-50 degrees on a flat 20 m seafloor, at a sound
 // speed of 1500 m/s. The travel times and soundings are the same in all files, the
@@ -21,10 +21,13 @@
 // processing parameters of the file, the pings have a pitch as well, and the transmit
 // beam is steered forward. The beams are at +/-50 degrees relative to the sonar, and the
 // soundings are where they hit the seafloor.
-// With "rolling" (positiveport only) the ship rolls on between the ping and its echoes, by
-// up to 0.6 degrees. The pings log the roll at the time of the ping, the angles are
-// relative to the sonar at the time of the echo, and the attitude records of the file
-// hold the roll every 5 ms. They end before the last ping, for which the ship is steady.
+// With "rolling" (positiveport only) the ship rolls and turns on between the ping and its
+// echoes, by up to 0.6 degrees each. The pings log the roll at the time of the ping, the
+// angles are relative to the sonar at the time of the echo, and the attitude records of the
+// file hold the roll and heading every 5 ms. They end before the last ping, for which the
+// ship is steady. The heading passes north while the echoes of the second ping arrive.
+// With a sonar_id (standard only) the pings are of another sonar, one of the subrecord ids
+// of gsf.h in log_sound_speed(). The second ping logs no sound speed (0).
 //
 // See README.md file for copying and redistribution conditions.
 
@@ -52,12 +55,16 @@ const double kOffsetRoll = -1.5;
 const double kOffsetPitch = 2.5;
 const double kOffsetHeading = -13.0;
 
-// with "rolling": roll of the ship (degrees) at a time in seconds after the first ping
+// with "rolling": roll and heading of the ship (degrees) at a time in seconds after the first
+// ping
 const double kRollingEnd = 2.5;  // the ship is steady from here on
 const double kSampleInterval = 0.005;
 const int kSamplesPerRecord = 10;
 double rolling(double time) {
   return time < kRollingEnd ? 7.0 * sin(2.0 * kPi * time / 3.0 + 0.4) : kRoll[kPings - 1];
+}
+double turning(double time) {
+  return fmod(360.0 + 15.0 * (fmin(time, kRollingEnd) - 1.03), 360.0);
 }
 
 void fail(const char *what) {
@@ -79,6 +86,51 @@ void turn(double roll, double pitch, double heading, double v[3]) {
   v[1] = x * sin(h) + y * cos(h);
 }
 
+// Logs the sound speed at the sonar in the record of the given sonar. Returns false for
+// sonars that this program does not know.
+bool log_sound_speed(int sonar_id, double sound_speed, gsfSensorSpecific *sensor) {
+  switch (sonar_id) {
+    case GSF_SWATH_BATHY_SUBRECORD_EM12_SPECIFIC:
+      sensor->gsfEM12Specific.sound_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_ELAC_MKII_SPECIFIC:
+      sensor->gsfElacMkIISpecific.sound_vel = static_cast<int>(std::lround(10.0 * sound_speed));
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_EM3002_SPECIFIC:
+      sensor->gsfEM3Specific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_EM3002_RAW_SPECIFIC:
+      sensor->gsfEM3RawSpecific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC:
+      sensor->gsfEM4Specific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC:
+      sensor->gsfKMALLSpecific.soundSpeedAtTxDepth_mPerSec = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_RESON_8125_SPECIFIC:
+      sensor->gsfReson8100Specific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_RESON_7125_SPECIFIC:
+      sensor->gsfReson7100Specific.sound_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC:
+      sensor->gsfResonTSeriesSpecific.sound_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_GEOSWATH_PLUS_SPECIFIC:
+      sensor->gsfGeoSwathPlusSpecific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_KLEIN_5410_BSS_SPECIFIC:
+      sensor->gsfKlein5410BssSpecific.sound_speed = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_DELTA_T_SPECIFIC:
+      sensor->gsfDeltaTSpecific.sound_velocity = sound_speed;
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -89,10 +141,14 @@ int main(int argc, char **argv) {
   const bool shallow = strcmp(option, "shallow") == 0;
   const bool tilted = strcmp(option, "tilted") == 0 && positiveport;
   const bool rolls = strcmp(option, "rolling") == 0 && positiveport;
-  if (argc < 3 || argc > 4 || (argc == 4 && !shallow && !tilted && !rolls) ||
+  const int sonar_id = standard ? atoi(option) : 0;
+  gsfSensorSpecific sensor;
+  const bool other_sonar = log_sound_speed(sonar_id, kSonarSoundSpeed, &sensor);
+  if (argc < 3 || argc > 4 || (argc == 4 && !shallow && !tilted && !rolls && !other_sonar) ||
       (!standard && !positiveport && strcmp(convention, "negativeport") != 0)) {
     fprintf(stderr,
-            "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling]\n");
+            "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport "
+            "[shallow|tilted|rolling|sonar_id]\n");
     return EXIT_FAILURE;
   }
   const double bottom = shallow ? 2.0 : 20.0;
@@ -157,6 +213,7 @@ int main(int argc, char **argv) {
     // all before the first ping, as in files written by Qimera
     struct timespec times[kSamplesPerRecord];
     double roll[kSamplesPerRecord];
+    double heading[kSamplesPerRecord];
     double zero[kSamplesPerRecord] = {0.0};
     gsfRecords motion;
     memset(&motion, 0, sizeof(motion));
@@ -165,7 +222,7 @@ int main(int argc, char **argv) {
     motion.attitude.roll = roll;
     motion.attitude.pitch = zero;
     motion.attitude.heave = zero;
-    motion.attitude.heading = zero;
+    motion.attitude.heading = heading;
     gsfDataID id;
     memset(&id, 0, sizeof(id));
     id.recordID = GSF_RECORD_ATTITUDE;
@@ -176,6 +233,7 @@ int main(int argc, char **argv) {
         times[j].tv_sec = 1700000000 + static_cast<int>(time + 1.0e-6);
         times[j].tv_nsec = std::lround((time - static_cast<int>(time + 1.0e-6)) * 1000.0) * 1000000;
         roll[j] = rolling(time);
+        heading[j] = turning(time);
       }
       if (gsfWrite(handle, &id, &motion) < 0)
         fail("gsfWrite");
@@ -187,6 +245,7 @@ int main(int argc, char **argv) {
     ping->latitude = 44.6 + 1.0e-5 * p;
     ping->longitude = -63.6;
     ping->roll = rolls ? rolling(p) : kRoll[p];
+    ping->heading = rolls ? turning(p) : 0.0;
     ping->pitch = tilted ? kPitch[p] : 0.0;
 
     for (int k = 0; k < kBeams; k++) {
@@ -197,10 +256,18 @@ int main(int argc, char **argv) {
       travel_time[k] = 2.0 * bottom / cos(angle * kPi / 180.0) / kSoundSpeed;
       // the angle at the sonar, before refraction to the sound speed of the water
       const double sonar_angle = asin(sin(angle * kPi / 180.0) * kSonarSoundSpeed / kSoundSpeed) * 180.0 / kPi;
-      const double echo_roll = rolls ? rolling(p + travel_time[k]) : kRoll[p];
-      beam_angle[k] = standard ? fabs(sonar_angle) : (positiveport ? -sonar_angle - echo_roll : sonar_angle);
+      beam_angle[k] = standard ? fabs(sonar_angle) : (positiveport ? -sonar_angle - kRoll[p] : sonar_angle);
       beam_angle_forward[k] = (standard && angle < 0.0) ? 180.0 : 0.0;
       flags[k] = 0;
+
+      if (rolls) {
+        // the angle to the receive array as it is turned at the time of the echo
+        const double echo = p + travel_time[k];
+        double array[3] = {0.0, 1.0, 0.0};
+        turn(rolling(echo), 0.0, turning(echo) - turning(p), array);
+        const double beam[3] = {0.0, sin(sonar_angle * kPi / 180.0), cos(sonar_angle * kPi / 180.0)};
+        beam_angle[k] = -asin(beam[1] * array[1] + beam[2] * array[2]) * 180.0 / kPi;
+      }
 
       if (tilted) {
         // from the sonar to the ship, then to the level seafloor, and refracted by the water
@@ -227,6 +294,11 @@ int main(int argc, char **argv) {
     r2s->frequency = 200000.0;
     r2s->tx_steering_vert = tilted ? kSteering[p] : 0.0;
     r2s->num_beams = kBeams;
+    if (other_sonar) {
+      ping->sensor_id = sonar_id;
+      memset(&ping->sensor_data, 0, sizeof(ping->sensor_data));
+      log_sound_speed(sonar_id, p == 1 ? 0.0 : kSonarSoundSpeed, &ping->sensor_data);
+    }
 
     gsfDataID id;
     memset(&id, 0, sizeof(id));

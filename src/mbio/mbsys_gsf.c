@@ -974,12 +974,12 @@ static bool mbsys_gsf_beam_azimuth_starboard(double azimuth) {
 
 /* Some GSF files store the azimuth of every beam as starboard and give the side by
     the sign of beam_angle instead. Most of them have negative angles to port, but
-    R2Sonic files written by Qimera have positive angles to port and negative angles
-    to starboard. Returns true if the angles of the ping are positive to port, as the
-    acrosstrack distances tell. The distances alone do not suffice: where the sonar is
-    mounted far to port in shallow water, starboard beams have negative distances too.
-    So pings with port azimuths, and pings of other sonars without negative angles,
-    follow the GSF specification. */
+    R2Sonic and Kongsberg files written by Qimera have positive angles to port and
+    negative angles to starboard. Returns true if the angles of the ping are positive
+    to port, as the acrosstrack distances tell. The distances alone do not suffice:
+    where the sonar is mounted far to port in shallow water, starboard beams have
+    negative distances too. So pings with port azimuths, and pings of other sonars
+    without negative angles, follow the GSF specification. */
 static bool mbsys_gsf_beam_angles_positive_port(const gsfSwathBathyPing *mb_ping) {
 	bool negative_angles = false;
 	double sum = 0.0;
@@ -993,38 +993,87 @@ static bool mbsys_gsf_beam_angles_positive_port(const gsfSwathBathyPing *mb_ping
 	return sum < 0.0 && (negative_angles || mbsys_gsf_is_r2sonic(mb_ping));
 }
 
-/* Roll and pitch of the ship at a given time, from the attitude records of the file.
-    Before the first and after the last sample they stay at the values of that sample. */
+/* Roll, pitch and heading of the ship at a given time, from the attitude records of the
+    file. Before the first and after the last sample they stay at the values of that sample. */
 static void mbsys_gsf_motion(int verbose, const struct mbsys_gsf_attitude_struct *motion, double time_d,
                              mb_3D_orientation *orientation, int *error) {
 	int i = 0;
 	mb_linear_interp(verbose, motion->time_d - 1, motion->roll - 1, motion->num, time_d, &orientation->roll, &i, error);
 	mb_linear_interp(verbose, motion->time_d - 1, motion->pitch - 1, motion->num, time_d, &orientation->pitch, &i, error);
+	mb_linear_interp(verbose, motion->time_d - 1, motion->heading - 1, motion->num, time_d, &orientation->heading, &i, error);
 }
 
-/* The beam angles of these R2Sonic files are relative to the sonar, not to the vertical.
-    Calculates the angles that mb_ttimes() returns from them, from the steering of the
-    transmit beam, from the angular offsets of the sonar in the processing parameters
-    of the file, and from the logged roll and pitch. Files with two sonar heads do not
-    tell which head a ping belongs to, so that their offsets are left out.
-    The ship rolls on until the echoes arrive, by some degrees in rough water. The roll
-    and pitch of the ping are those of the transmit beam; for the receive beams the
-    change between the ping and the echo is added, from the attitude records read so
-    far (motion). Without them, or outside of their time, the change is zero. The
-    change of the heading is left out, as it hardly turns the beams. */
-static void mbsys_gsf_r2sonic_angles(int verbose, const struct mbsys_gsf_attitude_struct *motion, const gsfRecords *records,
-                                     double *angles, double *angles_forward, int *error) {
+/* true if the ping carries one of the Kongsberg sensor specific subrecords that hold
+    the tilt angles and transmit delays of the transmit sectors */
+static bool mbsys_gsf_has_sectors(const gsfSwathBathyPing *mb_ping) {
+	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM302_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM122_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM2040_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC;
+}
+
+/* Tilt of the transmit beam (degrees, positive forward) and its delay after the time
+    of the ping (seconds) for the transmit sector of a beam */
+static void mbsys_gsf_sector(const gsfSwathBathyPing *mb_ping, int beam, double *tilt, double *delay) {
+	*tilt = 0.0;
+	*delay = 0.0;
+	const int sector = mb_ping->sector_number != NULL ? mb_ping->sector_number[beam] : 0;
+	if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC) {
+		const t_gsfKMALLSpecific *kmall = &mb_ping->sensor_data.gsfKMALLSpecific;
+		for (int i = 0; i < MIN(kmall->numTxSectors, GSF_MAX_KMALL_SECTORS); i++) {
+			if (kmall->sector[i].txSectorNumb == sector) {
+				*tilt = kmall->sector[i].tiltAngleReTx_deg;
+				*delay = kmall->sector[i].sectorTransmitDelay_sec;
+			}
+		}
+	}
+	else {
+		const t_gsfEM4Specific *em4 = &mb_ping->sensor_data.gsfEM4Specific;
+		for (int i = 0; i < MIN(em4->transmit_sectors, GSF_MAX_EM4_SECTORS); i++) {
+			if (em4->sector[i].sector_number == sector) {
+				*tilt = em4->sector[i].tilt_angle;
+				*delay = em4->sector[i].transmit_delay;
+			}
+		}
+	}
+}
+
+/* The beam angles of files with positive angles to port are relative to the sonar, not
+    to the vertical. Calculates the angles that mb_ttimes() returns from them, from the
+    steering of the transmit beam, from the angular offsets of the sonar in the processing
+    parameters of the file, and from the logged motion of the ship. Files with two sonar
+    heads do not tell which head a beam belongs to: for R2Sonic their offsets are left
+    out, and Kongsberg angles stay as they are, as the heads are tilted to the sides.
+    The ship moves on until the echoes arrive: in rough water it rolls by some degrees,
+    and in deep water it turns by some degrees, too. The roll and pitch of the ping are
+    those at the time of the ping; the change until the transmit beam of the sector is
+    sent and until the echo arrives is added, from the attitude records read so far
+    (motion). Without them, or outside of their time, the change is zero. */
+static void mbsys_gsf_raw_angles(int verbose, const struct mbsys_gsf_attitude_struct *motion, const gsfRecords *records,
+                                 double *angles, double *angles_forward, int *error) {
 	const gsfSwathBathyPing *mb_ping = &(records->mb_ping);
-	mb_3D_orientation align = {0.0, 0.0, 0.0};
-	mb_3D_orientation attitude = {0.0, 0.0, 0.0};
+	const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
+	mb_3D_orientation tx_align = {0.0, 0.0, 0.0};
+	mb_3D_orientation rx_align = {0.0, 0.0, 0.0};
 	gsfMBParams params;
 	int nheads = 0;
-	if (gsfGetMBParams(records, &params, &nheads) == 0 && nheads == 1) {
+	const bool one_head = gsfGetMBParams(records, &params, &nheads) == 0 && nheads == 1;
+	if (!r2sonic && (!one_head || params.roll_compensated != GSF_UNCOMPENSATED))
+		return;
+	if (one_head) {
 		/* offsets the file does not give are DBL_MIN, which makes no difference */
-		align.roll = params.applied.transducer_roll_offset[0];
-		align.pitch = params.applied.transducer_pitch_offset[0];
-		align.heading = params.applied.transducer_heading_offset[0];
+		tx_align.roll = params.applied.transducer_roll_offset[0];
+		tx_align.pitch = params.applied.transducer_pitch_offset[0];
+		tx_align.heading = params.applied.transducer_heading_offset[0];
+		rx_align = tx_align;
+		if (!r2sonic && params.applied.rx_transducer_roll_offset[0] != GSF_UNKNOWN_PARAM_VALUE) {
+			rx_align.roll = params.applied.rx_transducer_roll_offset[0];
+			rx_align.pitch = params.applied.rx_transducer_pitch_offset[0];
+			rx_align.heading = params.applied.rx_transducer_heading_offset[0];
+		}
 	}
+	mb_3D_orientation attitude = {0.0, 0.0, 0.0};
 	if (mb_ping->roll != GSF_NULL_ROLL)
 		attitude.roll = mb_ping->roll;
 	if (mb_ping->pitch != GSF_NULL_PITCH)
@@ -1035,22 +1084,110 @@ static void mbsys_gsf_r2sonic_angles(int verbose, const struct mbsys_gsf_attitud
 	if (moving)
 		mbsys_gsf_motion(verbose, motion, ping_time_d, &at_ping, error);
 	for (int i = 0; i < mb_ping->number_beams; i++) {
+		double steering = 0.0;
+		double delay = 0.0;
+		if (r2sonic)
+			steering = mb_ping->sensor_data.gsfR2SonicSpecific.tx_steering_vert;
+		else
+			mbsys_gsf_sector(mb_ping, i, &steering, &delay);
+		mb_3D_orientation tx_attitude = attitude;
 		mb_3D_orientation rx_attitude = attitude;
 		if (moving) {
-			mb_3D_orientation at_echo = {0.0, 0.0, 0.0};
-			mbsys_gsf_motion(verbose, motion, ping_time_d + mb_ping->travel_time[i], &at_echo, error);
-			rx_attitude.roll += at_echo.roll - at_ping.roll;
-			rx_attitude.pitch += at_echo.pitch - at_ping.pitch;
+			mb_3D_orientation at_time = {0.0, 0.0, 0.0};
+			mbsys_gsf_motion(verbose, motion, ping_time_d + delay, &at_time, error);
+			tx_attitude.roll += at_time.roll - at_ping.roll;
+			tx_attitude.pitch += at_time.pitch - at_ping.pitch;
+			tx_attitude.heading += at_time.heading - at_ping.heading;
+			mbsys_gsf_motion(verbose, motion, ping_time_d + delay + mb_ping->travel_time[i], &at_time, error);
+			rx_attitude.roll += at_time.roll - at_ping.roll;
+			rx_attitude.pitch += at_time.pitch - at_ping.pitch;
+			rx_attitude.heading += at_time.heading - at_ping.heading;
 		}
 		double azimuth = 0.0;
 		double depression = 0.0;
-		mb_beaudoin(verbose, align, attitude, mb_ping->sensor_data.gsfR2SonicSpecific.tx_steering_vert,
-		            align, rx_attitude, mb_ping->beam_angle[i], 0.0, &azimuth, &depression, error);
+		mb_beaudoin(verbose, tx_align, tx_attitude, steering, rx_align, rx_attitude, mb_ping->beam_angle[i], 0.0, &azimuth,
+		            &depression, error);
 		angles[i] = 90.0 - depression;
 		angles_forward[i] = 90.0 - azimuth;
 		if (angles_forward[i] < 0.0)
 			angles_forward[i] += 360.0;
 	}
+}
+/*--------------------------------------------------------------------*/
+/* Sound speed at the sonar in m/s, with which the beam angles of the ping were
+    calculated, from the sensor specific subrecord. Values that cannot be right are
+    returned as zero, which means unknown: mbprocess then uses the last good value,
+    or the sound speed profile. Sonars that do not store it give 1500 m/s. */
+static double mbsys_gsf_sound_speed(const gsfSwathBathyPing *mb_ping) {
+	const gsfSensorSpecific *sensor = &mb_ping->sensor_data;
+	double sound_speed = 0.0;
+	switch (mb_ping->sensor_id) {
+	case GSF_SWATH_BATHY_SUBRECORD_EM12_SPECIFIC:
+		sound_speed = sensor->gsfEM12Specific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM1002_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM300_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM120_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000D_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002D_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM121A_SIS_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2000_SPECIFIC:
+		sound_speed = sensor->gsfEM3Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM300_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM1002_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2000_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM120_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000D_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002D_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM121A_SIS_RAW_SPECIFIC:
+		sound_speed = sensor->gsfEM3RawSpecific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM302_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM122_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2040_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_ME70BO_SPECIFIC:
+		sound_speed = sensor->gsfEM4Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC:
+		sound_speed = sensor->gsfKMALLSpecific.soundSpeedAtTxDepth_mPerSec;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8111_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8124_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8125_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8150_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8160_SPECIFIC:
+		sound_speed = sensor->gsfReson8100Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_7125_SPECIFIC:
+		sound_speed = sensor->gsfReson7100Specific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC:
+		sound_speed = sensor->gsfResonTSeriesSpecific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC:
+		sound_speed = sensor->gsfR2SonicSpecific.sound_speed;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_GEOSWATH_PLUS_SPECIFIC:
+		sound_speed = sensor->gsfGeoSwathPlusSpecific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_KLEIN_5410_BSS_SPECIFIC:
+		sound_speed = sensor->gsfKlein5410BssSpecific.sound_speed;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_DELTA_T_SPECIFIC:
+		sound_speed = sensor->gsfDeltaTSpecific.sound_velocity;
+		break;
+	default:
+		return 1500.0;
+	}
+	return sound_speed > 1000.0 && sound_speed < 2000.0 ? sound_speed : 0.0;
 }
 /*--------------------------------------------------------------------*/
 int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, double *ttimes, double *angles,
@@ -1107,9 +1244,9 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 					heave[i] = mb_ping->heave;
 					alongtrack_offset[i] = 0.0;
 				}
-				if (positive_port && mbsys_gsf_is_r2sonic(mb_ping))
-					mbsys_gsf_r2sonic_angles(verbose, (const struct mbsys_gsf_attitude_struct *)mb_io_ptr->saveptr1, records, angles,
-					                         angles_forward, error);
+				if (positive_port && (mbsys_gsf_is_r2sonic(mb_ping) || mbsys_gsf_has_sectors(mb_ping)))
+					mbsys_gsf_raw_angles(verbose, (const struct mbsys_gsf_attitude_struct *)mb_io_ptr->saveptr1, records, angles,
+					                     angles_forward, error);
 			}
 			else {
 				for (int i = 0; i < *nbeams; i++) {
@@ -1241,7 +1378,10 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 					angles_null[i] = 0.0;
 			}
 			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_ELAC_MKII_SPECIFIC) {
+				/* in m/s according to the GSF specification, but in 0.1 m/s according to gsf.h */
 				*ssv = mb_ping->sensor_data.gsfElacMkIISpecific.sound_vel;
+				if (*ssv > 10000.0)
+					*ssv *= 0.1;
 				*draft = mb_ping->depth_corrector;
 				if (mb_ping->beam_angle_forward == NULL) {
 					for (int i = 0; i < *nbeams; i++) {
@@ -1253,17 +1393,8 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 				for (int i = 0; i < *nbeams; i++)
 					angles_null[i] = 37.5;
 			}
-			else if (mbsys_gsf_is_r2sonic(mb_ping)) {
-				/* the beam angles belong to the sound speed the sonar used */
-				*ssv = mb_ping->sensor_data.gsfR2SonicSpecific.sound_speed;
-				if (*ssv <= 0.0)
-					*ssv = 1500.0;
-				*draft = mb_ping->depth_corrector;
-				for (int i = 0; i < *nbeams; i++)
-					angles_null[i] = 0.0;
-			}
 			else {
-				*ssv = 1500.0;
+				*ssv = mbsys_gsf_sound_speed(mb_ping);
 				*draft = mb_ping->depth_corrector;
 				for (int i = 0; i < *nbeams; i++)
 					angles_null[i] = 0.0;
