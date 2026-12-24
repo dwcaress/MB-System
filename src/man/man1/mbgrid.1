@@ -790,6 +790,13 @@ the system. Other \fBMB-System\fP programs treat the positions of
 geographic grids as WGS84, so a grid in another datum is displaced
 from the swath data there, by up to hundreds of meters for older datums.
 
+For the best conversion to older datums \fBPROJ\fP needs files with the
+local datum shifts, e.g. us_noaa_conus.tif and us_noaa_cnhpgn.tif for NAD27.
+This also holds for projected coordinate systems in these datums (e.g.
+EPSG:26710 for NAD27 / UTM zone 10N). If a file is missing, \fBPROJ\fP uses a
+less accurate conversion, and \fBmbgrid\fP prints a warning with the name of
+the file. See PROJ GRID FILES below.
+
 Alternatively, one may indicate a UTM projection without specifying the
 zone by using \fB\-J\fP\fIU\fP. In this case, the
 UTM zone will be inferred from the midpoint of the
@@ -1155,6 +1162,51 @@ of a hypothesis with a single sounding is zero. Default: sample.
 .B \-\-cube\-uncertainty\-scale=scale
 CUBE: multiple (up to 10) of the sigma written to the _sd grid; 1.96 gives
 a 95% confidence interval and 1 the standard deviation. Default: 1.96.
+.SH PROJ GRID FILES
+The positions of the swath data are in the WGS84 datum. If the output grid, a
+background grid or a CUBE predicted surface has another datum, the \fBPROJ\fP
+library converts the positions. For the best conversion to many older datums,
+e.g. NAD27, NAD83 or OSGB36, it needs files with the local datum shifts, which
+it calls grid files. WGS84, and projections in WGS84 such as UTM10N, need none.
+Homebrew installs all of these files with \fBPROJ\fP, Ubuntu and Debian only a
+few, and MacPorts none.
+
+If a file is missing, \fBPROJ\fP uses a less accurate conversion and says
+nothing. \fBmbgrid\fP and \fBmbmosaic\fP look for this and print a warning.
+For a grid of Lake Tahoe in NAD27, which is displaced by 4 m without the
+files, it says:
+
+ Warning: The PROJ library lacks 2 files for the best conversion
+ between WGS84 and EPSG:4267 in this area.
+ The conversion used instead is accurate to 7 m, the best one to 1.5 m.
+ Get the missing files with:
+      projsync \-\-file us_noaa_cnhpgn.tif
+      projsync \-\-file us_noaa_conus.tif
+
+The program then makes the grid with the less accurate conversion, or stops if
+there is no other one. To use the files:
+
+1. Run the commands of the warning. The program \fBprojsync\fP belongs to
+\fBPROJ\fP. On Ubuntu and Debian it is in the package proj\-bin, with MacPorts
+it is /opt/local/lib/proj9/bin/projsync. It needs an internet connection.
+
+2. Run \fBmbgrid\fP or \fBmbmosaic\fP again. \fBPROJ\fP finds the files
+without any setting in \fBMB-System\fP, and the warning does not appear again.
+Grids made before must be made again.
+
+\fBprojsync\fP puts the files into a folder of the user:
+~/Library/Application Support/proj on macOS and ~/.local/share/proj on Linux.
+With the option \-\-system\-directory it installs them for all users, for which
+it needs the rights of an administrator.
+
+For work without an internet connection, e.g. at sea, get the files before.
+\fBprojsync\fP \-\-bbox west,south,east,north gets all files for an area, and
+\fBprojsync\fP \-\-all gets all files there are (about 900 MB). The files can
+also be copied into the folder by hand, from another computer or from
+https://cdn.proj.org.
+
+The other \fBMB-System\fP programs use the same files, but they do not warn if
+one is missing. The warning needs \fBPROJ\fP 7.1 or later.
 .SH EXAMPLES
 Suppose you want to grid some Hydrosweep data in six data files over
 a region with longitude bounds of 139.9W to 139.65W and latitude bounds

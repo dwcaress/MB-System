@@ -244,6 +244,9 @@ be ignored (such as "Locale not supported for XmbText...").
 	    sudo port -v selfupdate
 	    sudo port install gmt6 gdal-hdf5 fftw-3 mesa libGLU openmotif xorg opencv4 pkgconfig
 
+  MacPorts installs PROJ without the grid files for older datums such as NAD27. If you 
+  use such datums, see "PROJ grid files for older datums" in "Additional Setup" below.
+
   MacPorts occasionally publishes a broken `mesa` release (for example, 26.2.2). If 
   MB-System's graphical utilities fail to build or run after a `mesa` update, you can 
   force MacPorts to stay on (or revert to) a working version:
@@ -430,13 +433,17 @@ software for MB-System.
 
 	    sudo apt install libtirpc-dev \
 	      netcdf-bin libnetcdf-dev libgdal-dev \
-	      gmt libgmt6 libgmt-dev libproj-dev \
+	      gmt libgmt6 libgmt-dev libproj-dev proj-bin \
 	      libfftw3-bin libfftw3-dev libmotif-dev \
-	      xfonts-100dpi libglu1-mesa-dev \
+	      xfonts-base xfonts-100dpi libglu1-mesa-dev \
 	      libopencv-dev cmake gfortran
 
   MB-System also requires Python3 and the Pillow library for Python3. Both of these packages
   are installed by default in Ubuntu 20, 22 and 24.
+
+  Ubuntu installs PROJ with only a few of the grid files for older datums. If you use such 
+  datums, for example NAD27, see "PROJ grid files for older datums" in "Additional Setup" 
+  below.
 
   Log out and log back in after installing the prerequisites so that the X11 server will 
   load updated resources such as fonts.
@@ -544,7 +551,7 @@ software for MB-System.
 	    sudo apt install gmt libgmt5 libgmt-dev gmt-common \
 	      proj-bin proj-data libproj-dev libgdal-dev \
 	      libfftw3-3 libfftw3-dev libmotif-dev \
-	      xfonts-100dpi libglu1-mesa-dev gfortran
+	      xfonts-base xfonts-100dpi libglu1-mesa-dev gfortran
 
   MB-System also requires Python3 and the Pillow library for Python3. Both of these packages
   are installed by default in Ubuntu 18.
@@ -628,13 +635,17 @@ software for MB-System.
 * Install MB-System prerequisites:
 
 	    sudo apt install netcdf-bin libnetcdf-dev libgdal-dev \
-	      gmt libgmt6 libgmt-dev libproj-dev \
+	      gmt libgmt6 libgmt-dev libproj-dev proj-bin \
 	      libfftw3-bin libfftw3-dev libmotif-dev \
-	      xfonts-100dpi libglu1-mesa-dev \
+	      xfonts-base xfonts-100dpi libglu1-mesa-dev \
 	      libopencv-dev gfortran
 
   MB-System also requires Python3 and the Pillow library for Python3. Both of these packages
   are installed by default in Debian 11 and 12.
+
+  Debian installs PROJ with only a few of the grid files for older datums. If you use such 
+  datums, for example NAD27, see "PROJ grid files for older datums" in "Additional Setup" 
+  below.
 
   Log out and log back in after installing the prerequisites so that the X11 server will 
   load updated resources such as fonts.
@@ -743,7 +754,8 @@ prerequisite software for MB-System.
 	      fftw fftw-devel netcdf netcdf-devel \
 	      proj proj-devel gdal-devel gmt gmt-devel gv \
 	      mesa-libGL mesa-libGL-devel \
-	      mesa-libGLU mesa-libGLU-devel
+	      mesa-libGLU mesa-libGLU-devel \
+	      xorg-x11-fonts-misc
 
   Log out and log back in after installing the prerequisites so that the X11 server will 
   load updated resources such as fonts.
@@ -963,6 +975,53 @@ Tidal corrections can be applied to bathymetry data using the OSU Tidal Predicti
 Software (OTPS), which is called with the MB-System utility mbotps. This package extracts 
 a local multi-constituent model for an area from a set of global TPXO-atlas single 
 constituent model files, and can be downloaded from <https://www.tpxo.net/otps>.
+
+**5. PROJ grid files for older datums**
+
+MB-System uses the library PROJ to convert positions between WGS84 and other coordinate 
+systems. For the best conversion to many older datums, for example NAD27, NAD83 or OSGB36, 
+PROJ needs files with the local datum shifts, which it calls grid files. WGS84, and 
+projections in WGS84 such as UTM10N, need none.
+
+Homebrew installs all of these files with PROJ, Ubuntu and Debian only a few, and MacPorts 
+none. If a file is missing, PROJ uses a less accurate conversion and says nothing. The 
+programs mbgrid and mbmosaic look for this and print a warning. For a grid of Lake Tahoe in 
+NAD27, which is displaced by 4 m without the files, it says:
+
+	    Warning: The PROJ library lacks 2 files for the best conversion
+	    between WGS84 and EPSG:4267 in this area.
+	    The conversion used instead is accurate to 7 m, the best one to 1.5 m.
+	    Get the missing files with:
+	         projsync --file us_noaa_cnhpgn.tif
+	         projsync --file us_noaa_conus.tif
+
+To use the files, run the commands of the warning and then run mbgrid or mbmosaic again. 
+PROJ finds the files without any setting in MB-System, and the warning does not appear 
+again. Grids made before must be made again. The other MB-System programs use the same 
+files, but they do not warn if one is missing. The warning needs PROJ 7.1 or later, which 
+Ubuntu has from 22.04 on and Debian from 11 on.
+
+The program projsync belongs to PROJ (version 7 or later) and needs an internet connection. 
+On Ubuntu and Debian it is in the package proj-bin. MacPorts installs it outside of the 
+usual \$PATH, so that the command there is:
+
+	    /opt/local/lib/proj9/bin/projsync --file us_noaa_conus.tif
+
+projsync puts the files into a folder of the user: `~/Library/Application Support/proj` on 
+MacOS and `~/.local/share/proj` on Linux. With the option --system-directory it installs 
+them for all users of the computer:
+
+	    sudo projsync --system-directory --file us_noaa_conus.tif
+
+For work without an internet connection, for example at sea, get the files before. The 
+option --bbox gets all files for an area, here 121 to 119 degrees west and 38 to 40 degrees 
+north, and --all gets all files there are (about 900 MB):
+
+	    projsync --bbox -121,38,-119,40
+	    projsync --all
+
+The files can also be copied into the folder by hand, from another computer or from 
+<https://cdn.proj.org>.
 
 ---
 ### What Gets Installed Where

@@ -1108,3 +1108,154 @@ int mb_proj_datum_bounds(int verbose, void *pjptr, bool forward, double bounds[4
   return (status);
 }
 /*--------------------------------------------------------------------*/
+int mb_proj_missing_files(int verbose, char *projection, void *pjptr, double bounds[4], char *message, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
+    fprintf(stderr, "dbg2       projection:      %s\n", projection);
+    fprintf(stderr, "dbg2       pjptr:           %p\n", (void *)pjptr);
+    fprintf(stderr, "dbg2       bounds[0]:       %f\n", bounds[0]);
+    fprintf(stderr, "dbg2       bounds[1]:       %f\n", bounds[1]);
+    fprintf(stderr, "dbg2       bounds[2]:       %f\n", bounds[2]);
+    fprintf(stderr, "dbg2       bounds[3]:       %f\n", bounds[3]);
+  }
+
+  message[0] = '\0';
+  *error = MB_ERROR_NO_ERROR;
+  const int status = MB_SUCCESS;
+
+  /* PROJ says nothing if it lacks a file for the best conversion and takes another
+     one; the functions that can tell it exist from PROJ 7.1 on. The UTM and LTM
+     projections made by mb_proj_init() are in WGS84 */
+#if !defined(USE_PROJ4_API) && (PROJ_VERSION_MAJOR > 7 || (PROJ_VERSION_MAJOR == 7 && PROJ_VERSION_MINOR >= 1))
+  if (strncmp(projection, "UTM", 3) != 0 && strncmp(projection, "LTM", 3) != 0) {
+    /* the coordinate system, defined as in mb_proj_units() */
+    char definition[MB_PATH_MAXLINE + 16];
+    if (strncmp(projection, "epsg:", 5) == 0)
+      snprintf(definition, sizeof(definition), "EPSG:%s", &projection[5]);
+    else if (strstr(projection, "proj=") != NULL && strstr(projection, "type=crs") == NULL)
+      snprintf(definition, sizeof(definition), "%s +type=crs", projection);
+    else
+      snprintf(definition, sizeof(definition), "%s", projection);
+
+    /* a context of its own, so that PROJ prints no errors about missing files */
+    PJ_CONTEXT *context = proj_context_create();
+    proj_log_level(context, PJ_LOG_NONE);
+    PJ *wgs84 = proj_create(context, "EPSG:4326");
+    PJ *crs = proj_create(context, definition);
+    const PJ_TYPE type = crs != NULL ? proj_get_type(crs) : PJ_TYPE_UNKNOWN;
+
+    /* list all conversions, also those that need a missing file; pjptr is NULL if
+       mb_proj_datum_init() failed, and only for a geographic system can the
+       reason be a missing file */
+    PJ_OPERATION_FACTORY_CONTEXT *factory = NULL;
+    PJ_OBJ_LIST *list = NULL;
+    if (wgs84 != NULL && crs != NULL
+        && (pjptr != NULL || type == PJ_TYPE_GEOGRAPHIC_2D_CRS || type == PJ_TYPE_GEOGRAPHIC_3D_CRS))
+      factory = proj_create_operation_factory_context(context, NULL);
+    if (factory != NULL) {
+      proj_operation_factory_context_set_spatial_criterion(context, factory, PROJ_SPATIAL_CRITERION_PARTIAL_INTERSECTION);
+      proj_operation_factory_context_set_grid_availability_use(context, factory, PROJ_GRID_AVAILABILITY_KNOWN_AVAILABLE);
+      list = proj_create_operations(context, wgs84, crs, factory);
+    }
+
+    /* look at points across the area, because the conversion of each point is
+       chosen by its position */
+    mb_path files = "";
+    int num_files = 0;
+    bool more_files = false;
+    bool converted = false;
+    double accuracy = 0.0;
+    double accuracy_best = 0.0;
+    const int n = 20;
+    for (int i = 0; i <= n && list != NULL; i++)
+      for (int j = 0; j <= n; j++) {
+        double lon = bounds[0] + (bounds[1] - bounds[0]) * i / n;
+        lon -= 360.0 * floor((lon + 180.0) / 360.0);
+        const double lat = bounds[2] + (bounds[3] - bounds[2]) * j / n;
+        const int suggested = proj_get_suggested_operation(context, list, PJ_FWD, proj_coord(lat, lon, 0.0, 0.0));
+        PJ *best = suggested >= 0 ? proj_list_get(context, list, suggested) : NULL;
+        const int num_grids = best != NULL ? proj_coordoperation_get_grid_used_count(context, best) : 0;
+        bool missing = false;
+        for (int k = 0; k < num_grids; k++) {
+          const char *url = NULL;
+          int available = 1;
+          proj_coordoperation_get_grid_used(context, best, k, NULL, NULL, NULL, &url, NULL, NULL, &available);
+
+          /* the address of a file ends with its name; a file that projsync does
+             not know (one of the user) has no address */
+          const char *name = url != NULL && !available ? strrchr(url, '/') : NULL;
+          if (name != NULL) {
+            missing = true;
+            mb_path line = "";
+            snprintf(line, sizeof(line), "     projsync --file %s\n", &name[1]);
+            if (strstr(files, line) == NULL) {
+              if (strlen(files) + strlen(line) < sizeof(files)) {
+                strcat(files, line);
+                num_files++;
+              }
+              else
+                more_files = true;
+            }
+          }
+        }
+
+        /* the worst accuracy in the area, or -1 if it is not known everywhere */
+        if (missing) {
+          double x = HUGE_VAL;
+          double y = HUGE_VAL;
+          double used = -1.0;
+          mb_proj_forward(0, pjptr, lon, lat, &x, &y, error);
+          if (isfinite(x)) {
+            converted = true;
+            used = proj_pj_info((PJ *)pjptr).accuracy;
+          }
+          const double used_best = proj_coordoperation_get_accuracy(context, best);
+          accuracy = accuracy < 0.0 || used < 0.0 ? -1.0 : MAX(accuracy, used);
+          accuracy_best = accuracy_best < 0.0 || used_best < 0.0 ? -1.0 : MAX(accuracy_best, used_best);
+        }
+        proj_destroy(best);
+      }
+
+    if (num_files > 0) {
+      char instead[128] = "There is no other conversion.";
+      if (converted) {
+        char than[64] = "";
+        if (accuracy_best >= 0.0)
+          snprintf(than, sizeof(than), accuracy < 0.0 ? ", that of the best one is %g m" : ", the best one to %g m", accuracy_best);
+        if (accuracy < 0.0)
+          snprintf(instead, sizeof(instead), "The accuracy of the conversion used instead is not known%s.", than);
+        else
+          snprintf(instead, sizeof(instead), "The conversion used instead is accurate to %g m%s.", accuracy, than);
+      }
+      snprintf(message, MB_COMMENT_MAXLINE,
+               "Warning: The PROJ library lacks %s%d file%s for the best conversion between WGS84 and %s in this area.\n"
+               "%s\n"
+               "Get the missing file%s with:\n"
+               "%s"
+               "See PROJ GRID FILES in the manual page of mbgrid.\n",
+               more_files ? "more than " : "", num_files, num_files == 1 ? "" : "s", projection, instead,
+               num_files == 1 ? "" : "s", files);
+    }
+
+    proj_list_destroy(list);
+    proj_operation_factory_context_destroy(factory);
+    proj_destroy(crs);
+    proj_destroy(wgs84);
+    proj_context_destroy(context);
+  }
+#endif
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       message:         %s\n", message);
+    fprintf(stderr, "dbg2       error:           %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:          %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/

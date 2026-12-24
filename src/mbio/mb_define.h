@@ -940,6 +940,7 @@ int mb_proj_datum_init(int verbose, char *datum, void **pjptr, char *datum_id, i
 int mb_proj_datum_forward(int verbose, void *pjptr, double *lon, double *lat, int *error);
 int mb_proj_datum_inverse(int verbose, void *pjptr, double *lon, double *lat, int *error);
 int mb_proj_datum_bounds(int verbose, void *pjptr, bool forward, double bounds[4], int *error);
+int mb_proj_missing_files(int verbose, char *projection, void *pjptr, double bounds[4], char *message, int *error);
 
 /* Function prototypes from mb_spline.c */
 int mb_spline_init(int verbose, const double *x, const double *y, int n, double yp1, double ypn, double *y2, int *error);
