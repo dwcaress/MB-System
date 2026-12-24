@@ -2341,7 +2341,7 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 	double max, min;                           /* min and max value of each ping array */
 	double max_scale_factor, min_scale_factor; /* min and max allowable size of values in ping array */
 	double highest_precision;                  /* starting value for multiplier */
-	double multiplier, offset, multiplier_min, multiplier_max;
+	double multiplier, offset;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2399,7 +2399,10 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->travel_time;
 			highest_precision = GSF_TRAVEL_TIME_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_TRAVEL_TIME_ARRAY;
-			max_scale_factor = USHRT_MAX;
+			if ((mb_ping->scaleFactors.scaleTable[i - 1].compressionFlag & 0xF0) == GSF_FIELD_SIZE_FOUR)
+				max_scale_factor = UINT_MAX;
+			else
+				max_scale_factor = USHRT_MAX;
 			min_scale_factor = 0;
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_BEAM_ANGLE_ARRAY:
@@ -2419,8 +2422,14 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->mc_amplitude;
 			highest_precision = GSF_MEAN_CAL_AMPLITUDE_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_MEAN_CAL_AMPLITUDE_ARRAY;
-			max_scale_factor = SCHAR_MAX;
-			min_scale_factor = SCHAR_MIN;
+			if ((mb_ping->scaleFactors.scaleTable[i - 1].compressionFlag & 0xF0) == GSF_FIELD_SIZE_TWO) {
+				max_scale_factor = SHRT_MAX;
+				min_scale_factor = SHRT_MIN;
+			}
+			else {
+				max_scale_factor = SCHAR_MAX;
+				min_scale_factor = SCHAR_MIN;
+			}
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY:
 			dptr = mb_ping->mr_amplitude;
@@ -2436,7 +2445,10 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->echo_width;
 			highest_precision = GSF_ECHO_WIDTH_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_ECHO_WIDTH_ARRAY;
-			max_scale_factor = UCHAR_MAX;
+			if ((mb_ping->scaleFactors.scaleTable[i - 1].compressionFlag & 0xF0) == GSF_FIELD_SIZE_TWO)
+				max_scale_factor = USHRT_MAX;
+			else
+				max_scale_factor = UCHAR_MAX;
 			min_scale_factor = 0;
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_QUALITY_FACTOR_ARRAY:
@@ -2450,8 +2462,8 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->receive_heave;
 			highest_precision = GSF_RECEIVE_HEAVE_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_RECEIVE_HEAVE_ARRAY;
-			max_scale_factor = UCHAR_MAX;
-			min_scale_factor = 0;
+			max_scale_factor = SCHAR_MAX;
+			min_scale_factor = SCHAR_MIN;
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_DEPTH_ERROR_ARRAY:
 			dptr = mb_ping->depth_error;
@@ -2616,12 +2628,14 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 		}
 
 		if (dptr != NULL || usptr != NULL) {
-			max = DBL_MIN;
+			/* the range of the values, without the zeros of null beams, which are no values */
+			max = -DBL_MAX;
 			min = DBL_MAX;
 
 			if (dptr != NULL) {
 				for (int j = 0; j < mb_ping->number_beams; j++) {
-					if (!isfinite(dptr[j]))
+					if (!isfinite(dptr[j])
+					    || (dptr[j] == 0.0 && mb_ping->beam_flags != NULL && mb_beam_check_flag_null(mb_ping->beam_flags[j])))
 						continue;
 					if (dptr[j] > max)
 						max = dptr[j];
@@ -2646,36 +2660,47 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 				}
 			}
 
-			if (min_scale_factor == 0.0 && min < 0.0)
-				offset = floor(-min) + 1.0;
-			else if (id == 1 && mb_ping->depth_corrector > 0.0)
-				offset = floor(MAX(-mb_ping->depth_corrector, -min)) + 1.0;
-			else
-				offset = 0;
+			/* an array without a scale factor is not in the file */
+			gsfScaleInfo *scale = &(mb_ping->scaleFactors.scaleTable[id - 1]);
+			if (!reset_all && scale->multiplier <= 0.0)
+				continue;
 
-			/* calculate the ideal multiplier, but use no value larger than the max scale factor multiplier */
-			multiplier_min = highest_precision;
-			multiplier_max = highest_precision;
-			if (max > 0.0 && max > offset)
-				multiplier_max = floor(max_scale_factor / (max + mb_ping->scaleFactors.scaleTable[id - 1].offset));
-			if (min < 0.0 && min < -offset)
-				multiplier_min = floor(min_scale_factor / (min + mb_ping->scaleFactors.scaleTable[id - 1].offset));
-			multiplier = MAX(MIN(multiplier_min, multiplier_max), 1.0);
+			/* A value is stored as (value + offset) * multiplier, rounded to a whole
+			    number, and one outside the range of its field reads back as another
+			    value (a depth 2 m less than the offset allows as one 65.536 m too deep).
+			    The offset and the multiplier of the file are kept where all values of
+			    the ping can be stored with them, and replaced together otherwise */
+			if (reset_all
+			    || (min <= max
+			        && ((min + scale->offset) * scale->multiplier <= min_scale_factor - 0.4
+			            || (max + scale->offset) * scale->multiplier >= max_scale_factor + 0.4))) {
+				if (max < min)
+					max = min = 0.0;
+				if (min_scale_factor == 0.0 && min < 0.0)
+					offset = floor(-min) + 1.0;
+				else if (id == GSF_SWATH_BATHY_SUBRECORD_DEPTH_ARRAY)
+					offset = -floor(min);
+				else
+					offset = 0.0;
 
-			/* values below zero in an unsigned field need an offset at least as large as
-			    the one just computed, whatever the multiplier (e.g. beam amplitudes in dB
-			    after backscatter reduction); the multiplier must then fit that offset */
-			if (!reset_all && min_scale_factor == 0.0 && min < 0.0
-			    && min + mb_ping->scaleFactors.scaleTable[id - 1].offset < 0.0) {
+				/* the largest multiplier, up to the highest precision, that fits all values with this offset */
 				multiplier = highest_precision;
 				if (max + offset > 0.0)
-					multiplier = MAX(MIN(highest_precision, floor(max_scale_factor / (max + offset))), 1.0);
-				mb_ping->scaleFactors.scaleTable[id - 1].multiplier = multiplier;
-				mb_ping->scaleFactors.scaleTable[id - 1].offset = offset;
+					multiplier = MIN(multiplier, floor(max_scale_factor / (max + offset)));
+				if (min + offset < 0.0)
+					multiplier = MIN(multiplier, floor(min_scale_factor / (min + offset)));
+				scale->multiplier = MAX(multiplier, 1.0);
+				scale->offset = offset;
 			}
-			else if (reset_all || multiplier < mb_ping->scaleFactors.scaleTable[id - 1].multiplier) {
-				mb_ping->scaleFactors.scaleTable[id - 1].multiplier = multiplier;
-				mb_ping->scaleFactors.scaleTable[id - 1].offset = offset;
+
+			/* where the zero of a null beam cannot be stored, the nearest value is */
+			if (dptr != NULL && mb_ping->beam_flags != NULL) {
+				const double lowest = min_scale_factor / scale->multiplier - scale->offset;
+				const double highest = max_scale_factor / scale->multiplier - scale->offset;
+				for (int j = 0; j < mb_ping->number_beams; j++) {
+					if (dptr[j] == 0.0 && mb_beam_check_flag_null(mb_ping->beam_flags[j]))
+						dptr[j] = MIN(MAX(dptr[j], lowest), highest);
+				}
 			}
 		}
 	}
