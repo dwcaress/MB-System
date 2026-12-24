@@ -8,6 +8,9 @@ check_SCRIPTS =
 TESTS += em3002_backscatter_test.py
 check_SCRIPTS += em3002_backscatter_test.py
 
+TESTS += fnv_swath_edges_test.py
+check_SCRIPTS += fnv_swath_edges_test.py
+
 TESTS += kmall_backscatter_test.py
 check_SCRIPTS += kmall_backscatter_test.py
 
@@ -82,6 +85,9 @@ check_SCRIPTS += mbhistory_test.py
 
 TESTS += mbinfo_test.py
 check_SCRIPTS += mbinfo_test.py
+
+TESTS += mbio_comments_test.py
+check_SCRIPTS += mbio_comments_test.py
 
 TESTS += mblevitus_test.py
 check_SCRIPTS += mblevitus_test.py
@@ -173,6 +179,12 @@ check_SCRIPTS += mbusbl2fnv_test.py
 
 TESTS += mbvoxelclean_test.py
 check_SCRIPTS += mbvoxelclean_test.py
+
+TESTS += mgd77_header_test.py
+check_SCRIPTS += mgd77_header_test.py
+
+TESTS += proj_files_test.py
+check_SCRIPTS += proj_files_test.py
 
 TESTS += r2sonic_format_test.py
 check_SCRIPTS += r2sonic_format_test.py

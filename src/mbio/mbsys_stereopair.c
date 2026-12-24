@@ -588,7 +588,7 @@ int mbsys_stereopair_insert(int verbose, void *mbio_ptr, void *store_ptr, int ki
 
 	/* insert comment in structure */
 	else if (store->kind == MB_DATA_COMMENT) {
-		store->comment_len = strlen(store->comment) + 4 - (strlen(store->comment) % 4);
+		store->comment_len = strlen(comment) + 4 - (strlen(comment) % 4);
     store->comment_len = MIN(store->comment_len, MB_COMMENT_MAXLINE - 4);
     memset((void *)store->comment, 0, MB_COMMENT_MAXLINE);
     strncpy(store->comment, comment, store->comment_len);

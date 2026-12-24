@@ -141,6 +141,9 @@ int mbr_alm_gsfgenmb(int verbose, void *mbio_ptr, int *error) {
 	/* set processing parameter output flag */
 	mb_io_ptr->save1 = false;
 
+	/* the motion from the attitude records is allocated with the first of them */
+	mb_io_ptr->saveptr1 = NULL;
+
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2  Return values:\n");
@@ -170,6 +173,16 @@ int mbr_dem_gsfgenmb(int verbose, void *mbio_ptr, int *error) {
 	int status = mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->raw_data, error);
 	status &= mbsys_gsf_deall(verbose, mbio_ptr, &mb_io_ptr->store_data, error);
 
+	/* deallocate the motion from the attitude records */
+	struct mbsys_gsf_attitude_struct *motion = (struct mbsys_gsf_attitude_struct *)mb_io_ptr->saveptr1;
+	if (motion != NULL) {
+		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->time_d, error);
+		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->roll, error);
+		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->pitch, error);
+		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&motion->heading, error);
+		status &= mb_freed(verbose, __FILE__, __LINE__, (void **)&mb_io_ptr->saveptr1, error);
+	}
+
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2  Return values:\n");
@@ -179,6 +192,48 @@ int mbr_dem_gsfgenmb(int verbose, void *mbio_ptr, int *error) {
 	}
 
 	return (status);
+}
+/*--------------------------------------------------------------------*/
+/* Adds the samples of an attitude record to the motion of the file (mbsys_gsf.h).
+    Samples without roll or pitch are left out, and those less than
+    MBSYS_GSF_ATTITUDE_INTERVAL after the last one, or before it. */
+static int mbr_gsfgenmb_add_attitude(int verbose, struct mb_io_struct *mb_io_ptr, const gsfAttitude *attitude, int *error) {
+	if (mb_io_ptr->saveptr1 == NULL) {
+		if (mb_mallocd(verbose, __FILE__, __LINE__, sizeof(struct mbsys_gsf_attitude_struct), &mb_io_ptr->saveptr1, error) !=
+		    MB_SUCCESS)
+			return (MB_FAILURE);
+		memset(mb_io_ptr->saveptr1, 0, sizeof(struct mbsys_gsf_attitude_struct));
+	}
+	struct mbsys_gsf_attitude_struct *motion = (struct mbsys_gsf_attitude_struct *)mb_io_ptr->saveptr1;
+
+	for (int i = 0; i < attitude->num_measurements; i++) {
+		const double time_d = attitude->attitude_time[i].tv_sec + 1.0e-9 * attitude->attitude_time[i].tv_nsec;
+		if (attitude->roll[i] == GSF_NULL_ROLL || attitude->pitch[i] == GSF_NULL_PITCH ||
+		    (motion->num > 0 && time_d < motion->time_d[motion->num - 1] + MBSYS_GSF_ATTITUDE_INTERVAL))
+			continue;
+		if (motion->num >= motion->num_alloc) {
+			const int num_alloc = 2 * motion->num_alloc + 10000;
+			const size_t size = num_alloc * sizeof(double);
+			if (mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->time_d, error) != MB_SUCCESS ||
+			    mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->roll, error) != MB_SUCCESS ||
+			    mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->pitch, error) != MB_SUCCESS ||
+			    mb_reallocd(verbose, __FILE__, __LINE__, size, (void **)&motion->heading, error) != MB_SUCCESS) {
+				motion->num = 0;
+				motion->num_alloc = 0;
+				return (MB_FAILURE);
+			}
+			motion->num_alloc = num_alloc;
+		}
+		motion->time_d[motion->num] = time_d;
+		motion->roll[motion->num] = attitude->roll[i];
+		motion->pitch[motion->num] = attitude->pitch[i];
+		const double heading_last = motion->num > 0 ? motion->heading[motion->num - 1] : 0.0;
+		motion->heading[motion->num] = attitude->heading[i] == GSF_NULL_HEADING
+		                                   ? heading_last
+		                                   : heading_last + remainder(attitude->heading[i] - heading_last, 360.0);
+		motion->num++;
+	}
+	return (MB_SUCCESS);
 }
 /*--------------------------------------------------------------------*/
 int mbr_rt_gsfgenmb(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
@@ -355,8 +410,8 @@ fprintf(stderr, "dataID->recordID: %d  Read GSF_RECORD_ATTITUDE\n", dataID->reco
 
 		else if (dataID->recordID == GSF_RECORD_ATTITUDE) {
 			data->kind = MB_DATA_ATTITUDE;
-			status = MB_SUCCESS;
 			*error = MB_ERROR_NO_ERROR;
+			status = mbr_gsfgenmb_add_attitude(verbose, mb_io_ptr, &records->attitude, error);
 		}
 
 		else {

@@ -1148,8 +1148,8 @@ int mbsys_3ddwissl2_extract
 
   else if (*kind == MB_DATA_COMMENT)
     {
-    memset((void *)store->comment.comment, 0, MB_COMMENT_MAXLINE);
-		strncpy(store->comment.comment, comment, MB_COMMENT_MAXLINE - 1);
+    memset((void *)comment, 0, MB_COMMENT_MAXLINE);
+		strncpy(comment, store->comment.comment, MB_COMMENT_MAXLINE - 1);
     }
 
   if (verbose >= 2)

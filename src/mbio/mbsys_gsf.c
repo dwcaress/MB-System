@@ -806,7 +806,7 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 		if (navlat != 0.0)
 			mb_ping->latitude = navlat;
 		else
-			mb_ping->longitude = GSF_NULL_LATITUDE;
+			mb_ping->latitude = GSF_NULL_LATITUDE;
 
 		/* get heading */
 		if (heading != 0.0)
@@ -965,6 +965,231 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* true if the ping carries one of the R2Sonic sensor specific subrecords (below) */
+static bool mbsys_gsf_is_r2sonic(const gsfSwathBathyPing *mb_ping);
+
+static bool mbsys_gsf_beam_azimuth_starboard(double azimuth) {
+	return fabs(azimuth) < 90.0 || fabs(azimuth) > 270.0;
+}
+
+/* Some GSF files store the azimuth of every beam as starboard and give the side by
+    the sign of beam_angle instead. Most of them have negative angles to port, but
+    R2Sonic and Kongsberg files written by Qimera have positive angles to port and
+    negative angles to starboard. Returns true if the angles of the ping are positive
+    to port, as the acrosstrack distances tell. The distances alone do not suffice:
+    where the sonar is mounted far to port in shallow water, starboard beams have
+    negative distances too. So pings with port azimuths, and pings of other sonars
+    without negative angles, follow the GSF specification. */
+static bool mbsys_gsf_beam_angles_positive_port(const gsfSwathBathyPing *mb_ping) {
+	bool negative_angles = false;
+	double sum = 0.0;
+	for (int i = 0; i < mb_ping->number_beams; i++) {
+		if (!mbsys_gsf_beam_azimuth_starboard(mb_ping->beam_angle_forward[i]))
+			return false;
+		if (mb_ping->beam_angle[i] < 0.0)
+			negative_angles = true;
+		sum += mb_ping->beam_angle[i] * mb_ping->across_track[i];
+	}
+	return sum < 0.0 && (negative_angles || mbsys_gsf_is_r2sonic(mb_ping));
+}
+
+/* Roll, pitch and heading of the ship at a given time, from the attitude records of the
+    file. Before the first and after the last sample they stay at the values of that sample. */
+static void mbsys_gsf_motion(int verbose, const struct mbsys_gsf_attitude_struct *motion, double time_d,
+                             mb_3D_orientation *orientation, int *error) {
+	int i = 0;
+	mb_linear_interp(verbose, motion->time_d - 1, motion->roll - 1, motion->num, time_d, &orientation->roll, &i, error);
+	mb_linear_interp(verbose, motion->time_d - 1, motion->pitch - 1, motion->num, time_d, &orientation->pitch, &i, error);
+	mb_linear_interp(verbose, motion->time_d - 1, motion->heading - 1, motion->num, time_d, &orientation->heading, &i, error);
+}
+
+/* true if the ping carries one of the Kongsberg sensor specific subrecords that hold
+    the tilt angles and transmit delays of the transmit sectors */
+static bool mbsys_gsf_has_sectors(const gsfSwathBathyPing *mb_ping) {
+	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM302_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM122_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM2040_SPECIFIC ||
+	       mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC;
+}
+
+/* Tilt of the transmit beam (degrees, positive forward) and its delay after the time
+    of the ping (seconds) for the transmit sector of a beam */
+static void mbsys_gsf_sector(const gsfSwathBathyPing *mb_ping, int beam, double *tilt, double *delay) {
+	*tilt = 0.0;
+	*delay = 0.0;
+	const int sector = mb_ping->sector_number != NULL ? mb_ping->sector_number[beam] : 0;
+	if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC) {
+		const t_gsfKMALLSpecific *kmall = &mb_ping->sensor_data.gsfKMALLSpecific;
+		for (int i = 0; i < MIN(kmall->numTxSectors, GSF_MAX_KMALL_SECTORS); i++) {
+			if (kmall->sector[i].txSectorNumb == sector) {
+				*tilt = kmall->sector[i].tiltAngleReTx_deg;
+				*delay = kmall->sector[i].sectorTransmitDelay_sec;
+			}
+		}
+	}
+	else {
+		const t_gsfEM4Specific *em4 = &mb_ping->sensor_data.gsfEM4Specific;
+		for (int i = 0; i < MIN(em4->transmit_sectors, GSF_MAX_EM4_SECTORS); i++) {
+			if (em4->sector[i].sector_number == sector) {
+				*tilt = em4->sector[i].tilt_angle;
+				*delay = em4->sector[i].transmit_delay;
+			}
+		}
+	}
+}
+
+/* The beam angles of files with positive angles to port are relative to the sonar, not
+    to the vertical. Calculates the angles that mb_ttimes() returns from them, from the
+    steering of the transmit beam, from the angular offsets of the sonar in the processing
+    parameters of the file, and from the logged motion of the ship. Files with two sonar
+    heads do not tell which head a beam belongs to: for R2Sonic their offsets are left
+    out, and Kongsberg angles stay as they are, as the heads are tilted to the sides.
+    The ship moves on until the echoes arrive: in rough water it rolls by some degrees,
+    and in deep water it turns by some degrees, too. The roll and pitch of the ping are
+    those at the time of the ping; the change until the transmit beam of the sector is
+    sent and until the echo arrives is added, from the attitude records read so far
+    (motion). Without them, or outside of their time, the change is zero. */
+static void mbsys_gsf_raw_angles(int verbose, const struct mbsys_gsf_attitude_struct *motion, const gsfRecords *records,
+                                 double *angles, double *angles_forward, int *error) {
+	const gsfSwathBathyPing *mb_ping = &(records->mb_ping);
+	const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
+	mb_3D_orientation tx_align = {0.0, 0.0, 0.0};
+	mb_3D_orientation rx_align = {0.0, 0.0, 0.0};
+	gsfMBParams params;
+	int nheads = 0;
+	const bool one_head = gsfGetMBParams(records, &params, &nheads) == 0 && nheads == 1;
+	if (!r2sonic && (!one_head || params.roll_compensated != GSF_UNCOMPENSATED))
+		return;
+	if (one_head) {
+		/* offsets the file does not give are DBL_MIN, which makes no difference */
+		tx_align.roll = params.applied.transducer_roll_offset[0];
+		tx_align.pitch = params.applied.transducer_pitch_offset[0];
+		tx_align.heading = params.applied.transducer_heading_offset[0];
+		rx_align = tx_align;
+		if (!r2sonic && params.applied.rx_transducer_roll_offset[0] != GSF_UNKNOWN_PARAM_VALUE) {
+			rx_align.roll = params.applied.rx_transducer_roll_offset[0];
+			rx_align.pitch = params.applied.rx_transducer_pitch_offset[0];
+			rx_align.heading = params.applied.rx_transducer_heading_offset[0];
+		}
+	}
+	mb_3D_orientation attitude = {0.0, 0.0, 0.0};
+	if (mb_ping->roll != GSF_NULL_ROLL)
+		attitude.roll = mb_ping->roll;
+	if (mb_ping->pitch != GSF_NULL_PITCH)
+		attitude.pitch = mb_ping->pitch;
+	const bool moving = motion != NULL && motion->num > 0;
+	const double ping_time_d = mb_ping->ping_time.tv_sec + 1.0e-9 * mb_ping->ping_time.tv_nsec;
+	mb_3D_orientation at_ping = {0.0, 0.0, 0.0};
+	if (moving)
+		mbsys_gsf_motion(verbose, motion, ping_time_d, &at_ping, error);
+	for (int i = 0; i < mb_ping->number_beams; i++) {
+		double steering = 0.0;
+		double delay = 0.0;
+		if (r2sonic)
+			steering = mb_ping->sensor_data.gsfR2SonicSpecific.tx_steering_vert;
+		else
+			mbsys_gsf_sector(mb_ping, i, &steering, &delay);
+		mb_3D_orientation tx_attitude = attitude;
+		mb_3D_orientation rx_attitude = attitude;
+		if (moving) {
+			mb_3D_orientation at_time = {0.0, 0.0, 0.0};
+			mbsys_gsf_motion(verbose, motion, ping_time_d + delay, &at_time, error);
+			tx_attitude.roll += at_time.roll - at_ping.roll;
+			tx_attitude.pitch += at_time.pitch - at_ping.pitch;
+			tx_attitude.heading += at_time.heading - at_ping.heading;
+			mbsys_gsf_motion(verbose, motion, ping_time_d + delay + mb_ping->travel_time[i], &at_time, error);
+			rx_attitude.roll += at_time.roll - at_ping.roll;
+			rx_attitude.pitch += at_time.pitch - at_ping.pitch;
+			rx_attitude.heading += at_time.heading - at_ping.heading;
+		}
+		double azimuth = 0.0;
+		double depression = 0.0;
+		mb_beaudoin(verbose, tx_align, tx_attitude, steering, rx_align, rx_attitude, mb_ping->beam_angle[i], 0.0, &azimuth,
+		            &depression, error);
+		angles[i] = 90.0 - depression;
+		angles_forward[i] = 90.0 - azimuth;
+		if (angles_forward[i] < 0.0)
+			angles_forward[i] += 360.0;
+	}
+}
+/*--------------------------------------------------------------------*/
+/* Sound speed at the sonar in m/s, with which the beam angles of the ping were
+    calculated, from the sensor specific subrecord. Values that cannot be right are
+    returned as zero, which means unknown: mbprocess then uses the last good value,
+    or the sound speed profile. Sonars that do not store it give 1500 m/s. */
+static double mbsys_gsf_sound_speed(const gsfSwathBathyPing *mb_ping) {
+	const gsfSensorSpecific *sensor = &mb_ping->sensor_data;
+	double sound_speed = 0.0;
+	switch (mb_ping->sensor_id) {
+	case GSF_SWATH_BATHY_SUBRECORD_EM12_SPECIFIC:
+		sound_speed = sensor->gsfEM12Specific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM1002_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM300_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM120_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000D_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002D_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM121A_SIS_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2000_SPECIFIC:
+		sound_speed = sensor->gsfEM3Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM300_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM1002_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2000_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM120_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000D_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002D_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM121A_SIS_RAW_SPECIFIC:
+		sound_speed = sensor->gsfEM3RawSpecific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM302_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM122_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2040_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_ME70BO_SPECIFIC:
+		sound_speed = sensor->gsfEM4Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC:
+		sound_speed = sensor->gsfKMALLSpecific.soundSpeedAtTxDepth_mPerSec;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8111_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8124_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8125_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8150_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8160_SPECIFIC:
+		sound_speed = sensor->gsfReson8100Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_7125_SPECIFIC:
+		sound_speed = sensor->gsfReson7100Specific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC:
+		sound_speed = sensor->gsfResonTSeriesSpecific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC:
+		sound_speed = sensor->gsfR2SonicSpecific.sound_speed;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_GEOSWATH_PLUS_SPECIFIC:
+		sound_speed = sensor->gsfGeoSwathPlusSpecific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_KLEIN_5410_BSS_SPECIFIC:
+		sound_speed = sensor->gsfKlein5410BssSpecific.sound_speed;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_DELTA_T_SPECIFIC:
+		sound_speed = sensor->gsfDeltaTSpecific.sound_velocity;
+		break;
+	default:
+		return 1500.0;
+	}
+	return sound_speed > 1000.0 && sound_speed < 2000.0 ? sound_speed : 0.0;
+}
+/*--------------------------------------------------------------------*/
 int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, double *ttimes, double *angles,
                      double *angles_forward, double *angles_null, double *heave, double *alongtrack_offset, double *draft,
                      double *ssv, int *error) {
@@ -983,7 +1208,7 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 	}
 
 	/* get mbio descriptor */
-	// struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+	struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
 
 	/* get data structure pointer */
 	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
@@ -1006,17 +1231,22 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 		/* get travel times, angles */
 		if (mb_ping->travel_time != NULL && mb_ping->beam_angle != NULL) {
 			if (mb_ping->beam_angle_forward != NULL) {
+				const bool positive_port = mb_ping->across_track != NULL && mbsys_gsf_beam_angles_positive_port(mb_ping);
 				for (int i = 0; i < *nbeams; i++) {
+					const double beam_angle = mb_ping->beam_angle[i];
 					ttimes[i] = mb_ping->travel_time[i];
-					angles[i] = fabs(mb_ping->beam_angle[i]);
+					angles[i] = fabs(beam_angle);
 					angles_forward[i] = mb_ping->beam_angle_forward[i];
-					if (mb_ping->beam_angle[i] < 0.0 && mb_ping->across_track[i] < 0.0 &&
-					    (fabs(mb_ping->beam_angle_forward[i]) < 90.0 || fabs(mb_ping->beam_angle_forward[i]) > 270.0)) {
+					if (mbsys_gsf_beam_azimuth_starboard(mb_ping->beam_angle_forward[i]) &&
+					    (positive_port ? beam_angle > 0.0 : beam_angle < 0.0 && mb_ping->across_track[i] < 0.0)) {
 						angles_forward[i] += 180.0;
 					}
 					heave[i] = mb_ping->heave;
 					alongtrack_offset[i] = 0.0;
 				}
+				if (positive_port && (mbsys_gsf_is_r2sonic(mb_ping) || mbsys_gsf_has_sectors(mb_ping)))
+					mbsys_gsf_raw_angles(verbose, (const struct mbsys_gsf_attitude_struct *)mb_io_ptr->saveptr1, records, angles,
+					                     angles_forward, error);
 			}
 			else {
 				for (int i = 0; i < *nbeams; i++) {
@@ -1148,7 +1378,10 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 					angles_null[i] = 0.0;
 			}
 			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_ELAC_MKII_SPECIFIC) {
+				/* in m/s according to the GSF specification, but in 0.1 m/s according to gsf.h */
 				*ssv = mb_ping->sensor_data.gsfElacMkIISpecific.sound_vel;
+				if (*ssv > 10000.0)
+					*ssv *= 0.1;
 				*draft = mb_ping->depth_corrector;
 				if (mb_ping->beam_angle_forward == NULL) {
 					for (int i = 0; i < *nbeams; i++) {
@@ -1161,7 +1394,7 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 					angles_null[i] = 37.5;
 			}
 			else {
-				*ssv = 1500.0;
+				*ssv = mbsys_gsf_sound_speed(mb_ping);
 				*draft = mb_ping->depth_corrector;
 				for (int i = 0; i < *nbeams; i++)
 					angles_null[i] = 0.0;
@@ -2100,7 +2333,7 @@ int mbsys_gsf_insert_nav(int verbose, void *mbio_ptr, void *store_ptr, int time_
 		if (navlat != 0.0)
 			mb_ping->latitude = navlat;
 		else
-			mb_ping->longitude = GSF_NULL_LATITUDE;
+			mb_ping->latitude = GSF_NULL_LATITUDE;
 
 		/* get heading */
 		if (heading != 0.0)
@@ -2341,7 +2574,7 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 	double max, min;                           /* min and max value of each ping array */
 	double max_scale_factor, min_scale_factor; /* min and max allowable size of values in ping array */
 	double highest_precision;                  /* starting value for multiplier */
-	double multiplier, offset, multiplier_min, multiplier_max;
+	double multiplier, offset;
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2399,7 +2632,10 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->travel_time;
 			highest_precision = GSF_TRAVEL_TIME_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_TRAVEL_TIME_ARRAY;
-			max_scale_factor = USHRT_MAX;
+			if ((mb_ping->scaleFactors.scaleTable[i - 1].compressionFlag & 0xF0) == GSF_FIELD_SIZE_FOUR)
+				max_scale_factor = UINT_MAX;
+			else
+				max_scale_factor = USHRT_MAX;
 			min_scale_factor = 0;
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_BEAM_ANGLE_ARRAY:
@@ -2419,8 +2655,14 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->mc_amplitude;
 			highest_precision = GSF_MEAN_CAL_AMPLITUDE_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_MEAN_CAL_AMPLITUDE_ARRAY;
-			max_scale_factor = SCHAR_MAX;
-			min_scale_factor = SCHAR_MIN;
+			if ((mb_ping->scaleFactors.scaleTable[i - 1].compressionFlag & 0xF0) == GSF_FIELD_SIZE_TWO) {
+				max_scale_factor = SHRT_MAX;
+				min_scale_factor = SHRT_MIN;
+			}
+			else {
+				max_scale_factor = SCHAR_MAX;
+				min_scale_factor = SCHAR_MIN;
+			}
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY:
 			dptr = mb_ping->mr_amplitude;
@@ -2436,7 +2678,10 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->echo_width;
 			highest_precision = GSF_ECHO_WIDTH_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_ECHO_WIDTH_ARRAY;
-			max_scale_factor = UCHAR_MAX;
+			if ((mb_ping->scaleFactors.scaleTable[i - 1].compressionFlag & 0xF0) == GSF_FIELD_SIZE_TWO)
+				max_scale_factor = USHRT_MAX;
+			else
+				max_scale_factor = UCHAR_MAX;
 			min_scale_factor = 0;
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_QUALITY_FACTOR_ARRAY:
@@ -2450,8 +2695,8 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 			dptr = mb_ping->receive_heave;
 			highest_precision = GSF_RECEIVE_HEAVE_ASSUMED_HIGHEST_PRECISION;
 			id = GSF_SWATH_BATHY_SUBRECORD_RECEIVE_HEAVE_ARRAY;
-			max_scale_factor = UCHAR_MAX;
-			min_scale_factor = 0;
+			max_scale_factor = SCHAR_MAX;
+			min_scale_factor = SCHAR_MIN;
 			break;
 		case GSF_SWATH_BATHY_SUBRECORD_DEPTH_ERROR_ARRAY:
 			dptr = mb_ping->depth_error;
@@ -2616,12 +2861,14 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 		}
 
 		if (dptr != NULL || usptr != NULL) {
-			max = DBL_MIN;
+			/* the range of the values, without the zeros of null beams, which are no values */
+			max = -DBL_MAX;
 			min = DBL_MAX;
 
 			if (dptr != NULL) {
 				for (int j = 0; j < mb_ping->number_beams; j++) {
-					if (!isfinite(dptr[j]))
+					if (!isfinite(dptr[j])
+					    || (dptr[j] == 0.0 && mb_ping->beam_flags != NULL && mb_beam_check_flag_null(mb_ping->beam_flags[j])))
 						continue;
 					if (dptr[j] > max)
 						max = dptr[j];
@@ -2646,36 +2893,47 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 				}
 			}
 
-			if (min_scale_factor == 0.0 && min < 0.0)
-				offset = floor(-min) + 1.0;
-			else if (id == 1 && mb_ping->depth_corrector > 0.0)
-				offset = floor(MAX(-mb_ping->depth_corrector, -min)) + 1.0;
-			else
-				offset = 0;
+			/* an array without a scale factor is not in the file */
+			gsfScaleInfo *scale = &(mb_ping->scaleFactors.scaleTable[id - 1]);
+			if (!reset_all && scale->multiplier <= 0.0)
+				continue;
 
-			/* calculate the ideal multiplier, but use no value larger than the max scale factor multiplier */
-			multiplier_min = highest_precision;
-			multiplier_max = highest_precision;
-			if (max > 0.0 && max > offset)
-				multiplier_max = floor(max_scale_factor / (max + mb_ping->scaleFactors.scaleTable[id - 1].offset));
-			if (min < 0.0 && min < -offset)
-				multiplier_min = floor(min_scale_factor / (min + mb_ping->scaleFactors.scaleTable[id - 1].offset));
-			multiplier = MAX(MIN(multiplier_min, multiplier_max), 1.0);
+			/* A value is stored as (value + offset) * multiplier, rounded to a whole
+			    number, and one outside the range of its field reads back as another
+			    value (a depth 2 m less than the offset allows as one 65.536 m too deep).
+			    The offset and the multiplier of the file are kept where all values of
+			    the ping can be stored with them, and replaced together otherwise */
+			if (reset_all
+			    || (min <= max
+			        && ((min + scale->offset) * scale->multiplier <= min_scale_factor - 0.4
+			            || (max + scale->offset) * scale->multiplier >= max_scale_factor + 0.4))) {
+				if (max < min)
+					max = min = 0.0;
+				if (min_scale_factor == 0.0 && min < 0.0)
+					offset = floor(-min) + 1.0;
+				else if (id == GSF_SWATH_BATHY_SUBRECORD_DEPTH_ARRAY)
+					offset = -floor(min);
+				else
+					offset = 0.0;
 
-			/* values below zero in an unsigned field need an offset at least as large as
-			    the one just computed, whatever the multiplier (e.g. beam amplitudes in dB
-			    after backscatter reduction); the multiplier must then fit that offset */
-			if (!reset_all && min_scale_factor == 0.0 && min < 0.0
-			    && min + mb_ping->scaleFactors.scaleTable[id - 1].offset < 0.0) {
+				/* the largest multiplier, up to the highest precision, that fits all values with this offset */
 				multiplier = highest_precision;
 				if (max + offset > 0.0)
-					multiplier = MAX(MIN(highest_precision, floor(max_scale_factor / (max + offset))), 1.0);
-				mb_ping->scaleFactors.scaleTable[id - 1].multiplier = multiplier;
-				mb_ping->scaleFactors.scaleTable[id - 1].offset = offset;
+					multiplier = MIN(multiplier, floor(max_scale_factor / (max + offset)));
+				if (min + offset < 0.0)
+					multiplier = MIN(multiplier, floor(min_scale_factor / (min + offset)));
+				scale->multiplier = MAX(multiplier, 1.0);
+				scale->offset = offset;
 			}
-			else if (reset_all || multiplier < mb_ping->scaleFactors.scaleTable[id - 1].multiplier) {
-				mb_ping->scaleFactors.scaleTable[id - 1].multiplier = multiplier;
-				mb_ping->scaleFactors.scaleTable[id - 1].offset = offset;
+
+			/* where the zero of a null beam cannot be stored, the nearest value is */
+			if (dptr != NULL && mb_ping->beam_flags != NULL) {
+				const double lowest = min_scale_factor / scale->multiplier - scale->offset;
+				const double highest = max_scale_factor / scale->multiplier - scale->offset;
+				for (int j = 0; j < mb_ping->number_beams; j++) {
+					if (dptr[j] == 0.0 && mb_beam_check_flag_null(mb_ping->beam_flags[j]))
+						dptr[j] = MIN(MAX(dptr[j], lowest), highest);
+				}
 			}
 		}
 	}

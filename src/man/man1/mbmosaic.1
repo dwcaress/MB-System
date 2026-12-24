@@ -607,6 +607,13 @@ the system. Other \fBMB-System\fP programs treat the positions of
 geographic grids as WGS84, so a grid in another datum is displaced
 from the swath data there, by up to hundreds of meters for older datums.
 
+For the best conversion to older datums \fBPROJ\fP needs files with the
+local datum shifts, e.g. us_noaa_conus.tif and us_noaa_cnhpgn.tif for NAD27.
+This also holds for projected coordinate systems in these datums (e.g.
+EPSG:26710 for NAD27 / UTM zone 10N). If a file is missing, \fBPROJ\fP uses a
+less accurate conversion, and \fBmbmosaic\fP prints a warning with the name of
+the file. See PROJ GRID FILES in the manual page of \fBmbgrid\fP.
+
 Alternatively, one may indicate a UTM projection without specifying the
 zone by using \fB\-J\fP\fIU\fP. In this case, the
 UTM zone will be inferred from the midpoint of the

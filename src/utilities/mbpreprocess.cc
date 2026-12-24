@@ -3565,18 +3565,26 @@ int main(int argc, char **argv) {
                                   beamflag, bathacrosstrack, nullptr, nullptr,
                                   &beam_port, &beam_vertical, &beam_stbd,
                                   &pixel_port, &pixel_vertical, &pixel_stbd, &error);
-              const double portlon = navlon
-                                + headingy * mtodeglon * bathacrosstrack[beam_port]
-                                + headingx * mtodeglon * bathalongtrack[beam_port];
-              const double portlat = navlat
-                                - headingx * mtodeglat * bathacrosstrack[beam_port]
-                                + headingy * mtodeglat * bathalongtrack[beam_port];
-              const double stbdlon = navlon
-                                + headingy * mtodeglon * bathacrosstrack[beam_stbd]
-                                + headingx * mtodeglon * bathalongtrack[beam_stbd];
-              const double stbdlat = navlat
-                                - headingx * mtodeglat * bathacrosstrack[beam_stbd]
-                                + headingy * mtodeglat * bathalongtrack[beam_stbd];
+              double portlon = navlon;
+              double portlat = navlat;
+              double stbdlon = navlon;
+              double stbdlat = navlat;
+              /* a ping without usable beams keeps the ship's position: mb_swathbounds() returns
+                  the middle beam for it, or sets no beam at all if the ping has no beams */
+              if (obeams_bath > 0 && !mb_beam_check_flag_unusable(beamflag[beam_port])) {
+                portlon = navlon
+                          + headingy * mtodeglon * bathacrosstrack[beam_port]
+                          + headingx * mtodeglon * bathalongtrack[beam_port];
+                portlat = navlat
+                          - headingx * mtodeglat * bathacrosstrack[beam_port]
+                          + headingy * mtodeglat * bathalongtrack[beam_port];
+                stbdlon = navlon
+                          + headingy * mtodeglon * bathacrosstrack[beam_stbd]
+                          + headingx * mtodeglon * bathalongtrack[beam_stbd];
+                stbdlat = navlat
+                          - headingx * mtodeglat * bathacrosstrack[beam_stbd]
+                          + headingy * mtodeglat * bathalongtrack[beam_stbd];
+              }
 
               fprintf(nfp,
                       "%.4d %.2d %.2d %.2d %.2d %09.6f\t%.6f\t"

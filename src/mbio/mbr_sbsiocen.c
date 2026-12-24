@@ -207,9 +207,28 @@ int mbr_rt_sbsiocen(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		*error = MB_ERROR_EOF;
 	}
 
+	/* check for comment or unintelligible records before any byte swapping,
+	    because the text of a comment is not byte swapped */
+	if (status == MB_SUCCESS) {
+		short year = data->year;
+#ifdef BYTESWAPPED
+		year = mb_swap_short(year);
+#endif
+		if (year > 7000) {
+			dataplus->kind = MB_DATA_COMMENT;
+		}
+		else if (year == 0) {
+			status = MB_FAILURE;
+			*error = MB_ERROR_UNINTELLIGIBLE;
+		}
+		else {
+			dataplus->kind = MB_DATA_DATA;
+		}
+	}
+
 /* byte swap the data if necessary */
 #ifdef BYTESWAPPED
-	if (status == MB_SUCCESS) {
+	if (status == MB_SUCCESS && dataplus->kind == MB_DATA_DATA) {
 		data->year = mb_swap_short(data->year);
 		data->day = mb_swap_short(data->day);
 		data->min = mb_swap_short(data->min);
@@ -230,20 +249,6 @@ int mbr_rt_sbsiocen(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		data->spare = mb_swap_short(data->spare);
 	}
 #endif
-
-	/* check for comment or unintelligible records */
-	if (status == MB_SUCCESS) {
-		if (data->year > 7000) {
-			dataplus->kind = MB_DATA_COMMENT;
-		}
-		else if (data->year == 0) {
-			status = MB_FAILURE;
-			*error = MB_ERROR_UNINTELLIGIBLE;
-		}
-		else {
-			dataplus->kind = MB_DATA_DATA;
-		}
-	}
 
 	/* set kind and error in mb_io_ptr */
 	mb_io_ptr->new_kind = dataplus->kind;
