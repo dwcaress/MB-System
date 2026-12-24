@@ -8,6 +8,9 @@ check_SCRIPTS =
 TESTS += em3002_backscatter_test.py
 check_SCRIPTS += em3002_backscatter_test.py
 
+TESTS += fnv_swath_edges_test.py
+check_SCRIPTS += fnv_swath_edges_test.py
+
 TESTS += kmall_backscatter_test.py
 check_SCRIPTS += kmall_backscatter_test.py
 

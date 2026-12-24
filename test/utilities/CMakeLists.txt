@@ -1,5 +1,6 @@
 set(tests
     em3002_backscatter_test
+    fnv_swath_edges_test
     kmall_backscatter_test
     mb7k2jstar_test
     mbabsorption_test
