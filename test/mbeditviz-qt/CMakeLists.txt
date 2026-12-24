@@ -23,8 +23,10 @@
 #------------------------------------------------------------------------------
 
 # Tests of mbeditviz-qt. mbeditviz_qt_test runs without drawing (null backend,
-# offscreen platform): ctest checks the windows without data, and with --copies
-# it loads, grids and unloads 40 copies of a real file; --data does the same
+# offscreen platform): ctest checks the windows without data, with --copies it
+# loads, grids and unloads 40 copies of a real file, and with --bounds it checks
+# the port and starboard points of pings with usable beams (mb56), with null
+# beams only (mb172) and without beams (mb192); --data does the same as --copies
 # with a datalist (not run by ctest).
 # mbeditviz_qt_test.py checks the usage text and --renderer (60 s per run).
 
@@ -44,6 +46,11 @@ set_tests_properties(mbeditviz_qt_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=o
 add_test(NAME mbeditviz_qt_data_test COMMAND mbeditviz_qt_test --copies
          "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb56/nbp1403-filtered-em120.mb56" 56 40)
 set_tests_properties(mbeditviz_qt_data_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+add_test(NAME mbeditviz_qt_bounds_test COMMAND mbeditviz_qt_test --bounds
+         "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb56/nbp1403-filtered-em120.mb56" 56
+         "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb172/TN136HS.309.snipped.mb172" 172
+         "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb192/TN136HS.309.snipped.mb192" 192)
+set_tests_properties(mbeditviz_qt_bounds_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
 # mbeditviz inside another program's window (null backend, offscreen platform;
 # with --data and a datalist also swath data, not run by ctest)
