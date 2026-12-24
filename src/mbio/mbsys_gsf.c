@@ -985,6 +985,82 @@ static void mbsys_gsf_r2sonic_angles(int verbose, const struct mbsys_gsf_attitud
 	}
 }
 /*--------------------------------------------------------------------*/
+/* Sound speed at the sonar in m/s, with which the beam angles of the ping were
+    calculated, from the sensor specific subrecord. Values that cannot be right are
+    returned as zero, which means unknown: mbprocess then uses the last good value,
+    or the sound speed profile. Sonars that do not store it give 1500 m/s. */
+static double mbsys_gsf_sound_speed(const gsfSwathBathyPing *mb_ping) {
+	const gsfSensorSpecific *sensor = &mb_ping->sensor_data;
+	double sound_speed = 0.0;
+	switch (mb_ping->sensor_id) {
+	case GSF_SWATH_BATHY_SUBRECORD_EM12_SPECIFIC:
+		sound_speed = sensor->gsfEM12Specific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM1002_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM300_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM120_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000D_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002D_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM121A_SIS_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2000_SPECIFIC:
+		sound_speed = sensor->gsfEM3Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM300_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM1002_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2000_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM120_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3000D_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM3002D_RAW_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM121A_SIS_RAW_SPECIFIC:
+		sound_speed = sensor->gsfEM3RawSpecific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM302_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM122_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_EM2040_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_ME70BO_SPECIFIC:
+		sound_speed = sensor->gsfEM4Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC:
+		sound_speed = sensor->gsfKMALLSpecific.soundSpeedAtTxDepth_mPerSec;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8111_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8124_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8125_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8150_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_8160_SPECIFIC:
+		sound_speed = sensor->gsfReson8100Specific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_7125_SPECIFIC:
+		sound_speed = sensor->gsfReson7100Specific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC:
+		sound_speed = sensor->gsfResonTSeriesSpecific.sound_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC:
+	case GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC:
+		sound_speed = sensor->gsfR2SonicSpecific.sound_speed;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_GEOSWATH_PLUS_SPECIFIC:
+		sound_speed = sensor->gsfGeoSwathPlusSpecific.surface_velocity;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_KLEIN_5410_BSS_SPECIFIC:
+		sound_speed = sensor->gsfKlein5410BssSpecific.sound_speed;
+		break;
+	case GSF_SWATH_BATHY_SUBRECORD_DELTA_T_SPECIFIC:
+		sound_speed = sensor->gsfDeltaTSpecific.sound_velocity;
+		break;
+	default:
+		return 1500.0;
+	}
+	return sound_speed > 1000.0 && sound_speed < 2000.0 ? sound_speed : 0.0;
+}
+/*--------------------------------------------------------------------*/
 int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, double *ttimes, double *angles,
                      double *angles_forward, double *angles_null, double *heave, double *alongtrack_offset, double *draft,
                      double *ssv, int *error) {
@@ -1173,7 +1249,10 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 					angles_null[i] = 0.0;
 			}
 			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_ELAC_MKII_SPECIFIC) {
+				/* in m/s according to the GSF specification, but in 0.1 m/s according to gsf.h */
 				*ssv = mb_ping->sensor_data.gsfElacMkIISpecific.sound_vel;
+				if (*ssv > 10000.0)
+					*ssv *= 0.1;
 				*draft = mb_ping->depth_corrector;
 				if (mb_ping->beam_angle_forward == NULL) {
 					for (int i = 0; i < *nbeams; i++) {
@@ -1185,17 +1264,8 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 				for (int i = 0; i < *nbeams; i++)
 					angles_null[i] = 37.5;
 			}
-			else if (mbsys_gsf_is_r2sonic(mb_ping)) {
-				/* the beam angles belong to the sound speed the sonar used */
-				*ssv = mb_ping->sensor_data.gsfR2SonicSpecific.sound_speed;
-				if (*ssv <= 0.0)
-					*ssv = 1500.0;
-				*draft = mb_ping->depth_corrector;
-				for (int i = 0; i < *nbeams; i++)
-					angles_null[i] = 0.0;
-			}
 			else {
-				*ssv = 1500.0;
+				*ssv = mbsys_gsf_sound_speed(mb_ping);
 				*draft = mb_ping->depth_corrector;
 				for (int i = 0; i < *nbeams; i++)
 					angles_null[i] = 0.0;

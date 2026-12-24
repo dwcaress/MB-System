@@ -1,7 +1,7 @@
 // Writes a small synthetic GSF file (format 121, MBF_GSFGENMB) for the test of
 // the beam angles that MBIO reads from GSF files (gsf_beam_angles_test.py).
 //
-// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling]
+// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling|sonar_id]
 //
 // Four pings with 11 beams over +/-50 degrees on a flat 20 m seafloor, at a sound
 // speed of 1500 m/s. The travel times and soundings are the same in all files, the
@@ -25,6 +25,8 @@
 // up to 0.6 degrees. The pings log the roll at the time of the ping, the angles are
 // relative to the sonar at the time of the echo, and the attitude records of the file
 // hold the roll every 5 ms. They end before the last ping, for which the ship is steady.
+// With a sonar_id (standard only) the pings are of another sonar, one of the subrecord ids
+// of gsf.h in log_sound_speed(). The second ping logs no sound speed (0).
 //
 // See README.md file for copying and redistribution conditions.
 
@@ -79,6 +81,51 @@ void turn(double roll, double pitch, double heading, double v[3]) {
   v[1] = x * sin(h) + y * cos(h);
 }
 
+// Logs the sound speed at the sonar in the record of the given sonar. Returns false for
+// sonars that this program does not know.
+bool log_sound_speed(int sonar_id, double sound_speed, gsfSensorSpecific *sensor) {
+  switch (sonar_id) {
+    case GSF_SWATH_BATHY_SUBRECORD_EM12_SPECIFIC:
+      sensor->gsfEM12Specific.sound_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_ELAC_MKII_SPECIFIC:
+      sensor->gsfElacMkIISpecific.sound_vel = static_cast<int>(std::lround(10.0 * sound_speed));
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_EM3002_SPECIFIC:
+      sensor->gsfEM3Specific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_EM3002_RAW_SPECIFIC:
+      sensor->gsfEM3RawSpecific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC:
+      sensor->gsfEM4Specific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC:
+      sensor->gsfKMALLSpecific.soundSpeedAtTxDepth_mPerSec = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_RESON_8125_SPECIFIC:
+      sensor->gsfReson8100Specific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_RESON_7125_SPECIFIC:
+      sensor->gsfReson7100Specific.sound_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC:
+      sensor->gsfResonTSeriesSpecific.sound_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_GEOSWATH_PLUS_SPECIFIC:
+      sensor->gsfGeoSwathPlusSpecific.surface_velocity = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_KLEIN_5410_BSS_SPECIFIC:
+      sensor->gsfKlein5410BssSpecific.sound_speed = sound_speed;
+      return true;
+    case GSF_SWATH_BATHY_SUBRECORD_DELTA_T_SPECIFIC:
+      sensor->gsfDeltaTSpecific.sound_velocity = sound_speed;
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -89,10 +136,14 @@ int main(int argc, char **argv) {
   const bool shallow = strcmp(option, "shallow") == 0;
   const bool tilted = strcmp(option, "tilted") == 0 && positiveport;
   const bool rolls = strcmp(option, "rolling") == 0 && positiveport;
-  if (argc < 3 || argc > 4 || (argc == 4 && !shallow && !tilted && !rolls) ||
+  const int sonar_id = standard ? atoi(option) : 0;
+  gsfSensorSpecific sensor;
+  const bool other_sonar = log_sound_speed(sonar_id, kSonarSoundSpeed, &sensor);
+  if (argc < 3 || argc > 4 || (argc == 4 && !shallow && !tilted && !rolls && !other_sonar) ||
       (!standard && !positiveport && strcmp(convention, "negativeport") != 0)) {
     fprintf(stderr,
-            "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling]\n");
+            "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport "
+            "[shallow|tilted|rolling|sonar_id]\n");
     return EXIT_FAILURE;
   }
   const double bottom = shallow ? 2.0 : 20.0;
@@ -227,6 +278,11 @@ int main(int argc, char **argv) {
     r2s->frequency = 200000.0;
     r2s->tx_steering_vert = tilted ? kSteering[p] : 0.0;
     r2s->num_beams = kBeams;
+    if (other_sonar) {
+      ping->sensor_id = sonar_id;
+      memset(&ping->sensor_data, 0, sizeof(ping->sensor_data));
+      log_sound_speed(sonar_id, p == 1 ? 0.0 : kSonarSoundSpeed, &ping->sensor_data);
+    }
 
     gsfDataID id;
     memset(&id, 0, sizeof(id));

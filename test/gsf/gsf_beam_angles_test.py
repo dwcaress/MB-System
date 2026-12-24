@@ -74,6 +74,15 @@ class GsfBeamAnglesTest(unittest.TestCase):
       with self.subTest(convention):
         self.check(convention, 'shallow', depth=2.0)
 
+  def testSoundSpeedOfOtherSonars(self):
+    # one sonar for each kind of record in which GSF files store the sound speed at the sonar
+    sonars = {'EM12': 103, 'ELAC Bottomchart MkII': 117, 'EM3002': 129, 'EM3002 (raw)': 145,
+              'EM710': 133, 'KMALL': 156, 'Reson 8125': 125, 'SeaBat 7125': 138,
+              'SeaBat T-Series': 155, 'GeoSwath Plus': 136, 'Klein 5410 BSS': 137, 'Delta T': 150}
+    for name, sonar_id in sonars.items():
+      with self.subTest(name):
+        self.check('standard', str(sonar_id))
+
   def testRollingShip(self):
     # the ship rolls on between the ping and its echoes
     self.check('positiveport', 'rolling')
