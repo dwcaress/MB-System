@@ -417,7 +417,7 @@ int mbr_mgd77txt_rd_data(int verbose, void *mbio_ptr, int *error) {
 	/* read next record */
 	char line[MB_COMMENT_MAXLINE] = {0};
 	char *read_ptr = NULL;
-	if ((read_ptr = fgets(line, MB_PATH_MAXLINE, mb_io_ptr->mbfp)) != NULL) {
+	if ((read_ptr = fgets(line, MB_COMMENT_MAXLINE, mb_io_ptr->mbfp)) != NULL) {
 		mb_io_ptr->file_bytes += strlen(line);
 		status = MB_SUCCESS;
 		*error = MB_ERROR_NO_ERROR;
@@ -427,6 +427,9 @@ int mbr_mgd77txt_rd_data(int verbose, void *mbio_ptr, int *error) {
 		*error = MB_ERROR_EOF;
 	}
 	mb_io_ptr->file_bytes = ftell(mb_io_ptr->mbfp);
+
+	/* the end of the line is not part of a header or comment */
+	line[strcspn(line, "\r\n")] = '\0';
 
 	/* handle the data */
 	if (status == MB_SUCCESS && *header_read > 0 && *header_read < MBF_MGD77TXT_HEADER_NUM) {
@@ -441,7 +444,13 @@ int mbr_mgd77txt_rd_data(int verbose, void *mbio_ptr, int *error) {
 	}
 	else if (status == MB_SUCCESS && line[0] == '#') {
 		data->kind = MB_DATA_COMMENT;
-		strncpy(data->comment, &line[1], MB_COMMENT_MAXLINE - 3);
+
+		/* older versions (from 5.7.9beta14 on) filled up the comments with blanks on
+		    the left to MB_COMMENT_MAXLINE - 4 characters - skip these blanks */
+		int shift = 1;
+		if (strlen(line) > MB_PATH_MAXLINE)
+			shift += strspn(&line[shift], " ");
+		strncpy(data->comment, &line[shift], MB_COMMENT_MAXLINE - 3);
 	}
 	else if (status == MB_SUCCESS && line[0] == '3') {
 		data->kind = MB_DATA_DATA;
@@ -767,14 +776,10 @@ int mbr_mgd77txt_wr_data(int verbose, void *mbio_ptr, void *data_ptr, int *error
 	/* handle the data */
 	char line[MB_COMMENT_MAXLINE] = {0};
 	if (data->kind == MB_DATA_HEADER) {
-    char formatstring[32];
-    sprintf(formatstring, "%c%d%c%c%c", '%', MB_COMMENT_MAXLINE - 4, 's', '\r', '\n');
-		sprintf(line, formatstring, data->comment);
+		snprintf(line, sizeof(line), "%.*s\r\n", MB_COMMENT_MAXLINE - 4, data->comment);
 	}
 	else if (data->kind == MB_DATA_COMMENT) {
-    char formatstring[32];
-    sprintf(formatstring, "%c%c%d%c%c%c", '#', '%', MB_COMMENT_MAXLINE - 4, 's', '\r', '\n');
-		sprintf(line, formatstring, data->comment);
+		snprintf(line, sizeof(line), "#%.*s\r\n", MB_COMMENT_MAXLINE - 4, data->comment);
 	}
 	else if (data->kind == MB_DATA_DATA) {
 		/* set data record id */
