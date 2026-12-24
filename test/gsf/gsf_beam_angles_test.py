@@ -52,9 +52,11 @@ class GsfBeamAnglesTest(unittest.TestCase):
     return self.soundings('out.gsf')
 
   def check(self, convention, *options, depth=20.0):
-    for row, (across, _, bottom) in enumerate(self.recalculate(convention, *options)):
+    for row, (across, along, bottom) in enumerate(self.recalculate(convention, *options)):
       angle = 10.0 * (row % BEAMS - BEAMS // 2)
       self.assertAlmostEqual(depth * math.tan(math.radians(angle)), across, delta=0.03,
+                             msg='ping %d beam %d' % (row // BEAMS, row % BEAMS))
+      self.assertAlmostEqual(0.0, along, delta=0.03,
                              msg='ping %d beam %d' % (row // BEAMS, row % BEAMS))
       self.assertAlmostEqual(depth, bottom, delta=0.03,
                              msg='ping %d beam %d' % (row // BEAMS, row % BEAMS))
@@ -84,7 +86,7 @@ class GsfBeamAnglesTest(unittest.TestCase):
         self.check('standard', str(sonar_id))
 
   def testRollingShip(self):
-    # the ship rolls on between the ping and its echoes
+    # the ship rolls and turns on between the ping and its echoes
     self.check('positiveport', 'rolling')
 
   def testTiltedSonar(self):

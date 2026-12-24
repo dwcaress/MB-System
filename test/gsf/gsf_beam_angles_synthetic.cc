@@ -21,10 +21,11 @@
 // processing parameters of the file, the pings have a pitch as well, and the transmit
 // beam is steered forward. The beams are at +/-50 degrees relative to the sonar, and the
 // soundings are where they hit the seafloor.
-// With "rolling" (positiveport only) the ship rolls on between the ping and its echoes, by
-// up to 0.6 degrees. The pings log the roll at the time of the ping, the angles are
-// relative to the sonar at the time of the echo, and the attitude records of the file
-// hold the roll every 5 ms. They end before the last ping, for which the ship is steady.
+// With "rolling" (positiveport only) the ship rolls and turns on between the ping and its
+// echoes, by up to 0.6 degrees each. The pings log the roll at the time of the ping, the
+// angles are relative to the sonar at the time of the echo, and the attitude records of the
+// file hold the roll and heading every 5 ms. They end before the last ping, for which the
+// ship is steady. The heading passes north while the echoes of the second ping arrive.
 // With a sonar_id (standard only) the pings are of another sonar, one of the subrecord ids
 // of gsf.h in log_sound_speed(). The second ping logs no sound speed (0).
 //
@@ -54,12 +55,16 @@ const double kOffsetRoll = -1.5;
 const double kOffsetPitch = 2.5;
 const double kOffsetHeading = -13.0;
 
-// with "rolling": roll of the ship (degrees) at a time in seconds after the first ping
+// with "rolling": roll and heading of the ship (degrees) at a time in seconds after the first
+// ping
 const double kRollingEnd = 2.5;  // the ship is steady from here on
 const double kSampleInterval = 0.005;
 const int kSamplesPerRecord = 10;
 double rolling(double time) {
   return time < kRollingEnd ? 7.0 * sin(2.0 * kPi * time / 3.0 + 0.4) : kRoll[kPings - 1];
+}
+double turning(double time) {
+  return fmod(360.0 + 15.0 * (fmin(time, kRollingEnd) - 1.03), 360.0);
 }
 
 void fail(const char *what) {
@@ -208,6 +213,7 @@ int main(int argc, char **argv) {
     // all before the first ping, as in files written by Qimera
     struct timespec times[kSamplesPerRecord];
     double roll[kSamplesPerRecord];
+    double heading[kSamplesPerRecord];
     double zero[kSamplesPerRecord] = {0.0};
     gsfRecords motion;
     memset(&motion, 0, sizeof(motion));
@@ -216,7 +222,7 @@ int main(int argc, char **argv) {
     motion.attitude.roll = roll;
     motion.attitude.pitch = zero;
     motion.attitude.heave = zero;
-    motion.attitude.heading = zero;
+    motion.attitude.heading = heading;
     gsfDataID id;
     memset(&id, 0, sizeof(id));
     id.recordID = GSF_RECORD_ATTITUDE;
@@ -227,6 +233,7 @@ int main(int argc, char **argv) {
         times[j].tv_sec = 1700000000 + static_cast<int>(time + 1.0e-6);
         times[j].tv_nsec = std::lround((time - static_cast<int>(time + 1.0e-6)) * 1000.0) * 1000000;
         roll[j] = rolling(time);
+        heading[j] = turning(time);
       }
       if (gsfWrite(handle, &id, &motion) < 0)
         fail("gsfWrite");
@@ -238,6 +245,7 @@ int main(int argc, char **argv) {
     ping->latitude = 44.6 + 1.0e-5 * p;
     ping->longitude = -63.6;
     ping->roll = rolls ? rolling(p) : kRoll[p];
+    ping->heading = rolls ? turning(p) : 0.0;
     ping->pitch = tilted ? kPitch[p] : 0.0;
 
     for (int k = 0; k < kBeams; k++) {
@@ -248,10 +256,18 @@ int main(int argc, char **argv) {
       travel_time[k] = 2.0 * bottom / cos(angle * kPi / 180.0) / kSoundSpeed;
       // the angle at the sonar, before refraction to the sound speed of the water
       const double sonar_angle = asin(sin(angle * kPi / 180.0) * kSonarSoundSpeed / kSoundSpeed) * 180.0 / kPi;
-      const double echo_roll = rolls ? rolling(p + travel_time[k]) : kRoll[p];
-      beam_angle[k] = standard ? fabs(sonar_angle) : (positiveport ? -sonar_angle - echo_roll : sonar_angle);
+      beam_angle[k] = standard ? fabs(sonar_angle) : (positiveport ? -sonar_angle - kRoll[p] : sonar_angle);
       beam_angle_forward[k] = (standard && angle < 0.0) ? 180.0 : 0.0;
       flags[k] = 0;
+
+      if (rolls) {
+        // the angle to the receive array as it is turned at the time of the echo
+        const double echo = p + travel_time[k];
+        double array[3] = {0.0, 1.0, 0.0};
+        turn(rolling(echo), 0.0, turning(echo) - turning(p), array);
+        const double beam[3] = {0.0, sin(sonar_angle * kPi / 180.0), cos(sonar_angle * kPi / 180.0)};
+        beam_angle[k] = -asin(beam[1] * array[1] + beam[2] * array[2]) * 180.0 / kPi;
+      }
 
       if (tilted) {
         // from the sonar to the ship, then to the level seafloor, and refracted by the water

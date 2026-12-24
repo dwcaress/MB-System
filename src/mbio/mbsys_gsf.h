@@ -100,6 +100,7 @@ struct mbsys_gsf_attitude_struct {
 	double *time_d; /* seconds since 1970, increasing */
 	double *roll;   /* degrees */
 	double *pitch;  /* degrees */
+	double *heading; /* degrees, without steps at 360 */
 };
 
 #ifdef __cplusplus
