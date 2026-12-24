@@ -177,6 +177,9 @@ check_SCRIPTS += mbusbl2fnv_test.py
 TESTS += mbvoxelclean_test.py
 check_SCRIPTS += mbvoxelclean_test.py
 
+TESTS += mgd77_header_test.py
+check_SCRIPTS += mgd77_header_test.py
+
 TESTS += r2sonic_format_test.py
 check_SCRIPTS += r2sonic_format_test.py
 

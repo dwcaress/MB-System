@@ -80,7 +80,7 @@ class MbioCommentsTest(unittest.TestCase):
     # Comments and header lines were filled up with blanks to 1940 characters.
     with open(os.path.join(TESTDATA, 'mb173/NBP0209.snipped.a77'), 'rb') as f:
       pings = f.read().splitlines()
-    header = [b'%d%s%02d' % (4 if i == 0 else 0, b' header line'.ljust(77), i + 1) for i in range(16)]
+    header = [b'%d%s%02d' % (4 if i == 0 else 0, b' header line'.ljust(77), i + 1) for i in range(24)]
     with open(os.path.join(self.dir, 'line.a77'), 'wb') as f:
       f.write(b'\r\n'.join([b'#' + NOTE.encode(), b'#  indented'] + header + pings) + b'\r\n')
     self.Run(self.mbcopy, '-F173/173', '-Iline.a77', '-Ocopy.a77')
@@ -89,8 +89,8 @@ class MbioCommentsTest(unittest.TestCase):
     self.assertEqual(b'', lines.pop())
     self.assertIn(b'#These data copied by program MBcopy', lines)
     first = lines.index(b'#' + NOTE.encode())
-    self.assertEqual([b'#  indented'] + header, lines[first + 1:first + 18])
-    self.assertEqual(len(pings), len(lines[first + 18:]))
+    self.assertEqual([b'#  indented'] + header, lines[first + 1:first + 26])
+    self.assertEqual(len(pings), len(lines[first + 26:]))
     comments, _ = self.Info(173, 'copy.a77')
     self.assertEqual([NOTE, '  indented'], comments[-2:])
 

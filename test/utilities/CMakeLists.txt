@@ -55,6 +55,7 @@ set(tests
     mbtime_test
     mbusbl2fnv_test
     mbvoxelclean_test
+    mgd77_header_test
     r2sonic_format_test
     simrad2_dual_head_test)
 
