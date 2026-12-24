@@ -89,6 +89,19 @@ struct mbsys_gsf_struct {
 	gsfRecords records;
 };
 
+/* Motion of the ship from the attitude records of a file, collected by mbr_gsfgenmb
+    in saveptr1 of the mbio descriptor for mbsys_gsf_ttimes(). Motion sensors log up
+    to 200 samples per second and more; a sample every 0.02 s is enough, as the roll
+    of even a small boat follows a straight line between them within 0.01 degrees. */
+#define MBSYS_GSF_ATTITUDE_INTERVAL 0.02 /* seconds */
+struct mbsys_gsf_attitude_struct {
+	int num;
+	int num_alloc;
+	double *time_d; /* seconds since 1970, increasing */
+	double *roll;   /* degrees */
+	double *pitch;  /* degrees */
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
