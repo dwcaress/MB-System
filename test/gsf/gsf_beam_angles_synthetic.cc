@@ -1,7 +1,7 @@
 // Writes a small synthetic GSF file (format 121, MBF_GSFGENMB) for the test of
 // the beam angles that MBIO reads from GSF files (gsf_beam_angles_test.py).
 //
-// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted]
+// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling]
 //
 // Four pings with 11 beams over +/-50 degrees on a flat 20 m seafloor, at a sound
 // speed of 1500 m/s. The travel times and soundings are the same in all files, the
@@ -21,6 +21,10 @@
 // processing parameters of the file, the pings have a pitch as well, and the transmit
 // beam is steered forward. The beams are at +/-50 degrees relative to the sonar, and the
 // soundings are where they hit the seafloor.
+// With "rolling" (positiveport only) the ship rolls on between the ping and its echoes, by
+// up to 0.6 degrees. The pings log the roll at the time of the ping, the angles are
+// relative to the sonar at the time of the echo, and the attitude records of the file
+// hold the roll every 5 ms. They end before the last ping, for which the ship is steady.
 //
 // See README.md file for copying and redistribution conditions.
 
@@ -47,6 +51,14 @@ const double kSteering[kPings] = {3.0, 4.0, 0.0, 5.0};
 const double kOffsetRoll = -1.5;
 const double kOffsetPitch = 2.5;
 const double kOffsetHeading = -13.0;
+
+// with "rolling": roll of the ship (degrees) at a time in seconds after the first ping
+const double kRollingEnd = 2.5;  // the ship is steady from here on
+const double kSampleInterval = 0.005;
+const int kSamplesPerRecord = 10;
+double rolling(double time) {
+  return time < kRollingEnd ? 7.0 * sin(2.0 * kPi * time / 3.0 + 0.4) : kRoll[kPings - 1];
+}
 
 void fail(const char *what) {
   fprintf(stderr, "gsf_beam_angles_synthetic: %s failed: %s\n", what, gsfStringError());
@@ -76,9 +88,11 @@ int main(int argc, char **argv) {
   const bool positiveport = strcmp(convention, "positiveport") == 0;
   const bool shallow = strcmp(option, "shallow") == 0;
   const bool tilted = strcmp(option, "tilted") == 0 && positiveport;
-  if (argc < 3 || argc > 4 || (argc == 4 && !shallow && !tilted) ||
+  const bool rolls = strcmp(option, "rolling") == 0 && positiveport;
+  if (argc < 3 || argc > 4 || (argc == 4 && !shallow && !tilted && !rolls) ||
       (!standard && !positiveport && strcmp(convention, "negativeport") != 0)) {
-    fprintf(stderr, "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted]\n");
+    fprintf(stderr,
+            "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted|rolling]\n");
     return EXIT_FAILURE;
   }
   const double bottom = shallow ? 2.0 : 20.0;
@@ -139,11 +153,40 @@ int main(int argc, char **argv) {
       fail("gsfWrite");
   }
 
+  if (rolls) {
+    // all before the first ping, as in files written by Qimera
+    struct timespec times[kSamplesPerRecord];
+    double roll[kSamplesPerRecord];
+    double zero[kSamplesPerRecord] = {0.0};
+    gsfRecords motion;
+    memset(&motion, 0, sizeof(motion));
+    motion.attitude.num_measurements = kSamplesPerRecord;
+    motion.attitude.attitude_time = times;
+    motion.attitude.roll = roll;
+    motion.attitude.pitch = zero;
+    motion.attitude.heave = zero;
+    motion.attitude.heading = zero;
+    gsfDataID id;
+    memset(&id, 0, sizeof(id));
+    id.recordID = GSF_RECORD_ATTITUDE;
+    const int records = static_cast<int>(kRollingEnd / (kSampleInterval * kSamplesPerRecord) + 0.5);
+    for (int k = 0; k < records; k++) {
+      for (int j = 0; j < kSamplesPerRecord; j++) {
+        const double time = kSampleInterval * (k * kSamplesPerRecord + j);
+        times[j].tv_sec = 1700000000 + static_cast<int>(time + 1.0e-6);
+        times[j].tv_nsec = std::lround((time - static_cast<int>(time + 1.0e-6)) * 1000.0) * 1000000;
+        roll[j] = rolling(time);
+      }
+      if (gsfWrite(handle, &id, &motion) < 0)
+        fail("gsfWrite");
+    }
+  }
+
   for (int p = 0; p < kPings; p++) {
     ping->ping_time.tv_sec = 1700000000 + p;
     ping->latitude = 44.6 + 1.0e-5 * p;
     ping->longitude = -63.6;
-    ping->roll = kRoll[p];
+    ping->roll = rolls ? rolling(p) : kRoll[p];
     ping->pitch = tilted ? kPitch[p] : 0.0;
 
     for (int k = 0; k < kBeams; k++) {
@@ -154,7 +197,8 @@ int main(int argc, char **argv) {
       travel_time[k] = 2.0 * bottom / cos(angle * kPi / 180.0) / kSoundSpeed;
       // the angle at the sonar, before refraction to the sound speed of the water
       const double sonar_angle = asin(sin(angle * kPi / 180.0) * kSonarSoundSpeed / kSoundSpeed) * 180.0 / kPi;
-      beam_angle[k] = standard ? fabs(sonar_angle) : (positiveport ? -sonar_angle - kRoll[p] : sonar_angle);
+      const double echo_roll = rolls ? rolling(p + travel_time[k]) : kRoll[p];
+      beam_angle[k] = standard ? fabs(sonar_angle) : (positiveport ? -sonar_angle - echo_roll : sonar_angle);
       beam_angle_forward[k] = (standard && angle < 0.0) ? 180.0 : 0.0;
       flags[k] = 0;
 

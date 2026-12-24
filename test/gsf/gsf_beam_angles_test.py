@@ -74,6 +74,10 @@ class GsfBeamAnglesTest(unittest.TestCase):
       with self.subTest(convention):
         self.check(convention, 'shallow', depth=2.0)
 
+  def testRollingShip(self):
+    # the ship rolls on between the ping and its echoes
+    self.check('positiveport', 'rolling')
+
   def testTiltedSonar(self):
     # pitch, steering of the transmit beam and angular offsets of the sonar
     recalculated = self.recalculate('positiveport', 'tilted')

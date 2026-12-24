@@ -925,12 +925,27 @@ static bool mbsys_gsf_beam_angles_positive_port(const gsfSwathBathyPing *mb_ping
 	return sum < 0.0 && (negative_angles || mbsys_gsf_is_r2sonic(mb_ping));
 }
 
+/* Roll and pitch of the ship at a given time, from the attitude records of the file.
+    Before the first and after the last sample they stay at the values of that sample. */
+static void mbsys_gsf_motion(int verbose, const struct mbsys_gsf_attitude_struct *motion, double time_d,
+                             mb_3D_orientation *orientation, int *error) {
+	int i = 0;
+	mb_linear_interp(verbose, motion->time_d - 1, motion->roll - 1, motion->num, time_d, &orientation->roll, &i, error);
+	mb_linear_interp(verbose, motion->time_d - 1, motion->pitch - 1, motion->num, time_d, &orientation->pitch, &i, error);
+}
+
 /* The beam angles of these R2Sonic files are relative to the sonar, not to the vertical.
     Calculates the angles that mb_ttimes() returns from them, from the steering of the
     transmit beam, from the angular offsets of the sonar in the processing parameters
     of the file, and from the logged roll and pitch. Files with two sonar heads do not
-    tell which head a ping belongs to, so that their offsets are left out. */
-static void mbsys_gsf_r2sonic_angles(int verbose, const gsfRecords *records, double *angles, double *angles_forward, int *error) {
+    tell which head a ping belongs to, so that their offsets are left out.
+    The ship rolls on until the echoes arrive, by some degrees in rough water. The roll
+    and pitch of the ping are those of the transmit beam; for the receive beams the
+    change between the ping and the echo is added, from the attitude records read so
+    far (motion). Without them, or outside of their time, the change is zero. The
+    change of the heading is left out, as it hardly turns the beams. */
+static void mbsys_gsf_r2sonic_angles(int verbose, const struct mbsys_gsf_attitude_struct *motion, const gsfRecords *records,
+                                     double *angles, double *angles_forward, int *error) {
 	const gsfSwathBathyPing *mb_ping = &(records->mb_ping);
 	mb_3D_orientation align = {0.0, 0.0, 0.0};
 	mb_3D_orientation attitude = {0.0, 0.0, 0.0};
@@ -946,11 +961,23 @@ static void mbsys_gsf_r2sonic_angles(int verbose, const gsfRecords *records, dou
 		attitude.roll = mb_ping->roll;
 	if (mb_ping->pitch != GSF_NULL_PITCH)
 		attitude.pitch = mb_ping->pitch;
+	const bool moving = motion != NULL && motion->num > 0;
+	const double ping_time_d = mb_ping->ping_time.tv_sec + 1.0e-9 * mb_ping->ping_time.tv_nsec;
+	mb_3D_orientation at_ping = {0.0, 0.0, 0.0};
+	if (moving)
+		mbsys_gsf_motion(verbose, motion, ping_time_d, &at_ping, error);
 	for (int i = 0; i < mb_ping->number_beams; i++) {
+		mb_3D_orientation rx_attitude = attitude;
+		if (moving) {
+			mb_3D_orientation at_echo = {0.0, 0.0, 0.0};
+			mbsys_gsf_motion(verbose, motion, ping_time_d + mb_ping->travel_time[i], &at_echo, error);
+			rx_attitude.roll += at_echo.roll - at_ping.roll;
+			rx_attitude.pitch += at_echo.pitch - at_ping.pitch;
+		}
 		double azimuth = 0.0;
 		double depression = 0.0;
 		mb_beaudoin(verbose, align, attitude, mb_ping->sensor_data.gsfR2SonicSpecific.tx_steering_vert,
-		            align, attitude, mb_ping->beam_angle[i], 0.0, &azimuth, &depression, error);
+		            align, rx_attitude, mb_ping->beam_angle[i], 0.0, &azimuth, &depression, error);
 		angles[i] = 90.0 - depression;
 		angles_forward[i] = 90.0 - azimuth;
 		if (angles_forward[i] < 0.0)
@@ -976,7 +1003,7 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 	}
 
 	/* get mbio descriptor */
-	// struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+	struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
 
 	/* get data structure pointer */
 	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
@@ -1013,7 +1040,8 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 					alongtrack_offset[i] = 0.0;
 				}
 				if (positive_port && mbsys_gsf_is_r2sonic(mb_ping))
-					mbsys_gsf_r2sonic_angles(verbose, records, angles, angles_forward, error);
+					mbsys_gsf_r2sonic_angles(verbose, (const struct mbsys_gsf_attitude_struct *)mb_io_ptr->saveptr1, records, angles,
+					                         angles_forward, error);
 			}
 			else {
 				for (int i = 0; i < *nbeams; i++) {
