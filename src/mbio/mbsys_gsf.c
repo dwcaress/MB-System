@@ -806,7 +806,7 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 		if (navlat != 0.0)
 			mb_ping->latitude = navlat;
 		else
-			mb_ping->longitude = GSF_NULL_LATITUDE;
+			mb_ping->latitude = GSF_NULL_LATITUDE;
 
 		/* get heading */
 		if (heading != 0.0)
@@ -2100,7 +2100,7 @@ int mbsys_gsf_insert_nav(int verbose, void *mbio_ptr, void *store_ptr, int time_
 		if (navlat != 0.0)
 			mb_ping->latitude = navlat;
 		else
-			mb_ping->longitude = GSF_NULL_LATITUDE;
+			mb_ping->latitude = GSF_NULL_LATITUDE;
 
 		/* get heading */
 		if (heading != 0.0)

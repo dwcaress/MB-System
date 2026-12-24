@@ -21,9 +21,11 @@ INPUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'utilitie
                      '0161_20211103_225304_EX2107_MB_EM304.snipped.mb121')
 PING = 2  # record id GSF_RECORD_SWATH_BATHYMETRY_PING
 PING_HEADER = 56  # bytes before the first subrecord
+POSITION = 8  # longitude and latitude in 1e-7 degrees
 DRAFT = 26
 DEPTH, BEAM_FLAGS, SCALE_FACTORS = 1, 16, 100  # subrecord ids
 FIELD_SIZE_TWO = 0x20
+NO_LONGITUDE, NO_LATITUDE = 1810000000, 910000000
 NULL_BEAM = 0x01
 
 
@@ -54,6 +56,9 @@ class Ping:
 
   def get(self, sub_id):
     return next(s for s in self.sub if s[0] == sub_id)
+
+  def position(self):
+    return struct.unpack('>ii', self.header[POSITION:POSITION + 8])
 
   def flags(self):
     return bytearray(self.get(BEAM_FLAGS)[1][:self.beams])
@@ -125,6 +130,17 @@ class GsfProcessTest(unittest.TestCase):
     wrong = [(k, d, o - tide) for k, (d, o) in enumerate(zip(ping.depths(), self.depths))
              if flags[k] != NULL_BEAM and abs(d - (o - tide)) > delta]
     self.assertEqual(wrong, [])
+
+  def testNoPosition(self):
+    # a ping without a position keeps the values that mean "unknown"
+    self.ping.header[POSITION:POSITION + 8] = struct.pack('>ii', NO_LONGITUDE, NO_LATITUDE)
+    self.assertEqual(self.process(0.0).position(), (NO_LONGITUDE, NO_LATITUDE))
+
+  def testPositionOnTheEquator(self):
+    # a latitude of zero does not change the longitude (a zero is stored as "unknown" and read as zero)
+    longitude = self.ping.position()[0]
+    self.ping.header[POSITION + 4:POSITION + 8] = struct.pack('>i', 0)
+    self.assertEqual(self.process(0.0).position(), (longitude, NO_LATITUDE))
 
   def testDepthsLessThanTheOffset(self):
     # with the tide the shallowest depths do not fit the offset of the file any more
