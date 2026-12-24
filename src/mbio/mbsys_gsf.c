@@ -897,6 +897,34 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* true if the ping carries one of the R2Sonic sensor specific subrecords (below) */
+static bool mbsys_gsf_is_r2sonic(const gsfSwathBathyPing *mb_ping);
+
+static bool mbsys_gsf_beam_azimuth_starboard(double azimuth) {
+	return fabs(azimuth) < 90.0 || fabs(azimuth) > 270.0;
+}
+
+/* Some GSF files store the azimuth of every beam as starboard and give the side by
+    the sign of beam_angle instead. Most of them have negative angles to port, but
+    R2Sonic files written by Qimera have positive angles to port and negative angles
+    to starboard. Returns true if the angles of the ping are positive to port, as the
+    acrosstrack distances tell. The distances alone do not suffice: where the sonar is
+    mounted far to port in shallow water, starboard beams have negative distances too.
+    So pings with port azimuths, and pings of other sonars without negative angles,
+    follow the GSF specification. */
+static bool mbsys_gsf_beam_angles_positive_port(const gsfSwathBathyPing *mb_ping) {
+	bool negative_angles = false;
+	double sum = 0.0;
+	for (int i = 0; i < mb_ping->number_beams; i++) {
+		if (!mbsys_gsf_beam_azimuth_starboard(mb_ping->beam_angle_forward[i]))
+			return false;
+		if (mb_ping->beam_angle[i] < 0.0)
+			negative_angles = true;
+		sum += mb_ping->beam_angle[i] * mb_ping->across_track[i];
+	}
+	return sum < 0.0 && (negative_angles || mbsys_gsf_is_r2sonic(mb_ping));
+}
+/*--------------------------------------------------------------------*/
 int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, double *ttimes, double *angles,
                      double *angles_forward, double *angles_null, double *heave, double *alongtrack_offset, double *draft,
                      double *ssv, int *error) {
@@ -938,12 +966,19 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 		/* get travel times, angles */
 		if (mb_ping->travel_time != NULL && mb_ping->beam_angle != NULL) {
 			if (mb_ping->beam_angle_forward != NULL) {
+				const bool positive_port = mb_ping->across_track != NULL && mbsys_gsf_beam_angles_positive_port(mb_ping);
+
+				/* the angles of these R2Sonic files are relative to the sonar, not to the vertical:
+				    the logged roll adds to the angles to port */
+				const double roll = positive_port && mbsys_gsf_is_r2sonic(mb_ping) && mb_ping->roll != GSF_NULL_ROLL
+				                        ? mb_ping->roll : 0.0;
 				for (int i = 0; i < *nbeams; i++) {
+					const double beam_angle = mb_ping->beam_angle[i] + roll;
 					ttimes[i] = mb_ping->travel_time[i];
-					angles[i] = fabs(mb_ping->beam_angle[i]);
+					angles[i] = fabs(beam_angle);
 					angles_forward[i] = mb_ping->beam_angle_forward[i];
-					if (mb_ping->beam_angle[i] < 0.0 && mb_ping->across_track[i] < 0.0 &&
-					    (fabs(mb_ping->beam_angle_forward[i]) < 90.0 || fabs(mb_ping->beam_angle_forward[i]) > 270.0)) {
+					if (mbsys_gsf_beam_azimuth_starboard(mb_ping->beam_angle_forward[i]) &&
+					    (positive_port ? beam_angle > 0.0 : beam_angle < 0.0 && mb_ping->across_track[i] < 0.0)) {
 						angles_forward[i] += 180.0;
 					}
 					heave[i] = mb_ping->heave;
@@ -1091,6 +1126,15 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 				}
 				for (int i = 0; i < *nbeams; i++)
 					angles_null[i] = 37.5;
+			}
+			else if (mbsys_gsf_is_r2sonic(mb_ping)) {
+				/* the beam angles belong to the sound speed the sonar used */
+				*ssv = mb_ping->sensor_data.gsfR2SonicSpecific.sound_speed;
+				if (*ssv <= 0.0)
+					*ssv = 1500.0;
+				*draft = mb_ping->depth_corrector;
+				for (int i = 0; i < *nbeams; i++)
+					angles_null[i] = 0.0;
 			}
 			else {
 				*ssv = 1500.0;
