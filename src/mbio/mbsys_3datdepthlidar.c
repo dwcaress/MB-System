@@ -809,8 +809,8 @@ int mbsys_3datdepthlidar_extract(int verbose,     /* in: verbosity level set on 
 	}
 
 	else if (*kind == MB_DATA_COMMENT) {
-    memset((void *)comment, 0, sizeof(comment));
-		strncpy(comment, store->comment, MIN(sizeof(comment), sizeof(store->comment)) - 1);
+    memset((void *)comment, 0, MB_COMMENT_MAXLINE);
+		strncpy(comment, store->comment, MIN(MB_COMMENT_MAXLINE, sizeof(store->comment)) - 1);
   }
 
 	if (verbose >= 2) {
@@ -929,7 +929,7 @@ int mbsys_3datdepthlidar_insert(int verbose,     /* in: verbosity level set on c
 		store->time_d = time_d;
 		store->comment_len = strlen(comment) + 1;
     memset((void *)store->comment, 0, sizeof(store->comment));
-		strncpy(store->comment, comment, MIN(sizeof(store->comment), sizeof(comment)) - 1);
+		strncpy(store->comment, comment, MIN(sizeof(store->comment), MB_COMMENT_MAXLINE) - 1);
 	}
 
 	/* deal with other records types  */
