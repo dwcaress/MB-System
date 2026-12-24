@@ -33,23 +33,26 @@ class GsfBeamAnglesTest(unittest.TestCase):
     self.dir = tempfile.mkdtemp()
     self.addCleanup(shutil.rmtree, self.dir)
 
-  def soundings(self, path):
-    """[[acrosstrack distance, depth (m)]] of all beams."""
-    output = subprocess.check_output([self.mblist, '-F121', '-I' + path, '-MA', '-ODz'],
+  def soundings(self, name):
+    """[[acrosstrack distance, alongtrack distance, depth (m)]] of all beams."""
+    output = subprocess.check_output([self.mblist, '-F121', '-I' + name, '-MA', '-ODEz'],
                                      stderr=subprocess.DEVNULL, cwd=self.dir).decode()
-    return [[float(value) for value in line.split()] for line in output.splitlines()]
+    rows = [[float(value) for value in line.split()] for line in output.splitlines()]
+    self.assertEqual(PINGS * BEAMS, len(rows))
+    return rows
 
-  def check(self, convention, *options, depth=20.0):
-    path = os.path.join(self.dir, 'in.gsf')
-    subprocess.check_call([self.writer, path, convention, *options])
+  def recalculate(self, convention, *options):
+    """Writes a file and returns its soundings as mbprocess recalculates them."""
+    subprocess.check_call([self.writer, os.path.join(self.dir, 'in.gsf'), convention, *options])
     with open(os.path.join(self.dir, 'svp.txt'), 'w') as f:
       f.write('0.0 1500.0\n100.0 1500.0\n')
     for command in ([self.mbset, '-F121', '-Iin.gsf', '-PSVPFILE:svp.txt', '-POUTFILE:out.gsf'],
                     [self.mbprocess, '-F121', '-Iin.gsf']):
       subprocess.check_output(command, stderr=subprocess.STDOUT, cwd=self.dir)
-    rows = self.soundings(os.path.join(self.dir, 'out.gsf'))
-    self.assertEqual(PINGS * BEAMS, len(rows))
-    for row, (across, bottom) in enumerate(rows):
+    return self.soundings('out.gsf')
+
+  def check(self, convention, *options, depth=20.0):
+    for row, (across, _, bottom) in enumerate(self.recalculate(convention, *options)):
       angle = 10.0 * (row % BEAMS - BEAMS // 2)
       self.assertAlmostEqual(depth * math.tan(math.radians(angle)), across, delta=0.03,
                              msg='ping %d beam %d' % (row // BEAMS, row % BEAMS))
@@ -70,6 +73,16 @@ class GsfBeamAnglesTest(unittest.TestCase):
     for convention in ('standard', 'negativeport', 'positiveport'):
       with self.subTest(convention):
         self.check(convention, 'shallow', depth=2.0)
+
+  def testTiltedSonar(self):
+    # pitch, steering of the transmit beam and angular offsets of the sonar
+    recalculated = self.recalculate('positiveport', 'tilted')
+    stored = self.soundings('in.gsf')
+    self.assertGreater(max(abs(along) for _, along, _ in stored), 5.0)
+    for row in range(PINGS * BEAMS):
+      for name, expected, value in zip(('across', 'along', 'depth'), stored[row], recalculated[row]):
+        self.assertAlmostEqual(expected, value, delta=0.03,
+                               msg='ping %d beam %d %s' % (row // BEAMS, row % BEAMS, name))
 
 
 if __name__ == '__main__':

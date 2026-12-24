@@ -924,6 +924,39 @@ static bool mbsys_gsf_beam_angles_positive_port(const gsfSwathBathyPing *mb_ping
 	}
 	return sum < 0.0 && (negative_angles || mbsys_gsf_is_r2sonic(mb_ping));
 }
+
+/* The beam angles of these R2Sonic files are relative to the sonar, not to the vertical.
+    Calculates the angles that mb_ttimes() returns from them, from the steering of the
+    transmit beam, from the angular offsets of the sonar in the processing parameters
+    of the file, and from the logged roll and pitch. Files with two sonar heads do not
+    tell which head a ping belongs to, so that their offsets are left out. */
+static void mbsys_gsf_r2sonic_angles(int verbose, const gsfRecords *records, double *angles, double *angles_forward, int *error) {
+	const gsfSwathBathyPing *mb_ping = &(records->mb_ping);
+	mb_3D_orientation align = {0.0, 0.0, 0.0};
+	mb_3D_orientation attitude = {0.0, 0.0, 0.0};
+	gsfMBParams params;
+	int nheads = 0;
+	if (gsfGetMBParams(records, &params, &nheads) == 0 && nheads == 1) {
+		/* offsets the file does not give are DBL_MIN, which makes no difference */
+		align.roll = params.applied.transducer_roll_offset[0];
+		align.pitch = params.applied.transducer_pitch_offset[0];
+		align.heading = params.applied.transducer_heading_offset[0];
+	}
+	if (mb_ping->roll != GSF_NULL_ROLL)
+		attitude.roll = mb_ping->roll;
+	if (mb_ping->pitch != GSF_NULL_PITCH)
+		attitude.pitch = mb_ping->pitch;
+	for (int i = 0; i < mb_ping->number_beams; i++) {
+		double azimuth = 0.0;
+		double depression = 0.0;
+		mb_beaudoin(verbose, align, attitude, mb_ping->sensor_data.gsfR2SonicSpecific.tx_steering_vert,
+		            align, attitude, mb_ping->beam_angle[i], 0.0, &azimuth, &depression, error);
+		angles[i] = 90.0 - depression;
+		angles_forward[i] = 90.0 - azimuth;
+		if (angles_forward[i] < 0.0)
+			angles_forward[i] += 360.0;
+	}
+}
 /*--------------------------------------------------------------------*/
 int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int *nbeams, double *ttimes, double *angles,
                      double *angles_forward, double *angles_null, double *heave, double *alongtrack_offset, double *draft,
@@ -967,13 +1000,8 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 		if (mb_ping->travel_time != NULL && mb_ping->beam_angle != NULL) {
 			if (mb_ping->beam_angle_forward != NULL) {
 				const bool positive_port = mb_ping->across_track != NULL && mbsys_gsf_beam_angles_positive_port(mb_ping);
-
-				/* the angles of these R2Sonic files are relative to the sonar, not to the vertical:
-				    the logged roll adds to the angles to port */
-				const double roll = positive_port && mbsys_gsf_is_r2sonic(mb_ping) && mb_ping->roll != GSF_NULL_ROLL
-				                        ? mb_ping->roll : 0.0;
 				for (int i = 0; i < *nbeams; i++) {
-					const double beam_angle = mb_ping->beam_angle[i] + roll;
+					const double beam_angle = mb_ping->beam_angle[i];
 					ttimes[i] = mb_ping->travel_time[i];
 					angles[i] = fabs(beam_angle);
 					angles_forward[i] = mb_ping->beam_angle_forward[i];
@@ -984,6 +1012,8 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 					heave[i] = mb_ping->heave;
 					alongtrack_offset[i] = 0.0;
 				}
+				if (positive_port && mbsys_gsf_is_r2sonic(mb_ping))
+					mbsys_gsf_r2sonic_angles(verbose, records, angles, angles_forward, error);
 			}
 			else {
 				for (int i = 0; i < *nbeams; i++) {

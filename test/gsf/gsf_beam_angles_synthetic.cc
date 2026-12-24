@@ -1,7 +1,7 @@
 // Writes a small synthetic GSF file (format 121, MBF_GSFGENMB) for the test of
 // the beam angles that MBIO reads from GSF files (gsf_beam_angles_test.py).
 //
-// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow]
+// Usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted]
 //
 // Four pings with 11 beams over +/-50 degrees on a flat 20 m seafloor, at a sound
 // speed of 1500 m/s. The travel times and soundings are the same in all files, the
@@ -17,6 +17,10 @@
 // With "shallow" the seafloor is at 2 m and the acrosstrack distances are measured
 // from a point 2 m to starboard of the sonar, so that the inner starboard beams have
 // negative distances.
+// With "tilted" (positiveport only) the sonar has angular offsets, which stand in the
+// processing parameters of the file, the pings have a pitch as well, and the transmit
+// beam is steered forward. The beams are at +/-50 degrees relative to the sonar, and the
+// soundings are where they hit the seafloor.
 //
 // See README.md file for copying and redistribution conditions.
 
@@ -36,23 +40,49 @@ const double kSonarSoundSpeed = 1480.0;
 const double kRoll[kPings] = {0.0, 3.0, -3.0, 6.0};
 const double kPi = 3.14159265358979323846;
 
+// with "tilted", in degrees (no steering aft: on ARM processors the GSF library writes
+// negative steering angles as 0)
+const double kPitch[kPings] = {0.0, -4.0, 3.0, -2.0};
+const double kSteering[kPings] = {3.0, 4.0, 0.0, 5.0};
+const double kOffsetRoll = -1.5;
+const double kOffsetPitch = 2.5;
+const double kOffsetHeading = -13.0;
+
 void fail(const char *what) {
   fprintf(stderr, "gsf_beam_angles_synthetic: %s failed: %s\n", what, gsfStringError());
   exit(EXIT_FAILURE);
 }
 
+// Turns a vector (x forward, y to starboard, z down) by a roll (starboard down), a
+// pitch (bow up) and a heading (to starboard), in degrees.
+void turn(double roll, double pitch, double heading, double v[3]) {
+  const double r = roll * kPi / 180.0;
+  const double p = pitch * kPi / 180.0;
+  const double h = heading * kPi / 180.0;
+  const double y = v[1] * cos(r) - v[2] * sin(r);
+  const double z = v[1] * sin(r) + v[2] * cos(r);
+  const double x = v[0] * cos(p) + z * sin(p);
+  v[2] = z * cos(p) - v[0] * sin(p);
+  v[0] = x * cos(h) - y * sin(h);
+  v[1] = x * sin(h) + y * cos(h);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc < 3 || argc > 4 || (argc == 4 && strcmp(argv[3], "shallow") != 0) || (strcmp(argv[2], "standard") != 0 && strcmp(argv[2], "negativeport") != 0 &&
-                    strcmp(argv[2], "positiveport") != 0)) {
-    fprintf(stderr, "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow]\n");
+  const char *convention = argc > 2 ? argv[2] : "";
+  const char *option = argc > 3 ? argv[3] : "";
+  const bool standard = strcmp(convention, "standard") == 0;
+  const bool positiveport = strcmp(convention, "positiveport") == 0;
+  const bool shallow = strcmp(option, "shallow") == 0;
+  const bool tilted = strcmp(option, "tilted") == 0 && positiveport;
+  if (argc < 3 || argc > 4 || (argc == 4 && !shallow && !tilted) ||
+      (!standard && !positiveport && strcmp(convention, "negativeport") != 0)) {
+    fprintf(stderr, "usage: gsf_beam_angles_synthetic output_file standard|negativeport|positiveport [shallow|tilted]\n");
     return EXIT_FAILURE;
   }
-  const bool standard = strcmp(argv[2], "standard") == 0;
-  const bool positiveport = strcmp(argv[2], "positiveport") == 0;
-  const double bottom = argc == 4 ? 2.0 : 20.0;
-  const double offset = argc == 4 ? -2.0 : 0.0;
+  const double bottom = shallow ? 2.0 : 20.0;
+  const double offset = shallow ? -2.0 : 0.0;
 
   remove(argv[1]);
   int handle;
@@ -94,11 +124,27 @@ int main(int argc, char **argv) {
       fail("gsfLoadScaleFactor");
   }
 
+  if (tilted) {
+    gsfMBParams params;
+    gsfInitializeMBParams(&params);
+    params.applied.transducer_roll_offset[0] = kOffsetRoll;
+    params.applied.transducer_pitch_offset[0] = kOffsetPitch;
+    params.applied.transducer_heading_offset[0] = kOffsetHeading;
+    if (gsfPutMBParams(&params, &record, handle, 1) != 0)
+      fail("gsfPutMBParams");
+    gsfDataID id;
+    memset(&id, 0, sizeof(id));
+    id.recordID = GSF_RECORD_PROCESSING_PARAMETERS;
+    if (gsfWrite(handle, &id, &record) < 0)
+      fail("gsfWrite");
+  }
+
   for (int p = 0; p < kPings; p++) {
     ping->ping_time.tv_sec = 1700000000 + p;
     ping->latitude = 44.6 + 1.0e-5 * p;
     ping->longitude = -63.6;
     ping->roll = kRoll[p];
+    ping->pitch = tilted ? kPitch[p] : 0.0;
 
     for (int k = 0; k < kBeams; k++) {
       const double angle = 10.0 * (k - kBeams / 2);  // from the vertical, positive to starboard
@@ -111,6 +157,21 @@ int main(int argc, char **argv) {
       beam_angle[k] = standard ? fabs(sonar_angle) : (positiveport ? -sonar_angle - kRoll[p] : sonar_angle);
       beam_angle_forward[k] = (standard && angle < 0.0) ? 180.0 : 0.0;
       flags[k] = 0;
+
+      if (tilted) {
+        // from the sonar to the ship, then to the level seafloor, and refracted by the water
+        double beam[3] = {sin(kSteering[p] * kPi / 180.0), sin(angle * kPi / 180.0), 0.0};
+        beam[2] = sqrt(1.0 - beam[0] * beam[0] - beam[1] * beam[1]);
+        turn(kOffsetRoll, kOffsetPitch, kOffsetHeading, beam);
+        turn(kRoll[p], kPitch[p], 0.0, beam);
+        const double x = beam[0] * kSoundSpeed / kSonarSoundSpeed;
+        const double y = beam[1] * kSoundSpeed / kSonarSoundSpeed;
+        const double z = sqrt(1.0 - x * x - y * y);
+        beam_angle[k] = -angle;
+        along[k] = bottom * x / z;
+        across[k] = bottom * y / z;
+        travel_time[k] = 2.0 * bottom / z / kSoundSpeed;
+      }
     }
 
     ping->sensor_id = GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC;
@@ -120,6 +181,7 @@ int main(int argc, char **argv) {
     r2s->ping_number = p + 1;
     r2s->sound_speed = kSonarSoundSpeed;
     r2s->frequency = 200000.0;
+    r2s->tx_steering_vert = tilted ? kSteering[p] : 0.0;
     r2s->num_beams = kBeams;
 
     gsfDataID id;
