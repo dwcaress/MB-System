@@ -1867,10 +1867,16 @@ int main(int argc, char **argv) {
         inbounds = false;
       }
 
-      /* the merged bathymetry must be of the same beams as the rest of the ping */
-      else if (nbath > 0 && nbath != mnbath) {
-        inbounds = false;
-        omismatch++;
+      else {
+        /* the merged bathymetry must be of the same beams as the rest of the ping */
+        if (nbath > 0 && nbath != mnbath) {
+          inbounds = false;
+          omismatch++;
+        }
+
+        /* each ping of the merge file is used once: the pings of the two heads of a
+           sonar can have the same time */
+        mkind = MB_DATA_NONE;
       }
 
       /* a ping that is left out has no data */

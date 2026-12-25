@@ -6,8 +6,10 @@
 
 """Tests for mbcopy command line app."""
 
+import math
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -154,6 +156,32 @@ class MbcopyTest(unittest.TestCase):
           self.assertIn('Warning: 2 pings were left out, because they have another number of beams in the merge file:',
                         messages)
           self.assertEqual([], self.soundings(tmp, 'merged%d' % oformat, oformat))
+
+  def testMergeFileWithTwoHeads(self):
+    # The pings of the two heads of a sonar can have the same time, and each has a partner of
+    # its own in the merge file. Here the second ping of a real file gets the time of the first
+    # one plus 1 ms, as in the files of an EM 2040 with two heads.
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata/mb71/TN136HS.309.snipped.mb71')
+    with open(source, 'rb') as f:
+      line = f.read()
+    second = struct.pack('>d', 1004918509.0)
+    self.assertEqual(1, line.count(second))
+    with tempfile.TemporaryDirectory() as tmp:
+      with open(os.path.join(tmp, 'raw'), 'wb') as f:
+        f.write(line.replace(second, struct.pack('>d', 1004918504.001)))
+      raw = self.soundings(tmp, 'raw', 71, 'M')
+      self.assertEqual({'1004918504.000000', '1004918504.001000'}, {row.split()[2] for row in raw})
+
+      self.runProgram(tmp, 'mbclean', '-F71', '-Iraw', '-X5')
+      self.runProgram(tmp, 'mbprocess', '-F71', '-Iraw', '-Oprocessed')
+      self.runProgram(tmp, 'mbcopy', '-F71/71/71', '-Iraw', '-Mprocessed', '-Omerged')
+      processed, merged = [[[float(value) for value in row.split()] for row in self.soundings(tmp, file, 71)]
+                           for file in ('processed', 'merged')]
+      self.assertEqual(2 * 59, len(merged))
+      for row, expected in zip(merged, processed):
+        for value, expected_value in zip(row, expected):
+          if not math.isnan(expected_value):
+            self.assertAlmostEqual(expected_value, value, delta=0.02)
 
   # TODO(schwehr): Add tests of actual usage.
 
