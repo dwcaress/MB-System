@@ -72,9 +72,18 @@
 #define MBEV_GRID_ALGORITH_SIMPLE 0
 #define MBEV_GRID_ALGORITH_FOOTPRINT 1
 #define MBEV_GRID_WEIGHT_TINY 0.0000001
+/* soundings whose footprints reach larger angles from the vertical (degrees) are
+   gridded without footprint */
+#define MBEV_FOOT_THETA_MAX 85.0
+/* larger beam widths (degrees) than any multibeam sonar has are taken as unknown */
+#define MBEV_FOOT_BEAMWIDTH_MAX 10.0
+/* smallest weight of a sounding in a cell that its footprint reaches: large cells with
+   the sounding close to a corner get nearly none, and would then not be right after
+   flagging other soundings */
+#define MBEV_FOOT_WEIGHT_MIN 0.0001
 
-/* sanity limit on the number of cells in a grid (four float arrays are
-   allocated at this size); guards against bogus navigation or bounds
+/* sanity limit on the number of cells in a grid (two double and two float
+   arrays are allocated at this size); guards against bogus navigation or bounds
    producing a grid so large that the column*row cell count computation
    overflows a 32-bit int, which previously caused undersized allocations
    and out-of-bounds writes (crashes) rather than a clean allocation failure */
@@ -214,8 +223,12 @@ struct mbev_grid_struct {
         /// Value denoting 'no data'
 	float nodatavalue;
 
-	float *sum;
-	float *wgt;
+	/* made with this algorithm; mbev_grid_algorithm is the one chosen for the next grid */
+	gridalgorithm_t algorithm;
+
+	/* double, so that flagging soundings takes out of the sums what they put in */
+	double *sum;
+	double *wgt;
 
         /// Depth values
   	float *val;

@@ -822,15 +822,6 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       }
     }
 
-    /* set the topo_type and beamwidths - only if the file was actually
-        opened above; imbio_ptr is still NULL if mb_read_init() failed */
-    if (mbev_status == MB_SUCCESS) {
-      struct mb_io_struct *imb_io_ptr = (struct mb_io_struct *)imbio_ptr;
-      file->beamwidth_xtrack = imb_io_ptr->beamwidth_xtrack;
-      file->beamwidth_ltrack = imb_io_ptr->beamwidth_ltrack;
-      mbev_status = mb_sonartype(mbev_verbose, imbio_ptr, imb_io_ptr->store_data, &file->topo_type, &mbev_error);
-    }
-
     struct mbev_ping_struct *ping;
     struct stat file_status;
     FILE *afp;
@@ -1120,6 +1111,15 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
               ping->stbdlat = ping->navlat;
             }
           }
+        }
+
+        /* set the topo_type and beamwidths with the first ping: fbt and GSF files
+           have them in the pings, not known yet when the file is opened */
+        if (mbev_error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA && file->num_pings == 0) {
+          struct mb_io_struct *imb_io_ptr = (struct mb_io_struct *)imbio_ptr;
+          file->beamwidth_xtrack = imb_io_ptr->beamwidth_xtrack;
+          file->beamwidth_ltrack = imb_io_ptr->beamwidth_ltrack;
+          mbev_status = mb_sonartype(mbev_verbose, imbio_ptr, istore_ptr, &file->topo_type, &mbev_error);
         }
 
         /* increment counters */
@@ -2335,15 +2335,13 @@ int mbeditviz_bin_weight(double foot_a, double foot_b, double scale, double pcx,
   if (*weight > 0.05) {
     *use = MBEV_USE_YES;
   }
-  /* check ratio of each corner footprint 1/e distance */
+  /* check ratio of each corner to the footprint 1/e distance until one is inside */
   else {
     *use = MBEV_USE_NO;
-    // TODO(schwehr): This appears to overwrite *use 4 times?
-    for (int i = 0; i < 4; i++) {
-      const double ang = RTD * atan2(py[i], px[i]);
-      const double xe = foot_a * cos(DTR * ang);
-      const double ye = foot_b * sin(DTR * ang);
-      const double ratio = sqrt((px[i] * px[i] + py[i] * py[i]) / (xe * xe + ye * ye));
+    for (int i = 0; i < 4 && *use != MBEV_USE_YES; i++) {
+      const double xe = px[i] / foot_a;
+      const double ye = py[i] / foot_b;
+      const double ratio = sqrt(xe * xe + ye * ye);
       if (ratio <= 1.0)
         *use = MBEV_USE_YES;
       else if (ratio <= 2.0)
@@ -2651,17 +2649,18 @@ int mbeditviz_setup_grid() {
     }
     else {
       const size_t gridbytes = ncells * sizeof(float);
-      if ((mbev_grid.sum = (float *)malloc(gridbytes)) == NULL)
+      const size_t sumbytes = ncells * sizeof(double);
+      if ((mbev_grid.sum = (double *)malloc(sumbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.wgt = (float *)malloc(gridbytes)) == NULL)
+      if ((mbev_grid.wgt = (double *)malloc(sumbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
       if ((mbev_grid.val = (float *)malloc(gridbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
       if ((mbev_grid.sgm = (float *)malloc(gridbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
       if (mbev_error == MB_ERROR_NO_ERROR) {
-        memset(mbev_grid.sum, 0, gridbytes);
-        memset(mbev_grid.wgt, 0, gridbytes);
+        memset(mbev_grid.sum, 0, sumbytes);
+        memset(mbev_grid.wgt, 0, sumbytes);
         memset(mbev_grid.val, 0, gridbytes);
         memset(mbev_grid.sgm, 0, gridbytes);
       }
@@ -2800,10 +2799,13 @@ int mbeditviz_make_grid() {
     return (mbev_status);
   }
 
+  mbev_grid.algorithm = mbev_grid_algorithm;
+
   /* zero the grid arrays */
   const size_t gridbytes = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows * sizeof(float);
-  memset(mbev_grid.sum, 0, gridbytes);
-  memset(mbev_grid.wgt, 0, gridbytes);
+  const size_t sumbytes = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows * sizeof(double);
+  memset(mbev_grid.sum, 0, sumbytes);
+  memset(mbev_grid.wgt, 0, sumbytes);
   /* memset(mbev_grid.val, 0, gridbytes);*/
   memset(mbev_grid.sgm, 0, gridbytes);
 
@@ -2887,15 +2889,32 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
 
   /* proceed if beam in grid */
   if (i >= 0 && i < mbev_grid.n_columns && j >= 0 && j < mbev_grid.n_rows) {
-    double foot_dx, foot_dy, foot_dxn, foot_dyn;
-    double foot_lateral, foot_range, foot_theta;
-    double foot_dtheta, foot_dphi;
+    double foot_dx = 0.0, foot_dy = 0.0, foot_dxn, foot_dyn;
+    double foot_lateral = 0.0, beam_altitude = 0.0, foot_range, foot_theta = 0.0;
+    double foot_dtheta = 1.0, foot_dphi = 1.0;
     double foot_hwidth, foot_hlength;
-    int foot_wix, foot_wiy, foot_lix, foot_liy, foot_dix, foot_diy;
+    int foot_dix, foot_diy;
     int ix1, ix2, iy1, iy2;
 
+    /* footprint gridding is for multibeam sonars, and not for flat beams,
+       whose footprints would be endless */
+    bool footprint = file->topo_type == MB_TOPOGRAPHY_TYPE_MULTIBEAM && mbev_grid.algorithm == MBEV_GRID_ALGORITHM_FOOTPRINT;
+    if (footprint) {
+      foot_dx = (ping->bathx[ibeam] - ping->navlonx);
+      foot_dy = (ping->bathy[ibeam] - ping->navlaty);
+      foot_lateral = sqrt(foot_dx * foot_dx + foot_dy * foot_dy);
+      beam_altitude = ping->bathcorr[ibeam] - ping->sensordepth;
+      foot_theta = RTD * atan2(foot_lateral, beam_altitude);
+      /* half of the beam widths, 1 degree if they are unknown or cannot be right */
+      if (file->beamwidth_xtrack > 0.0 && file->beamwidth_xtrack <= MBEV_FOOT_BEAMWIDTH_MAX)
+        foot_dtheta = 0.5 * file->beamwidth_xtrack;
+      if (file->beamwidth_ltrack > 0.0 && file->beamwidth_ltrack <= MBEV_FOOT_BEAMWIDTH_MAX)
+        foot_dphi = 0.5 * file->beamwidth_ltrack;
+      footprint = foot_theta + foot_dtheta < MBEV_FOOT_THETA_MAX;
+    }
+
     /* shoal bias gridding mode */
-    if (mbev_grid_algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS) {
+    if (mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS) {
       /* get location in grid arrays */
       const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
 
@@ -2938,7 +2957,7 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
     }
 
     /* simple gridding mode */
-    else if (file->topo_type != MB_TOPOGRAPHY_TYPE_MULTIBEAM || mbev_grid_algorithm == MBEV_GRID_ALGORITHM_SIMPLEMEAN) {
+    else if (!footprint) {
       /* get location in grid arrays */
       const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
 
@@ -2990,9 +3009,6 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
     /* else footprint gridding algorithm */
     else {
       /* calculate footprint */
-      foot_dx = (ping->bathx[ibeam] - ping->navlonx);
-      foot_dy = (ping->bathy[ibeam] - ping->navlaty);
-      foot_lateral = sqrt(foot_dx * foot_dx + foot_dy * foot_dy);
       if (foot_lateral > 0.0) {
         foot_dxn = foot_dx / foot_lateral;
         foot_dyn = foot_dy / foot_lateral;
@@ -3001,24 +3017,14 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
         foot_dxn = 1.0;
         foot_dyn = 0.0;
       }
-      foot_range = sqrt(foot_lateral * foot_lateral + ping->altitude * ping->altitude);
-      foot_theta = RTD * atan2(foot_lateral, (ping->bathcorr[ibeam] - ping->sensordepth));
-      foot_dtheta = 0.5 * file->beamwidth_xtrack;
-      foot_dphi = 0.5 * file->beamwidth_ltrack;
-      if (foot_dtheta <= 0.0)
-        foot_dtheta = 1.0;
-      if (foot_dphi <= 0.0)
-        foot_dphi = 1.0;
-      foot_hwidth = (ping->bathcorr[ibeam] - ping->sensordepth) * tan(DTR * (foot_theta + foot_dtheta)) - foot_lateral;
+      foot_range = sqrt(foot_lateral * foot_lateral + beam_altitude * beam_altitude);
+      foot_hwidth = beam_altitude * tan(DTR * (foot_theta + foot_dtheta)) - foot_lateral;
       foot_hlength = foot_range * tan(DTR * foot_dphi);
 
-      /* get range of bins around footprint to examine */
-      foot_wix = fabs(foot_hwidth * cos(DTR * foot_theta) / mbev_grid.dx);
-      foot_wiy = fabs(foot_hwidth * sin(DTR * foot_theta) / mbev_grid.dx);
-      foot_lix = fabs(foot_hlength * sin(DTR * foot_theta) / mbev_grid.dy);
-      foot_liy = fabs(foot_hlength * cos(DTR * foot_theta) / mbev_grid.dy);
-      foot_dix = 2 * MAX(foot_wix, foot_lix);
-      foot_diy = 2 * MAX(foot_wiy, foot_liy);
+      /* get range of bins around footprint to examine: as far as the footprint
+         reaches in x and y, and one more */
+      foot_dix = hypot(foot_hwidth * foot_dxn, foot_hlength * foot_dyn) / mbev_grid.dx + 1;
+      foot_diy = hypot(foot_hwidth * foot_dyn, foot_hlength * foot_dxn) / mbev_grid.dy + 1;
       ix1 = MAX(i - foot_dix, 0);
       ix2 = MIN(i + foot_dix, mbev_grid.n_columns - 1);
       iy1 = MAX(j - foot_diy, 0);
@@ -3028,8 +3034,8 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
       for (int ii = ix1; ii <= ix2; ii++)
         for (int jj = iy1; jj <= iy2; jj++) {
           /* find distance of bin center from sounding center */
-          const double xx = (mbev_grid.boundsutm[0] + ii * mbev_grid.dx + 0.5 * mbev_grid.dx - ping->bathx[ibeam]);
-          const double yy = (mbev_grid.boundsutm[2] + jj * mbev_grid.dy + 0.5 * mbev_grid.dy - ping->bathy[ibeam]);
+          const double xx = (mbev_grid.boundsutm[0] + ii * mbev_grid.dx - ping->bathx[ibeam]);
+          const double yy = (mbev_grid.boundsutm[2] + jj * mbev_grid.dy - ping->bathy[ibeam]);
 
           /* get center and corners of bin in meters from sounding center */
           const double xx0 = xx;
@@ -3063,6 +3069,8 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
 
           /* if beam affects cell apply using weight */
           if (use_weight == MBEV_USE_YES) {
+            weight = MAX(weight, MBEV_FOOT_WEIGHT_MIN);
+
             /* get location in grid arrays */
             const size_t kk = (size_t)ii * (size_t)mbev_grid.n_rows + (size_t)jj;
 
@@ -3285,17 +3293,18 @@ int mbeditviz_make_grid_simple() {
     }
     else {
       const size_t gridbytes = ncells * sizeof(float);
-      if ((mbev_grid.sum = (float *)malloc(gridbytes)) == NULL)
+      const size_t sumbytes = ncells * sizeof(double);
+      if ((mbev_grid.sum = (double *)malloc(sumbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.wgt = (float *)malloc(gridbytes)) == NULL)
+      if ((mbev_grid.wgt = (double *)malloc(sumbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
       if ((mbev_grid.val = (float *)malloc(gridbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
       if ((mbev_grid.sgm = (float *)malloc(gridbytes)) == NULL)
         mbev_error = MB_ERROR_MEMORY_FAIL;
       if (mbev_error == MB_ERROR_NO_ERROR) {
-        memset(mbev_grid.sum, 0, gridbytes);
-        memset(mbev_grid.wgt, 0, gridbytes);
+        memset(mbev_grid.sum, 0, sumbytes);
+        memset(mbev_grid.wgt, 0, sumbytes);
         memset(mbev_grid.val, 0, gridbytes);
         memset(mbev_grid.sgm, 0, gridbytes);
       }
