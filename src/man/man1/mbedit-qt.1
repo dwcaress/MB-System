@@ -1,4 +1,4 @@
-.TH mbedit-qt 1 "29 November 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbedit-qt 1 "25 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbedit-qt\fP \- Interactive editor used to flag bad bathymetry values in swath sonar bathymetry data (Qt6 version).
 
@@ -118,6 +118,10 @@ Clicking a time series beside the soundings, or the map shown by
 \fBShow Track Map\fP in the \fBView\fP menu, moves to that ping. The map draws the
 navigation of the pings in memory, with those in view marked.
 
+While a file is read, filtered or saved, the program takes no other work: the window is
+disabled, and the buttons of the dialogs that need the pings do nothing. The status bar
+says what is being done.
+
 .TP
 .B File
 \fBOpen\fP adds a swath file or datalist to the list and loads it.
@@ -163,7 +167,9 @@ and right buttons.
 \fBNext Suspect Ping\fP and \fBPrevious Suspect Ping\fP are the review queue, below.
 \fBPreview mbclean\fP runs \fBmbclean\fP with the options given on a link to the file in a
 temporary folder, starting from the current edits, and outlines what it would change;
-\fBAccept\fP takes it as one step of undo, for the pings in memory.
+\fBAccept\fP takes it as one step of undo, for the pings in memory. It can be accepted
+only while it is outlined: reading other pings or another preview ends it. If another file is
+opened before \fBmbclean\fP has finished, its result is dropped.
 .TP
 .B Acrosstrack Width, Vertical Exaggeration, Pings Shown, Pings to Step
 Set the plot. The sliders double their range at their upper end. The width is at
@@ -329,7 +335,8 @@ of the altitude from it.
 \fBEdit History\fP lists the versions of the edit save file kept by
 \fBmbhistory\fP. \fBPreview\fP outlines what a version would change in the
 pings in memory. \fBRestore\fP closes the file, runs \fBmbhistory \-\-restore\fP,
-which keeps the current edits as a new version, and reopens the file.
+which keeps the current edits as a new version, and reopens the file. The list is that of
+the open file and closes with it.
 
 \fBWater Column at Center Ping\fP starts \fBmbwcdview\fP on this file or on a
 Kongsberg file of the same name beside it. The item is there only if

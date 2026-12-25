@@ -36,6 +36,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import synth_kmall as S  # noqa: E402
 
 HEADER = 1024
+# three pings of an EM120
+EM120 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "utilities", "testdata", "mb56", "nbp1403-filtered-em120.mb56")
 
 # One session run through the unmodified mbedit_prog.c without X11, on this synthetic file. The flags after
 # each step and the SHA-256 of the .esf and .esf.stream without their headers are what that code gave.
@@ -324,6 +326,18 @@ class MbeditQtTest(unittest.TestCase):
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     files = [os.path.join(d, name) for name in ("line.kmall", "second.kmall", "third.kmall")]
     result = subprocess.run([os.environ["MBEDIT_QT_EMBED_TEST"], "261"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace", timeout=180)
+    self.assertEqual(result.returncode, 0, result.stdout)
+
+  def test_dialogs_during_a_job(self):
+    d = os.path.join(self.tmp.name, "dialogs")
+    os.mkdir(d)
+    files = [os.path.join(d, name) for name in ("first.mb56", "second.mb56")]
+    for path in files:
+      shutil.copyfile(EM120, path)
+    env = {key: value for key, value in os.environ.items() if key != "MB_HISTORY"}
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    env["PATH"] = os.path.dirname(os.environ["MBCLEAN"]) + os.pathsep + env.get("PATH", "")
+    result = subprocess.run([os.environ["MBEDIT_QT_DIALOGS_TEST"], "56"] + files, cwd=d, env=env, capture_output=True, text=True, errors="replace", timeout=180)
     self.assertEqual(result.returncode, 0, result.stdout)
 
   def grid(self, folder, swath, name, kind):
