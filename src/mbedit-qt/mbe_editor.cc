@@ -903,8 +903,11 @@ void EditorWidget::buildFileListDialog() {
 }
 
 /*--------------------------------------------------------------------*/
-/* Reading and writing a whole file may take long, so it happens in a thread. Nothing else touches the session meanwhile. */
+/* Reading and writing a whole file may take long, so it happens in a thread. Nothing else touches the session meanwhile:
+   the plots and the menus are disabled, and what the dialogs do with the session begins with a test of busy(). */
 void EditorWidget::runJob(const QString &message, std::function<void()> work, std::function<void()> done) {
+  if (busy())
+    return;
   stopBackground();
   clearPreview();
   canvas_->setMarkedPing(-1);
@@ -922,8 +925,14 @@ void EditorWidget::runJob(const QString &message, std::function<void()> work, st
     canvas_->layoutChanged();
     startMbprocess();
     done();
+    if (busy())  // done() started the next job, and the rest is for its end
+      return;
     startSuspects();
     syncControls();
+    if (reasons_dialog_->isVisible())
+      updateReasonCount();
+    if (mbclean_process_ != nullptr && mbclean_process_->state() == QProcess::NotRunning)
+      mbcleanFinished();  // mbclean ended during the job
   });
   worker_->start();
 }
@@ -991,7 +1000,7 @@ void EditorWidget::openDialog() {
 }
 
 void EditorWidget::loadFile(int index, bool ask_saved_edits, bool use_saved_edits) {
-  if (index < 0 || index >= (int)files_.size())
+  if (busy() || index < 0 || index >= (int)files_.size())
     return;
   const std::string path = files_[index].path;
   const int format = files_[index].format;
@@ -1053,6 +1062,8 @@ void EditorWidget::loadFile(int index, bool ask_saved_edits, bool use_saved_edit
 
 /* before another file is loaded */
 void EditorWidget::afterCurrentFileClosed(std::function<void()> next) {
+  if (busy())
+    return;
   stopBackground();
   clearPreview();
   if (!session_.isOpen()) {
@@ -1155,6 +1166,8 @@ void EditorWidget::nextBuffer() {
 }
 
 void EditorWidget::gotoApply() {
+  if (busy())
+    return;
   int t[7] = {0, 0, 0, 0, 0, 0, 0};
   for (int i = 0; i < 6; i++)
     t[i] = goto_fields_[i]->value();
@@ -1401,6 +1414,8 @@ mbe::Filters EditorWidget::filtersFromDialog() const {
 }
 
 void EditorWidget::filtersApply() {
+  if (busy())
+    return;
   clearPreview();
   session_.filters = filtersFromDialog();
   runJob("Applying bathymetry filters...", [this] { session_.filterForward(); }, [this] { canvas_->redraw(); });
@@ -1424,7 +1439,7 @@ void EditorWidget::stopBackground() {
 }
 
 void EditorWidget::startFilterPreview() {
-  if (!filters_dialog_->isVisible() || !session_.isOpen() || session_.nbuff() == 0 || busy())
+  if (busy() || !filters_dialog_->isVisible() || !session_.isOpen() || session_.nbuff() == 0)
     return;
   if (!f_preview_->isChecked()) {
     clearPreview();
@@ -1455,6 +1470,7 @@ void EditorWidget::startFilterPreview() {
 }
 
 void EditorWidget::showPreview(std::shared_ptr<mbe::FlagPreview> preview) {
+  withdrawMbcleanResult();
   preview_ = *preview;
   canvas_->setPreview(&preview_);
 }
@@ -1465,6 +1481,15 @@ void EditorWidget::clearPreview() {
   preview_ = mbe::FlagPreview();
   canvas_->setPreview(nullptr);
   f_preview_label_->clear();
+  withdrawMbcleanResult();
+}
+
+/* Accept takes the preview that is outlined, so it is offered only while that is the one of mbclean. */
+void EditorWidget::withdrawMbcleanResult() {
+  if (mbclean_accept_->isEnabled())
+    mbclean_status_->setText("This result is not shown any more. Run mbclean again to see it.");
+  mbclean_accept_->setEnabled(false);
+  mbclean_reject_->setEnabled(false);
 }
 
 void EditorWidget::startSuspects() {
@@ -1572,6 +1597,8 @@ void EditorWidget::buildReasonsDialog() {
   row->addWidget(dismiss);
   form->addRow(row);
   connect(unflag, &QPushButton::clicked, this, [this] {
+    if (busy())
+      return;
     session_.unflagReason(reason_->currentData().toInt(), scope_->currentData().toInt());
     canvas_->redraw();
     afterEdit();
@@ -1580,6 +1607,8 @@ void EditorWidget::buildReasonsDialog() {
 }
 
 void EditorWidget::updateReasonCount() {
+  if (busy())  // counted at the end of the job
+    return;
   reason_count_->setText(QString("%1 soundings").arg(session_.countReason(reason_->currentData().toInt(), scope_->currentData().toInt())));
 }
 
@@ -1616,24 +1645,19 @@ void EditorWidget::buildMbcleanDialog() {
   row->addWidget(dismiss);
   layout->addLayout(row);
   connect(mbclean_run_, &QPushButton::clicked, this, &EditorWidget::runMbclean);
-  auto clear = [this] {
-    clearPreview();
-    mbclean_accept_->setEnabled(false);
-    mbclean_reject_->setEnabled(false);
-  };
-  connect(mbclean_accept_, &QPushButton::clicked, this, [this, clear] {
+  connect(mbclean_accept_, &QPushButton::clicked, this, [this] {
     session_.applyPreview(preview_, "mbclean");
-    clear();
+    clearPreview();
     mbclean_status_->setText("Accepted. Undo takes it back.");
     canvas_->redraw();
     afterEdit();
   });
-  connect(mbclean_reject_, &QPushButton::clicked, this, [this, clear] {
-    clear();
+  connect(mbclean_reject_, &QPushButton::clicked, this, [this] {
+    clearPreview();
     mbclean_status_->setText("Rejected. Nothing changed.");
   });
-  connect(dismiss, &QPushButton::clicked, this, [this, clear] {
-    clear();
+  connect(dismiss, &QPushButton::clicked, this, [this] {
+    clearPreview();
     mbclean_dialog_->hide();
   });
 }
@@ -1646,7 +1670,7 @@ QString EditorWidget::findProgram(const QString &name) const {
 }
 
 void EditorWidget::runMbclean() {
-  if (!session_.isOpen() || session_.nbuff() == 0 || mbclean_process_ != nullptr)
+  if (busy() || !session_.isOpen() || session_.nbuff() == 0 || mbclean_process_ != nullptr)
     return;
   QString program = findProgram("mbclean");
   if (program.isEmpty()) {
@@ -1671,6 +1695,7 @@ void EditorWidget::runMbclean() {
     mbclean_status_->setText("Unable to prepare a scratch folder.");
     return;
   }
+  mbclean_file_ = session_.file();
   mbclean_output_ = link + ".esf";
   mbclean_process_ = new QProcess(this);
   mbclean_process_->setWorkingDirectory(mbclean_dir_->path());
@@ -1689,7 +1714,7 @@ void EditorWidget::runMbclean() {
 
 void EditorWidget::mbcleanFinished() {
   QProcess *process = mbclean_process_;
-  if (process == nullptr)
+  if (process == nullptr || busy())  // the end of the job calls this again
     return;
   mbclean_process_ = nullptr;
   mbclean_run_->setEnabled(true);
@@ -1698,14 +1723,17 @@ void EditorWidget::mbcleanFinished() {
   process->deleteLater();
   auto preview = std::make_shared<mbe::FlagPreview>();
   std::string message;
-  const bool read = ok && session_.isOpen() && session_.previewEditFile(mbclean_output_.toStdString(), *preview, message);
+  const bool still_open = session_.isOpen() && session_.file() == mbclean_file_;
+  const bool read = ok && still_open && session_.previewEditFile(mbclean_output_.toStdString(), *preview, message);
   mbclean_dir_.reset();  // the scratch folder is not needed any more, and it may hold a copy of the swath file
   if (!ok) {
     mbclean_status_->setText("mbclean failed:\n" + output.right(400));
     return;
   }
-  if (!session_.isOpen())
+  if (!still_open) {
+    mbclean_status_->setText(QString("mbclean has finished, but %1 is not open any more.").arg(file_name(mbclean_file_)));
     return;
+  }
   if (!read) {
     mbclean_status_->setText(QString::fromStdString(message));
     return;
@@ -1918,7 +1946,7 @@ void EditorWidget::showHistory() {
 
 void EditorWidget::historyPreview() {
   const int row = history_table_->currentRow();
-  if (row < 0 || row >= (int)history_.size())
+  if (busy() || row < 0 || row >= (int)history_.size())
     return;
   mbe::FlagPreview preview;
   std::string message;
@@ -1937,7 +1965,7 @@ void EditorWidget::historyPreview() {
 
 void EditorWidget::historyRestore() {
   const int row = history_table_->currentRow();
-  if (row < 0 || row >= (int)history_.size())
+  if (busy() || row < 0 || row >= (int)history_.size())
     return;
   const QString program = findProgram("mbhistory");
   if (program.isEmpty()) {
