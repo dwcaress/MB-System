@@ -183,6 +183,29 @@ class MbcopyTest(unittest.TestCase):
           if not math.isnan(expected_value):
             self.assertAlmostEqual(expected_value, value, delta=0.02)
 
+  def testCommentsInCopiesToOtherFormats(self):
+    # The comments of the input file are passed on, wherever they stand. The real file begins
+    # with comments of an earlier mbcopy; two copies of it in a row also have them between the pings.
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata/mb71/TN136HS.309.snipped.mb71')
+    with open(source, 'rb') as f:
+      line = f.read()
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(source, os.path.join(tmp, 'line'))
+      self.runProgram(tmp, 'mbcopy', '-F71', '-Iline', '-Opings', '-N')
+      with open(os.path.join(tmp, 'pings'), 'rb') as f:
+        pings = f.read()
+      for name, data, comments in (('before', line, 1), ('between', pings + line, 1), ('both', line + line, 2)):
+        with open(os.path.join(tmp, name), 'wb') as f:
+          f.write(data)
+        times = self.runProgram(tmp, 'mblist', '-F71', '-I' + name, '-U3', '-OM')[0]
+        for oformat in (11, 24, 171):
+          with self.subTest(comments=name, output_format=oformat):
+            self.runProgram(tmp, 'mbcopy', '-F71/%d' % oformat, '-I' + name, '-Ocopy')
+            self.assertEqual(times, self.runProgram(tmp, 'mblist', '-F%d' % oformat, '-Icopy', '-U3', '-OM')[0])
+            info = self.runProgram(tmp, 'mbinfo', '-F%d' % oformat, '-Icopy', '-C')[0]
+            # the comments of the input and those of the copy itself
+            self.assertEqual(comments + 1, sum('Control Parameters:' in row for row in info))
+
   # TODO(schwehr): Add tests of actual usage.
 
 

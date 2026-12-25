@@ -2138,9 +2138,12 @@ int main(int argc, char **argv) {
     if ((kind != MB_DATA_COMMENT && error == MB_ERROR_NO_ERROR && inbounds) ||
         (kind == MB_DATA_COMMENT && stripmode == MBCOPY_STRIPMODE_NONE)) {
       error = MB_ERROR_NO_ERROR;
-      status = mb_put_all(verbose, ombio_ptr, ostore_ptr, false, kind, time_i, time_d, navlon, navlat, speed, heading,
-                          obeams_bath, obeams_amp, opixels_ss, obeamflag, obath, oamp, obathacrosstrack, obathalongtrack,
-                          oss, ossacrosstrack, ossalongtrack, comment, &error);
+      if (copymode == MBCOPY_PARTIAL && kind == MB_DATA_COMMENT)
+        status = mb_put_comment(verbose, ombio_ptr, comment, &error);
+      else
+        status = mb_put_all(verbose, ombio_ptr, ostore_ptr, false, kind, time_i, time_d, navlon, navlat, speed, heading,
+                            obeams_bath, obeams_amp, opixels_ss, obeamflag, obath, oamp, obathacrosstrack, obathalongtrack,
+                            oss, ossacrosstrack, ossalongtrack, comment, &error);
       if (status == MB_SUCCESS) {
         if (kind == MB_DATA_DATA)
           odata++;
