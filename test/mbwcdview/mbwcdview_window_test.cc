@@ -40,6 +40,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -560,7 +561,7 @@ int main(int argc, char **argv) {
   const int last = slider->maximum();
   CHECK(last > 2);
   CHECK(slider->value() == 0);
-  const QString name = kmall.mid(kmall.lastIndexOf('/') + 1);
+  const QString name = QFileInfo(kmall).fileName();
   CHECK(has_label(window, name));
   CHECK(has_label(window, QString("0 / %1").arg(last)));
   CHECK(!view->plot().data().across.empty());
