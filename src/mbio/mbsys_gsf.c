@@ -133,6 +133,16 @@ static int mbsys_gsf_beams_with_angles(const gsfSwathBathyPing *mb_ping) {
 	return nbeams == 1 ? nbeams : 0;
 }
 /*--------------------------------------------------------------------*/
+/* Flag of a beam as it is read: if the first bit of the ping flags (GSF_IGNORE_PING) is set, the
+    ping cannot be used and all of its beams are flagged. The other bits only give the reason or
+    the corrections applied to the ping. */
+static char mbsys_gsf_beamflag(const gsfSwathBathyPing *mb_ping, int i) {
+	const char beamflag = mb_ping->beam_flags[i];
+	if ((mb_ping->ping_flags & GSF_IGNORE_PING) && mb_beam_ok(beamflag))
+		return mb_beam_set_flag_manual(beamflag);
+	return beamflag;
+}
+/*--------------------------------------------------------------------*/
 int mbsys_gsf_alloc(int verbose, void *mbio_ptr, void **store_ptr, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -545,20 +555,11 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			if (mb_ping->depth[i] == 0.0 && mb_ping->across_track[i] == 0.0 && mb_ping->beam_flags[i] != MB_FLAG_NULL)
 				mb_ping->beam_flags[i] = MB_FLAG_NULL;
 
-			beamflag[i] = mb_ping->beam_flags[i];
+			beamflag[i] = mbsys_gsf_beamflag(mb_ping, i);
 			bath[i] = mb_ping->depth[i];
 			bathacrosstrack[i] = mb_ping->across_track[i];
 			bathalongtrack[i] = mb_ping->along_track[i];
 		}
-
-		/* set beamflags if ping flag set */
-		/*		if (mb_ping->ping_flags != 0)
-		            {
-		            for (i=0;i<*nbath;i++)
-		            if (mb_beam_ok(beamflag[i]))
-		                beamflag[i]
-		                = mb_beam_set_flag_manual(beamflag[i]);
-		            }*/
 
 		/* read amplitude values into storage arrays */
 		if (mb_ping->mc_amplitude != NULL)
@@ -632,7 +633,7 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 						ss_placed = mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset);
 					else
 						ss_offset = ss_spacing_use * (j - snippet->detect_sample);
-          if (!mb_beam_ok(mb_ping->beam_flags[i]) || !ss_placed)
+          if (!mb_beam_ok(beamflag[i]) || !ss_placed)
 					  ss[*nss] = MB_SIDESCAN_NULL;
           else if (snippet->samples[j] == 0 && (ss_db || r2sonic))
 					  ss[*nss] = MB_SIDESCAN_NULL;

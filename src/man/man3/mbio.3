@@ -7781,6 +7781,11 @@ Selection modes:
   x1xxxx10 => Selected, spare.
   1xxxxx10 => Selected, spare.
 
+GSF files (format 121) can mark a whole ping as unusable (first bit of its
+ping flags, \fBGSF_IGNORE_PING\fP). All good beams of such a ping are read as
+flagged by manual editing. When a ping with altered values is written, the mark
+is set if none of its beams is good and removed otherwise.
+
 .SH SEE ALSO
 \fBmbsystem\fP(l), \fBmbformat\fP(l)
 

@@ -8,8 +8,9 @@ public NOAA files: two pings of an EM302 (NOAA Ship Okeanos Explorer, cruise
 EX1703), one ping of an EM304 with its intensity series (cruise EX2107), and four
 pings of a Reson 8101 (survey boat AHI, survey AHI-03-06). The last two of these
 four hold zeros in place of the beam angles, as in the original file, where the
-survey software marked them as invalid. All other missing tables are taken out
-here. The files are read here directly, not with MB-System.
+survey software marked them as invalid. The mark (see gsf_ignored_pings_test.py)
+and all other missing tables are taken out here. The files are read here
+directly, not with MB-System.
 """
 
 import os
@@ -24,7 +25,7 @@ EM302 = '0156_20170314_153843_EX1703_MB-EM302.snipped.mb121'
 EM304 = '0161_20211103_225304_EX2107_MB_EM304.snipped.mb121'
 RESON_8101 = 'ahmba03214.d05.snipped.mb121'
 PING = 2  # record id GSF_RECORD_SWATH_BATHYMETRY_PING
-BEAMS = slice(16, 18)  # number of beams in the bytes before the tables of a ping
+BEAMS, FLAGS = slice(16, 18), slice(20, 22)  # number of beams and ping flags in the bytes before the tables of a ping
 DEPTH, ACROSS_TRACK, TRAVEL_TIME, BEAM_ANGLE, SCALE_FACTORS = 1, 2, 4, 5, 100  # table (subrecord) ids
 
 
@@ -55,7 +56,8 @@ def pings(records):
   return [record for record in records if record[0] == PING]
 
 
-class GsfMissingTablesTest(unittest.TestCase):
+class GsfTest(unittest.TestCase):
+  """Runs the programs with changed copies of the files."""
 
   def setUp(self):
     self.utilities = os.path.abspath('../../src/utilities')
@@ -74,11 +76,17 @@ class GsfMissingTablesTest(unittest.TestCase):
     self.assertEqual(0, result.returncode, '%s %s: %s' % (program, ' '.join(arguments), messages))
     return result.stdout.decode(), messages
 
-  def make_file(self, name, tables=()):
-    """Writes line.mb121: the file without some tables in its last ping. Returns its pings."""
+  def make_file(self, name, tables=(), flags=0):
+    """Writes line.mb121: the file without some tables in its last ping, and with other
+    ping flags: one value for all pings, a list, or None for those of the file. Returns
+    its pings."""
     records = read(os.path.join(TESTDATA, name))
     for table in tables:
       del pings(records)[-1][2][table]
+    for i, ping in enumerate(pings(records)):
+      if flags is not None:
+        value = struct.pack('>H', flags if isinstance(flags, int) else flags[i])
+        ping[1] = ping[1][:FLAGS.start] + value + ping[1][FLAGS.stop:]
     with open(os.path.join(self.dir, 'line.mb121'), 'wb') as f:
       for record in records:
         body = record[1]
@@ -104,6 +112,9 @@ class GsfMissingTablesTest(unittest.TestCase):
 
   def listing(self, program, *options):
     return self.run_program(program, '-F121', '-Iline.mb121', *options)[0]
+
+
+class GsfMissingTablesTest(GsfTest):
 
   def testReading(self):
     # a ping has no soundings without the depths or the acrosstrack distances, and the
