@@ -220,11 +220,20 @@ bool save_and_compare(int save_mode, int open_mode, const std::string &first, co
   return !body_a.empty() && body_a == body(second);
 }
 
-/* a track of the map: its name, whether it has an outline of the swath, and for
-   each point the longitude and latitude of the sonar and of the port and
-   starboard ends of the swath */
+/* leaves other values than zeros in the memory of the stack, which the variables
+   of the next call get, as Qt's libraries do on some systems */
+void fill_stack() {
+  volatile char memory[65536];
+  for (size_t i = 0; i < sizeof(memory); i++)
+    memory[i] = 'x';
+}
+
+/* a track of the map: its name, whether it has the path of a processed file and
+   an outline of the swath, and for each point the longitude and latitude of the
+   sonar and of the port and starboard ends of the swath */
 struct Track {
   std::string name;
+  bool processed = false;
   bool outline = false;
   std::vector<std::array<double, 6>> points;
 };
@@ -236,12 +245,15 @@ Track open_track(int mode, const QTemporaryDir &dir, const std::string &file, co
   std::ofstream(list) << file << " " << format << "\n";
   int error = MB_ERROR_NO_ERROR, before = 0, after = 0;
   mbview_getnavcount(0, 0, &before, &error);
+  void (*volatile fill)() = fill_stack; /* not inlined */
+  fill();
   mbgrdviz_openfile(static_cast<size_t>(mode), 0, list.data());
   mbview_getnavcount(0, 0, &after, &error);
   Track track;
   if (after == before + 1) {
     const struct mbview_nav_struct &nav = shared.shareddata.navs[before];
     track.name = nav.name;
+    track.processed = nav.pathprocessed[0] != '\0';
     track.outline = nav.swathbounds;
     for (int i = 0; i < nav.npoints; i++) {
       const struct mbview_navpointw_struct &point = nav.navpts[i];
@@ -305,6 +317,7 @@ void check_swath(const char *mbcopy, const char *file, const std::string &format
     wide = wide && std::fabs(p[2] - p[4]) + std::fabs(p[3] - p[5]) > 0.001;
   check(track.name == name && !track.points.empty() && wide,
         "Open Swath Data reads the file: " + std::to_string(track.points.size()) + " point(s) with the ends of the swath");
+  check(!track.processed, "a file without a processed file has no path of one");
 
   check(run_mbcopy({QStringLiteral("-D")}, fbt) && run_mbcopy({}, copy), "mbcopy makes the .fbt file and a copy in its format");
   const Track fbt_track = open_track(MBGRDVIZ_OPENSWATH, dir, name, format);

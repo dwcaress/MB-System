@@ -3870,6 +3870,9 @@ int do_mbgrdviz_opennav(size_t instance, bool swathbounds, char *input_file_ptr)
                                           &astatus, apath, dfile,
                                           &format, &weight, &error)) == MB_SUCCESS) {
             nfiledatalist++;
+            /* the path of the processed file is only set if there is one */
+            if (swathfilestatus == MB_PROCESSED_NONE)
+              swathfileprocessed[0] = '\0';
             if (format != MBF_ASCIIXYZ && format != MBF_ASCIIYXZ && format != MBF_ASCIIXYT &&
                 format != MBF_ASCIIYXT) {
               /* check for available nav file if that is
