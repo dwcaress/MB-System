@@ -4083,39 +4083,33 @@ int do_mbgrdviz_readnav(size_t instance, char *swathfile, int pathstatus, char *
     fprintf(stderr, "\nMBIO Error returned from function <mb_read_init>:\n%s\n", error_message);
     fprintf(stderr, "\nSwath sonar File <%s> not initialized for reading\n", swathfile);
   }
-  /* allocate memory for data arrays */
+  /* allocate memory for data arrays - registered, so that they grow with the
+     pings: some formats, such as that of the fbt files, report no beams before
+     the first ping */
   if (status == MB_SUCCESS) {
-    status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(char), (void **)&beamflag, error);
+    status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(char), (void **)&beamflag, error);
     if (status == MB_SUCCESS)
-      status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&bath, error);
+      status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&bath, error);
     if (status == MB_SUCCESS)
-      status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&bathacrosstrack, error);
+      status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&bathacrosstrack, error);
     if (status == MB_SUCCESS)
-      status = mb_mallocd(verbose, __FILE__, __LINE__, beams_bath * sizeof(double), (void **)&bathalongtrack, error);
+      status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&bathalongtrack, error);
     if (status == MB_SUCCESS)
-      status = mb_mallocd(verbose, __FILE__, __LINE__, beams_amp * sizeof(double), (void **)&amp, error);
+      status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_AMPLITUDE, sizeof(double), (void **)&amp, error);
     if (status == MB_SUCCESS)
-      status = mb_mallocd(verbose, __FILE__, __LINE__, pixels_ss * sizeof(double), (void **)&ss, error);
+      status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ss, error);
     if (status == MB_SUCCESS)
-      status = mb_mallocd(verbose, __FILE__, __LINE__, pixels_ss * sizeof(double), (void **)&ssacrosstrack, error);
+      status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssacrosstrack, error);
     if (status == MB_SUCCESS)
-      status = mb_mallocd(verbose, __FILE__, __LINE__, pixels_ss * sizeof(double), (void **)&ssalongtrack, error);
+      status = mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssalongtrack, error);
 
     /* if error initializing memory then don't read the file */
     if (*error != MB_ERROR_NO_ERROR) {
       mb_error(verbose, *error, &error_message);
       fprintf(stderr, "\nMBIO Error allocating data arrays:\n%s\n", error_message);
 
-      /* release any arrays allocated and close the swath file */
+      /* close the swath file, which releases any arrays allocated */
       int close_error = MB_ERROR_NO_ERROR;
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&beamflag, &close_error);
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&bath, &close_error);
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&bathacrosstrack, &close_error);
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&bathalongtrack, &close_error);
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&amp, &close_error);
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&ss, &close_error);
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&ssacrosstrack, &close_error);
-      mb_freed(verbose, __FILE__, __LINE__, (void **)&ssalongtrack, &close_error);
       mb_close(verbose, &mbio_ptr, &close_error);
     }
   }
@@ -4150,6 +4144,11 @@ int do_mbgrdviz_readnav(size_t instance, char *swathfile, int pathstatus, char *
       if (kind == MB_DATA_DATA && *error == MB_ERROR_NO_ERROR) {
         /*fprintf(stderr,"Ping %d: %4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%.6.6d %f %f\n",
         npoint,time_i[0],time_i[1],time_i[2],time_i[3],time_i[4],time_i[5],time_i[6],lon,lat);*/
+        /* also set swathbounds true if the format did not tell the number of
+            beams before the first ping */
+        if (beams_bath > 1)
+          swathbounds = true;
+
         /* overwrite previous nav point if distance change does not
             exceed cell size */
         if (npoint == 0) {
@@ -4282,7 +4281,7 @@ int do_mbgrdviz_readnav(size_t instance, char *swathfile, int pathstatus, char *
       }
     }
 
-    /* close the swath file */
+    /* close the swath file, which releases the registered data arrays */
     status = mb_close(verbose, &mbio_ptr, error);
 
     /* insert nav data to mbview */
@@ -4295,16 +4294,7 @@ int do_mbgrdviz_readnav(size_t instance, char *swathfile, int pathstatus, char *
     else
       fprintf(stderr, "    Skipping %s because of 0 nav points read\n", name);
 
-    /* deallocate memory used for data arrays */
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&beamflag, error);
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&bath, error);
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&bathacrosstrack, error);
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&bathalongtrack, error);
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&amp, error);
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&ss, error);
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&ssacrosstrack, error);
-    mb_freed(verbose, __FILE__, __LINE__, (void **)&ssalongtrack, error);
-
+    /* deallocate memory used for the navigation arrays */
     mb_freed(verbose, __FILE__, __LINE__, (void **)&navtime_d, error);
     mb_freed(verbose, __FILE__, __LINE__, (void **)&navlon, error);
     mb_freed(verbose, __FILE__, __LINE__, (void **)&navlat, error);
