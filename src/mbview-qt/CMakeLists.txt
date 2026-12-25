@@ -122,6 +122,7 @@ add_library(
   mbvq_pick_cpu.c
   mbvq_render_core.c
   mbvq_bridge.h
+  mbvq_cores.h
   mbvq_axes.cc
   mbvq_axes.h
   mbvq_dialogs.cc

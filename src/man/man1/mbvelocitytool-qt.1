@@ -131,8 +131,8 @@ The angle mode: 0 do not change the beam angles, 1 adjust them using Snell's law
 2 adjust them using the sonar geometry. Default: 1.
 .TP
 .B \-\-threads=\fInumber\fP
-The number of threads for Reprocess. Default: 0, all processors. The result does not
-depend on this number.
+The number of threads for Reprocess. Default: 0, half of the processors, or two thirds
+of them from 12 on. The result does not depend on this number.
 .TP
 .B \-\-dump
 Without a window: load the data, raytrace it through the editable profile, and print the

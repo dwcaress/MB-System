@@ -145,7 +145,8 @@ bool load_swath(const std::string &path, int format, const int btime_i[7], const
    <swath file>_NNN.svp files that are not just copies of those. A failure of mblevitus sets levitus_error. */
 std::vector<Profile> swath_display_profiles(const SwathFile &swath, std::string &levitus_error);
 
-/* anglemode is one of MBP_ANGLES_*; nthreads 0 uses all processors. The result does not depend on nthreads. */
+/* anglemode is one of MBP_ANGLES_*; nthreads 0 leaves part of the cores to other programs
+   (mbvq_cores.h). The result does not depend on nthreads. */
 bool process(const SwathFile &swath, const Profile &profile, int anglemode, int nthreads, Residuals &residuals,
              std::string &error);
 

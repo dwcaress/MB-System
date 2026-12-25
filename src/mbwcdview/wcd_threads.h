@@ -34,14 +34,16 @@
 #include <thread>
 #include <vector>
 
+#include "mbvq_cores.h"
+
 namespace wcd {
 
 constexpr int THREADS_MAX = 8;
 
-/* Threads worth starting for an amount of work of which each is to get least or more: at most one per core and
-   THREADS_MAX, at least one */
+/* Threads worth starting for an amount of work of which each is to get least or more: at most THREADS_MAX and the cores
+   that are not left to other programs (mbvq_cores.h), at least one */
 inline int thread_count(size_t work, size_t least) {
-  const size_t cores = std::thread::hardware_concurrency();
+  const size_t cores = mbvq_cores_used(mbvq_cores());
   return (int)std::max<size_t>(1, std::min({work / least, cores, (size_t)THREADS_MAX}));
 }
 

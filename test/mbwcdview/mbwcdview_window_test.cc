@@ -52,6 +52,7 @@
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTextStream>
+#include <QThread>
 #include <QToolButton>
 #include <QWheelEvent>
 
@@ -73,6 +74,7 @@
 #include "wcd_plot.h"
 #include "wcd_raytrace.h"
 #include "wcd_scene.h"
+#include "wcd_threads.h"
 #include "wcd_window.h"
 
 #ifdef MBWCD_HAVE_RHI
@@ -388,6 +390,10 @@ void check_swath() {
     ping.detect_sample.push_back(detection);
     ping.soundspeed.push_back(speed + gradient * draft);
   }
+  /* part of the cores is left to other programs, and little work gets less threads */
+  const int most_threads = std::min(mbvq_cores_used(QThread::idealThreadCount()), wcd::THREADS_MAX);
+  CHECK(wcd::thread_count(1000000, 1) == most_threads && wcd::thread_count(39, 10) == std::min(3, most_threads) &&
+        wcd::thread_count(0, 10) == 1);
   wcd::RayModels one(1), three(3), eight(8), any;
   wcd::SwathGeometry g, other;
   CHECK(wcd::swath_geometry(ping, beams, nsamples, draft, &svp, one, g, &message) && g.traced);

@@ -35,6 +35,7 @@
 
 #include "mbv_ui.h"
 #include "mbvq_bridge.h"
+#include "mbvq_cores.h"
 
 namespace {
 
@@ -52,12 +53,12 @@ int mbvq_qt_fix_cores(int cores) {
   return most;
 }
 
-/* Other programs need cores too: of less than 12 cores half are used, of 12 or
-   more two thirds, but one at least and MBV_UI_THREADS_MAX at most. Qt counts
-   the cores of the computer, on Linux those that this program may use. */
+/* Part of the cores is left to other programs (mbvq_cores.h), and
+   MBV_UI_THREADS_MAX are used at most. Qt counts the cores of the computer, on
+   Linux those that this program may use. */
 int mbv_ui_threads(size_t work, size_t least) {
   const int cores = fixed_cores > 0 ? fixed_cores : QThread::idealThreadCount();
-  const int used = std::max(1, std::min(cores < 12 ? cores / 2 : cores * 2 / 3, MBV_UI_THREADS_MAX));
+  const int used = std::min(mbvq_cores_used(cores), MBV_UI_THREADS_MAX);
   if (fixed_cores > 0)
     return used;
   return static_cast<int>(std::max<size_t>(1, std::min(work / least, static_cast<size_t>(used))));
