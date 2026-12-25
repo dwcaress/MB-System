@@ -1238,6 +1238,7 @@ void EditorWidget::syncControls() {
 void EditorWidget::reportState() {
   const QString path = session_.isOpen() ? QString::fromUtf8(session_.file()) : QString();
   if (path != open_path_) {
+    history_dialog_->hide();  // it lists the versions of the file that was open
     if (!open_path_.isEmpty())
       emit fileClosed(open_path_);
     open_path_ = path;

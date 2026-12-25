@@ -159,7 +159,7 @@ int main(int argc, char **argv) {
 
   for (const char *text : {"Go To Specified Time...", "Filters...", "Flags by Reason...", "File Selection List...", "Preview mbclean...", "Edit History..."})
     choose(e, text);
-  auto *filters = named<QDialog>(e, "dialog_filters"), *go_to = named<QDialog>(e, "dialog_goto");
+  auto *filters = named<QDialog>(e, "dialog_filters"), *history = named<QDialog>(e, "dialog_history"), *go_to = named<QDialog>(e, "dialog_goto");
   auto *filters_apply = named<QPushButton>(e, "filters_apply");
   auto *threshold = filters->findChildren<QSpinBox *>().first();
   auto *files = named<QTableWidget>(e, "filelist");
@@ -211,11 +211,13 @@ int main(int argc, char **argv) {
   CHECK(s.changes() == 0);
   CHECK(s.countReason(mbe::REASON_MANUAL, mbe::SCOPE_BUFFER) == manual);
 
-  /* another file is read */
+  /* another file is read, and the window with the versions of the first one closes */
   CHECK(e.openFile(second, format, SavedEdits::Ignore));
+  CHECK(history->isVisible());
   press_all(1, 0);
   CHECK(QString(s.file()) == second);
   CHECK(s.changes() == 0);
+  CHECK(!history->isVisible());
 
   /* mbclean ends during a job: its result is shown when the job is over */
   filters->hide();
