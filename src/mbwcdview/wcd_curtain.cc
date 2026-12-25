@@ -30,12 +30,12 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <thread>
 
 #include "mb_define.h"
 #include "mb_process.h"
 #include "mb_status.h"
 #include "wcd_raytrace.h"
+#include "wcd_threads.h"
 
 namespace wcd {
 
@@ -346,7 +346,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
   const int16_t fill_raw = (int16_t)std::lround(10.0 * wc.fill_value);
 
   /* the pings, interleaved over the threads; each ping writes only its own column */
-  const int nthreads = std::max(1, std::min((int)std::thread::hardware_concurrency(), 8));
+  const int nthreads = thread_count(n, 1);
   auto work = [&](int first) {
     std::vector<double> sum(c.nz);
     std::vector<uint32_t> count(c.nz);
@@ -433,12 +433,7 @@ bool build_curtain(const Line &line, const CurtainOptions &options, Curtain &c, 
       }
     }
   };
-  std::vector<std::thread> threads;
-  for (int t = 1; t < nthreads; t++)
-    threads.emplace_back(work, t);
-  work(0);
-  for (std::thread &t : threads)
-    t.join();
+  on_threads(nthreads, work);
   if (cancel != nullptr && cancel->load()) {
     if (message != nullptr)
       *message = "cancelled";
