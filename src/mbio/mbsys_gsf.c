@@ -327,7 +327,9 @@ int mbsys_gsf_sonartype(int verbose, void *mbio_ptr, void *store_ptr, int *sonar
 	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC    /* 151 */
 	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC    /* 152 */
 	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC    /* 153 */
-	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC   /* 154 */) {
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_TSERIES_SPECIFIC   /* 155 */
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_KMALL_SPECIFIC           /* 156 */
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_ME70BO_SPECIFIC          /* 157 */) {
 		*sonartype = MB_TOPOGRAPHY_TYPE_MULTIBEAM;
 	}
 	else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_GEOSWATH_PLUS_SPECIFIC /* 136 */
@@ -803,8 +805,14 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 
 	int status = MB_SUCCESS;
 
+	/* the tables of a ping have one value for each of its beams, and no room for more beams */
+	if (store->kind == MB_DATA_DATA && MAX(nbath, namp) > mbsys_gsf_beams(&(records->mb_ping))) {
+		status = MB_FAILURE;
+		*error = MB_ERROR_DATA_NOT_INSERTED;
+	}
+
 	/* insert data in structure */
-	if (store->kind == MB_DATA_DATA) {
+	else if (store->kind == MB_DATA_DATA) {
 		dataID->recordID = GSF_RECORD_SWATH_BATHYMETRY_PING;
 		gsfSwathBathyPing *mb_ping = &(records->mb_ping);
 
@@ -838,33 +846,6 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 		    of beams of its other arrays */
 		if (nbath > 0)
 			mb_ping->number_beams = nbath;
-
-		/* allocate memory in arrays if required */
-		if (nbath > mb_ping->number_beams) {
-			mb_ping->beam_flags = (unsigned char *)realloc(mb_ping->beam_flags, nbath * sizeof(unsigned char));
-			mb_ping->depth = (double *)realloc(mb_ping->depth, nbath * sizeof(double));
-			mb_ping->across_track = (double *)realloc(mb_ping->across_track, nbath * sizeof(double));
-			mb_ping->along_track = (double *)realloc(mb_ping->along_track, nbath * sizeof(double));
-			if (mb_ping->beam_flags == NULL || mb_ping->depth == NULL || mb_ping->across_track == NULL ||
-			    mb_ping->along_track == NULL) {
-				status = MB_FAILURE;
-				*error = MB_ERROR_MEMORY_FAIL;
-			}
-		}
-		if (namp > mb_ping->number_beams && mb_ping->mc_amplitude != NULL) {
-			mb_ping->mc_amplitude = (double *)realloc(mb_ping->mc_amplitude, namp * sizeof(double));
-			if (mb_ping->mc_amplitude == NULL) {
-				status = MB_FAILURE;
-				*error = MB_ERROR_MEMORY_FAIL;
-			}
-		}
-		else if (namp > mb_ping->number_beams && mb_ping->mr_amplitude != NULL) {
-			mb_ping->mr_amplitude = (double *)realloc(mb_ping->mr_amplitude, namp * sizeof(double));
-			if (mb_ping->mr_amplitude == NULL) {
-				status = MB_FAILURE;
-				*error = MB_ERROR_MEMORY_FAIL;
-			}
-		}
 
 		/* if ping flag set check for any unset
 		    beam flags - set or unset ping flag based on whether any
