@@ -197,12 +197,13 @@ the grid and shows it in the map window; Dismiss closes the window.
 Footprint, the default, is for multibeam sonars: it shares each sounding out
 among the grid cells inside the footprint of its beam, so that small cells
 leave fewer gaps between the soundings, and takes up to a few seconds per
-million soundings. The soundings of other kinds of sonar, and those of beams
-that reach more than 85 degrees from the vertical, are gridded with the simple
-mean. If a file gives no beam widths, or more than 10 degrees, which no
-multibeam sonar has, 2 degrees are used. With cells several times as large as
-the footprints both algorithms give nearly the same grid, and Simple Mean is
-much faster.
+million soundings, divided by the number of cores used (half of those of the
+computer, two thirds of 12 or more). The soundings of other kinds of sonar, and
+those of beams that reach more than 85 degrees from the vertical, are gridded
+with the simple mean. If a file gives no beam widths, or more than 10 degrees,
+which no multibeam sonar has, 2 degrees are used. With cells several times as
+large as the footprints both algorithms give nearly the same grid, and Simple
+Mean is much faster.
 
 .SH THE 3D SOUNDINGS WINDOW
 Choose the Pick Area mouse mode in the map window and drag a line across the
