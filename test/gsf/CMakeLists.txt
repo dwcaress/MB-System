@@ -1,4 +1,5 @@
-set(tests dump_gsf_test r2sonic_gsf_test gsf_beam_angles_test gsf_kongsberg_test)
+set(tests dump_gsf_test r2sonic_gsf_test gsf_beam_angles_test gsf_kongsberg_test gsf_missing_tables_test
+    gsf_ignored_pings_test gsf_insert_test)
 
 foreach(test ${tests})
   add_test(NAME ${test} COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/${test}.py")
@@ -16,3 +17,7 @@ target_link_libraries(r2sonic_gsf_synthetic PRIVATE mbgsf)
 add_executable(gsf_beam_angles_synthetic gsf_beam_angles_synthetic.cc)
 target_include_directories(gsf_beam_angles_synthetic PUBLIC ../../src/gsf)
 target_link_libraries(gsf_beam_angles_synthetic PRIVATE mbgsf)
+
+# puts soundings into a ping with mb_insert(), used by gsf_insert_test.py
+add_executable(gsf_insert gsf_insert.cc)
+target_link_libraries(gsf_insert PRIVATE mbio)
