@@ -114,6 +114,25 @@ static bool mbsys_gsf_r2sonic_snippet_place(const gsfSwathBathyPing *mb_ping, in
 }
 
 /*--------------------------------------------------------------------*/
+/* Number of beams with soundings: the beam arrays of a GSF ping are optional subrecords,
+    and a ping without depths or without their acrosstrack distances has none. */
+static int mbsys_gsf_beams(const gsfSwathBathyPing *mb_ping) {
+	return mb_ping->depth != NULL && mb_ping->across_track != NULL ? mb_ping->number_beams : 0;
+}
+/*--------------------------------------------------------------------*/
+/* Number of beams whose depths can be recalculated: none without travel times or beam angles.
+    Some files hold zeros in place of unknown beam angles: the angles of a ping with several
+    beams are never all zero. */
+static int mbsys_gsf_beams_with_angles(const gsfSwathBathyPing *mb_ping) {
+	const int nbeams = mbsys_gsf_beams(mb_ping);
+	if (mb_ping->travel_time == NULL || mb_ping->beam_angle == NULL)
+		return 0;
+	for (int i = 0; i < nbeams; i++)
+		if (mb_ping->beam_angle[i] != 0.0)
+			return nbeams;
+	return nbeams == 1 ? nbeams : 0;
+}
+/*--------------------------------------------------------------------*/
 int mbsys_gsf_alloc(int verbose, void *mbio_ptr, void **store_ptr, int *error) {
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -192,12 +211,9 @@ int mbsys_gsf_dimensions(int verbose, void *mbio_ptr, void *store_ptr, int *kind
 		/* get beam and pixel numbers */
 		gsfSwathBathyPing *mb_ping = &(records->mb_ping);
 
-		if (mb_ping->depth != NULL)
-			*nbath = mb_ping->number_beams;
-		else
-			*nbath = 0;
+		*nbath = mbsys_gsf_beams(mb_ping);
 		if (mb_ping->mc_amplitude != NULL || mb_ping->mr_amplitude != NULL)
-			*namp = mb_ping->number_beams;
+			*namp = *nbath;
 		else
 			*namp = 0;
 		*nss = 0;
@@ -516,12 +532,9 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 		}
 
 		/* get numbers of beams and pixels */
-		if (mb_ping->depth != NULL)
-			*nbath = mb_ping->number_beams;
-		else
-			*nbath = 0;
+		*nbath = mbsys_gsf_beams(mb_ping);
 		if (mb_ping->mc_amplitude != NULL || mb_ping->mr_amplitude != NULL)
-			*namp = mb_ping->number_beams;
+			*namp = *nbath;
 		else
 			*namp = 0;
 		*nss = 0;
@@ -601,7 +614,7 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			for (int i = 0; i < *nbath; i++) {
 				/* get pixel sample size (R2Sonic: mbsys_gsf_r2sonic_snippet_place()) */
 	      		gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
-				if (!r2sonic && ss_spacing > 0.0) {
+				if (!r2sonic && ss_spacing > 0.0 && mb_ping->beam_angle != NULL) {
 					vertical = mb_ping->depth[i] - mb_ping->depth_corrector;
 					range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
 					angle = 90.0 - fabs(mb_ping->beam_angle[i]);
@@ -820,8 +833,10 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 		else
 			mb_ping->speed = speed;
 
-		/* get numbers of beams */
-		mb_ping->number_beams = nbath;
+		/* get numbers of beams: a ping without soundings keeps the number
+		    of beams of its other arrays */
+		if (nbath > 0)
+			mb_ping->number_beams = nbath;
 
 		/* allocate memory in arrays if required */
 		if (nbath > mb_ping->number_beams) {
@@ -849,7 +864,6 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 				*error = MB_ERROR_MEMORY_FAIL;
 			}
 		}
-		mb_ping->number_beams = nbath;
 
 		/* if ping flag set check for any unset
 		    beam flags - set or unset ping flag based on whether any
@@ -860,10 +874,10 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 				anyunflagged = true;
 		}
 		/* the application flags of the ping are kept */
-		if (!anyunflagged)
-			mb_ping->ping_flags |= GSF_IGNORE_PING;
-		else
+		if (anyunflagged)
 			mb_ping->ping_flags &= ~GSF_IGNORE_PING;
+		else if (nbath > 0)
+			mb_ping->ping_flags |= GSF_IGNORE_PING;
 
     	/* read multibeam sidescan into storage arrays, before the bathymetry the
     	    samples were placed with is replaced */
@@ -1224,13 +1238,25 @@ int mbsys_gsf_ttimes(int verbose, void *mbio_ptr, void *store_ptr, int *kind, in
 	/* extract data from structure */
 	if (*kind == MB_DATA_DATA) {
 		/* get nbeams */
-		*nbeams = mb_ping->number_beams;
+		*nbeams = mbsys_gsf_beams_with_angles(mb_ping);
 
 		double alpha;
 		double beta;
 		/* get travel times, angles */
-		if (mb_ping->travel_time != NULL && mb_ping->beam_angle != NULL) {
-			if (mb_ping->beam_angle_forward != NULL) {
+		if (mb_ping->number_beams > 0) {
+			/* no beams to recalculate: the arrays are set all the same, to zero where
+			    unknown, so that no values of another ping are left in them */
+			if (*nbeams == 0) {
+				for (int i = 0; i < mbsys_gsf_beams(mb_ping); i++) {
+					ttimes[i] = mb_ping->travel_time != NULL ? mb_ping->travel_time[i] : 0.0;
+					angles[i] = 0.0;
+					angles_forward[i] = 0.0;
+					angles_null[i] = 0.0;
+					heave[i] = mb_ping->heave;
+					alongtrack_offset[i] = 0.0;
+				}
+			}
+			else if (mb_ping->beam_angle_forward != NULL) {
 				const bool positive_port = mb_ping->across_track != NULL && mbsys_gsf_beam_angles_positive_port(mb_ping);
 				for (int i = 0; i < *nbeams; i++) {
 					const double beam_angle = mb_ping->beam_angle[i];
@@ -1472,7 +1498,7 @@ int mbsys_gsf_detects(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 	/* extract data from structure */
 	if (*kind == MB_DATA_DATA) {
 		/* get nbeams */
-		*nbeams = mb_ping->number_beams;
+		*nbeams = mbsys_gsf_beams(mb_ping);
 
 		/* get detects */
 		for (int i = 0; i < *nbeams; i++) {
@@ -1705,7 +1731,7 @@ int mbsys_gsf_extract_radiometry(int verbose, void *mbio_ptr, void *store_ptr, i
 
 	/* the gains are known for R2Sonic pings only */
 	if (*kind == MB_DATA_DATA && mbsys_gsf_is_r2sonic(mb_ping)) {
-		*nbeams = mb_ping->number_beams;
+		*nbeams = mbsys_gsf_beams(mb_ping);
 		if (*nbeams > nbeams_alloc) {
 			status = MB_FAILURE;
 			*error = MB_ERROR_BAD_PARAMETER;
@@ -1834,7 +1860,8 @@ int mbsys_gsf_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, in
 		status = MB_FAILURE;
 		*error = MB_ERROR_BAD_SYSTEM;
 	}
-	else {
+	/* nothing was read from, or changed in, a ping without soundings */
+	else if (mbsys_gsf_beams(mb_ping) > 0) {
 		mb_ping->ping_flags &= ~(MBSYS_GSF_PING_AMP_REDUCED | MBSYS_GSF_PING_AMP_PATTERN);
 		if (amp_state & MB_RADIO_AREA_TRUE)
 			mb_ping->ping_flags |= MBSYS_GSF_PING_AMP_REDUCED;
@@ -1999,7 +2026,7 @@ int mbsys_gsf_extract_altitude(int verbose, void *mbio_ptr, void *store_ptr, int
 		}
 
 		/* else get altitude from depth */
-		else if (mb_ping->depth != NULL) {
+		else if (mbsys_gsf_beams(mb_ping) > 0) {
 			bath_best = 0.0;
 			if (mb_beam_ok(mb_ping->beam_flags[mb_ping->number_beams / 2])) {
 				bath_best = mb_ping->depth[mb_ping->number_beams / 2];

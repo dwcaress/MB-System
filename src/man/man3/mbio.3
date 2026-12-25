@@ -2678,6 +2678,9 @@ of the sonar for each beam. For hull mounted installations the
 vary with time. For towed sonars the \fBdraft\fP varies with time
 and the \fBheave\fP values are typically zero. The \fBssv\fP value
 gives the water sound velocity at the sonar array.
+Some formats (e.g. GSF, format 121) can hold pings with soundings but without
+travel times or beam angles. For these the \fBnbeams\fP value is zero, as
+their bathymetry cannot be recalculated.
 
 The return values are:
  	\fIkind\fP:		kind of data record read (error
