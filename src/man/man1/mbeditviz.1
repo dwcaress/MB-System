@@ -186,7 +186,13 @@ value is inferred using the \fBMB-System\fP convention of an ".mbXX" suffix
 .B \-\-simple\-mean\-grid \-G
 This flag causes \fBMBeditviz\fP to grid the input swath bathymetry soundings
 using the simple mean algorithm rather than the default footprint-based
-gridding algorithm.
+gridding algorithm. The footprint algorithm is for multibeam sonars: it shares
+each sounding out among the grid cells inside the footprint of its beam, so
+that small cells leave fewer gaps between the soundings, and takes up to a few
+seconds per million soundings. The soundings of other kinds of sonar, and those
+of beams that reach more than 85 degrees from the vertical, are always gridded
+using the simple mean algorithm. If a file gives no beam widths, or more than
+10 degrees, which no multibeam sonar has, 2 degrees are used.
 .TP
 .B \-\-help \-H
 This "help" flag cause the program to print out a description
