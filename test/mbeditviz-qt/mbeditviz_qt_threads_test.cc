@@ -23,8 +23,8 @@
  *--------------------------------------------------------------------*/
 /*
  * The soundings mbeditviz-qt projects into the coordinates of its grid are at
- * the same positions, bit by bit, from several threads as from one (null
- * backend, no drawing):
+ * the same positions, and the grid it makes of them with footprints is the same,
+ * bit by bit, from several threads as from one (null backend, no drawing):
  *   mbeditviz_qt_threads_test DATALIST
  *                        with the swath files of the datalist, which need their
  *                        .inf files, in Browse mode: no edit is saved, but
@@ -120,22 +120,29 @@ std::string repeat_pings(const QTemporaryDir &directory, const char *mbinfo, con
   return list.fileName().toLocal8Bit().toStdString();
 }
 
+/* a number for the bits of values (FNV-1a) */
+constexpr uint64_t kNoBits = 14695981039346656037u;
+
+uint64_t add_bits(uint64_t bits, double value) {
+  uint64_t word;
+  std::memcpy(&word, &value, sizeof(word));
+  return (bits ^ word) * 1099511628211u;
+}
+
 /* the positions of the pings and of their usable soundings in the coordinates of
-   the grid: how many, all there, and a number for their bits (FNV-1a) */
+   the grid: how many, all there, and their bits */
 struct Positions {
   size_t pings = 0, soundings = 0;
   int longest = 0; /* the most pings of a file */
   bool finite = true;
-  uint64_t bits = 14695981039346656037u;
+  uint64_t bits = kNoBits;
 };
 
 /* reads and erases them, so that the next projection has to write them all */
 Positions take_positions() {
   Positions positions;
   const auto take = [&positions](double *value) {
-    uint64_t word;
-    std::memcpy(&word, value, sizeof(word));
-    positions.bits = (positions.bits ^ word) * 1099511628211u;
+    positions.bits = add_bits(positions.bits, *value);
     positions.finite = positions.finite && std::isfinite(*value);
     *value = std::nan("");
   };
@@ -158,6 +165,21 @@ Positions take_positions() {
     }
   }
   return positions;
+}
+
+/* makes the grid again and gives its bits: the sums, weights and depths of all
+   cells; and the number of cells with a depth */
+uint64_t make_grid(size_t *filled) {
+  uint64_t bits = kNoBits;
+  *filled = 0;
+  if (mbeditviz_make_grid() != MB_SUCCESS)
+    return bits;
+  for (size_t k = 0; k < static_cast<size_t>(mbev_grid.n_columns) * static_cast<size_t>(mbev_grid.n_rows); k++) {
+    bits = add_bits(add_bits(add_bits(bits, mbev_grid.sum[k]), mbev_grid.wgt[k]), static_cast<double>(mbev_grid.val[k]));
+    if (mbev_grid.wgt[k] > 0.0)
+      (*filled)++;
+  }
+  return bits;
 }
 
 /* loads all files of the datalist in Browse mode and grids them, as with View All
@@ -213,13 +235,34 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  /* the grid of Apply again, by one thread and by several */
+  const int by_apply = mbvq_qt_fix_cores(1);
+  size_t filled = 0;
+  const uint64_t grid = make_grid(&filled);
+  bool footprints = false;
+  for (int ifile = 0; ifile < mbev_num_files; ifile++)
+    footprints = footprints || mbev_files[ifile].topo_type == MB_TOPOGRAPHY_TYPE_MULTIBEAM;
+  check(filled > 0 && mbev_grid_algorithm == MBEV_GRID_ALGORITHM_FOOTPRINT && mbvq_qt_fix_cores(0) == 0,
+        "a grid with " + std::to_string(filled) + " cells with depths, made by one thread");
+  for (const int cores : {2, 4, 8, 12, 1000}) {
+    mbvq_qt_fix_cores(cores);
+    const int most = footprints ? mbv_ui_threads(1, 1) : 1;
+    size_t cells = 0;
+    const auto start = std::chrono::steady_clock::now();
+    const uint64_t bits = make_grid(&cells);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    const int by = std::max(1, mbvq_qt_fix_cores(0)); /* 0: the work was not shared */
+    check(bits == grid && cells == filled && by <= most && (by > 1 || most == 1),
+          "the same grid, bit by bit, with " + std::to_string(cores) + " cores by " + std::to_string(by) +
+              (by == 1 ? " thread" : " threads") + " (" + std::to_string(std::lround(ms)) + " ms)");
+  }
+
   /* what Apply projected, with the threads the work was worth */
   const Positions applied = take_positions();
-  const int by_apply = mbvq_qt_fix_cores(0);
   check(applied.pings > 0 && applied.soundings > 0 && applied.finite,
         std::to_string(mbev_num_files) + " files with " + std::to_string(applied.pings) + " pings and " +
-            std::to_string(applied.soundings) + " usable soundings, projected by at most " + std::to_string(by_apply) +
-            " threads");
+            std::to_string(applied.soundings) + " usable soundings, projected and gridded by at most " +
+            std::to_string(by_apply) + " threads");
   for (const int cores : {1, 2, 4, 8, 12, 1000}) {
     mbvq_qt_fix_cores(cores);
     const auto start = std::chrono::steady_clock::now();
