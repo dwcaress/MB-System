@@ -21,6 +21,7 @@ or beta, are equally accessible as tarballs through the Github interface.
 ---
 ### MB-System Version 5.8 Releases and Release Notes:
 ---
+- Version 5.8.3beta38    December 26, 2026
 - Version 5.8.3beta37    December 24, 2026
 - Version 5.8.3beta36    December 17, 2026
 - Version 5.8.3beta35    December 13, 2026
@@ -91,6 +92,70 @@ or beta, are equally accessible as tarballs through the Github interface.
 - Version 5.8.1beta02    February 7, 2024
 - Version 5.8.1beta01    February 1, 2024
 - **Version 5.8.0          January 22, 2024**
+
+---
+
+#### 5.8.3beta38 (December 26, 2026)
+
+Programs mbeditviz and mbeditviz-qt (src/mbeditviz/mbeditviz\_prog.c): the default
+gridding algorithm, Footprint, now works as intended. Files read through their .fbt
+files and GSF files were gridded with the simple mean instead, and where footprints were
+used the grid lay up to 0.8 cells too far to the southwest. Flagging soundings could also
+leave cells with wrong depths, some of them off by kilometers. KMALL files still use the
+simple mean. Gridding with footprints takes longer than the simple mean (-G); mbeditviz-qt
+now shares it out over several cores. Contributed by Christian Ferreira.
+
+Program mbcopy (src/utilities/mbcopy.cc): with --merge-file (-M), soundings were lost or
+mbcopy crashed when a ping had a different number of beams than its format reports when a
+file is opened, as in many GSF files, and pings of two sonar heads 1 ms apart could both
+get the soundings of the first head; both are fixed. Pings with different numbers of beams
+in the two files are left out, with a warning. Files containing comments can now be copied
+to the format of another sonar system; before, mbcopy crashed or repeated pings.
+Contributed by Christian Ferreira.
+
+MBIO format 121 (GSF) and program mbprocess (src/mbio/mbsys\_gsf.c, mbr\_gsfgenmb.c,
+src/utilities/mbprocess.cc): pings without some of the optional beam tables, such as
+acrosstrack distances, travel times or beam angles, no longer crash programs or get
+depths calculated from the ping before. When bathymetry is recalculated by raytracing,
+pings without travel times or beam angles keep their soundings, with a warning. Inserting
+more beams than a ping has is now refused instead of writing beyond its tables, and KMALL
+and ME70BO sonars are recognized as multibeams. Reported by Peter Feldens (IOW).
+Contributed by Christian Ferreira.
+
+MBIO format 121 (GSF) (src/mbio/mbsys\_gsf.c): the soundings of pings marked as unusable
+in GSF files are now read as flagged. Before, they were read as good, and mbprocess removed
+the mark. Files with such pings should be processed again with mbprocess -P, and their
+ancillary files made again with mbdatalist -N. Contributed by Christian Ferreira.
+
+Programs mbgrdviz and mbgrdviz-qt (src/mbgrdviz/mbgrdviz\_core.c): Open Swath Data
+crashed with files that have an .fbt file, and crashed or showed wrong swath outlines with
+files whose pings have more beams or pixels than their format reports at first. Opening
+navigation or swath data without a processed file could crash as well. These are fixed.
+Contributed by Christian Ferreira.
+
+Programs mbwcdview and mbvelocitytool-qt (src/mbwcdview, src/mbvelocitytool-qt,
+src/mbview-qt/mbvq\_cores.h): long calculations now leave some cores free for other
+programs, as in the other Qt6 tools: half of the cores are used, or two thirds from 12
+cores on. The results are unchanged. Contributed by Christian Ferreira.
+
+Program mbwcdview (src/mbwcdview): when graphics memory runs out, a message is now shown
+instead of a crash on macOS or a missing swath on other systems. Contributed by Christian
+Ferreira.
+
+Program mbedit-qt (src/mbedit-qt/mbe\_editor.cc): using a dialog while a file was being
+read, filtered or saved could crash the program; such actions now do nothing until the
+work is done. Accept in Preview mbclean can be used only while the result of mbclean is
+shown, and the Edit History window closes with its file, so that Restore can no longer
+replace the edits of another file. Contributed by Christian Ferreira.
+
+Tests (test/gsf, test/utilities, test/mbedit-qt, test/mbeditviz-qt, test/mbgrdviz-qt,
+test/mbvelocitytool-qt, test/mbwcdview): added tests for the changes above, with a small
+cut-out of a public Reson 8101 GSF file, and fixed a check in the mbwcdview test that
+failed on Windows. Contributed by Christian Ferreira.
+
+The above work was done with the assistance of the AI coding assistant Claude Opus 5.6
+(Anthropic, model claude-opus-5-6), operating as Claude Code under developer supervision
+and review.
 
 ---
 

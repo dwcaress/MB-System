@@ -266,6 +266,10 @@ int mbr_rt_gsfgenmb(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 
 	int status = MB_SUCCESS;
 
+	/* arrays made here for a ping without them, freed once the record is copied */
+	unsigned char *beam_flags_made = NULL;
+	double *along_track_made = NULL;
+
 	/* deal with errors */
 	if (ret < 0) {
 #ifndef WIN32
@@ -332,14 +336,16 @@ fprintf(stderr, "dataID->recordID: %d  Read GSF_RECORD_ATTITUDE\n", dataID->reco
 
 			/* if needed create array for beam flags */
 			if (mb_ping->number_beams > 0 && mb_ping->beam_flags == NULL) {
-				mb_ping->beam_flags = (unsigned char *)malloc(mb_ping->number_beams * sizeof(unsigned char));
+				beam_flags_made = (unsigned char *)malloc(mb_ping->number_beams * sizeof(unsigned char));
+				mb_ping->beam_flags = beam_flags_made;
 				for (int i = 0; i < mb_ping->number_beams; i++)
 					mb_ping->beam_flags[i] = MB_FLAG_NONE;
 			}
 
 			/* if needed create array for along_track */
 			if (mb_ping->number_beams > 0 && mb_ping->along_track == NULL) {
-				mb_ping->along_track = (double *)malloc(mb_ping->number_beams * sizeof(double));
+				along_track_made = (double *)malloc(mb_ping->number_beams * sizeof(double));
+				mb_ping->along_track = along_track_made;
 				for (int i = 0; i < mb_ping->number_beams; i++)
 					mb_ping->along_track[i] = 0.0;
 			}
@@ -452,14 +458,15 @@ fprintf(stderr, "dataID->recordID: %d  Read GSF_RECORD_ATTITUDE\n", dataID->reco
 		fprintf(stderr, "dbg4       speed:      %f\n", mb_ping->speed);
 		fprintf(stderr, "dbg4       heading:    %f\n", mb_ping->heading);
 		fprintf(stderr, "dbg4       beams:      %d\n", mb_ping->number_beams);
-		for (int i = 0; i < mb_ping->number_beams; i++)
+		const bool soundings = mb_ping->depth != NULL && mb_ping->across_track != NULL;
+		for (int i = 0; soundings && i < mb_ping->number_beams; i++)
 			fprintf(stderr, "dbg4       beam:%d  flag:%d  bath:%f  acrosstrack:%f  alongtrack:%f\n", i, mb_ping->beam_flags[i],
 			        mb_ping->depth[i], mb_ping->across_track[i], mb_ping->along_track[i]);
-		if (mb_ping->mc_amplitude != NULL)
+		if (soundings && mb_ping->mc_amplitude != NULL)
 			for (int i = 0; i < mb_ping->number_beams; i++)
 				fprintf(stderr, "dbg4       beam:%d  amp:%f  acrosstrack:%f  alongtrack:%f\n", i, mb_ping->mc_amplitude[i],
 				        mb_ping->across_track[i], mb_ping->along_track[i]);
-		if (mb_ping->mr_amplitude != NULL)
+		if (soundings && mb_ping->mr_amplitude != NULL)
 			for (int i = 0; i < mb_ping->number_beams; i++)
 				fprintf(stderr, "dbg4       beam:%d  amp:%f  acrosstrack:%f  alongtrack:%f\n", i, mb_ping->mr_amplitude[i],
 				        mb_ping->across_track[i], mb_ping->along_track[i]);
@@ -471,6 +478,16 @@ fprintf(stderr, "dataID->recordID: %d  Read GSF_RECORD_ATTITUDE\n", dataID->reco
 		gsfCopyRecords(&(store->records), records);
 		store->dataID = *dataID;
 		store->kind = data->kind;
+	}
+
+	/* the other arrays of the record belong to the GSF library */
+	if (beam_flags_made != NULL) {
+		free(beam_flags_made);
+		mb_ping->beam_flags = NULL;
+	}
+	if (along_track_made != NULL) {
+		free(along_track_made);
+		mb_ping->along_track = NULL;
 	}
 
 	if (verbose >= 2) {
@@ -539,14 +556,15 @@ int mbr_wt_gsfgenmb(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		fprintf(stderr, "dbg4       speed:      %f\n", mb_ping->speed);
 		fprintf(stderr, "dbg4       heading:    %f\n", mb_ping->heading);
 		fprintf(stderr, "dbg4       beams:      %d\n", mb_ping->number_beams);
-		for (int i = 0; i < mb_ping->number_beams; i++)
+		const bool soundings = mb_ping->depth != NULL && mb_ping->across_track != NULL;
+		for (int i = 0; soundings && i < mb_ping->number_beams; i++)
 			fprintf(stderr, "dbg4       beam:%d  flag:%d  bath:%f  acrosstrack:%f  alongtrack:%f\n", i, mb_ping->beam_flags[i],
 			        mb_ping->depth[i], mb_ping->across_track[i], mb_ping->along_track[i]);
-		if (mb_ping->mc_amplitude != NULL)
+		if (soundings && mb_ping->mc_amplitude != NULL)
 			for (int i = 0; i < mb_ping->number_beams; i++)
 				fprintf(stderr, "dbg4       beam:%d  amp:%f  acrosstrack:%f  alongtrack:%f\n", i, mb_ping->mc_amplitude[i],
 				        mb_ping->across_track[i], mb_ping->along_track[i]);
-		if (mb_ping->mr_amplitude != NULL)
+		if (soundings && mb_ping->mr_amplitude != NULL)
 			for (int i = 0; i < mb_ping->number_beams; i++)
 				fprintf(stderr, "dbg4       beam:%d  amp:%f  acrosstrack:%f  alongtrack:%f\n", i, mb_ping->mr_amplitude[i],
 				        mb_ping->across_track[i], mb_ping->along_track[i]);

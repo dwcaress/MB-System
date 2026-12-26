@@ -70,7 +70,52 @@ void create_offscreen_rhi(OffscreenRhi &o) {
 #endif
 }
 
+/* for tests (fail_rhi_memory(), wcd_plot.h): the buffers and textures up to the one that counts as without memory */
+int until_failure = 0;
+
+/* Whether the graphics card gave a buffer or texture its memory. On Metal, Qt's create() returns true without it too
+   (Qt 6.8 to 6.12), and the program would crash at the first use; the other APIs report it. To be asked right after
+   create(), when no data wait for the buffer yet */
+bool has_memory(QRhiBuffer *buffer) {
+  /* the copies that Qt keeps of a buffer, one for each frame that the graphics card may work on */
+  const QRhiBuffer::NativeBuffer native = buffer->nativeBuffer();
+  for (int i = 0; i < native.slotCount; i++)
+    if (*static_cast<void *const *>(native.objects[i]) == nullptr)
+      return false;
+  return true;
+}
+
+bool has_memory(QRhiTexture *texture) { return texture->nativeTexture().object != 0; }
+
+void make_small(QRhiBuffer *buffer) { buffer->setSize(256); }
+
+void make_small(QRhiTexture *texture) { texture->setPixelSize(QSize(1, 1)); }
+
+/* create() that also fails without memory; the resource is gone then. The QRhi keeps a list of what was made and
+   writes into all of it at its own end, and destroying a resource without memory does not take it off this list. So it
+   is made once more, small, and then destroyed; if there is no memory even for that, it is never deleted (as mbview-qt
+   does it, create_buffer() in mbvq_rhi_renderer.cc) */
+template <typename Resource>
+bool create(QRhi *rhi, std::unique_ptr<Resource> &resource) {
+  const bool fail = until_failure > 0 && --until_failure == 0;
+  const bool metal = rhi->backend() == QRhi::Metal;
+  if (!resource->create()) {
+    resource.reset();
+    return false;
+  }
+  if (!fail && (!metal || has_memory(resource.get())))
+    return true;
+  make_small(resource.get());
+  if (resource->create() && (!metal || has_memory(resource.get())))
+    resource.reset();
+  else
+    (void)resource.release();
+  return false;
+}
+
 }  // namespace
+
+void fail_rhi_memory(int n) { until_failure = n; }
 
 /*--------------------------------------------------------------------*/
 SwathRhi::SwathRhi(QRhi *rhi) : rhi_(rhi) {}
@@ -86,7 +131,7 @@ bool SwathRhi::init(QRhiRenderPassDescriptor *pass, int sample_count) {
   lut_.reset(rhi_->newTexture(QRhiTexture::RGBA8, QSize(256, 1)));
   sampler_.reset(rhi_->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
                                   QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
-  if (!uniforms_->create() || !lut_->create() || !sampler_->create())
+  if (!create(rhi_, uniforms_) || !create(rhi_, lut_) || !sampler_->create())
     return false;
   bindings_.reset(rhi_->newShaderResourceBindings());
   bindings_->setBindings(
@@ -115,26 +160,27 @@ bool SwathRhi::init(QRhiRenderPassDescriptor *pass, int sample_count) {
   return pipeline_->create();
 }
 
-void SwathRhi::upload(QRhiResourceUpdateBatch *updates, const std::vector<float> &vertices,
+bool SwathRhi::upload(QRhiResourceUpdateBatch *updates, const std::vector<float> &vertices,
                       const std::vector<unsigned int> &indices) {
   /* buffers the GPU still reads are released by QRhi when it is done with them */
   vertices_.reset();
   indices_.reset();
   nindices_ = 0;
   if (indices.empty())
-    return;
+    return true;
   vertices_.reset(rhi_->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer,
                                   (quint32)(vertices.size() * sizeof(float))));
   indices_.reset(rhi_->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer,
                                  (quint32)(indices.size() * sizeof(unsigned int))));
-  if (!vertices_->create() || !indices_->create()) {
+  if (!create(rhi_, vertices_) || !create(rhi_, indices_)) {
     vertices_.reset();
     indices_.reset();
-    return;
+    return false;
   }
   updates->uploadStaticBuffer(vertices_.get(), vertices.data());
   updates->uploadStaticBuffer(indices_.get(), indices.data());
   nindices_ = (quint32)indices.size();
+  return true;
 }
 
 void SwathRhi::update(QRhiResourceUpdateBatch *updates, const WcdPlot &plot, const QSize &size) {
@@ -179,7 +225,7 @@ bool render_swath_rhi(const WcdPlot &plot, const QSize &size, double scale, QIma
   const QSize pixels = image.size();
   std::unique_ptr<QRhiTexture> texture(
       rhi->newTexture(QRhiTexture::RGBA8, pixels, 1, QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
-  if (!texture->create())
+  if (!create(rhi, texture))
     return false;
   std::unique_ptr<QRhiTextureRenderTarget> target(rhi->newTextureRenderTarget({texture.get()}));
   std::unique_ptr<QRhiRenderPassDescriptor> pass(target->newCompatibleRenderPassDescriptor());
@@ -198,7 +244,11 @@ bool render_swath_rhi(const WcdPlot &plot, const QSize &size, double scale, QIma
     if (!swath.init(pass.get(), 1) || rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess)
       return false;
     QRhiResourceUpdateBatch *updates = rhi->nextResourceUpdateBatch();
-    swath.upload(updates, vertices, indices);
+    if (!swath.upload(updates, vertices, indices)) {
+      updates->release();
+      rhi->endOffscreenFrame();
+      return false;
+    }
     swath.update(updates, copy, size);
     cb->beginPass(target.get(), Qt::white, {1.0f, 0}, updates);
     swath.draw(cb, copy.deviceViewport(size, scale));

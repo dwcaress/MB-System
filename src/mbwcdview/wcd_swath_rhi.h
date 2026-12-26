@@ -49,7 +49,8 @@ class SwathRhi {
   ~SwathRhi();
   /* pipeline for render targets compatible with pass */
   bool init(QRhiRenderPassDescriptor *pass, int sample_count);
-  void upload(QRhiResourceUpdateBatch *updates, const std::vector<float> &vertices,
+  /* the mesh for the next draw(); false if there is no graphics memory for it: then nothing is drawn */
+  bool upload(QRhiResourceUpdateBatch *updates, const std::vector<float> &vertices,
               const std::vector<unsigned int> &indices);
   /* transform and colour range of the plot in a widget/image of the given size, for the next draw() */
   void update(QRhiResourceUpdateBatch *updates, const WcdPlot &plot, const QSize &size);

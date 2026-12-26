@@ -195,7 +195,10 @@ from the merge file will be written to the output file along with
 the remaining data from the input file.
 This can be used to merge two processing streams, one for bathymetry
 data and the other for other data sets. The input file and merge file 
-must both be based on the same raw data.
+must both be based on the same raw data. The pings are matched by their
+times, and a ping without a partner in the merge file is left out of the
+output file. So is a ping with another number of beams in the merge file;
+\fBmbcopy\fP reports how many pings it left out for this reason.
 .TP
 .B \-\-strip\-comments \-N
 Normally, \fBmbcopy\fP generates a set of comment records at

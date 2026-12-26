@@ -40,6 +40,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -52,8 +53,10 @@
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTextStream>
+#include <QThread>
 #include <QToolButton>
 #include <QWheelEvent>
+#include <QWindow>
 
 #include <atomic>
 #include <cmath>
@@ -73,6 +76,7 @@
 #include "wcd_plot.h"
 #include "wcd_raytrace.h"
 #include "wcd_scene.h"
+#include "wcd_threads.h"
 #include "wcd_window.h"
 
 #ifdef MBWCD_HAVE_RHI
@@ -80,6 +84,11 @@
 #include <QRhiWidget>
 
 #include "mbvq_choice.h"
+
+namespace wcd {
+/* as in wcd_swath_rhi.h, which needs Qt's private headers */
+bool render_swath_rhi(const WcdPlot &plot, const QSize &size, double scale, QImage &image);
+}  // namespace wcd
 #endif
 
 namespace {
@@ -125,6 +134,16 @@ void wait(int ms) {
   timer.start();
   while (timer.elapsed() < ms)
     QApplication::processEvents(QEventLoop::AllEvents, 10);
+}
+
+/* waits until the condition holds, at most the given time; whether it holds */
+template <typename Condition>
+bool wait_for(Condition condition, int ms) {
+  QElapsedTimer timer;
+  timer.start();
+  while (!condition() && timer.elapsed() < ms)
+    QApplication::processEvents(QEventLoop::AllEvents, 10);
+  return condition();
 }
 
 QCheckBox *box(QWidget &w, const QString &text) {
@@ -216,6 +235,26 @@ mbvq::CheckHooks hooks_for(mbvq::Platform platform, bool opengl_works) {
 /* a line that the check writes on stderr, printed on stdout too: mbwcdview_test.py counts it on stderr, where it
    must come once */
 void expect_stderr(const std::string &line) { printf("stderr line: %s\n", line.c_str()); }
+
+/* the swath of an image for which one of the buffers and textures gets no graphics memory (fail_rhi_memory()): the
+   drawing says that it failed, and the next one is right again */
+void check_image_memory(const wcd::WcdPlot &plot) {
+  const QSize size(600, 400);
+  QImage drawn(size, QImage::Format_ARGB32_Premultiplied);
+  if (!wcd::render_swath_rhi(plot, size, 1.0, drawn)) {
+    /* Linux with the offscreen platform */
+    printf("no QRhi without a window: the images without graphics memory are not checked\n");
+    return;
+  }
+  /* the image's texture, the transform, the colours, the vertices and the indices */
+  for (int n = 1; n <= 5; n++) {
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
+    wcd::fail_rhi_memory(n);
+    CHECK(!wcd::render_swath_rhi(plot, size, 1.0, image));
+    CHECK(wcd::render_swath_rhi(plot, size, 1.0, image) && image == drawn);
+  }
+  wcd::fail_rhi_memory(0);
+}
 
 /* the name of a view's API in the texts of a swath that cannot be drawn (wcd_view_rhi.cc) */
 QString api_name(QRhiWidget::Api api) {
@@ -388,6 +427,10 @@ void check_swath() {
     ping.detect_sample.push_back(detection);
     ping.soundspeed.push_back(speed + gradient * draft);
   }
+  /* part of the cores is left to other programs, and little work gets less threads */
+  const int most_threads = std::min(mbvq_cores_used(QThread::idealThreadCount()), wcd::THREADS_MAX);
+  CHECK(wcd::thread_count(1000000, 1) == most_threads && wcd::thread_count(39, 10) == std::min(3, most_threads) &&
+        wcd::thread_count(0, 10) == 1);
   wcd::RayModels one(1), three(3), eight(8), any;
   wcd::SwathGeometry g, other;
   CHECK(wcd::swath_geometry(ping, beams, nsamples, draft, &svp, one, g, &message) && g.traced);
@@ -524,7 +567,7 @@ int main(int argc, char **argv) {
   const int last = slider->maximum();
   CHECK(last > 2);
   CHECK(slider->value() == 0);
-  const QString name = kmall.mid(kmall.lastIndexOf('/') + 1);
+  const QString name = QFileInfo(kmall).fileName();
   CHECK(has_label(window, name));
   CHECK(has_label(window, QString("0 / %1").arg(last)));
   CHECK(!view->plot().data().across.empty());
@@ -1069,6 +1112,10 @@ int main(int argc, char **argv) {
   const QString image = dir + "/window.png";
   CHECK(w.saveImage(image));
   CHECK(QFile::exists(image));
+#ifdef MBWCD_HAVE_RHI
+  if (view->usesRhi())
+    check_image_memory(view->plot());
+#endif
 
   /* opening again stops replay and starts at the first step */
   w.setStep(1);
@@ -1379,6 +1426,36 @@ int main(int argc, char **argv) {
       }
       wcd::set_failure_parent(nullptr);
       CHECK(label != nullptr && !label->isHidden());
+
+      /* no graphics memory for the vertices, then for the indices of the swath: the label again, and the next frame
+         draws it; only where the platform gives the view a QRhi (not offscreen) */
+      const QImage frame = drawing->grabFramebuffer();
+      if (label != nullptr && !frame.isNull()) {
+        CHECK(label->isHidden());
+        for (int n = 1; n <= 2; n++) {
+          view->plot().requestMesh();
+          wcd::fail_rhi_memory(n);
+          CHECK(drawing->grabFramebuffer() != frame && !label->isHidden());
+          CHECK(drawing->grabFramebuffer() == frame && label->isHidden());
+        }
+        /* the same on the screen, where the message must not keep Qt from drawing the view below it: it comes with
+           one ping and goes with the next */
+        window.show();
+        if (wait_for([&] { return window.windowHandle()->isExposed(); }, 5000)) {
+          wait(300);
+          wcd::fail_rhi_memory(1);
+          w.setStep(1);
+          CHECK(wait_for([&] { return !label->isHidden(); }, 5000));
+          w.setStep(2);
+          CHECK(wait_for([&] { return label->isHidden(); }, 5000));
+        }
+        else
+          printf("the window does not come on a screen: its pings without graphics memory are not checked\n");
+        window.hide();
+        wcd::fail_rhi_memory(0);
+      }
+      else
+        printf("no QRhi for the view: its frames without graphics memory are not checked\n");
     }
   }
 #endif

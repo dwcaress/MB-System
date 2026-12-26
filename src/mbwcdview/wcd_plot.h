@@ -94,6 +94,11 @@ void set_failure_parent(QWidget *parent);
    shown), and the message itself, queued outside the paint; api names the view's graphics API */
 bool claim_failure_message();
 void show_failure_message(const QString &api);
+#ifdef MBWCD_HAVE_RHI
+/* for tests: of the buffers and textures that the QRhi drawing makes after this call, the n-th counts as one that the
+   graphics card had no memory for (1: the next one, 0: none) */
+void fail_rhi_memory(int n);
+#endif
 
 /* axis ticks: spacing 1, 2 or 5 x 10^n giving about n ticks over span, and their labels */
 double tick_step(double span, int n);

@@ -43,9 +43,10 @@ class SwathRhi;
    start-up check (rhi_api(), wcd_plot.h), and the axes with QPainter in a
    transparent widget on top. A swath that cannot be drawn (no QRhi for the
    view's window, a pipeline that cannot be made, a frame without a render
-   target) shows a label saying so and writes one line per process to
-   stderr; where the program set a failure parent (set_failure_parent(),
-   wcd_plot.h), the first renderFailed also brings one message over it. */
+   target, no graphics memory) shows a label saying so and writes one line
+   per process to stderr; where the program set a failure parent
+   (set_failure_parent(), wcd_plot.h), the first renderFailed also brings
+   one message over it. */
 class RhiSwathView : public QRhiWidget, public SwathDrawing {
   Q_OBJECT
 

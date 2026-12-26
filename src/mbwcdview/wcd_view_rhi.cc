@@ -105,6 +105,23 @@ class Overlay : public QWidget {
   const WcdPlot &plot_;
 };
 
+/* the message over a view that cannot be drawn. It fills its background itself (no setAutoFillBackground()): Qt does
+   not draw a widget that a child known as opaque covers whole, and then the swath would not be tried again */
+class FailureLabel : public QLabel {
+ public:
+  explicit FailureLabel(QWidget *parent) : QLabel(parent) {
+    setAlignment(Qt::AlignCenter);
+    setWordWrap(true);
+    setMargin(12);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent *event) override {
+    QPainter(this).fillRect(rect(), palette().window());
+    QLabel::paintEvent(event);
+  }
+};
+
 }  // namespace
 
 RhiSwathView::RhiSwathView(WcdPlot &plot, QWidget *parent)
@@ -198,7 +215,13 @@ void RhiSwathView::render(QRhiCommandBuffer *cb) {
       std::vector<float> vertices;
       std::vector<unsigned int> indices;
       plot_.buildMesh(vertices, indices);
-      swath_->upload(updates, vertices, indices);
+      if (swath_->upload(updates, vertices, indices))
+        hideFailure();
+      else {
+        /* no graphics memory for the mesh: tried again at the next frame */
+        plot_.requestMesh();
+        showFailure();
+      }
     }
     swath_->update(updates, plot_, size());
   }
@@ -236,13 +259,8 @@ void RhiSwathView::showFailure() {
     std::fprintf(stderr, "%s\n", qPrintable(text));
     failure_written = true;
   }
-  if (failure_ == nullptr) {
-    failure_ = new QLabel(this);
-    failure_->setAlignment(Qt::AlignCenter);
-    failure_->setWordWrap(true);
-    failure_->setAutoFillBackground(true);
-    failure_->setMargin(12);
-  }
+  if (failure_ == nullptr)
+    failure_ = new FailureLabel(this);
   failure_->setText(text);
   failure_->setGeometry(rect());
   failure_->show();

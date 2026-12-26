@@ -39,7 +39,8 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 add_library(mbvelocitytool-qt-core STATIC mbvt_core.cc mbvt_core.h)
 
-target_include_directories(mbvelocitytool-qt-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# mbview-qt for mbvq_cores.h, which needs no Qt
+target_include_directories(mbvelocitytool-qt-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR}/src/mbview-qt)
 
 target_link_libraries(mbvelocitytool-qt-core PUBLIC mbio ${MB_SYSLIBS})
 

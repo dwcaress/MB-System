@@ -193,6 +193,7 @@ class EditorWidget : public QWidget {
   void startFilterPreview();
   void showPreview(std::shared_ptr<mbe::FlagPreview> preview);
   void clearPreview();
+  void withdrawMbcleanResult();
   mbe::Filters filtersFromDialog() const;
   void startSuspects();
   void nextSuspect(int direction);
@@ -296,6 +297,7 @@ class EditorWidget : public QWidget {
   QPushButton *mbclean_run_, *mbclean_accept_, *mbclean_reject_;
   QProcess *mbclean_process_ = nullptr;
   std::unique_ptr<QTemporaryDir> mbclean_dir_;
+  std::string mbclean_file_;  // the swath file it runs on
   QString mbclean_output_;
 
   QString start_reference_;
