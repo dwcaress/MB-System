@@ -1319,6 +1319,7 @@ int main(int argc, char **argv) {
   int mbeams_amp;
   int mpixels_ss;
   void *mmbio_ptr = nullptr;
+  void *mstore_ptr = nullptr;
 
   /* MBIO read and write values */
   struct mb_io_struct *omb_io_ptr;
@@ -1387,6 +1388,7 @@ int main(int argc, char **argv) {
   int icomment = 0;
   int odata = 0;
   int ofrequency = 0;  /* survey pings left out by the frequency range */
+  int omismatch = 0;   /* survey pings left out, as the merge file has other beams */
   int ocomment = 0;
   int nbath, namp, nss;
   int istart_bath, iend_bath, offset_bath;
@@ -1850,16 +1852,41 @@ int main(int argc, char **argv) {
 
     if (merge && kind == MB_DATA_DATA && error == MB_ERROR_NO_ERROR && inbounds) {
       while (merror <= MB_ERROR_NO_ERROR && (mkind != MB_DATA_DATA || time_d - .001 > mtime_d)) {
-        /* find merge record */
-
-        /* int mstatus = */
-        mb_get(verbose, mmbio_ptr, &mkind, &mpings, mtime_i, &mtime_d, &mnavlon, &mnavlat, &mspeed, &mheading,
-               &mdistance, &maltitude, &msensordepth, &mnbath, &mnamp, &mnss, mbeamflag, mbath, mamp,
-               mbathacrosstrack, mbathalongtrack, mss, mssacrosstrack, mssalongtrack, mcomment, &merror);
+        /* find merge record, read in the same way as the input */
+        if (copymode != MBCOPY_PARTIAL)
+          mb_get_all(verbose, mmbio_ptr, &mstore_ptr, &mkind, mtime_i, &mtime_d, &mnavlon, &mnavlat, &mspeed, &mheading,
+                     &mdistance, &maltitude, &msensordepth, &mnbath, &mnamp, &mnss, mbeamflag, mbath, mamp,
+                     mbathacrosstrack, mbathalongtrack, mss, mssacrosstrack, mssalongtrack, mcomment, &merror);
+        else
+          mb_get(verbose, mmbio_ptr, &mkind, &mpings, mtime_i, &mtime_d, &mnavlon, &mnavlat, &mspeed, &mheading,
+                 &mdistance, &maltitude, &msensordepth, &mnbath, &mnamp, &mnss, mbeamflag, mbath, mamp,
+                 mbathacrosstrack, mbathalongtrack, mss, mssacrosstrack, mssalongtrack, mcomment, &merror);
       }
 
       if (time_d + .001 < mtime_d || merror > 0) {
         inbounds = false;
+      }
+
+      else {
+        /* the merged bathymetry must be of the same beams as the rest of the ping */
+        if (nbath > 0 && nbath != mnbath) {
+          inbounds = false;
+          omismatch++;
+        }
+
+        /* each ping of the merge file is used once: the pings of the two heads of a
+           sonar can have the same time */
+        mkind = MB_DATA_NONE;
+      }
+
+      /* a ping that is left out has no data */
+      if (inbounds) {
+        nbath = mnbath;
+      }
+      else {
+        nbath = 0;
+        namp = 0;
+        nss = 0;
       }
     }
 
@@ -2070,7 +2097,7 @@ int main(int argc, char **argv) {
       }
     }
 
-    if (merge && kind == MB_DATA_DATA && error == MB_ERROR_NO_ERROR) {
+    if (merge && kind == MB_DATA_DATA && error == MB_ERROR_NO_ERROR && inbounds) {
       switch (copymode) {
       case MBCOPY_PARTIAL:
       case MBCOPY_ANY_TO_MBLDEOIH:
@@ -2084,8 +2111,10 @@ int main(int argc, char **argv) {
       case MBCOPY_RESON8K_TO_GSF:
 #endif
         status = mb_insert(verbose, ombio_ptr, ostore_ptr, kind, time_i, time_d, navlon, navlat, speed, heading,
-                           mbeams_bath, ibeams_amp, ipixels_ss, mbeamflag, mbath, iamp, mbathacrosstrack, mbathalongtrack,
+                           nbath, namp, nss, mbeamflag, mbath, iamp, mbathacrosstrack, mbathalongtrack,
                            iss, issacrosstrack, issalongtrack, comment, &error);
+        if (error == MB_ERROR_DATA_NOT_INSERTED)
+          omismatch++;
         break;
       }
     }
@@ -2109,9 +2138,12 @@ int main(int argc, char **argv) {
     if ((kind != MB_DATA_COMMENT && error == MB_ERROR_NO_ERROR && inbounds) ||
         (kind == MB_DATA_COMMENT && stripmode == MBCOPY_STRIPMODE_NONE)) {
       error = MB_ERROR_NO_ERROR;
-      status = mb_put_all(verbose, ombio_ptr, ostore_ptr, false, kind, time_i, time_d, navlon, navlat, speed, heading,
-                          obeams_bath, obeams_amp, opixels_ss, obeamflag, obath, oamp, obathacrosstrack, obathalongtrack,
-                          oss, ossacrosstrack, ossalongtrack, comment, &error);
+      if (copymode == MBCOPY_PARTIAL && kind == MB_DATA_COMMENT)
+        status = mb_put_comment(verbose, ombio_ptr, comment, &error);
+      else
+        status = mb_put_all(verbose, ombio_ptr, ostore_ptr, false, kind, time_i, time_d, navlon, navlat, speed, heading,
+                            obeams_bath, obeams_amp, opixels_ss, obeamflag, obath, oamp, obathacrosstrack, obathalongtrack,
+                            oss, ossacrosstrack, ossalongtrack, comment, &error);
       if (status == MB_SUCCESS) {
         if (kind == MB_DATA_DATA)
           odata++;
@@ -2140,6 +2172,10 @@ int main(int argc, char **argv) {
 
   if (verbose >= 4)
     status &= mb_memory_list(verbose, &error);
+
+  if (omismatch > 0)
+    fprintf(stderr, "\nWarning: %d pings were left out, because they have another number of beams in the merge file:\n"
+            "the input file and the merge file must both be based on the same raw data\n", omismatch);
 
   /* give the statistics */
   if (verbose >= 1) {
