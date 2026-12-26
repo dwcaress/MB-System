@@ -391,6 +391,12 @@ The \fBmbprocess\fP commands found in parameter files are:
    SVPMODE mode
         sets usage of a water sound speed model (sound
         velocity profile, or SVP) [0]
+        \- note: raytracing needs travel times and beam
+          angles. Pings without them, which some GSF
+          files (format 121) have, keep the soundings
+          of the input file, without the changes of
+          the SVP, roll, pitch, draft and tide, and a
+          warning gives their number.
          0: bathymetry recalculation by raytracing off
          1: bathymetry recalculation by raytracing on
          2: translate depths from corrected to uncorrected

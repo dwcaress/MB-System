@@ -2678,6 +2678,9 @@ of the sonar for each beam. For hull mounted installations the
 vary with time. For towed sonars the \fBdraft\fP varies with time
 and the \fBheave\fP values are typically zero. The \fBssv\fP value
 gives the water sound velocity at the sonar array.
+Some formats (e.g. GSF, format 121) can hold pings with soundings but without
+travel times or beam angles. For these the \fBnbeams\fP value is zero, as
+their bathymetry cannot be recalculated.
 
 The return values are:
  	\fIkind\fP:		kind of data record read (error
@@ -7777,6 +7780,11 @@ Selection modes:
   xx1xxx10 => Selected as location of sidescan contact.
   x1xxxx10 => Selected, spare.
   1xxxxx10 => Selected, spare.
+
+GSF files (format 121) can mark a whole ping as unusable (first bit of its
+ping flags, \fBGSF_IGNORE_PING\fP). All good beams of such a ping are read as
+flagged by manual editing. When a ping with altered values is written, the mark
+is set if none of its beams is good and removed otherwise.
 
 .SH SEE ALSO
 \fBmbsystem\fP(l), \fBmbformat\fP(l)
