@@ -30,6 +30,13 @@
  *   mbgrdviz_qt_test [--gl | --rhi] <directory> <swath file> <format>
  *     also reads the navigation of 40 copies of the swath file and its .inf
  *     file, made in a temporary directory, with one message for each.
+ *   mbgrdviz_qt_test --swath <mbcopy> <swath file> <format> <longitude> <latitude>
+ *     only opens the track of the swath file in a small flat grid around that
+ *     position: Open Swath Data from the file itself and from its ".fbt" file,
+ *     made with mbcopy, and Open Navigation from a copy in the format of the
+ *     ".fbt" files. All three give the same track with the same outline of the
+ *     swath, also where the pings have more beams than the file reports when it
+ *     is opened (none for an ".fbt" file).
  *   mbgrdviz_qt_test [--gl | --rhi] <directory> <grid> <site file> <route file> [<risi script>]
  *     also reads the site and route files into the grid and saves them as
  *     <directory>/site_saved.ste and route_saved.rte, to compare with the
@@ -60,6 +67,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -81,7 +89,9 @@
 #include <QTimer>
 #include <QLabel>
 #include <QMenuBar>
+#include <QProcess>
 #include <QPushButton>
+#include <QTemporaryDir>
 
 #include "mbgrdviz_qt_bridge.h"
 #include "mbgrdviz_qt_controller.h"
@@ -94,6 +104,7 @@
 extern "C" {
 #include "mb_define.h"
 #include "mb_status.h"
+#include "mb_aux.h"
 #include "mbgrdviz_core.h"
 /* mbview_area() and mbview_region(), the area and region picks */
 #include "MB3DView.h"
@@ -207,6 +218,113 @@ bool save_and_compare(int save_mode, int open_mode, const std::string &first, co
   mbgrdviz_openfile(static_cast<size_t>(save_mode), 1, b.data());
   const std::string body_a = body(first);
   return !body_a.empty() && body_a == body(second);
+}
+
+/* leaves other values than zeros in the memory of the stack, which the variables
+   of the next call get, as Qt's libraries do on some systems */
+void fill_stack() {
+  volatile char memory[65536];
+  for (size_t i = 0; i < sizeof(memory); i++)
+    memory[i] = 'x';
+}
+
+/* a track of the map: its name, whether it has the path of a processed file and
+   an outline of the swath, and for each point the longitude and latitude of the
+   sonar and of the port and starboard ends of the swath */
+struct Track {
+  std::string name;
+  bool processed = false;
+  bool outline = false;
+  std::vector<std::array<double, 6>> points;
+};
+
+/* the track that Open Navigation or Open Swath Data adds to the first map for
+   one file, taken out of the map again; without a name if there is none */
+Track open_track(int mode, const QTemporaryDir &dir, const std::string &file, const std::string &format) {
+  std::string list = dir.filePath(QStringLiteral("track.mb-1")).toLocal8Bit().toStdString();
+  std::ofstream(list) << file << " " << format << "\n";
+  int error = MB_ERROR_NO_ERROR, before = 0, after = 0;
+  mbview_getnavcount(0, 0, &before, &error);
+  void (*volatile fill)() = fill_stack; /* not inlined */
+  fill();
+  mbgrdviz_openfile(static_cast<size_t>(mode), 0, list.data());
+  mbview_getnavcount(0, 0, &after, &error);
+  Track track;
+  if (after == before + 1) {
+    const struct mbview_nav_struct &nav = shared.shareddata.navs[before];
+    track.name = nav.name;
+    track.processed = nav.pathprocessed[0] != '\0';
+    track.outline = nav.swathbounds;
+    for (int i = 0; i < nav.npoints; i++) {
+      const struct mbview_navpointw_struct &point = nav.navpts[i];
+      track.points.push_back({point.point.xlon, point.point.ylat, point.pointport.xlon, point.pointport.ylat,
+                              point.pointstbd.xlon, point.pointstbd.ylat});
+    }
+    mbview_nav_delete(0, before);
+  }
+  return track;
+}
+
+/* whether two tracks have the same points and ends of the swath, within the
+   0.00001 degrees (about 1 m) that the rounding of the ".fbt" files stays below */
+bool same_track(const Track &a, const Track &b) {
+  bool same = !a.points.empty() && a.points.size() == b.points.size() && a.outline == b.outline;
+  for (size_t i = 0; same && i < a.points.size(); i++)
+    for (size_t k = 0; same && k < a.points[i].size(); k++)
+      same = std::fabs(a.points[i][k] - b.points[i][k]) < 0.00001;
+  return same;
+}
+
+/* the track of a swath file from the file itself, from its ".fbt" file and from
+   a copy in the format of the ".fbt" files */
+void check_swath(const char *mbcopy, const char *file, const std::string &format, double lon, double lat) {
+  QTemporaryDir dir;
+  const std::string name = "line.mb" + format, fbt = name + ".fbt", copy = "line.mb71";
+  const auto path = [&dir](const std::string &n) { return dir.filePath(QString::fromStdString(n)); };
+  const auto run_mbcopy = [&](const QStringList &options, const std::string &output) {
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(QString::fromLocal8Bit(mbcopy),
+                  QStringList{QStringLiteral("-F") + QString::fromStdString(format) + QStringLiteral("/71"),
+                              QStringLiteral("-I") + path(name), QStringLiteral("-O") + path(output)} +
+                      options);
+    const bool ok = process.waitForFinished(30000) && process.exitCode() == 0 && QFileInfo(path(output)).size() > 0;
+    if (!ok)
+      std::printf("%s\n", process.readAll().constData());
+    return ok;
+  };
+  check(dir.isValid() && QFile::copy(QString::fromLocal8Bit(file), path(name)), "copy of the swath file");
+
+  /* pings outside the grid would not be read */
+  const int n = 101;
+  const double dx = 0.00004, dy = 0.00002;
+  std::vector<float> depths(n * n, -4000.0f);
+  std::string grid = path("flat.grd").toLocal8Bit().toStdString();
+  char program[] = "mbgrdviz_qt_test";
+  char *arguments[] = {program, nullptr};
+  int error = MB_ERROR_NO_ERROR;
+  mb_write_gmt_grd(0, grid.c_str(), depths.data(), MB_DEFAULT_GRID_NODATA, n, n, lon - 50 * dx, lon + 50 * dx, lat - 50 * dy,
+                   lat + 50 * dy, -4000.0, -4000.0, dx, dy, "Longitude", "Latitude", "Topography (m)", "Flat grid", "WGS84", 1,
+                   arguments, &error);
+  do_mbgrdviz_openprimary(grid.data());
+  check(mbgrdviz_mbview_id[0], "a small flat grid around the track");
+  if (!mbgrdviz_mbview_id[0])
+    return;
+
+  const Track track = open_track(MBGRDVIZ_OPENSWATH, dir, name, format);
+  bool wide = track.outline;
+  for (const std::array<double, 6> &p : track.points)
+    wide = wide && std::fabs(p[2] - p[4]) + std::fabs(p[3] - p[5]) > 0.001;
+  check(track.name == name && !track.points.empty() && wide,
+        "Open Swath Data reads the file: " + std::to_string(track.points.size()) + " point(s) with the ends of the swath");
+  check(!track.processed, "a file without a processed file has no path of one");
+
+  check(run_mbcopy({QStringLiteral("-D")}, fbt) && run_mbcopy({}, copy), "mbcopy makes the .fbt file and a copy in its format");
+  const Track fbt_track = open_track(MBGRDVIZ_OPENSWATH, dir, name, format);
+  check(fbt_track.name == fbt && same_track(fbt_track, track), "Open Swath Data reads the .fbt file: the same track and outline");
+  const Track copy_track = open_track(MBGRDVIZ_OPENNAV, dir, copy, "71");
+  check(copy_track.name == copy && same_track(copy_track, track),
+        "Open Navigation reads a file of the format of the .fbt files: the same track and outline");
 }
 
 #ifndef _WIN32
@@ -329,11 +447,15 @@ int main(int argc, char **argv) {
     argc--;
     argv++;
   }
-  if (argc != 2 && argc != 4 && argc != 5 && argc != 6) {
+  const bool swath = argc == 7 && std::strcmp(argv[1], "--swath") == 0;
+  if (!swath && argc != 2 && argc != 4 && argc != 5 && argc != 6) {
     std::fprintf(stderr, "usage: mbgrdviz_qt_test [--gl | --rhi] <directory> [<swath file> <format> | <grid> <site file> "
-                         "<route file> [<risi script>]]\n");
+                         "<route file> [<risi script>]]\n"
+                         "       mbgrdviz_qt_test --swath <mbcopy> <swath file> <format> <longitude> <latitude>\n");
     return 2;
   }
+  if (swath)
+    start_watchdog(100, argv[1]);
   const std::string dir = argv[1];
 
   mbvq::set_backend(gl ? mbvq::Backend::LegacyGL : rhi ? mbvq::Backend::Rhi : mbvq::Backend::Null);
@@ -346,6 +468,12 @@ int main(int argc, char **argv) {
   for (int i = 0; i < MBV_MAX_WINDOWS; i++)
     mbgrdviz_mbview_id[i] = false;
   do_mbgrdviz_sensitivity();
+
+  if (swath) {
+    check_swath(argv[2], argv[3], argv[4], std::atof(argv[5]), std::atof(argv[6]));
+    std::printf("%d of %d checks passed\n", checks - failures, checks);
+    return failures == 0 ? 0 : 1;
+  }
 
   /* before any grid: only Open Primary Grid */
   check(enabled(window, "Open Primary Grid") && !enabled(window, "Open Site") && !enabled(window, "Open Point") &&
