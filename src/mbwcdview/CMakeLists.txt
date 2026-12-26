@@ -92,7 +92,8 @@ add_library(
   wcd_segy.h
   wcd_threads.h)
 
-target_include_directories(mbwcdview-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# mbview-qt for mbvq_cores.h, which needs no Qt
+target_include_directories(mbwcdview-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src/mbview-qt)
 
 find_package(Threads REQUIRED)
 

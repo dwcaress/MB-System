@@ -38,6 +38,7 @@
 #include "mb_io.h"
 #include "mb_process.h"
 #include "mb_status.h"
+#include "mbvq_cores.h"
 
 namespace mbvt {
 
@@ -664,7 +665,7 @@ bool process(const SwathFile &swath, const Profile &profile, int anglemode, int 
   ray_model_nodes(profile, depth, velocity);
   const int npings = (int)swath.pings.size();
   if (nthreads <= 0)
-    nthreads = (int)std::thread::hardware_concurrency();
+    nthreads = mbvq_cores_used(mbvq_cores());
   nthreads = std::max(1, std::min(nthreads, npings));
 
   std::vector<void *> models(nthreads, nullptr);

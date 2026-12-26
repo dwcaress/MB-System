@@ -113,6 +113,8 @@ class MbvelocitytoolQtTest(unittest.TestCase):
     one = self.run_tool("--dump", "-I", self.kmall, "--threads=1").stdout
     many = self.run_tool("--dump", "-I", self.kmall, "--threads=3").stdout
     self.assertEqual(residual_table(one), residual_table(many))
+    default = self.run_tool("--dump", "-I", self.kmall).stdout
+    self.assertEqual(residual_table(one), residual_table(default))
 
   def test_raypaths(self):
     out = self.run_tool("--dump", "-I", self.kmall, "--raypaths").stdout
