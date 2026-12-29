@@ -687,7 +687,7 @@ int mbr_elmk2unb_rd_svp(int verbose, FILE *mbfp, struct mbf_elmk2unb_struct *dat
 		int_ptr = (int *)&line[8];
 		data->svp_latitude = (int)mb_swap_int(*int_ptr);
 		int_ptr = (int *)&line[12];
-		data->svp_latitude = (int)mb_swap_int(*int_ptr);
+		data->svp_longitude = (int)mb_swap_int(*int_ptr);
 #endif
 		data->svp_num = 0;
 		for (int i = 0; i < 500; i++) {

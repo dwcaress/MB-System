@@ -671,7 +671,7 @@ int mbr_cbat9001_rd_svp(int verbose, FILE *mbfp, int swap, struct mbf_cbat9001_s
 			int_ptr = (int *)&line[8];
 			data->svp_latitude = (int)mb_swap_int(*int_ptr);
 			int_ptr = (int *)&line[12];
-			data->svp_latitude = (int)mb_swap_int(*int_ptr);
+			data->svp_longitude = (int)mb_swap_int(*int_ptr);
 		}
 		data->svp_num = 0;
 		for (int i = 0; i < 500; i++) {
@@ -764,7 +764,7 @@ int mbr_cbat9001_rd_short_svp(int verbose, FILE *mbfp, int swap, struct mbf_cbat
 			int_ptr = (int *)&line[8];
 			data->svp_latitude = (int)mb_swap_int(*int_ptr);
 			int_ptr = (int *)&line[12];
-			data->svp_latitude = (int)mb_swap_int(*int_ptr);
+			data->svp_longitude = (int)mb_swap_int(*int_ptr);
 		}
 		data->svp_num = 0;
 		for (int i = 0; i < 200; i++) {
@@ -870,7 +870,7 @@ int mbr_cbat9001_rd_bath(int verbose, FILE *mbfp, int swap, struct mbf_cbat9001_
 			int_ptr = (int *)&line[8];
 			data->latitude = (int)mb_swap_int(*int_ptr);
 			int_ptr = (int *)&line[12];
-			data->latitude = (int)mb_swap_int(*int_ptr);
+			data->longitude = (int)mb_swap_int(*int_ptr);
 			short_ptr = (short *)&line[16];
 			data->roll = (int)mb_swap_short(*short_ptr);
 			short_ptr = (short *)&line[18];

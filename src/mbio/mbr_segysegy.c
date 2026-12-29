@@ -322,6 +322,9 @@ int mbr_wt_segysegy(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 		traceheader.min = store->time_i[4];
 		traceheader.sec = store->time_i[5];
 		traceheader.mils = store->time_i[6] / 1000;
+		/* coordinates in hundredths of a second of arc */
+		traceheader.coord_scalar = -100;
+		traceheader.coord_units = 2;
 		traceheader.src_long = store->longitude * 360000.0;
 		traceheader.src_lat = store->latitude * 360000.0;
 		traceheader.heading = store->heading;
