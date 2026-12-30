@@ -3160,10 +3160,10 @@ int main(int argc, char **argv) {
           if (project_output.num_crossings_alloc <= project_output.num_crossings) {
             struct mbna_crossing *crossings_tmp = (struct mbna_crossing *)realloc(
                 project_output.crossings,
-                sizeof(struct mbna_crossing) * (project_output.num_crossings_alloc + ALLOC_NUM));
+                sizeof(struct mbna_crossing) * mbnavadjust_crossings_enlarged(project_output.num_crossings_alloc));
             if (crossings_tmp != NULL) {
               project_output.crossings = crossings_tmp;
-              project_output.num_crossings_alloc += ALLOC_NUM;
+              project_output.num_crossings_alloc = mbnavadjust_crossings_enlarged(project_output.num_crossings_alloc);
             }
             else {
               alloc_ok = false;
@@ -3306,10 +3306,10 @@ int main(int argc, char **argv) {
         if (project_output.num_crossings_alloc <= project_output.num_crossings) {
           struct mbna_crossing *crossings_tmp = (struct mbna_crossing *)realloc(
               project_output.crossings,
-              sizeof(struct mbna_crossing) * (project_output.num_crossings_alloc + ALLOC_NUM));
+              sizeof(struct mbna_crossing) * mbnavadjust_crossings_enlarged(project_output.num_crossings_alloc));
           if (crossings_tmp != NULL) {
             project_output.crossings = crossings_tmp;
-            project_output.num_crossings_alloc += ALLOC_NUM;
+            project_output.num_crossings_alloc = mbnavadjust_crossings_enlarged(project_output.num_crossings_alloc);
           }
           else {
             alloc_ok = false;
@@ -4895,10 +4895,10 @@ int main(int argc, char **argv) {
             if (project_output.num_crossings_alloc <= project_output.num_crossings) {
               struct mbna_crossing *crossings_tmp = (struct mbna_crossing *)realloc(
                   project_output.crossings,
-                  sizeof(struct mbna_crossing) * (project_output.num_crossings_alloc + ALLOC_NUM));
+                  sizeof(struct mbna_crossing) * mbnavadjust_crossings_enlarged(project_output.num_crossings_alloc));
               if (crossings_tmp != NULL) {
                 project_output.crossings = crossings_tmp;
-                project_output.num_crossings_alloc += ALLOC_NUM;
+                project_output.num_crossings_alloc = mbnavadjust_crossings_enlarged(project_output.num_crossings_alloc);
               }
               else {
                 alloc_ok = false;

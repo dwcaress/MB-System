@@ -1000,7 +1000,9 @@ int main(int argc, char **argv) {
 						/* add sounding */
 						if (ix >= 0 && ix < nx && iy >= 0 && iy < ny) {
 							if (files[nfile - 1].nsndg >= files[nfile - 1].nsndg_alloc) {
-								files[nfile - 1].nsndg_alloc += SNDGALLOCNUM;
+								/* grow by half of the size: growing by a fixed amount copies the soundings
+								   again and again where the system cannot enlarge an array in its place */
+								files[nfile - 1].nsndg_alloc += std::max(SNDGALLOCNUM, files[nfile - 1].nsndg_alloc / 2);
 								status = mb_reallocd(verbose, __FILE__, __LINE__,
 								                     files[nfile - 1].nsndg_alloc * sizeof(struct mbareaclean_sndg_struct),
 								                     (void **)&files[nfile - 1].sndg, &error);

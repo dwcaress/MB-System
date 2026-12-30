@@ -58,6 +58,13 @@ static const char *shell_word(const char *text, char *out, size_t size) {
 constexpr int MBSSLAYOUT_ALLOC_CHUNK = 1024;
 constexpr int MBSSLAYOUT_ALLOC_NUM = 128;
 
+/* The size of an array of n_alloc values that has to take n_more values more. It grows by half of its size.
+   Growing by a fixed amount copies the values again and again while a long survey is read, which takes most
+   of the time where the system cannot enlarge an array in its place. */
+static int mbsslayout_enlarged(int n_alloc, int n_more) {
+	return n_alloc + std::max(std::max(MBSSLAYOUT_ALLOC_CHUNK, n_more), n_alloc / 2);
+}
+
 constexpr int MBSSLAYOUT_LINE_OFF = 0;
 constexpr int MBSSLAYOUT_LINE_TIME = 1;
 constexpr int MBSSLAYOUT_LINE_ROUTE = 2;
@@ -1561,7 +1568,7 @@ int main(int argc, char **argv) {
 
 				/* allocate memory if needed */
 				if (status == MB_SUCCESS && nanav > 0 && n_nav + nanav >= n_nav_alloc) {
-					n_nav_alloc += std::max(MBSSLAYOUT_ALLOC_CHUNK, nanav);
+					n_nav_alloc = mbsslayout_enlarged(n_nav_alloc, nanav);
 					status = mb_reallocd(verbose, __FILE__, __LINE__, n_nav_alloc * sizeof(double), (void **)&nav_time_d, &error);
 					status &= mb_reallocd(verbose, __FILE__, __LINE__, n_nav_alloc * sizeof(double), (void **)&nav_navlon, &error);
 					status &= mb_reallocd(verbose, __FILE__, __LINE__, n_nav_alloc * sizeof(double), (void **)&nav_navlat, &error);
@@ -1595,7 +1602,7 @@ int main(int argc, char **argv) {
 
 				/* allocate memory if needed */
 				if (status == MB_SUCCESS && nanav > 0 && n_sensordepth + nanav >= n_sensordepth_alloc) {
-					n_sensordepth_alloc += std::max(MBSSLAYOUT_ALLOC_CHUNK, nanav);
+					n_sensordepth_alloc = mbsslayout_enlarged(n_sensordepth_alloc, nanav);
 					status = mb_reallocd(verbose, __FILE__, __LINE__, n_sensordepth_alloc * sizeof(double),
 					                     (void **)&sensordepth_time_d, &error);
 					status &= mb_reallocd(verbose, __FILE__, __LINE__, n_sensordepth_alloc * sizeof(double),
@@ -1628,7 +1635,7 @@ int main(int argc, char **argv) {
 
 				/* allocate memory if needed */
 				if (status == MB_SUCCESS && n_altitude + 1 >= n_altitude_alloc) {
-					n_altitude_alloc += std::max(MBSSLAYOUT_ALLOC_CHUNK, nanav);
+					n_altitude_alloc = mbsslayout_enlarged(n_altitude_alloc, nanav);
 					status = mb_reallocd(verbose, __FILE__, __LINE__, n_altitude_alloc * sizeof(double),
 					                     (void **)&altitude_time_d, &error);
 					status &= mb_reallocd(verbose, __FILE__, __LINE__, n_altitude_alloc * sizeof(double),
@@ -1658,7 +1665,7 @@ int main(int argc, char **argv) {
 
 				/* allocate memory if needed */
 				if (status == MB_SUCCESS && nanav > 0 && n_heading + nanav >= n_heading_alloc) {
-					n_heading_alloc += std::max(MBSSLAYOUT_ALLOC_CHUNK, nanav);
+					n_heading_alloc = mbsslayout_enlarged(n_heading_alloc, nanav);
 					status = mb_reallocd(verbose, __FILE__, __LINE__, n_heading_alloc * sizeof(double), (void **)&heading_time_d,
 					                     &error);
 					status &= mb_reallocd(verbose, __FILE__, __LINE__, n_heading_alloc * sizeof(double), (void **)&heading_heading,
@@ -1690,7 +1697,7 @@ int main(int argc, char **argv) {
 
 				/* allocate memory if needed */
 				if (status == MB_SUCCESS && nanav > 0 && n_attitude + nanav >= n_attitude_alloc) {
-					n_attitude_alloc += std::max(MBSSLAYOUT_ALLOC_CHUNK, nanav);
+					n_attitude_alloc = mbsslayout_enlarged(n_attitude_alloc, nanav);
 					status = mb_reallocd(verbose, __FILE__, __LINE__, n_attitude_alloc * sizeof(double),
 					                     (void **)&attitude_time_d, &error);
 					status &= mb_reallocd(verbose, __FILE__, __LINE__, n_attitude_alloc * sizeof(double), (void **)&attitude_roll,
@@ -1728,7 +1735,7 @@ int main(int argc, char **argv) {
 
 				/* allocate memory if needed */
 				if (status == MB_SUCCESS && nactd > 0 && n_soundspeed + nactd >= n_soundspeed_alloc) {
-					n_soundspeed_alloc += std::max(MBSSLAYOUT_ALLOC_CHUNK, nactd);
+					n_soundspeed_alloc = mbsslayout_enlarged(n_soundspeed_alloc, nactd);
 					status = mb_reallocd(verbose, __FILE__, __LINE__, n_soundspeed_alloc * sizeof(double),
 					                     (void **)&soundspeed_time_d, &error);
 					status &= mb_reallocd(verbose, __FILE__, __LINE__, n_soundspeed_alloc * sizeof(double),

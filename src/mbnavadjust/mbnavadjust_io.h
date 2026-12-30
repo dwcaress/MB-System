@@ -542,6 +542,7 @@ int mbnavadjust_coverage_mask(int verbose, struct mbna_project *project, int ifi
 int mbnavadjust_import_reference(int verbose, struct mbna_project *project, char *path, int *error);
 int mbnavadjust_findcrossings(int verbose, struct mbna_project *project, int *error);
 int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int ifile, int *error);
+int mbnavadjust_crossings_enlarged(int num_alloc);
 int mbnavadjust_addcrossing(int verbose, struct mbna_project *project, int ifile1, int isection1, int ifile2, int isection2, int *error);
 bool mbnavadjust_sections_intersect(int verbose, struct mbna_project *project, int crossing_id, int *error);
 int mbnavadjust_bin_bathymetry(int verbose, struct mbna_project *project,

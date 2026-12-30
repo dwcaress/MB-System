@@ -3645,6 +3645,13 @@ int mbeditviz_destroy_grid() {
   return (mbev_status);
 }
 /*--------------------------------------------------------------------*/
+/* The size of an array of num_alloc soundings that is full. It grows by half
+   of its size: growing by a fixed amount copies all soundings again and again
+   where the system cannot enlarge an array in its place. */
+static int mbev_soundings_enlarged(int num_alloc) {
+  return num_alloc + MAX(MBEV_ALLOCK_NUM, num_alloc / 2);
+}
+/*--------------------------------------------------------------------*/
 int mbeditviz_selectregion(size_t instance) {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  Function <%s> called\n", __func__);
@@ -3731,7 +3738,7 @@ int mbeditviz_selectregion(size_t instance) {
                 if (mbev_selected.num_soundings >= mbev_selected.num_soundings_alloc) {
                   if (soundings_alloc_failed)
                     continue;
-                  const int num_soundings_alloc_new = mbev_selected.num_soundings_alloc + MBEV_ALLOCK_NUM;
+                  const int num_soundings_alloc_new = mbev_soundings_enlarged(mbev_selected.num_soundings_alloc);
                   void *tmp_soundings = realloc(mbev_selected.soundings,
                               num_soundings_alloc_new * sizeof(struct mb3dsoundings_sounding_struct));
                   if (tmp_soundings != NULL) {
@@ -3930,7 +3937,7 @@ int mbeditviz_selectarea(size_t instance) {
                 if (mbev_selected.num_soundings >= mbev_selected.num_soundings_alloc) {
                   if (soundings_alloc_failed)
                     continue;
-                  const int num_soundings_alloc_new = mbev_selected.num_soundings_alloc + MBEV_ALLOCK_NUM;
+                  const int num_soundings_alloc_new = mbev_soundings_enlarged(mbev_selected.num_soundings_alloc);
                   void *tmp_soundings = realloc(mbev_selected.soundings,
                               num_soundings_alloc_new * sizeof(struct mb3dsoundings_sounding_struct));
                   if (tmp_soundings != NULL) {
@@ -4117,7 +4124,7 @@ int mbeditviz_selectnav(size_t instance) {
 								if (mbev_selected.num_soundings >= mbev_selected.num_soundings_alloc) {
 									if (soundings_alloc_failed)
 										continue;
-									const int num_soundings_alloc_new = mbev_selected.num_soundings_alloc + MBEV_ALLOCK_NUM;
+									const int num_soundings_alloc_new = mbev_soundings_enlarged(mbev_selected.num_soundings_alloc);
 									void *tmp_soundings = realloc(mbev_selected.soundings,
 											num_soundings_alloc_new * sizeof(struct mb3dsoundings_sounding_struct));
 									if (tmp_soundings != NULL) {
