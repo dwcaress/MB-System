@@ -55,8 +55,10 @@
  *   mbview_qt_choice_test --restart   the restart (restart_program), in
  *        processes of their own: this program replaces itself by exec with
  *        --renderer=legacy-gl second, the same process ID and the arguments
- *        kept; an exec of a missing file; a child that exits 3, one killed
- *        and one that cannot start (POSIX only; 77 on Windows)
+ *        kept (POSIX only); a child (--restart-end) that exits 3 while this
+ *        process handles its events, one that exits 4 after the event loops
+ *        of this process ended, one that crashes and one that cannot start;
+ *        an exec of a missing file, which is a child too on Windows
  *   mbview_qt_choice_test --check   the programs' path through the check
  *        (check_renderer, then finish_renderer_check after the
  *        QApplication's scope) with the test hooks, each row in a process of
@@ -89,10 +91,12 @@
 #include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QWidget>
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1742,14 +1746,42 @@ int restart_exec_image2(int argc, char **argv) {
   return result();
 }
 
+/* a child of the child mode: its process ID, then a crash, or half a second
+   later the exit code asked for */
+int restart_child_end(const char *end) {
+  std::printf("child %lld\n", this_pid());
+  std::fflush(stdout);
+  if (std::strcmp(end, "crash") == 0) {
+#ifdef _WIN32
+    /* the exit code of an access violation, without the system's error box */
+    std::_Exit(static_cast<int>(0xC0000005u));
+#else
+    std::raise(SIGKILL);
+#endif
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  return std::atoi(end);
+}
+
 /* the child mode and the failures, in one process */
 int restart_child_image(char **argv) {
   std::printf("pid %lld\n", this_pid());
   int qt_argc = 1;
   QCoreApplication app(qt_argc, argv);
   using Mode = mbvq::RestartMode;
-  std::printf("exited %d\n", mbvq::restart_program("/bin/sh", {"/bin/sh", "-c", "echo child $$; exit 3"}, Mode::Child));
-  std::printf("killed %d\n", mbvq::restart_program("/bin/sh", {"/bin/sh", "-c", "kill -9 $$"}, Mode::Child));
+  const std::string self = QCoreApplication::applicationFilePath().toUtf8().toStdString();
+  /* the events this process handles while it waits for its child */
+  int events = 0;
+  QTimer timer;
+  QObject::connect(&timer, &QTimer::timeout, [&events] { events++; });
+  timer.start(20);
+  std::printf("exited %d\n", mbvq::restart_program(self, {self, "--restart-end", "3"}, Mode::Child));
+  std::printf("events %d\n", events);
+  /* every event loop of this process ends while the child runs, and those
+     after it at once */
+  QTimer::singleShot(50, &app, [] { QCoreApplication::exit(5); });
+  std::printf("ended %d\n", mbvq::restart_program(self, {self, "--restart-end", "4"}, Mode::Child));
+  std::printf("crashed %d\n", mbvq::restart_program(self, {self, "--restart-end", "crash"}, Mode::Child));
   const std::string missing = "/nonexistent-mbview-qt-choice-test/program";
   std::printf("unstarted %d\n", mbvq::restart_program(missing, {missing}, Mode::Child));
   std::printf("exec %d\n", mbvq::restart_program(missing, {missing, "--renderer=legacy-gl"}, Mode::Exec));
@@ -1757,19 +1789,15 @@ int restart_child_image(char **argv) {
 }
 
 int restart_test(char **argv) {
-#ifdef _WIN32
-  (void)argv;
-  std::printf("skipped: the restart by exec and these children are POSIX only\n");
-  return 77;
-#else
   int qt_argc = 1;
   QCoreApplication app(qt_argc, argv);
-  const std::string self = QCoreApplication::applicationFilePath().toLocal8Bit().toStdString();
   QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
   environment.remove(QStringLiteral("MB_RENDERER"));
   environment.remove(QStringLiteral("MBVQ_CHOICE_TEST_IMAGE"));
 
+#ifndef _WIN32
   /* the exec: the same process, --renderer=legacy-gl second */
+  const std::string self = QCoreApplication::applicationFilePath().toLocal8Bit().toStdString();
   std::vector<std::string> arguments = {"--restart-exec", "--renderer", "auto"};
   arguments.insert(arguments.end(), exec_tail.begin(), exec_tail.end());
   const Run exec = run_image(arguments, environment);
@@ -1783,23 +1811,32 @@ int restart_test(char **argv) {
   check(value_of(exec, "path") == self && !self.empty(),
         "exec: applicationFilePath() of this program, which has no bundle: " + value_of(exec, "path"));
   take_checks(exec, "exec, image 2: ");
+  const std::string missing_exec = std::strerror(ENOENT);
+#else
+  /* no exec on Windows: a child there too */
+  const std::string missing_exec = "it could not be started";
+#endif
 
   /* the child mode, the exec of a missing file */
   const Run child = run_image({"--restart-child"}, environment);
   const std::vector<std::string> grandchild = values_of(child, "child");
-  check(child.ended && child.code == 0 && value_of(child, "exited") == "3" && grandchild.size() == 1 &&
+  check(child.ended && child.code == 0 && value_of(child, "exited") == "3" && grandchild.size() == 3 &&
             grandchild[0] != value_of(child, "pid"),
         "child: a child that exits 3 gives 3, with a process ID of its own (" + joined(grandchild) + " after " +
             value_of(child, "pid") + ")");
+  check(std::atoi(value_of(child, "events").c_str()) > 0,
+        "child: this process handles its events while the child runs (a timer of 20 ms came " +
+            value_of(child, "events") + " times)");
+  check(value_of(child, "ended") == "4",
+        "child: the child's exit code also where the event loops of this process end before it (" +
+            value_of(child, "ended") + ", 4 expected)");
   const std::vector<std::string> expected = {restart_failed("it crashed"), restart_failed("it could not be started"),
-                                             restart_failed(std::strerror(ENOENT))};
-  check(value_of(child, "killed") == "14" && value_of(child, "unstarted") == "14" && value_of(child, "exec") == "14" &&
-            child.lines == expected,
-        "child: a child killed gives \"it crashed\", one that cannot start \"it could not be started\", the exec of "
-        "a missing file strerror(ENOENT), each with status 14 (" +
-            described(child) + ")");
+                                             restart_failed(missing_exec)};
+  check(value_of(child, "crashed") == "14" && value_of(child, "unstarted") == "14" &&
+            value_of(child, "exec") == "14" && child.lines == expected,
+        "child: a child that crashes gives \"it crashed\", one that cannot start \"it could not be started\", the "
+        "exec of a missing file \"" + missing_exec + "\", each with status 14 (" + described(child) + ")");
   return result();
-#endif
 }
 
 /*--------------------------------------------------------------------*/
@@ -2239,7 +2276,8 @@ int main(int argc, char **argv) {
   const bool row10 = mode == "--check" && argc == 3 && after == "--row10";
   const bool alone = argc == 2 && (mode == "--decide" || mode == "--restart" || mode == "--restart-child" ||
                                    mode == "--check" || mode == "--platform" || mode == "--platform-image");
-  const bool known = option || choosing || image2 || row10 || alone || mode == "--restart-exec" ||
+  const bool child_end = mode == "--restart-end" && argc == 3;
+  const bool known = option || choosing || image2 || row10 || alone || mode == "--restart-exec" || child_end ||
                      (mode == "--check-row" && argc > 2) || (mode == "--probe" && argc > 2) || mode == "--chain";
   if (!known) {
     std::fprintf(stderr, "usage: mbview_qt_choice_test --option | --choose [argument ...] | --decide | --restart | "
@@ -2265,6 +2303,8 @@ int main(int argc, char **argv) {
     return restart_exec_image(argc, argv);
   if (mode == "--restart-child")
     return restart_child_image(argv);
+  if (child_end)
+    return restart_child_end(argv[2]);
   if (row10)
     return check_row10(argc, argv);
   if (mode == "--check")

@@ -132,6 +132,12 @@ StartNext check_renderer(const RendererOption &option, int verbose, int *status)
    replaces this process, and the call returns only on failure, with a line
    and 14), else status */
 int finish_renderer_check(int status);
+/* For the QRhi views (built with QRhi only), once a view has a QRhi of its
+   own: on Windows the start-up check leaves the Direct3D 11 device it tried
+   open until then, or until the QApplication ends, because Windows opens the
+   graphics card much faster while the program has it open. Nothing where no
+   device is open. */
+void release_check_device();
 /* the MB_RENDERER value for a program this one starts; empty: the environment
    unchanged */
 std::string renderer_for_tools();
