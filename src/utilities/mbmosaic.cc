@@ -392,45 +392,32 @@ int mbmosaic_get_footprint(int verbose, int mode, double beamwidth_xtrack, doubl
 		fprintf(stderr, "dbg2       acrosstrack_spacing: %f\n", acrosstrack_spacing);
 	}
 
-	/* calculate footprint location in sonar coordinates */
+	/* calculate footprint location in sonar coordinates: the across-track
+	    edges lie half the across-track beam width either side of the beam's
+	    angle in the across-track plane, the along-track edges half the
+	    along-track beam width either side of the beam at its slant range */
 	const double r = sqrt(altitude * altitude + acrosstrack * acrosstrack + alongtrack * alongtrack);
-	double theta;
-	double phi;
-	double thetap;
-	double phip;
-	mb_xyz_to_takeoff(verbose, acrosstrack, alongtrack, altitude, &theta, &phi, error);
-
-	phip = phi - 0.5 * beamwidth_ltrack;
-	thetap = theta - 0.5 * beamwidth_xtrack;
-	if (mode == MBMOSAIC_FOOTPRINT_REAL)
-		footprint->x[0] = r * sin(DTR * thetap) * cos(DTR * phip);
-	else
-		footprint->x[0] = acrosstrack - 0.5 * acrosstrack_spacing;
-	footprint->y[0] = r * sin(DTR * thetap) * sin(DTR * phip);
-
-	phip = phi - 0.5 * beamwidth_ltrack;
-	thetap = theta + 0.5 * beamwidth_xtrack;
-	if (mode == MBMOSAIC_FOOTPRINT_REAL)
-		footprint->x[1] = r * sin(DTR * thetap) * cos(DTR * phip);
-	else
-		footprint->x[1] = acrosstrack + 0.5 * acrosstrack_spacing;
-	footprint->y[1] = r * sin(DTR * thetap) * sin(DTR * phip);
-
-	phip = phi + 0.5 * beamwidth_ltrack;
-	thetap = theta + 0.5 * beamwidth_xtrack;
-	if (mode == MBMOSAIC_FOOTPRINT_REAL)
-		footprint->x[2] = r * sin(DTR * thetap) * cos(DTR * phip);
-	else
-		footprint->x[2] = acrosstrack + 0.5 * acrosstrack_spacing;
-	footprint->y[2] = r * sin(DTR * thetap) * sin(DTR * phip);
-
-	phip = phi + 0.5 * beamwidth_ltrack;
-	thetap = theta - 0.5 * beamwidth_xtrack;
-	if (mode == MBMOSAIC_FOOTPRINT_REAL)
-		footprint->x[3] = r * sin(DTR * thetap) * cos(DTR * phip);
-	else
-		footprint->x[3] = acrosstrack - 0.5 * acrosstrack_spacing;
-	footprint->y[3] = r * sin(DTR * thetap) * sin(DTR * phip);
+	const double rx = sqrt(altitude * altitude + acrosstrack * acrosstrack);
+	const double angle_xtrack = RTD * atan2(acrosstrack, altitude);
+	double xlo;
+	double xhi;
+	if (mode == MBMOSAIC_FOOTPRINT_REAL) {
+		xlo = rx * sin(DTR * (angle_xtrack - 0.5 * beamwidth_xtrack));
+		xhi = rx * sin(DTR * (angle_xtrack + 0.5 * beamwidth_xtrack));
+	}
+	else {
+		xlo = acrosstrack - 0.5 * acrosstrack_spacing;
+		xhi = acrosstrack + 0.5 * acrosstrack_spacing;
+	}
+	const double halflength = r * tan(DTR * 0.5 * beamwidth_ltrack);
+	footprint->x[0] = xlo;
+	footprint->y[0] = alongtrack - halflength;
+	footprint->x[1] = xhi;
+	footprint->y[1] = alongtrack - halflength;
+	footprint->x[2] = xhi;
+	footprint->y[2] = alongtrack + halflength;
+	footprint->x[3] = xlo;
+	footprint->y[3] = alongtrack + halflength;
 
 	const int status = MB_SUCCESS;
 
