@@ -47,6 +47,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -2572,7 +2573,14 @@ int main(int argc, char **argv) {
              "gmt grd2xyz tmpgrdsample%d.grd -s -bo | gmt blockmean -bi -bo -C -R%.12f/%.12f/%.12f/%.12f -I%.12f/%.12f",
              pid, sample_bnd[0], sample_bnd[1], sample_bnd[2], sample_bnd[3], sample_dx, sample_dy);
     fprintf(stderr, "Executing: %s\n", plot_cmd);
-    if ((rfp = popen(plot_cmd, "r")) != nullptr) {
+    /* the points are binary: Windows must not read them as text, which ends at
+       the first byte 0x1A (only Windows takes the mode "rb") */
+#ifdef _WIN32
+    const char *points_mode = "rb";
+#else
+    const char *points_mode = "r";
+#endif
+    if ((rfp = popen(plot_cmd, points_mode)) != nullptr) {
       /* loop over reading */
       nbackground = 0;
       while (fread(&tlon, sizeof(double), 1, rfp) == 1) {
@@ -2688,16 +2696,13 @@ int main(int argc, char **argv) {
       mb_proj_free(verbose, &bg_pjptr, &bg_error);
     }
 
-    /* delete any temporary files */
-    snprintf(plot_cmd, sizeof(plot_cmd), "rm tmpgrd*%d.grd", pid);
-    fprintf(stderr, "Executing: %s\n", plot_cmd);
-    fork_status = system(plot_cmd);
-    if (fork_status != 0) {
-      fprintf(outfp, "\nExecution of command:\n\t%s\nby system() call failed....\nProgram <%s> Terminated\n", plot_cmd,
-              program_name);
-      error = MB_ERROR_BAD_PARAMETER;
-      mb_memory_clear(verbose, &memclear_error);
-      exit(MB_ERROR_BAD_PARAMETER);
+    /* delete any temporary files, of which only the last is always made; the
+       grid does not need them any more, so a file left over is no error */
+    const char *temporary_files[] = {"tmpgrdraster", "tmpgrdsampleT", "tmpgrdsample"};
+    for (const char *temporary_file : temporary_files) {
+      snprintf(plot_cmd, sizeof(plot_cmd), "%s%d.grd", temporary_file, pid);
+      if (remove(plot_cmd) != 0 && errno != ENOENT)
+        fprintf(stderr, "Unable to delete temporary file: %s\n", plot_cmd);
     }
   }
 

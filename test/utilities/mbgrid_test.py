@@ -36,6 +36,13 @@ def built(program):
   return os.path.exists(program) or os.path.exists(program + '.exe')
 
 
+def path_without_rm(needed):
+  """PATH without the folders that hold the rm command, which Windows does not
+  have, except the folder of the program needed."""
+  return os.pathsep.join(folder for folder in os.environ['PATH'].split(os.pathsep)
+                         if shutil.which('rm', path=folder) is None or shutil.which(needed, path=folder))
+
+
 class MbGridTest(unittest.TestCase):
 
   def setUp(self):
@@ -177,7 +184,9 @@ class MbGridTest(unittest.TestCase):
   @unittest.skipIf(shutil.which('gmt') is None, 'needs the gmt program')
   def testBackground(self):
     # a background (-K), resampled by gmt, fills every empty cell by spline
-    # interpolation and leaves the cells set from the data as they are
+    # interpolation and leaves the cells set from the data as they are;
+    # all background points are read, and no temporary file is left, also without the
+    # rm command
     testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb51')
     swath = 'tahoe_98_134.0.em1000.mb51'
     cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--bounds=-120.0121/-120.0108/39.2139/39.2155']
@@ -191,8 +200,13 @@ class MbGridTest(unittest.TestCase):
       grid = cmd + ['--spacing=0.00006/0.00006/degrees', '--output-format=1']
       subprocess.check_output(grid + ['--output=plain'], stderr=subprocess.STDOUT, cwd=tmp)
       output = subprocess.check_output(grid + ['--background-data=background.grd', '--output=filled'],
-                                       stderr=subprocess.STDOUT, cwd=tmp).decode()
-      self.assertIn('background points', output)
+                                       stderr=subprocess.STDOUT, cwd=tmp,
+                                       env=dict(os.environ, PATH=path_without_rm('gmt'))).decode()
+      points = re.search(r'interpolation with (\d+) background points', output)
+      self.assertIsNotNone(points, output)
+      # 33 points; Windows read only 15 of them as long as it took them for text
+      self.assertGreaterEqual(int(points.group(1)), 30)
+      self.assertEqual([name for name in os.listdir(tmp) if name.startswith('tmpgrd')], [])
       plain = read_ascii_grid(os.path.join(tmp, 'plain.asc'))
       filled = read_ascii_grid(os.path.join(tmp, 'filled.asc'))
       self.assertEqual(len(filled), 23 * 28)
