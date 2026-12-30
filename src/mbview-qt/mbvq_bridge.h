@@ -291,6 +291,10 @@ void mbvq_c_soundings_resetview(void);
    releases the soundings in its notification (mbvq_qt_soundings_released) */
 void mbvq_c_soundings_dismiss(void);
 void mbvq_c_soundings_modes(int *edit_mode, int *mouse_mode);
+/* how far the Erase and Restore modes reach: they change the soundings whose
+   pixel is nearer than this to the pixel under the mouse, in physical pixels
+   (MBS_ERASE_THRESHOLD) */
+int mbvq_c_soundings_erase_reach(void);
 /* the lasso's closed outline of npoints points (x, y in physical pixels from
    the top left, as mbv_input_event): the good soundings inside it are
    flagged as the Grab mode flags those inside its box, with the same calls

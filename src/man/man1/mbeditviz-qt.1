@@ -1,4 +1,4 @@
-.TH mbeditviz-qt 1 "20 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbeditviz-qt 1 "30 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbeditviz-qt\fP \- Bathymetry editor and patch test tool (Qt6 version).
 
@@ -226,6 +226,13 @@ outline drawn with the left button held down, closed from its end back to its
 start. The middle and right buttons rotate the soundings and change the
 vertical exaggeration, or pan and zoom (Mouse menu, or the buttons beside Reset
 View).
+
+In the Erase and Restore modes the mouse cursor is a ring (not in the Motif
+mbeditviz) with a dot in its middle, red for Erase and green for Restore. A
+click changes the soundings inside the ring, those whose middle is less than
+15 pixels of the screen from the mouse, at any zoom. On macOS a pointer
+enlarged in the accessibility settings enlarges the ring too, but not this
+distance.
 
 Keys: u or q Toggle, i or w Pick, o or e Erase, p or r Restore, t, [ or {
 Grab, y, ] or } Info, h Lasso. The ping keys act on the ping of the last edited

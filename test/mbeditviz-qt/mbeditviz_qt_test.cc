@@ -28,20 +28,24 @@
  *                                  command lines ask for the help, which
  *                                  skips the start-up check (asks_for_help)
  *   mbeditviz_qt_test [--gl | --rhi] --data LIST  also with swath data from
- *                                  the datalist LIST, in Browse mode (nothing
+ *                                  the datalist LIST, without edits (nothing
  *                                  is written): the file list and status,
  *                                  View All, the grid parameters dialog, Apply
- *                                  (grid and map view), Generate New Grid, and
- *                                  Quit, which unloads and unlocks the files;
- *                                  with --gl (legacy OpenGL backend) or --rhi
- *                                  (QRhi backend, with the API MB_RENDERER
- *                                  names), each where it is built (77,
- *                                  skipped, elsewhere), which need a display,
- *                                  also an area picked in the map opens the 3D
- *                                  soundings view with the soundings inside it
+ *                                  (grid and map view), an area picked in the
+ *                                  map, which opens the 3D soundings view with
+ *                                  the soundings inside it, Generate New Grid,
+ *                                  and Quit, which unloads and unlocks the
+ *                                  files; with --gl (legacy OpenGL backend) or
+ *                                  --rhi (QRhi backend, with the API
+ *                                  MB_RENDERER names), each where it is built
+ *                                  (77, skipped, elsewhere), which need a
+ *                                  display, the views draw
  *   mbeditviz_qt_test [--gl | --rhi] --copies FILE FORMAT N
  *                                  the same with N copies of FILE and its .inf
- *                                  file, made in a temporary directory
+ *                                  file, made in a temporary directory, and
+ *                                  edits: the Erase and Restore modes change
+ *                                  the soundings inside the ring of their
+ *                                  cursor
  *   mbeditviz_qt_test --bounds FILE FORMAT [FILE FORMAT ...]
  *                                  View All with copies of the FILEs and their
  *                                  .inf files, then the port and starboard
@@ -107,6 +111,7 @@
 #include "mbeditviz_qt_filelist.h"
 #include "mbeditviz_qt_window.h"
 #include "mbview_qt_test_messages.h"
+#include "mbview_qt_test_reach.h"
 #include "mbvq.h"
 #include "mbvq_backend.h"
 #ifdef MBVQ_HAVE_RHI
@@ -204,6 +209,22 @@ bool soundings_drawn(QWidget *view, int timeout_ms) {
   }
   (void)view;
   return false;
+}
+
+/* The cursor of the Erase and Restore modes: a ring, and a click changes the
+   soundings inside it and no others (mbview_qt_test_reach.h). Erase flags
+   them, Restore then unflags them again. */
+void check_reach(QWidget *window, QWidget *view) {
+  for (const bool erase : {true, false}) {
+    const std::string mode = erase ? "Erase" : "Restore";
+    radio(window, mode.c_str())->click();
+    const mbvq_test::Ring ring = mbvq_test::measure_ring(view);
+    check(mbvq_test::ring_fits(ring, erase ? QColor(220, 0, 0) : QColor(0, 150, 0), mbvq_c_soundings_erase_reach()),
+          "the cursor of the " + mode + " mode is a ring: " + mbvq_test::ring_text(ring));
+    const mbvq_test::Clicks clicks = mbvq_test::click_beside(view, ring, erase, mbev_selected, 10);
+    check(clicks.wrong == 0 && clicks.near_in > 5 && clicks.near_out > 5,
+          "clicks in the " + mode + " mode change what is inside the ring: " + mbvq_test::clicks_text(clicks));
+  }
 }
 
 /* the backend of --rhi: QRhi with the API that MB_RENDERER names, the
@@ -707,10 +728,10 @@ int main(int argc, char **argv) {
             "with a grid only Generate New Grid is possible");
 
       /* an area picked in the map opens the 3D soundings view */
-      if (gl) {
+      {
         QElapsedTimer timer;
         timer.start();
-        while (mbvq_c_lastdrawrez(0) != MBVQ_REZ_FULL && timer.elapsed() < 20000)
+        while (gl && mbvq_c_lastdrawrez(0) != MBVQ_REZ_FULL && timer.elapsed() < 20000)
           spin(50);
         struct mbview_struct *data = nullptr;
         int error = MB_ERROR_NO_ERROR;
@@ -730,8 +751,11 @@ int main(int argc, char **argv) {
           check(view != nullptr && mbvq::view_state(view).rhi_view, "the soundings view is a QRhi view");
 #endif
         }
-        check(view != nullptr && soundings_drawn(view, 20000),
-              "the soundings view draws them and they have screen positions");
+        const bool drew = view != nullptr && soundings_drawn(view, 20000);
+        check(drew, "the soundings view draws them and they have screen positions");
+        /* edits, which are written beside the data: only for the copies */
+        if (drew && !copies_list.empty())
+          check_reach(mbvq::soundings_window(), view);
       }
 
       /* Generate New Grid asks for the grid parameters again */
