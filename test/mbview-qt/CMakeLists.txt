@@ -25,7 +25,8 @@
 # Tests of the mbview-qt library. ctest runs the checks without drawing (null
 # backend, offscreen platform). mbview_qt_test --gl checks drawing and picks with
 # the legacy OpenGL backend and --rhi with the QRhi backend, each where it is
-# built; they need a display and are not run by ctest.
+# built, and --show opens a window to use by hand; they need a display and are
+# not run by ctest.
 
 if(APPLE)
   list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/build-utils")
@@ -50,9 +51,7 @@ target_link_libraries(mbview_qt_test PRIVATE mbview-qt mbaux mbio Qt6::Widgets $
 add_test(NAME mbview_qt_test COMMAND mbview_qt_test --null)
 set_tests_properties(mbview_qt_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-# The 3D soundings window: ctest runs the checks without drawing;
-# --gl and --time (where the legacy OpenGL drawing is built), --rhi (the QRhi
-# backend, where it is built) and --show need a display.
+# The mouse buttons that Shift and Control stand for, without a window.
 add_executable(mbview_qt_input_test mbview_qt_input_test.cc)
 set_target_properties(mbview_qt_input_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbview_qt_input_test PRIVATE mbview-qt mbio Qt6::Widgets ${mbvq_test_gl} ${MB_SYSLIBS})
@@ -60,6 +59,9 @@ target_link_libraries(mbview_qt_input_test PRIVATE mbview-qt mbio Qt6::Widgets $
 add_test(NAME mbview_qt_input_test COMMAND mbview_qt_input_test)
 set_tests_properties(mbview_qt_input_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# The 3D soundings window: ctest runs the checks without drawing;
+# --gl and --time (where the legacy OpenGL drawing is built), --rhi (the QRhi
+# backend, where it is built) and --show need a display.
 add_executable(mbview_qt_soundings_test mbview_qt_soundings_test.cc)
 set_target_properties(mbview_qt_soundings_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbview_qt_soundings_test PRIVATE mbview-qt mbio Qt6::Widgets ${mbvq_test_gl} ${MB_SYSLIBS})

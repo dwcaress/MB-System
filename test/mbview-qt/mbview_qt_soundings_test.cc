@@ -47,9 +47,10 @@
  *                                         skipped, elsewhere)
  *   mbview_qt_soundings_test --show [N] [--point-size p] [--splat on|off]
  *                                         a window to use by hand, drawn with
- *                                         the backend the programs choose: the
- *                                         one MB_RENDERER names, else the
- *                                         build's default, without their
+ *                                         the backend the programs choose
+ *                                         without --renderer: the one
+ *                                         MB_RENDERER names, else the build's
+ *                                         default, without their
  *                                         start-up check; Dismiss or closing
  *                                         the window ends the program
  *                                         (MBVIEW_QT_TEST_DISMISS: Dismiss after
@@ -2292,8 +2293,9 @@ int main(int argc, char **argv) {
     }).detach();
   }
   else if (std::strcmp(mode, "--show") == 0) {
-    /* drawn with the backend the programs choose: the one MB_RENDERER names,
-       else the build's default, without their start-up check */
+    /* drawn with the backend the programs choose without --renderer: the one
+       MB_RENDERER names, else the build's default, without their start-up
+       check */
     mbvq::set_backend_from_environment();
   }
   else

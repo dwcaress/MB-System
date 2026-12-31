@@ -24,7 +24,8 @@
 
 # Tests of mbio_py (src/python), the Python water column viewer and mbwcdview,
 # with the libmbio of this build. They need python3 with numpy (the viewer test
-# also uses PySide6 and matplotlib when installed) and a shared libmbio.
+# also uses PySide6 and matplotlib when installed) and a shared libmbio. On Linux
+# without a display mbwcdview_test starts an Xvfb for the images it writes.
 
 message("In test/python")
 

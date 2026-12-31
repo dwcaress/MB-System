@@ -36,8 +36,9 @@
  *        process of its own per case (--choose), the lines on stderr of a
  *        start
  *   mbview_qt_choice_test --choose [argument ...]   a start as the programs
- *        make it, without a window: the option taken out of this command
- *        line, then the choice; the result on stdout, for --option
+ *        make it, without a window and without the start-up check: the option
+ *        taken out of this command line, then the choice; the result on
+ *        stdout, for --option
  *   mbview_qt_choice_test --decide   the start-up check's decision
  *        (decide_start) on the four platforms with scripted probes: rows 1 to
  *        10, the probes made and their order, the exact lines M6 to M11 and
@@ -711,7 +712,8 @@ void check_starts() {
     check_start(start);
 }
 
-/* a start as the programs make it: --renderer first, then the choice */
+/* a start as the programs make it, without the start-up check: --renderer
+   first, then the choice */
 int choose(int argc, char **argv) {
   const mbvq::RendererOption option = mbvq::take_renderer_option(&argc, argv);
   mbvq::choose_backend(option);
