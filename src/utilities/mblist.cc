@@ -6134,9 +6134,8 @@ if (error == MB_ERROR_NO_ERROR)
       snprintf(command, sizeof(command), "ncgen -o %s %s", shell_word(output_file, qout, sizeof(qout)), cdlword);
       const int shellstatus = system(command);
       if (shellstatus == 0) {
-        snprintf(command, sizeof(command), "rm %s", cdlword);
-        // TODO(schwehr): Check return of system.
-        /* shellstatus = */ system(command);
+        if (remove(output_file_temp) != 0)
+          fprintf(stderr, "Unable to delete temporary file: %s\n", output_file_temp);
       }
     }
   } else {

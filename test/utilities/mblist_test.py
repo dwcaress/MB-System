@@ -7,7 +7,9 @@
 """Tests for mblist command line app."""
 
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -143,6 +145,21 @@ class MblistTest(unittest.TestCase):
       self.assertEqual(14, e.returncode)
       self.assertIn(b'Backscatter radiometry is not available for format 21', e.output)
     self.assertTrue(raised)
+
+  @unittest.skipIf(shutil.which('ncgen') is None, 'needs the ncgen program')
+  def testNetcdf(self):
+    # -C -A writes a temporary CDL file, has ncgen make the netCDF file from it and
+    # deletes the CDL file, also without the rm command, which Windows does not have
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    path = os.pathsep.join(folder for folder in os.environ['PATH'].split(os.pathsep)
+                           if shutil.which('rm', path=folder) is None or shutil.which('ncgen', path=folder))
+    with tempfile.TemporaryDirectory() as tmp:
+      subprocess.check_output([os.path.abspath(self.cmd), '-I' + src, '-MA', '-OXYZ', '-C', '-A', '-Xlist of beams.nc'],
+                              stderr=subprocess.STDOUT, cwd=tmp, env=dict(os.environ, PATH=path))
+      self.assertEqual(['list of beams.nc'], os.listdir(tmp))
+      # three values of 8 or 4 bytes for each beam of the two pings
+      self.assertGreater(os.path.getsize(os.path.join(tmp, 'list of beams.nc')), 2 * 432 * 3 * 4)
 
   # TODO(schwehr): Add tests of actual usage.
 
