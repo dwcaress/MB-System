@@ -1147,6 +1147,14 @@ int mb3dsoundings_getcount(int verbose, int *num_soundings, int *error);
 int mb3dsoundings_colors(int verbose, int nalloc, unsigned char *rgba, int *num_soundings, int *error);
 int mb3dsoundings_positions(int verbose, int nalloc, float *xyz, int *num_soundings, int *error);
 int mb3dsoundings_screen_positions(int verbose, int *error);
+/* for a renderer that reads again only the soundings that changed, or reads
+   them in several threads: a range of soundings needs its colours read again
+   where its version is greater than the colour counter was at the last
+   reading; the colours and the positions of a range */
+int mb3dsoundings_getversion(int verbose, int first, int count, uint64_t *version, int *error);
+int mb3dsoundings_colors_range(int verbose, double range[2], int *error);
+void mb3dsoundings_colors_part(const double range[2], int first, int count, unsigned char *rgba);
+void mb3dsoundings_positions_part(int first, int count, float *xyz);
 /* for the calling program, after it changed the colours (r/g/b) of the
    soundings it handed over */
 int mb3dsoundings_colors_changed(int verbose, int *error);

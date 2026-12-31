@@ -31,6 +31,7 @@
  */
 
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -84,7 +85,9 @@
                 must do the same.
      color    - the colour of a sounding or whether it is drawn: its flag,
                 beam colour, r/g/b, z or a, the view switches and the colour
-                mode (mb3dsoundings_colors()).
+                mode (mb3dsoundings_colors()). For the edits, which change a
+                few flags, the soundings they touched are known as well
+                (mb3dsoundings_getversion()).
      mask     - the sounding array itself was handed over or released.
    A mark is raised where values become invalid, before any replot, never
    where they are computed again. A mark raised by mb3dsoundings_reset() or
@@ -93,6 +96,25 @@
    of struct mb3dsoundings_world_struct, so that the layout of that
    structure, which the Motif programs share, does not change. */
 static struct mbv_marks mb3dsoundings_marks;
+
+/* Which soundings the edits touched, so that a user of the colour mark can
+   read those again instead of all. Every MBS_VERSION_SOUNDINGS soundings in a
+   row share a version, the value of the colour mark after the last edit of a
+   flag among them. An edit calls mb3dsoundings_edited() for each sounding
+   whose flag it changed, before it tells the calling program, and after its
+   loop mb3dsoundings_edits_done(), which raises the mark.
+   Every other raise of the mark means that all colours changed, wherever it
+   is made, so a new writer that only raises the mark is safe: version_edit is
+   the value the last edit gave the mark, and while the mark has another value
+   something else raised it after that edit; version_all is the last such
+   value before an edit. An edit counts as such a raise too while the colours
+   are stretched over the range of the soundings shown, where one flag can
+   change them all (MBS_VIEW_COLOR_SOUNDING, MBS_VIEW_COLOR_AMP). */
+#define MBS_VERSION_SOUNDINGS 256
+static uint64_t *mb3dsoundings_versions = NULL;
+static int mb3dsoundings_num_versions = 0;
+static uint64_t mb3dsoundings_version_all = 0;
+static uint64_t mb3dsoundings_version_edit = 0;
 
 /* the camera and the data the screen positions winx/winy were last computed
    for, by the drawing or by mb3dsoundings_screen_positions() */
@@ -107,11 +129,22 @@ static struct {
   float gl_size;
   int gl_width;
   int gl_height;
+  bool boxes; /* the boxes below belong to winx/winy */
 } mb3dsoundings_screen;
+
+/* The least and the greatest winx and winy of every MBS_BOX_SOUNDINGS
+   soundings in a row (4 ints: x, x, y, y), from which the eraser sees at once
+   that none of them is near the mouse. mb3dsoundings_screen_positions() makes
+   them; an OpenGL drawing, which fills winx/winy by itself, has none, and the
+   eraser then looks at every sounding. */
+#define MBS_BOX_SOUNDINGS 64
+static int *mb3dsoundings_boxes = NULL;
+static int mb3dsoundings_num_boxes = 0;
 
 /* record that winx/winy now belong to the current camera and soundings */
 static void mb3dsoundings_screen_stamp(void) {
   mb3dsoundings_screen.valid = true;
+  mb3dsoundings_screen.boxes = false;
   mb3dsoundings_screen.position = mbv_marks_getposition(&mb3dsoundings_marks);
   mb3dsoundings_screen.mask = mbv_marks_getmask(&mb3dsoundings_marks);
   mb3dsoundings_screen.elevation = mb3dsoundings.elevation;
@@ -135,6 +168,43 @@ static bool mb3dsoundings_screen_current(void) {
          && mb3dsoundings_screen.gl_size == mb3dsoundings.gl_size
          && mb3dsoundings_screen.gl_width == mb3dsoundings.gl_width
          && mb3dsoundings_screen.gl_height == mb3dsoundings.gl_height;
+}
+
+/* the versions for num_soundings new soundings (none for 0), and no boxes yet;
+   without memory for the versions every edit counts as a change of all
+   colours */
+static void mb3dsoundings_setsize(int verbose, int num_soundings) {
+  int error = MB_ERROR_NO_ERROR;
+  if (mb3dsoundings_versions != NULL)
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&mb3dsoundings_versions, &error);
+  if (mb3dsoundings_boxes != NULL)
+    mb_freed(verbose, __FILE__, __LINE__, (void **)&mb3dsoundings_boxes, &error);
+  mb3dsoundings_num_versions = 0;
+  mb3dsoundings_num_boxes = 0;
+  mb3dsoundings_screen.boxes = false;
+  if (num_soundings > 0) {
+    const int num_versions = (num_soundings - 1) / MBS_VERSION_SOUNDINGS + 1;
+    const size_t size = (size_t)num_versions * sizeof(uint64_t);
+    if (mb_mallocd(verbose, __FILE__, __LINE__, size, (void **)&mb3dsoundings_versions, &error) == MB_SUCCESS) {
+      memset(mb3dsoundings_versions, 0, size);
+      mb3dsoundings_num_versions = num_versions;
+    }
+  }
+}
+
+/* an edit changed the flag of sounding i */
+void mb3dsoundings_edited(int i) {
+  if (i >= 0 && i / MBS_VERSION_SOUNDINGS < mb3dsoundings_num_versions)
+    mb3dsoundings_versions[i / MBS_VERSION_SOUNDINGS] = mbv_marks_getcolor(&mb3dsoundings_marks) + 1;
+}
+
+/* an edit is done: raise the colour mark (see above) */
+void mb3dsoundings_edits_done(void) {
+  if (mbv_marks_getcolor(&mb3dsoundings_marks) != mb3dsoundings_version_edit)
+    mb3dsoundings_version_all = mbv_marks_getcolor(&mb3dsoundings_marks);
+  mbv_marks_color(&mb3dsoundings_marks);
+  if (mb3dsoundings.view_color == MBS_VIEW_COLOR_FLAG || mb3dsoundings.view_color == MBS_VIEW_COLOR_TOPO)
+    mb3dsoundings_version_edit = mbv_marks_getcolor(&mb3dsoundings_marks);
 }
 
 /*------------------------------------------------------------------------------*/
@@ -558,6 +628,7 @@ int mb3dsoundings_reset() {
      belong to no camera (the marks keep rising, see the top of this file) */
   mbv_marks_everything(&mb3dsoundings_marks);
   mb3dsoundings_screen.valid = false;
+  mb3dsoundings_setsize(mbs_verbose, 0);
 
   if (mbs_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -1056,11 +1127,21 @@ int mb3dsoundings_eraserestore(int x, int y) {
   /* the screen positions of the current camera */
   mb3dsoundings_screen_positions(mbs_verbose, &mbs_error);
 
-  /* loop over all soundings */
+  /* loop over all soundings, passing over those whose box is out of reach */
   int neditevent = 0;
   struct mb3dsoundings_struct *soundingdata =
     (struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
+  const bool boxes = mb3dsoundings_screen.boxes && mb3dsoundings_screen_current()
+                     && mb3dsoundings_num_boxes > (soundingdata->num_soundings - 1) / MBS_BOX_SOUNDINGS;
   for (int i = 0; i < soundingdata->num_soundings; i++) {
+    if (boxes && i % MBS_BOX_SOUNDINGS == 0) {
+      const int *box = &mb3dsoundings_boxes[4 * (i / MBS_BOX_SOUNDINGS)];
+      if (box[1] <= x - MBS_ERASE_THRESHOLD || box[0] >= x + MBS_ERASE_THRESHOLD
+          || box[3] <= y - MBS_ERASE_THRESHOLD || box[2] >= y + MBS_ERASE_THRESHOLD) {
+        i += MBS_BOX_SOUNDINGS - 1;
+        continue;
+      }
+    }
     struct mb3dsoundings_sounding_struct *sounding =
       (struct mb3dsoundings_sounding_struct *)&(soundingdata->soundings[i]);
     const double dx = x - sounding->winx;
@@ -1100,6 +1181,7 @@ int mb3dsoundings_eraserestore(int x, int y) {
       /* handle valid edit event */
       if (editevent) {
         neditevent++;
+        mb3dsoundings_edited(i);
 
         /* communicate edit event back to calling application */
         /* fprintf(stderr,"calling mb3dsoundings_edit_notify: sounding:%d file:%d ping:%d beam:%d beamflag:%d flush:%d\n",
@@ -1114,7 +1196,7 @@ int mb3dsoundings_eraserestore(int x, int y) {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1189,6 +1271,7 @@ int mb3dsoundings_grab(int x, int y, int grabmode) {
           soundingdata->num_soundings_flagged++;
           // editevent = true;
           neditevent++;
+          mb3dsoundings_edited(i);
 
           /* last sounding edited */
           mb3dsoundings.last_sounding_defined = true;
@@ -1209,7 +1292,7 @@ int mb3dsoundings_grab(int x, int y, int grabmode) {
     /* replot and flush the edit events in the calling application */
     if (neditevent > 0) {
       /* flags changed: raise the mark before the replot (top of this file) */
-      mbv_marks_color(&mb3dsoundings_marks);
+      mb3dsoundings_edits_done();
 
       /* replot the data */
       mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1239,6 +1322,7 @@ int mb3dsoundings_unflag_view() {
       soundingdata->num_soundings_unflagged++;
       soundingdata->num_soundings_flagged--;
       neditevent++;
+      mb3dsoundings_edited(i);
 
       /* communicate edit event back to calling application */
       if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1254,7 +1338,7 @@ int mb3dsoundings_unflag_view() {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1286,6 +1370,7 @@ int mb3dsoundings_flag_view() {
       soundingdata->num_soundings_unflagged--;
       soundingdata->num_soundings_flagged++;
       neditevent++;
+      mb3dsoundings_edited(i);
 
       /* communicate edit event back to calling application */
       if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1301,7 +1386,7 @@ int mb3dsoundings_flag_view() {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1470,7 +1555,8 @@ int mb3dsoundings_pick(int x, int y) {
   /* replot the data */
   if (editevent) {
     /* a flag changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edited(irmin);
+    mb3dsoundings_edits_done();
 
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
     mb3dsoundings_updatestatus();
@@ -1548,6 +1634,7 @@ int mb3dsoundings_bad_ping() {
         soundingdata->num_soundings_unflagged--;
         soundingdata->num_soundings_flagged++;
         neditevent++;
+        mb3dsoundings_edited(i);
 
         /* communicate edit event back to calling application */
         if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1562,7 +1649,7 @@ int mb3dsoundings_bad_ping() {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1599,6 +1686,7 @@ int mb3dsoundings_zero_ping() {
           soundingdata->num_soundings_flagged--;
         sounding->beamflag = MB_FLAG_NULL;
         neditevent++;
+        mb3dsoundings_edited(i);
 
         /* communicate edit event back to calling application */
         if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1614,7 +1702,7 @@ int mb3dsoundings_zero_ping() {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1653,6 +1741,7 @@ int mb3dsoundings_left_ping() {
         soundingdata->num_soundings_unflagged--;
         soundingdata->num_soundings_flagged++;
         neditevent++;
+        mb3dsoundings_edited(i);
 
         /* communicate edit event back to calling application */
         if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1665,7 +1754,7 @@ int mb3dsoundings_left_ping() {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1705,6 +1794,7 @@ int mb3dsoundings_right_ping() {
         soundingdata->num_soundings_unflagged--;
         soundingdata->num_soundings_flagged++;
         neditevent++;
+        mb3dsoundings_edited(i);
 
         /* communicate edit event back to calling application */
         if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1717,7 +1807,7 @@ int mb3dsoundings_right_ping() {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1754,6 +1844,7 @@ int mb3dsoundings_good_ping() {
         soundingdata->num_soundings_unflagged++;
         soundingdata->num_soundings_flagged--;
         neditevent++;
+        mb3dsoundings_edited(i);
 
         /* communicate edit event back to calling application */
         if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1769,7 +1860,7 @@ int mb3dsoundings_good_ping() {
   /* replot and flush the edit events in the calling application */
   if (neditevent > 0) {
     /* flags changed: raise the mark before the replot (top of this file) */
-    mbv_marks_color(&mb3dsoundings_marks);
+    mb3dsoundings_edits_done();
 
     /* replot the data */
     mb3dsoundings_plot(mbs_verbose, &mbs_error);
@@ -1856,6 +1947,45 @@ int mb3dsoundings_getmarks(int verbose, uint64_t *position, uint64_t *color, uin
 }
 
 /*------------------------------------------------------------------------------*/
+/* The value the colour mark had after the last change of a colour among count
+   soundings from first on, or a later one (the top of this file): a user that
+   last read them at a smaller value reads them again. */
+int mb3dsoundings_getversion(int verbose, int first, int count, uint64_t *version, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+    fprintf(stderr, "dbg2       first:            %d\n", first);
+    fprintf(stderr, "dbg2       count:            %d\n", count);
+  }
+
+  *version = mbv_marks_getcolor(&mb3dsoundings_marks);
+  if (*version == mb3dsoundings_version_edit && first >= 0 && count > 0) {
+    const int v0 = first / MBS_VERSION_SOUNDINGS;
+    const int v1 = (int)(((int64_t)first + count - 1) / MBS_VERSION_SOUNDINGS);
+    if (v1 < mb3dsoundings_num_versions) {
+      *version = mb3dsoundings_version_all;
+      for (int v = v0; v <= v1; v++)
+        *version = MAX(*version, mb3dsoundings_versions[v]);
+    }
+  }
+  *error = MB_ERROR_NO_ERROR;
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       version:          %llu\n", (unsigned long long)*version);
+    fprintf(stderr, "dbg2       error:            %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:           %d\n", status);
+  }
+
+  return (status);
+}
+
+/*------------------------------------------------------------------------------*/
 /* the number of soundings shown, 0 when there are none */
 int mb3dsoundings_getcount(int verbose, int *num_soundings, int *error) {
   if (verbose >= 2) {
@@ -1901,6 +2031,86 @@ static unsigned char mb3dsoundings_color_byte(float c) {
   return ((unsigned char)lround((double)c * 255.0));
 }
 
+/* The range the colour modes MBS_VIEW_COLOR_SOUNDING and MBS_VIEW_COLOR_AMP
+   stretch their colours over (0 to 0 in the other modes), which
+   mb3dsoundings_colors_part() takes: all soundings are read for it. */
+int mb3dsoundings_colors_range(int verbose, double range[2], int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  MB-system Version %s\n", MB_VERSION);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:          %d\n", verbose);
+  }
+
+  const struct mb3dsoundings_struct *soundingdata = (const struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
+  range[0] = 0.0;
+  range[1] = 0.0;
+  if (soundingdata != NULL && soundingdata->soundings != NULL) {
+    if (mb3dsoundings.view_color == MBS_VIEW_COLOR_SOUNDING)
+      mb3dsoundings_depth_range(soundingdata, &range[0], &range[1]);
+    else if (mb3dsoundings.view_color == MBS_VIEW_COLOR_AMP)
+      mb3dsoundings_amplitude_range(soundingdata, &range[0], &range[1]);
+  }
+  *error = MB_ERROR_NO_ERROR;
+  const int status = MB_SUCCESS;
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       range[0]:         %f\n", range[0]);
+    fprintf(stderr, "dbg2       range[1]:         %f\n", range[1]);
+    fprintf(stderr, "dbg2       error:            %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:           %d\n", status);
+  }
+
+  return (status);
+}
+
+/* The colours of count soundings from first on, as mb3dsoundings_colors()
+   gives them, which must exist; range is from mb3dsoundings_colors_range().
+   Several threads may read different parts at the same time. */
+void mb3dsoundings_colors_part(const double range[2], int first, int count, unsigned char *rgba) {
+  const struct mb3dsoundings_struct *soundingdata = (const struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
+
+  for (int i = 0; i < count; i++) {
+    const struct mb3dsoundings_sounding_struct *sounding = &(soundingdata->soundings[first + i]);
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    bool shown = false;
+    if (mb3dsoundings.view_color == MBS_VIEW_COLOR_FLAG) {
+      shown = mb3dsoundings_flag_color(sounding, &r, &g, &b);
+    } else if (mb3dsoundings_shown(sounding)) {
+      shown = true;
+      if (mb3dsoundings.view_color == MBS_VIEW_COLOR_TOPO) {
+        r = sounding->r;
+        g = sounding->g;
+        b = sounding->b;
+      } else if (mb3dsoundings.view_color == MBS_VIEW_COLOR_SOUNDING) {
+        mb3dsoundings_depth_color(sounding->z, range[0], range[1], &r, &g, &b);
+      } else if (mb3dsoundings.view_color == MBS_VIEW_COLOR_AMP) {
+        mb3dsoundings_amplitude_color(sounding->a, range[0], range[1], &r, &g, &b);
+      } else {
+        /* no colour mode the drawing knows: it draws nothing */
+        shown = false;
+      }
+    }
+    unsigned char *out = &rgba[4 * (size_t)i];
+    if (shown) {
+      out[0] = mb3dsoundings_color_byte(r);
+      out[1] = mb3dsoundings_color_byte(g);
+      out[2] = mb3dsoundings_color_byte(b);
+      out[3] = 255;
+    } else {
+      out[0] = 0;
+      out[1] = 0;
+      out[2] = 0;
+      out[3] = 0;
+    }
+  }
+}
+
 /* The colour of every sounding as the drawing gives it, 4 bytes (RGBA) per
    sounding in the order of the array, alpha 0 (and black) for a sounding that
    is not drawn. nalloc is the number of soundings the caller's buffer holds;
@@ -1927,52 +2137,9 @@ int mb3dsoundings_colors(int verbose, int nalloc, unsigned char *rgba, int *num_
     status = MB_FAILURE;
     *error = MB_ERROR_BAD_PARAMETER;
   } else if (*num_soundings > 0) {
-    /* the ranges the colour modes stretch over */
-    double zmin = 0.0;
-    double zmax = 0.0;
-    double ampmin = 0.0;
-    double ampmax = 0.0;
-    if (mb3dsoundings.view_color == MBS_VIEW_COLOR_SOUNDING)
-      mb3dsoundings_depth_range(soundingdata, &zmin, &zmax);
-    else if (mb3dsoundings.view_color == MBS_VIEW_COLOR_AMP)
-      mb3dsoundings_amplitude_range(soundingdata, &ampmin, &ampmax);
-
-    for (int i = 0; i < *num_soundings; i++) {
-      const struct mb3dsoundings_sounding_struct *sounding = &(soundingdata->soundings[i]);
-      float r = 0.0f;
-      float g = 0.0f;
-      float b = 0.0f;
-      bool shown = false;
-      if (mb3dsoundings.view_color == MBS_VIEW_COLOR_FLAG) {
-        shown = mb3dsoundings_flag_color(sounding, &r, &g, &b);
-      } else if (mb3dsoundings_shown(sounding)) {
-        shown = true;
-        if (mb3dsoundings.view_color == MBS_VIEW_COLOR_TOPO) {
-          r = sounding->r;
-          g = sounding->g;
-          b = sounding->b;
-        } else if (mb3dsoundings.view_color == MBS_VIEW_COLOR_SOUNDING) {
-          mb3dsoundings_depth_color(sounding->z, zmin, zmax, &r, &g, &b);
-        } else if (mb3dsoundings.view_color == MBS_VIEW_COLOR_AMP) {
-          mb3dsoundings_amplitude_color(sounding->a, ampmin, ampmax, &r, &g, &b);
-        } else {
-          /* no colour mode the drawing knows: it draws nothing */
-          shown = false;
-        }
-      }
-      unsigned char *out = &rgba[4 * (size_t)i];
-      if (shown) {
-        out[0] = mb3dsoundings_color_byte(r);
-        out[1] = mb3dsoundings_color_byte(g);
-        out[2] = mb3dsoundings_color_byte(b);
-        out[3] = 255;
-      } else {
-        out[0] = 0;
-        out[1] = 0;
-        out[2] = 0;
-        out[3] = 0;
-      }
-    }
+    double range[2];
+    mb3dsoundings_colors_range(verbose, range, error);
+    mb3dsoundings_colors_part(range, 0, *num_soundings, rgba);
   }
 
   if (verbose >= 2) {
@@ -1988,6 +2155,20 @@ int mb3dsoundings_colors(int verbose, int nalloc, unsigned char *rgba, int *num_
 }
 
 /*------------------------------------------------------------------------------*/
+/* The display positions of count soundings from first on, which must exist, as
+   mb3dsoundings_positions() gives them. Several threads may read different
+   parts at the same time. */
+void mb3dsoundings_positions_part(int first, int count, float *xyz) {
+  const struct mb3dsoundings_struct *soundingdata = (const struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
+
+  for (int i = 0; i < count; i++) {
+    const struct mb3dsoundings_sounding_struct *sounding = &(soundingdata->soundings[first + i]);
+    xyz[3 * (size_t)i] = sounding->glx;
+    xyz[3 * (size_t)i + 1] = sounding->gly;
+    xyz[3 * (size_t)i + 2] = sounding->glz;
+  }
+}
+
 /* The display positions glx/gly/glz of every sounding, 3 floats per sounding
    in the order of the array, copied as the drawing uses them (never computed
    again from x/y/z). nalloc and num_soundings as for mb3dsoundings_colors(). */
@@ -2012,12 +2193,7 @@ int mb3dsoundings_positions(int verbose, int nalloc, float *xyz, int *num_soundi
     status = MB_FAILURE;
     *error = MB_ERROR_BAD_PARAMETER;
   } else {
-    for (int i = 0; i < *num_soundings; i++) {
-      const struct mb3dsoundings_sounding_struct *sounding = &(soundingdata->soundings[i]);
-      xyz[3 * (size_t)i] = sounding->glx;
-      xyz[3 * (size_t)i + 1] = sounding->gly;
-      xyz[3 * (size_t)i + 2] = sounding->glz;
-    }
+    mb3dsoundings_positions_part(0, *num_soundings, xyz);
   }
 
   if (verbose >= 2) {
@@ -2033,12 +2209,54 @@ int mb3dsoundings_positions(int verbose, int nalloc, float *xyz, int *num_soundi
 }
 
 /*------------------------------------------------------------------------------*/
+/* The screen positions shared out over threads: parts of MBS_PROJECT_PART
+   soundings, and MBS_PROJECT_THREAD of them (about 0.3 ms of work) are worth a
+   thread. */
+#define MBS_PROJECT_PART (128 * MBS_BOX_SOUNDINGS)
+#define MBS_PROJECT_THREAD 65536
+struct mb3dsoundings_projectwork {
+  struct mb3dsoundings_struct *soundingdata;
+  double projection[16];
+  double modelview[16];
+  int viewport[4];
+};
+
+static void mb3dsoundings_project_part(void *context, int part, int thread) {
+  const struct mb3dsoundings_projectwork *work = (const struct mb3dsoundings_projectwork *)context;
+  int first = part * MBS_PROJECT_PART;
+  const int end = first + MIN(MBS_PROJECT_PART, work->soundingdata->num_soundings - first);
+  (void)thread;
+
+  while (first < end) {
+    const int next = first + MIN(MBS_BOX_SOUNDINGS, end - first);
+    int box[4] = {INT_MAX, INT_MIN, INT_MAX, INT_MIN};
+    for (int i = first; i < next; i++) {
+      struct mb3dsoundings_sounding_struct *sounding = &(work->soundingdata->soundings[i]);
+      double xx;
+      double yy;
+      double zz;
+      if (mbv_camera_project(work->modelview, work->projection, work->viewport, (double)(sounding->glx),
+                             (double)(sounding->gly), (double)(sounding->glz), &xx, &yy, &zz)) {
+        sounding->winx = (int)xx;
+        sounding->winy = (int)yy;
+      }
+      box[0] = MIN(box[0], sounding->winx);
+      box[1] = MAX(box[1], sounding->winx);
+      box[2] = MIN(box[2], sounding->winy);
+      box[3] = MAX(box[3], sounding->winy);
+    }
+    if (mb3dsoundings_boxes != NULL)
+      memcpy(&mb3dsoundings_boxes[4 * (first / MBS_BOX_SOUNDINGS)], box, sizeof(box));
+    first = next;
+  }
+}
+
 /* Fill the screen positions winx/winy of every sounding for the current
    camera, as the drawing fills them with gluProject (window y up, truncated
    to whole pixels), unless they already belong to this camera and these
-   soundings - as they do after an OpenGL frame. The pick, erase, grab and
-   info functions call this first, so they also work when nothing draws the
-   soundings with OpenGL. */
+   soundings - as they do after an OpenGL frame - and with them the boxes for
+   the eraser. The pick, erase, grab and info functions call this first, so
+   they also work when nothing draws the soundings with OpenGL. */
 int mb3dsoundings_screen_positions(int verbose, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2053,22 +2271,29 @@ int mb3dsoundings_screen_positions(int verbose, int *error) {
 
   if (soundingdata != NULL && soundingdata->soundings != NULL && soundingdata->num_soundings > 0
       && mb3dsoundings.gl_width != 0 && mb3dsoundings.gl_height != 0 && !mb3dsoundings_screen_current()) {
-    double projection[16];
-    double modelview[16];
-    mb3dsoundings_camera(verbose, projection, modelview, error);
-    const int viewport[4] = {0, 0, (int)mb3dsoundings.gl_width, (int)mb3dsoundings.gl_height};
-    for (int i = 0; i < soundingdata->num_soundings; i++) {
-      struct mb3dsoundings_sounding_struct *sounding = &(soundingdata->soundings[i]);
-      double xx;
-      double yy;
-      double zz;
-      if (mbv_camera_project(modelview, projection, viewport, (double)(sounding->glx), (double)(sounding->gly),
-                             (double)(sounding->glz), &xx, &yy, &zz)) {
-        sounding->winx = (int)xx;
-        sounding->winy = (int)yy;
-      }
+    /* the boxes of these soundings; without memory there are none */
+    const int num_boxes = (soundingdata->num_soundings - 1) / MBS_BOX_SOUNDINGS + 1;
+    if (mb3dsoundings_num_boxes != num_boxes) {
+      if (mb3dsoundings_boxes != NULL)
+        mb_freed(verbose, __FILE__, __LINE__, (void **)&mb3dsoundings_boxes, error);
+      mb3dsoundings_num_boxes = 0;
+      if (mb_mallocd(verbose, __FILE__, __LINE__, 4 * (size_t)num_boxes * sizeof(int), (void **)&mb3dsoundings_boxes,
+                     error) == MB_SUCCESS)
+        mb3dsoundings_num_boxes = num_boxes;
     }
+
+    struct mb3dsoundings_projectwork work;
+    work.soundingdata = soundingdata;
+    mb3dsoundings_camera(verbose, work.projection, work.modelview, error);
+    work.viewport[0] = 0;
+    work.viewport[1] = 0;
+    work.viewport[2] = (int)mb3dsoundings.gl_width;
+    work.viewport[3] = (int)mb3dsoundings.gl_height;
+    const int parts = (soundingdata->num_soundings - 1) / MBS_PROJECT_PART + 1;
+    mbv_ui_run_parts(mbv_ui_threads((size_t)soundingdata->num_soundings, MBS_PROJECT_THREAD), parts,
+                     mb3dsoundings_project_part, &work);
     mb3dsoundings_screen_stamp();
+    mb3dsoundings_screen.boxes = mb3dsoundings_boxes != NULL;
   }
 
   if (verbose >= 2) {
@@ -3401,6 +3626,7 @@ int mb3dsoundings_setdata(int verbose, struct mb3dsoundings_struct *soundingdata
      of this file); the screen positions belong to no camera yet */
   mbv_marks_everything(&mb3dsoundings_marks);
   mb3dsoundings_screen.valid = false;
+  mb3dsoundings_setsize(verbose, soundingdata->num_soundings);
 
   mb3dsoundings_scale(verbose, error);
 
@@ -3439,6 +3665,7 @@ void mb3dsoundings_dismissed(void) {
      stop reading (top of this file), and none is marked as the last picked */
   mbv_marks_everything(&mb3dsoundings_marks);
   mb3dsoundings_screen.valid = false;
+  mb3dsoundings_setsize(mbs_verbose, 0);
   mb3dsoundings.last_sounding_defined = false;
   mb3dsoundings.last_sounding_edited = 0;
 
