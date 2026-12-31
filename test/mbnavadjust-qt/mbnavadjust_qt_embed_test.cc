@@ -38,6 +38,8 @@
 #include <QTableView>
 
 #include "NavAdjustWindow.h"
+#include "mb_define.h"
+#include "mb_status.h"
 #include "mbnaq_controller.h"
 #include "mbnaq_core.h"
 #include "mbnaq_plots.h"
@@ -73,6 +75,10 @@ int main(int argc, char **argv) {
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
     qputenv("QT_QPA_PLATFORM", "offscreen");
   QApplication app(argc, argv);
+
+  /* what a program with several tools has to do */
+  int error = MB_ERROR_NO_ERROR;
+  mb_mem_list_disable(0, &error);
 
   QMainWindow host;
   host.setWindowTitle("A host program");

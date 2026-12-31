@@ -25,7 +25,10 @@
  * mbnaq::ProjectController is the object that the mbnavadjust-qt widgets share:
  * one project, its selections and its plots. It runs the long project steps on a
  * background thread and tells the widgets what has changed. Because the program
- * logic keeps its state in global variables, there can be one controller.
+ * logic keeps its state in global variables, there can be one controller. The map
+ * of the survey stays usable during a project step, so a host program switches off
+ * the list of allocated memory of MBIO, which is not thread safe, at its start, as
+ * mbnavadjust-qt does (mb_mem_list_disable()).
  */
 
 #ifndef MBNAQ_CONTROLLER_H_

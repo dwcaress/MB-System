@@ -74,6 +74,8 @@
 #endif
 
 #include "NavAdjustWindow.h"
+#include "mb_define.h"
+#include "mb_status.h"
 #include "mbnaq_controller.h"
 #include "mbnaq_core.h"
 #include "mbnaq_plots.h"
@@ -1011,6 +1013,10 @@ static int checkMode(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+  /* as mbnavadjust-qt's main() */
+  int error = MB_ERROR_NO_ERROR;
+  mb_mem_list_disable(0, &error);
+
   if (argc > 2 && std::strcmp(argv[1], "--map") == 0)
     return mapMode(argv[2], argv[0]);
   if (argc > 2 && std::strcmp(argv[1], "--display=check") == 0)
