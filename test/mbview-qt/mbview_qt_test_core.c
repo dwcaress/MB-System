@@ -25,8 +25,8 @@
  * What mbview_qt_test needs from the private part of the mbview core, whose
  * Motif-shaped headers its C++ does not include: the projection of an
  * instance's data as a plot makes it, the position of a point without the
- * projections, the colours that the background work gives the nodes, and the
- * value of the overlay grid at a node.
+ * projections, the colours that the background work gives the nodes and their
+ * histogram equalization, and the value of the overlay grid at a node.
  */
 
 #include <math.h>
@@ -102,6 +102,13 @@ bool mbview_qt_test_unprojected_position(size_t instance) {
 /* Forgets the colours of the nodes; the background work makes them again. */
 void mbview_qt_test_uncolor(size_t instance) {
 	mbview_colorclear(instance);
+}
+
+/* Forgets the histogram equalizations, as a change of a colour range does. */
+void mbview_qt_test_unequalize(size_t instance) {
+	mbviews[instance].primary_histogram_set = false;
+	mbviews[instance].primaryslope_histogram_set = false;
+	mbviews[instance].secondary_histogram_set = false;
 }
 
 /* Whether the background work has coloured all nodes. */

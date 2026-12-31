@@ -85,6 +85,11 @@ using AxesSource = std::function<bool(struct mbvq_axes *)>;
    (as OpenGL takes them) with bottom_up. */
 QImage axes_picture(const struct mbvq_axes *axes, QSize pixels, double ratio, bool bottom_up = false);
 
+/* A picture over a view as painted (premultiplied ARGB32) at ratio, as the
+   views draw it: premultiplied RGBA8888, its rows top down, or bottom up with
+   bottom_up. */
+QImage texture_picture(const QImage &painted, double ratio, bool bottom_up);
+
 /* Where a view of pixels in size (physical pixels) at ratio draws the
    picture: a square of 104 logical pixels, 4 from the left and lower edges,
    in physical pixels from the upper left corner of the view. */

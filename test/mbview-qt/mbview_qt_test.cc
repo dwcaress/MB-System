@@ -54,6 +54,8 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFileInfo>
+#include <QFontMetricsF>
 #include <QImage>
 #include <QDialog>
 #include <QLabel>
@@ -61,6 +63,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #ifdef MBVQ_HAVE_GL
 #include <QOpenGLWidget>
 #endif
@@ -68,9 +71,12 @@
 #include <QScrollArea>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSettings>
 #include <QSlider>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QWheelEvent>
 #include <QWindow>
 #include <algorithm>
 #include <atomic>
@@ -84,6 +90,8 @@
 #include <vector>
 #ifdef MBVQ_HAVE_RHI
 #include <QRhiWidget>
+
+#include "mbvq_rhi.h"
 #endif
 
 extern "C" {
@@ -92,14 +100,18 @@ extern "C" {
 #include "mb_status.h"
 #include "mbview.h"
 }
+#include "mbv_camera.h"
 #include "mbv_draw_batch.h"
 #include "mbv_ui.h"
 #include "mbvq.h"
 #include "mbvq_axes.h"
 #include "mbvq_bridge.h"
 #include "mbvq_dialogs.h"
+#include "mbvq_input.h"
 #include "mbvq_lists.h"
 #include "mbvq_profile.h"
+#include "mbvq_scale.h"
+#include "mbvq_settings.h"
 #include "mbvq_window.h"
 #include "mbview_qt_test_axes.h"
 
@@ -110,6 +122,7 @@ extern "C" bool mbview_qt_test_unprojected_position(size_t instance);
 extern "C" void mbview_qt_test_uncolor(size_t instance);
 extern "C" bool mbview_qt_test_colored(size_t instance);
 extern "C" double mbview_qt_test_overlay_value(size_t instance, int i, int j);
+extern "C" void mbview_qt_test_unequalize(size_t instance);
 
 namespace {
 
@@ -299,6 +312,324 @@ void click(QWidget *view, QPointF position) {
 void mouse(QWidget *view, QEvent::Type type, QPointF position, Qt::MouseButton button, Qt::MouseButtons buttons) {
   QMouseEvent event(type, position, view->mapToGlobal(position), button, buttons, Qt::NoModifier);
   QApplication::sendEvent(view, &event);
+}
+
+/* a turn of the mouse wheel by notches, positive away from the user */
+void wheel(QWidget *view, QPointF position, double notches, Qt::MouseButtons buttons = Qt::NoButton,
+           Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+  QWheelEvent event(position, view->mapToGlobal(position), QPoint(),
+                    QPoint(0, static_cast<int>(std::lround(120.0 * notches))), buttons, Qt::NoModifier, phase, false);
+  QApplication::sendEvent(view, &event);
+}
+
+/* The mouse wheel over the map view (mbvq::MapZoom): a notch enlarges the map
+   by a quarter about the centre of the view or, with that item of the Mouse
+   menu, about the place under the pointer, in 2D and in 3D and in every mouse
+   mode, up to its limits; and the pan of the 3D view, which holds a place under
+   the pointer. The null backend never plots, so the data are projected here as
+   a plot projects them; the view is set back afterwards. */
+void test_zoom(size_t instance, QWidget *window) {
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  mbview_getdataptr(0, instance, &data, &error);
+  QWidget *view = mbvq::map_view(instance);
+  if (data == nullptr || view == nullptr) {
+    check(false, "a map to zoom");
+    return;
+  }
+  QAction *to_center = mouse_action(window, QStringLiteral("Wheel: Zoom to Center"));
+  QAction *to_pointer = mouse_action(window, QStringLiteral("Wheel: Zoom to Pointer"));
+  const auto told = [window](const QString &text) {
+    for (const QLabel *label : window->findChildren<QLabel *>())
+      if (label->text().startsWith(QStringLiteral("Mouse Mode:")) && label->text().endsWith(text))
+        return true;
+    return false;
+  };
+  if (to_center == nullptr || to_pointer == nullptr) {
+    check(false, "the Mouse menu has both items of the wheel");
+    return;
+  }
+  const bool center_first = to_center->isChecked() && !to_pointer->isChecked() && told(QStringLiteral("\nWheel: Zoom to center"));
+  to_pointer->trigger();
+  check(center_first && !to_center->isChecked() && to_pointer->isChecked() && told(QStringLiteral("\nWheel: Zoom to pointer")),
+        "the wheel zooms to the centre at first, to the pointer with that item of the Mouse menu, and the label below the mouse "
+        "modes says which");
+  const double ratio = view->devicePixelRatioF();
+  const auto camera = [instance](double projection[16], double modelview[16]) { mbvq_c_camera(instance, projection, modelview); };
+  const auto field = [instance](int f) {
+    struct mbvq_controls controls;
+    mbvq_c_controls(instance, &controls);
+    return controls.field[f];
+  };
+  const auto pixel = [ratio](QPointF p) { return QPoint(static_cast<int>(std::lround(p.x() * ratio)), static_cast<int>(std::lround(p.y() * ratio))); };
+  /* the display coordinates of the terrain seen at a pixel, false for none */
+  const auto terrain_at = [instance, data](QPoint p, double display[3]) {
+    double xgrid, ygrid, zdata, xlon, ylat;
+    if (!mbvq_pick_cpu_terrain(instance, p.x(), data->height - 1 - p.y(), &xgrid, &ygrid, &zdata))
+      return false;
+    mbview_projectgrid2ll(instance, xgrid, ygrid, &xlon, &ylat);
+    mbview_projectll2display(instance, xlon, ylat, zdata, &display[0], &display[1], &display[2]);
+    return true;
+  };
+  const auto difference = [](const double a[16], const double b[16]) {
+    double largest = 0.0;
+    for (int k = 0; k < 16; k++)
+      largest = std::max(largest, std::fabs(a[k] - b[k]));
+    return largest;
+  };
+
+  /* no zoom before the first drawing */
+  mbview_qt_test_unproject(instance);
+  const double zoom = field(MBVQ_F_ZOOM2D);
+  const QPointF at(0.7 * view->width(), 0.3 * view->height());
+  wheel(view, at, 1.0);
+  check(field(MBVQ_F_ZOOM2D) == zoom, "the wheel does nothing before the first drawing");
+  check(mbview_qt_test_project(instance), "the data projected");
+
+  /* ---- 2D: the display place under the pointer */
+  const auto place = [&](QPointF p) {
+    double projection[16], modelview[16];
+    camera(projection, modelview);
+    return QPointF((2.0 * (pixel(p).x() + 0.5) / data->width - 1.0) / projection[0] - modelview[12],
+                   (1.0 - 2.0 * (pixel(p).y() + 0.5) / data->height) / projection[5] - modelview[13]);
+  };
+  double projection0[16], modelview0[16], projection[16], modelview[16];
+  camera(projection0, modelview0);
+  const QPointF before = place(at);
+  mbvq_c_set_mouse_mode(instance, MBV_MOUSE_AREA);
+  wheel(view, at, 1.0);
+  QPointF after = place(at);
+  check(std::fabs(field(MBVQ_F_ZOOM2D) / zoom - 1.25) < 1.0e-6 && std::fabs(after.x() - before.x()) < 1.0e-6 &&
+            std::fabs(after.y() - before.y()) < 1.0e-6 && std::fabs(before.x()) > 0.1 && std::fabs(before.y()) > 0.1,
+        "2D: a notch of the wheel enlarges the map by 1.25 about the place under the pointer, in another mouse mode too");
+  mbvq_c_set_mouse_mode(instance, MBV_MOUSE_MOVE);
+  for (int k = 0; k < 8; k++)
+    wheel(view, at, -0.125);
+  camera(projection, modelview);
+  check(difference(projection, projection0) < 1.0e-6 && difference(modelview, modelview0) < 1.0e-6,
+        "eight small steps back, as of a trackpad, are a notch: the view of before");
+#ifndef QT_NO_GESTURES
+  {
+    QNativeGestureEvent pinch(Qt::ZoomNativeGesture, QPointingDevice::primaryPointingDevice(), 2, at, at,
+                              view->mapToGlobal(at), 0.25, QPointF());
+    QApplication::sendEvent(view, &pinch);
+    after = place(at);
+    check(std::fabs(field(MBVQ_F_ZOOM2D) / zoom - 1.25) < 1.0e-6 && std::fabs(after.x() - before.x()) < 1.0e-6 &&
+              std::fabs(after.y() - before.y()) < 1.0e-6,
+          "a pinch that spreads the fingers by a quarter zooms as a notch");
+    wheel(view, at, -1.0);
+  }
+#endif
+  const double still = field(MBVQ_F_ZOOM2D);
+  wheel(view, at, 1.0, Qt::MiddleButton);
+  wheel(view, at, 1.0, Qt::NoButton, Qt::ScrollMomentum);
+  QWheelEvent sideways(at, view->mapToGlobal(at), QPoint(), QPoint(120, 0), Qt::NoButton, Qt::NoModifier,
+                       Qt::NoScrollPhase, false);
+  QApplication::sendEvent(view, &sideways);
+  check(field(MBVQ_F_ZOOM2D) == still && sideways.isAccepted(),
+        "no zoom with a mouse button down, after the fingers left a trackpad, or sideways");
+  wheel(view, at, 100.0);
+  const double most = field(MBVQ_F_ZOOM2D);
+  wheel(view, at, 1.0);
+  const double most_again = field(MBVQ_F_ZOOM2D);
+  wheel(view, at, -200.0);
+  const double least = field(MBVQ_F_ZOOM2D);
+  wheel(view, at, -1.0);
+  check(std::fabs(most - 10000.0) < 1.0e-2 && most_again == most && std::fabs(least - 0.1) < 1.0e-6 &&
+            field(MBVQ_F_ZOOM2D) == least,
+        "the zoom ends at " + std::to_string(most) + " and " + std::to_string(least));
+
+  /* a zoom typed in beyond the limit stays until the wheel turns back */
+  const auto type2d = [instance](const char *x, const char *y, const char *size) {
+    const char *text[MBVQ_FIELDS];
+    std::fill(text, text + MBVQ_FIELDS, "0");
+    text[MBVQ_F_OFFSET2DX] = x;
+    text[MBVQ_F_OFFSET2DY] = y;
+    text[MBVQ_F_ZOOM2D] = size;
+    const int toggle[MBVQ_TOGGLES] = {};
+    mbvq_c_apply(instance, MBVQ_DIALOG_VIEW2D, text, toggle);
+  };
+  type2d("0.0", "0.0", "50000");
+  wheel(view, at, 1.0);
+  const double beyond = field(MBVQ_F_ZOOM2D);
+  wheel(view, at, -1.0);
+  check(beyond == 50000.0 && std::fabs(field(MBVQ_F_ZOOM2D) - 40000.0) < 1.0,
+        "a zoom of 50000 set in the 2D Controls dialog stays until the wheel turns back");
+
+  /* the 2D Controls dialog shows the values while it is open */
+  auto *map = window->findChild<mbvq::MapWidget *>();
+  if (map != nullptr) {
+    type2d("0.0", "0.0", "2.0");
+    map->dialogs()->show_dialog(MBVQ_DIALOG_VIEW2D);
+    wheel(view, at, 1.0);
+    const QString size = map->dialogs()->field(MBVQ_F_ZOOM2D)->text(), offset = map->dialogs()->field(MBVQ_F_OFFSET2DX)->text();
+    check(size == QStringLiteral("2.5") && offset == QString::asprintf("%g", field(MBVQ_F_OFFSET2DX)) && offset != QStringLiteral("0"),
+          "the open 2D Controls dialog shows the new zoom " + size.toStdString() + " and offset " + offset.toStdString());
+    for (QDialog *dialog : window->findChildren<QDialog *>())
+      dialog->close();
+  }
+  /* about the centre: the pan stays as it is */
+  type2d("0.25", "-0.5", "2.0");
+  to_center->trigger();
+  wheel(view, at, 1.0);
+  check(std::fabs(field(MBVQ_F_ZOOM2D) - 2.5) < 1.0e-6 && field(MBVQ_F_OFFSET2DX) == 0.25 && field(MBVQ_F_OFFSET2DY) == -0.5,
+        "2D: zoomed to the centre, the map is enlarged where it is, wherever the pointer is");
+  to_pointer->trigger();
+  type2d("0.0", "0.0", "1.0");
+
+  /* ---- 3D, the model and the view turned: where a place of the display is
+     seen (pixels from the top left) and how far it is from the eye */
+  const int display_mode = data->display_mode;
+  const double angles[] = {data->modelelevation3d, data->modelazimuth3d, data->viewelevation3d, data->viewazimuth3d};
+  data->display_mode = MBV_DISPLAY_3D;
+  data->modelelevation3d = 40.0;
+  data->modelazimuth3d = 30.0;
+  data->viewelevation3d = 80.0;
+  data->viewazimuth3d = 10.0;
+  const auto seen = [&](const double place3d[3], double *distance) {
+    camera(projection, modelview);
+    const int viewport[4] = {0, 0, data->width, data->height};
+    double x = 0.0, y = 0.0, z = 0.0;
+    mbv_camera_project(modelview, projection, viewport, place3d[0], place3d[1], place3d[2], &x, &y, &z);
+    *distance = -(modelview[2] * place3d[0] + modelview[6] * place3d[1] + modelview[10] * place3d[2] + modelview[14]);
+    return QPointF(x, data->height - y);
+  };
+  const QPointF on(0.4 * view->width(), 0.7 * view->height());
+  double terrain[3] = {}, distance0 = 0.0, distance1 = 0.0;
+  bool found = terrain_at(pixel(on), terrain);
+  const QPointF seen0 = seen(terrain, &distance0);
+  camera(projection0, modelview0);
+  wheel(view, on, 1.0);
+  const QPointF seen1 = seen(terrain, &distance1);
+  check(found && std::fabs(distance0 / distance1 - 1.25) < 1.0e-3 && std::hypot(seen1.x() - seen0.x(), seen1.y() - seen0.y()) < 1.0,
+        "3D: a notch brings the terrain under the pointer 1.25 times nearer (from " + std::to_string(distance0) + " to " +
+            std::to_string(distance1) + ") and leaves it there (moved by " +
+            std::to_string(std::hypot(seen1.x() - seen0.x(), seen1.y() - seen0.y())) + " pixels)");
+  for (int k = 0; k < 4; k++)
+    wheel(view, on, 1.0);
+  for (int k = 0; k < 5; k++)
+    wheel(view, on, -1.0);
+  camera(projection, modelview);
+  check(difference(modelview, modelview0) < 1.0e-5, "five notches back and forth give the view of before");
+  for (int k = 0; k < 60; k++)
+    wheel(view, on, 1.0);
+  seen(terrain, &distance1);
+  camera(projection0, modelview0);
+  wheel(view, on, 1.0);
+  camera(projection, modelview);
+  check(std::fabs(distance1 - 0.06) < 0.005 && difference(modelview, modelview0) == 0.0,
+        "the zoom ends before the terrain passes the eye (distance " + std::to_string(distance1) + ")");
+  for (int k = 0; k < 80; k++)
+    wheel(view, on, -1.0);
+  const double farthest = 10.0 * 8.64 * data->height / data->width;
+  seen(terrain, &distance1);
+  check(std::fabs(distance1 / farthest - 1.0) < 1.0e-2, "and at a distance of " + std::to_string(distance1));
+
+  /* about the centre: what is seen there comes nearer and stays there */
+  const auto turn = [&](double viewelevation, double viewazimuth) {
+    spin(300);
+    mbvq_c_resetview(instance);
+    data->display_mode = MBV_DISPLAY_3D;
+    data->modelelevation3d = 40.0;
+    data->modelazimuth3d = 30.0;
+    data->viewelevation3d = viewelevation;
+    data->viewazimuth3d = viewazimuth;
+  };
+  turn(80.0, 10.0);
+  to_center->trigger();
+  const bool middle = terrain_at(QPoint(data->width / 2, data->height / 2), terrain);
+  const QPointF center0 = seen(terrain, &distance0);
+  wheel(view, on, 1.0);
+  const QPointF center1 = seen(terrain, &distance1);
+  check(middle && std::fabs(distance0 / distance1 - 1.25) < 1.0e-3 && std::hypot(center1.x() - center0.x(), center1.y() - center0.y()) < 1.0,
+        "3D: zoomed to the centre, the terrain there comes 1.25 times nearer and stays there (moved by " +
+            std::to_string(std::hypot(center1.x() - center0.x(), center1.y() - center0.y())) + " pixels)");
+  to_pointer->trigger();
+
+  /* ---- the pan of the 3D view: the place the middle button was pressed on
+     follows the pointer, in a new view and zoomed in, however the view is
+     turned; the most it was off it, in pixels, and how far it is from the eye */
+  const auto pan = [&](QPointF from, QPointF to, double *before_pan, double *after_pan) {
+    double held[3] = {}, off = 0.0;
+    if (!terrain_at(pixel(from), held))
+      return 1.0e9;
+    const QPointF start = seen(held, before_pan);
+    mouse(view, QEvent::MouseButtonPress, from, Qt::MiddleButton, Qt::MiddleButton);
+    for (int k = 1; k <= 5; k++) {
+      const QPointF now = from + (to - from) * (k / 5.0);
+      mouse(view, QEvent::MouseMove, now, Qt::NoButton, Qt::MiddleButton);
+      const QPoint way = pixel(now) - pixel(from);
+      const QPointF moved = seen(held, after_pan) - start;
+      off = std::max(off, std::hypot(moved.x() - way.x(), moved.y() - way.y()));
+    }
+    mouse(view, QEvent::MouseButtonRelease, to, Qt::MiddleButton, Qt::NoButton);
+    return off;
+  };
+  const QPointF away(0.25 * view->width(), 0.45 * view->height());
+  std::string distances;
+  double most_off = 0.0, change = 0.0;
+  for (const double azimuth : {0.0, 10.0})
+    for (const int notches : {0, 5, 10}) {
+      turn(azimuth == 0.0 ? 90.0 : 80.0, azimuth);
+      for (int k = 0; k < notches; k++)
+        wheel(view, on, 1.0);
+      const double zoom3d = field(MBVQ_F_MODEL_3DZOOM);
+      most_off = std::max(most_off, pan(on, away, &distance0, &distance1));
+      change = std::max(change, std::fabs(distance1 / distance0 - 1.0));
+      if (azimuth == 0.0)
+        change = std::max(change, std::fabs(field(MBVQ_F_MODEL_3DZOOM) - zoom3d));
+      distances += (distances.empty() ? "" : ", ") + std::to_string(distance0);
+    }
+  check(most_off < 0.5 && change < 1.0e-4,
+        "3D: a pan holds the terrain under the pointer (at most " + std::to_string(most_off) + " pixels off) at its distance (" +
+            distances + ")");
+  /* beside the terrain it follows the pointer about as fast; and the wheel,
+     the pan and the drag that zooms leave each other alone */
+  turn(90.0, 0.0);
+  const QPointF beside(3.0, view->height() - 3.0);
+  double none[3];
+  const bool background = !terrain_at(pixel(beside), none);
+  found &= terrain_at(pixel(on), terrain);
+  const QPointF beside0 = seen(terrain, &distance0);
+  mouse(view, QEvent::MouseButtonPress, beside, Qt::MiddleButton, Qt::MiddleButton);
+  mouse(view, QEvent::MouseMove, beside + QPointF(60.0, -40.0), Qt::NoButton, Qt::MiddleButton);
+  mouse(view, QEvent::MouseButtonRelease, beside + QPointF(60.0, -40.0), Qt::MiddleButton, Qt::NoButton);
+  const QPointF way = (seen(terrain, &distance1) - beside0) / ratio;
+  check(background && found && way.x() > 30.0 && way.x() < 120.0 && way.y() < -20.0 && way.y() > -80.0,
+        "beside the terrain a pan by 60 and -40 pixels moves it by " + std::to_string(way.x()) + " and " + std::to_string(way.y()));
+  const double zoom_before = field(MBVQ_F_MODEL_3DZOOM), x_before = field(MBVQ_F_OFFSET3DX);
+  mouse(view, QEvent::MouseButtonPress, on, Qt::RightButton, Qt::RightButton);
+  mouse(view, QEvent::MouseMove, on - QPointF(30.0, 0.1 * view->height()), Qt::NoButton, Qt::RightButton);
+  mouse(view, QEvent::MouseButtonRelease, on - QPointF(30.0, 0.1 * view->height()), Qt::RightButton, Qt::NoButton);
+  check(field(MBVQ_F_MODEL_3DZOOM) > zoom_before && field(MBVQ_F_OFFSET3DX) == x_before, "the drag that zooms still does, and pans nothing");
+
+  /* where the pixel shows no terrain a step is in proportion to the distances
+     of the terrain in view */
+  turn(90.0, 0.0);
+  double nearest = 1.0e9, farthest_node = 0.0;
+  camera(projection0, modelview0);
+  for (int k = 0; k < data->primary_nxy; k++) {
+    const double d = -(modelview0[2] * data->primary_x[k] + modelview0[6] * data->primary_y[k] +
+                       modelview0[10] * data->primary_z[k] + modelview0[14]);
+    nearest = std::min(nearest, d);
+    farthest_node = std::max(farthest_node, d);
+  }
+  wheel(view, beside, 1.0);
+  camera(projection, modelview);
+  const double step = 5.0 * (modelview[14] - modelview0[14]);
+  check(background && nearest > 1.0 && step > nearest && step < farthest_node,
+        "beside the terrain a notch is that of a place at a distance of " + std::to_string(step) + ", between the nearest (" +
+            std::to_string(nearest) + ") and the farthest terrain (" + std::to_string(farthest_node) + ")");
+
+  spin(300);
+  mbvq_c_resetview(instance);
+  data->display_mode = display_mode;
+  data->modelelevation3d = angles[0];
+  data->modelazimuth3d = angles[1];
+  data->viewelevation3d = angles[2];
+  data->viewazimuth3d = angles[3];
+  mbview_qt_test_unproject(instance);
+  to_center->trigger();
 }
 
 /* The axes and north arrow over the map view (mbvq_axes.h): the View menu
@@ -570,6 +901,511 @@ void test_axes(size_t instance, QWidget *window) {
   check(!item->isChecked() && !painter->shown(), "the axes hidden again");
 }
 
+/* an item of View > Color Scale */
+QAction *scale_action(QWidget *window, const char *text) {
+  for (QAction *action : window->findChildren<QAction *>())
+    if (action->menu() != nullptr && action->text() == QStringLiteral("Color Scale"))
+      for (QAction *item : action->menu()->actions()) {
+        if (item->text() == QLatin1String(text))
+          return item;
+        if (item->menu() != nullptr)
+          for (QAction *size : item->menu()->actions())
+            if (size->text() == QLatin1String(text))
+              return size;
+      }
+  return nullptr;
+}
+
+/* where a map's view of pixels in size shows its colour scale */
+QRect scale_place(size_t instance, QSize pixels, double ratio, const mbvq::ScalePlace &place, bool axes) {
+  struct mbvq_scale scale;
+  if (!mbvq_c_scale(instance, &scale))
+    return QRect();
+  return mbvq::scale_rect(pixels, mbvq::scale_picture(scale, pixels, ratio, place).size(), ratio, place, axes);
+}
+
+/* the step of a colour scale that a value lies in */
+int scale_step(const struct mbvq_scale &scale, double value) {
+  int k = 0;
+  while (k < MBVQ_SCALE_STEPS - 1 && value > scale.value[k + 1])
+    k++;
+  return k;
+}
+
+/* The colour scale over the map view (mbvq_scale.h): its items in the View
+   menu, not shown by default in the library; its colours against those the core
+   gives the nodes, for every colour table in both directions, with and without
+   histogram equalization, on land and at sea and for the slope; the values
+   beside it; its sizes; and its picture in the view, upright and lying in every
+   corner, made again only when it changes. */
+void test_scale(size_t instance, QWidget *window) {
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  mbview_getdataptr(0, instance, &data, &error);
+  QWidget *view = mbvq::map_view(instance);
+  mbvq::ScalePainter *painter = view != nullptr ? mbvq::view_scale(view) : nullptr;
+  QAction *item = scale_action(window, "Show");
+  QAction *upright = scale_action(window, "Vertical"), *lying = scale_action(window, "Horizontal");
+  QAction *right = scale_action(window, "Upper Right"), *whole = scale_action(window, "100%");
+  check(data != nullptr && painter != nullptr && item != nullptr && item->isCheckable() && !item->isChecked() &&
+            !painter->shown() && !mbvq::map_settings().scale_shown && mbvq::view_scale(window) == nullptr && upright != nullptr &&
+            lying != nullptr && right != nullptr && whole != nullptr && scale_action(window, "50%") != nullptr &&
+            scale_action(window, "200%") != nullptr && upright->isChecked() && right->isChecked() && whole->isChecked(),
+        "the map view has a colour scale, not shown by default, and View > Color Scale to show, place and size it: upright at the "
+        "upper right with 100% at first");
+  if (data == nullptr || painter == nullptr || item == nullptr || upright == nullptr || lying == nullptr || right == nullptr ||
+      whole == nullptr)
+    return;
+
+  /* ---- the colours against the nodes': the grid moved up to lie about sea
+     level, without shading */
+  const std::vector<float> values(data->primary_data, data->primary_data + data->primary_nxy);
+  const int grid_mode = data->grid_mode, shade = data->primary_shade_mode, slope_shade = data->slope_shade_mode;
+  const int table = data->primary_colortable, table_mode = data->primary_colortable_mode;
+  const int slope_table = data->slope_colortable, slope_table_mode = data->slope_colortable_mode;
+  const double lowest = data->primary_colortable_min, highest = data->primary_colortable_max;
+  const double slope_highest = data->slope_colortable_max;
+  double low = 1.0e9, high = -1.0e9;
+  for (int k = 0; k < data->primary_nxy; k++) {
+    data->primary_data[k] += 900.0f;
+    low = std::min(low, static_cast<double>(data->primary_data[k]));
+    high = std::max(high, static_cast<double>(data->primary_data[k]));
+  }
+  mbvq_c_view(instance, MBVQ_VIEW_SHADE_NONE, true);
+  const auto prepare = [&]() {
+    mbview_qt_test_uncolor(instance);
+    return mbview_prepare_nodes(0, instance, 0, data->primary_n_columns - 1, 0, data->primary_n_rows - 1, 1, &error) == MB_SUCCESS;
+  };
+  struct mbvq_scale scale;
+  int checked = 0, wrong = 0, uneven = 0;
+  bool ends = true, labels = true;
+  double worst = 0.0;
+  std::string failed;
+  for (const int mode : {MBV_GRID_VIEW_PRIMARY, MBV_GRID_VIEW_PRIMARYSLOPE})
+    for (int histogram = 0; histogram < 2; histogram++)
+      for (int colors = MBV_COLORTABLE_HAXBY; colors <= MBV_COLORTABLE_SEALEVEL2; colors++)
+        for (const int direction : {MBV_COLORTABLE_NORMAL, MBV_COLORTABLE_REVERSED}) {
+          data->grid_mode = mode;
+          data->primary_colortable = data->slope_colortable = colors;
+          data->primary_colortable_mode = data->slope_colortable_mode = direction;
+          data->primary_histogram = data->primaryslope_histogram = histogram != 0;
+          data->primary_colortable_min = low;
+          data->primary_colortable_max = high;
+          data->slope_colortable_max = 0.05;
+          mbview_qt_test_unequalize(instance);
+          /* no scale of an equalization that is not made */
+          const bool early = mbvq_c_scale(instance, &scale);
+          const bool ready = prepare() && mbvq_c_scale(instance, &scale);
+          ends = ends && ready && early == (histogram == 0) && scale.equalized == (histogram != 0) &&
+                 scale.value[0] == (mode == MBV_GRID_VIEW_PRIMARY ? low : 0.0) &&
+                 scale.value[MBVQ_SCALE_STEPS] == (mode == MBV_GRID_VIEW_PRIMARY ? high : 0.05) &&
+                 std::is_sorted(std::begin(scale.value), std::end(scale.value));
+          labels = labels && std::string(scale.label) == (mode == MBV_GRID_VIEW_PRIMARY ? "Topography (m)" : "Slope (m/m)");
+          int bad = 0, lower_half = 0, within = 0;
+          for (int k = 0; k < data->primary_nxy; k++) {
+            const double value = mode == MBV_GRID_VIEW_PRIMARY ? data->primary_data[k]
+                                                               : std::hypot(data->primary_dzdx[k], data->primary_dzdy[k]);
+            const unsigned char *expected = nullptr;
+            if (value > scale.value[0] && value < scale.value[MBVQ_SCALE_STEPS]) {
+              const int step = scale_step(scale, value);
+              expected = scale.color[step];
+              within++;
+              lower_half += step < MBVQ_SCALE_STEPS / 2;
+            }
+            else if (value > scale.value[MBVQ_SCALE_STEPS] && scale.above)
+              expected = scale.above_color;
+            if (expected == nullptr)
+              continue;
+            checked++;
+            const auto differ = [data, k](const unsigned char color[3]) {
+              return std::max({std::fabs(255.0 * data->primary_r[k] - color[0]), std::fabs(255.0 * data->primary_g[k] - color[1]),
+                               std::fabs(255.0 * data->primary_b[k] - color[2])});
+            };
+            double difference = differ(expected);
+            /* the tables that change at sea level do so within a step */
+            const int step = scale_step(scale, value);
+            if (colors >= MBV_COLORTABLE_SEALEVEL1 && scale.value[step] < 0.0 && scale.value[step + 1] > 0.0)
+              difference = std::min({difference, differ(scale.color[step - 1]), differ(scale.color[step + 1])});
+            worst = std::max(worst, difference);
+            bad += difference > 8.0;
+          }
+          /* with equalization half of the values lie below the middle of the
+             bar (the tables that change at sea level equalize land and sea
+             each on their own) */
+          if (histogram && colors < MBV_COLORTABLE_SEALEVEL1 && std::abs(2 * lower_half - within) > within / 10)
+            uneven++;
+          if (bad > 0 && failed.empty())
+            failed = " (grid mode " + std::to_string(mode) + ", table " + std::to_string(colors) + ", direction " +
+                     std::to_string(direction) + ", equalization " + std::to_string(histogram) + ": " + std::to_string(bad) + " nodes)";
+          wrong += bad;
+        }
+  check(ends && labels, "the scale goes from the lower to the upper end of the colour range, rising, with the grid's name; "
+                        "none before the equalization is made");
+  check(checked > 1000000 && wrong == 0,
+        "the scale's colours are those of the nodes: " + std::to_string(checked) + " colours of 56 settings, at most " +
+            std::to_string(worst) + " of 255 off" + failed);
+  check(uneven == 0, "with equalization half of the values lie below the middle of the scale");
+  check(scale.above == false && [&] {
+    /* slopes beyond the range are blue or red with the other tables */
+    data->slope_colortable = MBV_COLORTABLE_HAXBY;
+    data->slope_colortable_mode = MBV_COLORTABLE_NORMAL;
+    prepare();
+    const bool blue = mbvq_c_scale(instance, &scale) && scale.above && !scale.below && scale.above_color[0] == 0 &&
+                      scale.above_color[1] == 0 && scale.above_color[2] == 255;
+    data->slope_colortable_mode = MBV_COLORTABLE_REVERSED;
+    prepare();
+    return blue && mbvq_c_scale(instance, &scale) && scale.above && !scale.below && scale.above_color[0] == 255 &&
+           scale.above_color[1] == 0 && scale.above_color[2] == 0;
+  }(), "slopes steeper than the range have their own colour at the scale's end where the map gives them one");
+  data->grid_mode = MBV_GRID_VIEW_PRIMARY;
+  data->primary_histogram = data->primaryslope_histogram = false;
+  data->primary_colortable_max = data->primary_colortable_min;
+  check(!mbvq_c_scale(instance, &scale), "no scale of an empty colour range");
+
+  /* everything as before */
+  std::copy(values.begin(), values.end(), data->primary_data);
+  data->grid_mode = grid_mode;
+  data->primary_colortable = table;
+  data->primary_colortable_mode = table_mode;
+  data->slope_colortable = slope_table;
+  data->slope_colortable_mode = slope_table_mode;
+  data->primary_colortable_min = lowest;
+  data->primary_colortable_max = highest;
+  data->slope_colortable_max = slope_highest;
+  mbview_qt_test_unequalize(instance);
+
+  /* ---- the values beside the bar */
+  const auto range = [](double from, double to, bool equalized) {
+    struct mbvq_scale made = {};
+    made.equalized = equalized;
+    /* equalized: most values near the lower end */
+    for (int i = 0; i <= MBVQ_SCALE_STEPS; i++) {
+      const double at = static_cast<double>(i) / MBVQ_SCALE_STEPS;
+      made.value[i] = i == MBVQ_SCALE_STEPS ? to : from + (to - from) * (equalized ? std::pow(at, 6.0) : at);
+    }
+    return made;
+  };
+  const auto texts = [&range](double from, double to, bool equalized) {
+    const struct mbvq_scale made = range(from, to, equalized);
+    mbvq::ScaleLayout layout;
+    std::string all;
+    if (!mbvq::scale_layout(made, QSizeF(800.0, 600.0), mbvq::ScalePlace(), &layout))
+      return std::string("no room");
+    double last = 0.0;
+    for (size_t i = 0; i < layout.ticks.size(); i++) {
+      const mbvq::ScaleTick &tick = layout.ticks[i];
+      if (i > 1 && (tick.place - last) * layout.bar.height() < 12.0)
+        all += "(too near)";
+      last = i > 1 ? tick.place : 0.0;
+      all += (all.empty() ? "" : " ") + tick.text.toStdString();
+      /* the place is that of the value written */
+      if (i > 1 && std::fabs(made.value[static_cast<int>(std::lround(tick.place * MBVQ_SCALE_STEPS))] - tick.text.toDouble()) >
+                       0.02 * (to - from))
+        all += "(misplaced)";
+    }
+    return all;
+  };
+  /* round values near an end have no room, whatever the font: -5000 and -0.03 */
+  const std::string deep = texts(-5040.25, -1360.97, false), slope = texts(0.0, 0.5, false), sea = texts(-35.0, 120.0, false),
+                    small = texts(-0.0312, 0.0148, false), even = texts(-5240.25, -1360.97, true);
+  check(deep == "-5040 -1361 -4000 -3000 -2000" && slope == "0 0.5 0.1 0.2 0.3 0.4" && sea == "-35 120 0 50 100" &&
+            small == "-0.0312 0.0148 -0.02 -0.01 0 0.01",
+        "round values between the two ends: " + deep + "; " + slope + "; " + sea + "; " + small);
+  check(even == "-5240 -1361 -5235 -5200 -4800 -4000", "with equalization rounded as the values around them allow: " + even);
+  /* under a lying bar the texts stand beside each other, all within the
+     panel, in every size */
+  {
+    std::string all;
+    int crowded = 0;
+    for (const int percent : mbvq::kScaleSizes)
+      for (const auto &ends : std::vector<std::pair<double, double>>{
+               {-5040.25, -1360.97}, {0.0, 0.5}, {-35.0, 120.0}, {-0.0312, 0.0148}, {-10923.4, 8848.9}, {-3.0e-5, 2.0e8}})
+        for (const bool equalized : {false, true})
+          for (const double width : {460.0, 640.0, 1200.0}) {
+            struct mbvq_scale made = range(ends.first, ends.second, equalized);
+            made.above = made.below = equalized;
+            std::snprintf(made.label, sizeof(made.label), "Standard Deviation of the Soundings");
+            mbvq::ScaleLayout layout;
+            if (!mbvq::scale_layout(made, QSizeF(width, 600.0), {true, mbvq::ScaleCorner::UpperRight, percent}, &layout) ||
+                layout.percent != percent) {
+              crowded++;
+              continue;
+            }
+            QFont font;
+            font.setPixelSize(percent == 50 ? 8 : percent == 100 ? 11 : 22);
+            const QFontMetricsF metrics(font);
+            const double least = 3.0 * font.pixelSize() / 11.0;
+            std::vector<mbvq::ScaleTick> ticks = layout.ticks;
+            std::sort(ticks.begin(), ticks.end(), [](const mbvq::ScaleTick &a, const mbvq::ScaleTick &b) { return a.place < b.place; });
+            double edge = 0.0;
+            for (const mbvq::ScaleTick &tick : ticks) {
+              const double middle = layout.bar.left() + tick.place * layout.bar.width(), half = 0.5 * metrics.horizontalAdvance(tick.text);
+              crowded += middle - half < edge + least;
+              edge = middle + half;
+              if (width == 1200.0 && !equalized && percent == 100)
+                all += (all.empty() ? "" : " ") + tick.text.toStdString();
+            }
+            crowded += edge + least > layout.panel.width();
+            crowded += equalized && layout.bar.left() + QFontMetricsF([&font] { QFont bold(font); bold.setWeight(QFont::DemiBold); return bold; }())
+                                                                .horizontalAdvance(layout.title) + least > layout.note_left;
+          }
+    check(crowded == 0, "under a lying bar the values have room beside each other: " + all);
+  }
+
+  /* ---- the picture in the view */
+  const auto picture = [view]() {
+    QImage image(view->size() * view->devicePixelRatioF(), QImage::Format_ARGB32);
+    image.setDevicePixelRatio(view->devicePixelRatioF());
+    image.fill(Qt::white);
+    view->render(&image);
+    image.setDevicePixelRatio(1.0);
+    return image;
+  };
+  mbvq_c_view(instance, MBVQ_VIEW_SHADE_NONE, true);
+  const QImage without = picture();
+  item->trigger();
+  check(item->isChecked() && painter->shown() && painter->pictures() == 0, "Show shows it");
+  const QImage with = picture();
+  const double ratio = view->devicePixelRatioF();
+  const QRect at = scale_place(instance, with.size(), ratio, painter->place(), false);
+  const int made = painter->pictures();
+  picture();
+  mbvq_c_view(instance, MBVQ_VIEW_SHADE_SLOPE, true);
+  picture();
+  const int kept = painter->pictures();
+  mbvq_c_view(instance, MBVQ_VIEW_COLORTABLE_BRIGHT, true);
+  const QImage bright = picture();
+  check(made == 1 && kept == 1 && painter->pictures() == 2 && bright.copy(at) != with.copy(at),
+        "its picture is made once, not again for another shading, and again for another colour table");
+  struct mbvq_scale again;
+  mbvq_c_scale(instance, &again);
+  const auto fits = [&](int width, int height, bool horizontal) {
+    return !mbvq::scale_picture(again, QSize(static_cast<int>(width * ratio), static_cast<int>(height * ratio)), ratio, {horizontal}).isNull();
+  };
+  check(!fits(150, 400, false) && !fits(400, 80, false) && fits(300, 200, false) && !fits(100, 400, true) && !fits(400, 90, true) &&
+            fits(300, 200, true),
+        "a view too narrow or too low for it draws none");
+  /* its sizes: the bar half or twice as long and wide, the letters no smaller
+     than 8 pixels; in a view without room for a size the next smaller one, and
+     the bar no longer than the view has room for */
+  {
+    const auto layout_in = [&again](double width, double height, bool horizontal, int percent) {
+      mbvq::ScaleLayout layout;
+      if (!mbvq::scale_layout(again, QSizeF(width, height), {horizontal, mbvq::ScaleCorner::UpperRight, percent}, &layout))
+        layout.percent = 0;
+      return layout;
+    };
+    bool grow = true;
+    std::string sizes;
+    for (const bool horizontal : {false, true}) {
+      const mbvq::ScaleLayout half = layout_in(1000, 700, horizontal, 50), full = layout_in(1000, 700, horizontal, 100),
+                              twice = layout_in(1000, 700, horizontal, 200);
+      grow = grow && half.percent == 50 && full.percent == 100 && twice.percent == 200 && half.bar.size() * 2.0 == full.bar.size() &&
+             twice.bar.size() == full.bar.size() * 2.0 && half.panel.width() < 0.85 * full.panel.width() &&
+             half.panel.height() < 0.85 * full.panel.height() && twice.panel.width() > 1.6 * full.panel.width() &&
+             twice.panel.height() > 1.9 * full.panel.height();
+      for (const mbvq::ScaleLayout &layout : {half, full, twice})
+        sizes += (sizes.empty() ? "" : ", ") + std::to_string(static_cast<int>(layout.panel.width())) + " x " +
+                 std::to_string(static_cast<int>(layout.panel.height()));
+    }
+    check(grow, "50% and 200% make it half and twice as large: " + sizes);
+    const mbvq::ScaleLayout low = layout_in(1000, 460, false, 200);
+    check(layout_in(330, 600, false, 200).percent == 100 && layout_in(215, 600, false, 200).percent == 50 &&
+              layout_in(215, 600, false, 100).percent == 50 && layout_in(150, 600, false, 200).percent == 0 &&
+              layout_in(1000, 240, true, 200).percent == 100 && layout_in(1000, 130, true, 200).percent == 50 &&
+              layout_in(1000, 90, true, 200).percent == 0 && low.percent == 200 && low.panel.height() <= 444.0 && low.panel.height() > 442.0,
+          "a view without room for a size gets the next smaller one, and a low one a shorter bar (" +
+              std::to_string(static_cast<int>(low.bar.height())) + " of 414)");
+  }
+  /* views larger than those where the bar has its greatest length */
+  {
+    std::string sizes;
+    bool kept_all = true;
+    for (const bool horizontal : {false, true}) {
+      (horizontal ? lying : upright)->trigger();
+      const int before = painter->pictures();
+      const QImage first = painter->picture(QSize(800, 600), 1.0, false);
+      const QImage larger = painter->picture(QSize(1200, 900), 1.0, false), smaller = painter->picture(QSize(760, 540), 1.0, false);
+      const QImage none = painter->picture(horizontal ? QSize(800, 60) : QSize(60, 600), 1.0, false);
+      const QImage again_there = painter->picture(QSize(800, 600), 1.0, false);
+      const int once = painter->pictures() - before;
+      const QImage shorter = painter->picture(QSize(500, 400), 1.0, false);
+      kept_all = kept_all && !first.isNull() && first.cacheKey() == larger.cacheKey() && first.cacheKey() == smaller.cacheKey() &&
+                 none.isNull() && first.cacheKey() == again_there.cacheKey() && once == 1 && !shorter.isNull() &&
+                 shorter.size() != first.size() && painter->pictures() == before + 2;
+      sizes += (sizes.empty() ? "" : "; ") + std::to_string(first.width()) + " x " + std::to_string(first.height()) + ", in a small view " +
+               std::to_string(shorter.width()) + " x " + std::to_string(shorter.height());
+    }
+    upright->trigger();
+    check(kept_all, "a view of another size takes the same picture while its bar keeps its length: " + sizes);
+    /* other colours while the view has no room */
+    const QImage first = painter->picture(QSize(800, 600), 1.0, false);
+    const bool none = painter->picture(QSize(60, 60), 1.0, false).isNull();
+    mbvq_c_view(instance, MBVQ_VIEW_COLORTABLE_GRAY, true);
+    const bool still_none = painter->picture(QSize(60, 60), 1.0, false).isNull();
+    const QImage gray = painter->picture(QSize(800, 600), 1.0, false);
+    mbvq_c_view(instance, MBVQ_VIEW_COLORTABLE_BRIGHT, true);
+    check(none && still_none && gray.size() == first.size() && gray != first && painter->picture(QSize(800, 600), 1.0, false) == first,
+          "a view that had no room while the colours changed shows the new ones when it has");
+  }
+
+  /* every corner, upright and lying, in every size, with the axes and without
+     them: in that corner of the view, not over the axes, its colours in order
+     along the bar, and nothing changed beside it; chosen while it is hidden, a
+     corner shows it */
+  {
+    mbvq::AxesPainter *axes = mbvq::view_axes(view);
+    const bool axes_before = axes->shown();
+    const QImage map[2] = {[&] { axes->set_shown(false); painter->set_shown(false); return picture(); }(),
+                           [&] { axes->set_shown(true); return picture(); }()};
+    std::string places;
+    bool right_items = true;
+    long beside = 0, off = 0, steps = 0;
+    int misplaced = 0;
+    for (const int percent : mbvq::kScaleSizes)
+      for (const bool horizontal : {false, true})
+        for (const bool upper : {true, false})
+          for (const bool on_right : {false, true}) {
+            item->trigger();
+            if (item->isChecked())
+              item->trigger();
+            QAction *size = scale_action(window, (std::to_string(percent) + "%").c_str());
+            size->trigger();
+            (horizontal ? lying : upright)->trigger();
+            QAction *corner = scale_action(window, upper ? (on_right ? "Upper Right" : "Upper Left") : (on_right ? "Lower Right" : "Lower Left"));
+            corner->trigger();
+            right_items = right_items && corner->isChecked() && (horizontal ? lying : upright)->isChecked() && size->isChecked() &&
+                          item->isChecked() && painter->shown() && painter->place().horizontal == horizontal &&
+                          painter->place().percent == percent && mbvq::map_settings().scale_place.corner == painter->place().corner &&
+                          mbvq::map_settings().scale_place.percent == percent && mbvq::map_settings().scale_shown;
+            for (const bool triad : {false, true}) {
+              axes->set_shown(triad);
+              const QImage now = picture();
+              const QRect place = scale_place(instance, now.size(), ratio, painter->place(), triad);
+              const QRect alone = scale_place(instance, now.size(), ratio, painter->place(), false);
+              const QRect taken = mbvq::axes_rect(now.size(), ratio);
+              const int margin = static_cast<int>(std::lround(8.0 * ratio));
+              const QRect room = QRect(QPoint(0, 0), now.size()).adjusted(margin, margin, -margin, -margin);
+              misplaced += place.isEmpty() || !room.contains(place) || (on_right ? alone.right() != room.right() : alone.left() != room.left()) ||
+                           (upper ? alone.top() != room.top() : alone.bottom() != room.bottom());
+              if (triad && alone.intersects(taken)) {
+                const bool above = place.bottom() < taken.top() && place.left() == alone.left();
+                const bool next_to = place.left() > taken.right() && place.top() == alone.top();
+                /* the largest one where it has room */
+                misplaced += percent == 200 ? !above && !next_to : horizontal ? !next_to : !above;
+              }
+              else
+                misplaced += place != alone;
+              for (int y = 0; y < now.height(); y++)
+                for (int x = 0; x < now.width(); x++)
+                  beside += !place.contains(x, y) && now.pixel(x, y) != map[triad].pixel(x, y);
+              mbvq::ScaleLayout layout;
+              mbvq_c_scale(instance, &again);
+              mbvq::scale_layout(again, QSizeF(view->size()), painter->place(), &layout);
+              const QRect bar(place.topLeft() + QPoint(static_cast<int>(std::lround(ratio * layout.bar.left())),
+                                                       static_cast<int>(std::lround(ratio * layout.bar.top()))),
+                              QSize(static_cast<int>(std::lround(ratio * layout.bar.width())),
+                                    static_cast<int>(std::lround(ratio * layout.bar.height()))));
+              const int length = horizontal ? bar.width() : bar.height();
+              for (int i = 0; i < length; i++, steps++) {
+                const unsigned char *color = again.color[static_cast<int>((i + 0.5) * MBVQ_SCALE_STEPS / length)];
+                const QRgb p = horizontal ? now.pixel(bar.left() + i, bar.center().y()) : now.pixel(bar.center().x(), bar.bottom() - i);
+                off += std::max({std::abs(qRed(p) - color[0]), std::abs(qGreen(p) - color[1]), std::abs(qBlue(p) - color[2])}) > 1;
+              }
+              if (triad && percent == 100)
+                places += (places.empty() ? "" : ", ") + std::to_string(place.left()) + " " + std::to_string(place.top());
+            }
+          }
+    check(right_items && misplaced == 0 && beside == 0 && off == 0 && steps > 8000,
+          "upright and lying, with 50%, 100% and 200%, it stands in each of the four corners beside the axes (" +
+          std::to_string(misplaced) + " misplaced; with 100% at " + places + "), the largest value at the "
+          "top or the right (" + std::to_string(off) + " of " + std::to_string(steps) + " steps in another colour, " +
+          std::to_string(beside) + " pixels changed beside it)");
+    axes->set_shown(axes_before);
+    upright->trigger();
+    right->trigger();
+    whole->trigger();
+    /* in a low view an upright scale has no room above the axes, but beside
+       them, and in a narrow one a lying one has room only above them */
+    const QSize small(static_cast<int>(100 * ratio), static_cast<int>(150 * ratio));
+    const auto put = [&](int width, int height, QSize size, bool horizontal, mbvq::ScaleCorner corner) {
+      const QSize pixels(static_cast<int>(width * ratio), static_cast<int>(height * ratio));
+      const QRect result = mbvq::scale_rect(pixels, size, ratio, {horizontal, corner}, true);
+      return result.isEmpty() ? 0 : result.intersects(mbvq::axes_rect(pixels, ratio)) ? -1 : result.left() > 104 * ratio ? 2 : 1;
+    };
+    check(put(400, 400, small, false, mbvq::ScaleCorner::LowerLeft) == 1 && put(400, 240, small, false, mbvq::ScaleCorner::LowerLeft) == 2 &&
+              put(120, 240, small, false, mbvq::ScaleCorner::LowerLeft) == 0 &&
+              put(400, 400, small.transposed(), true, mbvq::ScaleCorner::LowerLeft) == 2 &&
+              put(200, 400, small.transposed(), true, mbvq::ScaleCorner::LowerRight) == 1,
+          "a small view moves it above or beside the axes, whichever has room");
+  }
+
+  mbvq_c_view(instance, MBVQ_VIEW_COLORTABLE_HAXBY + (table - MBV_COLORTABLE_HAXBY), true);
+  data->primary_shade_mode = shade;
+  data->slope_shade_mode = slope_shade;
+  mbview_qt_test_uncolor(instance);
+  item->trigger();
+  check(!item->isChecked() && !painter->shown() && !mbvq::map_settings().scale_shown && picture() == without, "the scale hidden again");
+}
+
+/* The settings of the View and Mouse menus that a program keeps
+   (keep_map_settings()): from one run to the next, and for the next map of the
+   same run; a file in place of the user's settings. */
+void test_settings() {
+  QTemporaryDir folder;
+  const QString file = folder.filePath(QStringLiteral("mbview-qt.ini"));
+  mbvq::keep_map_settings(true, file);
+  const mbvq::MapSettings first = mbvq::map_settings();
+  const bool untouched = !QFileInfo::exists(file);
+  size_t instance = MBV_NO_WINDOW;
+  bool opened = open_view(false, nullptr, &instance);
+  QWidget *window = opened ? mbvq::window(instance) : nullptr;
+  const bool shown = opened && scale_action(window, "Show")->isChecked() && mbvq::view_scale(mbvq::map_view(instance))->shown();
+  check(folder.isValid() && first.scale_shown && !first.scale_place.horizontal && first.scale_place.corner == mbvq::ScaleCorner::UpperRight &&
+            first.scale_place.percent == 100 && !first.zoom_to_pointer && untouched && shown,
+        "a program's first map shows the colour scale, upright at the upper right with 100%, and nothing is kept before a choice");
+  if (!opened)
+    return;
+  scale_action(window, "Horizontal")->trigger();
+  scale_action(window, "Lower Left")->trigger();
+  scale_action(window, "200%")->trigger();
+  mouse_action(window, QStringLiteral("Wheel: Zoom to Pointer"))->trigger();
+  /* the next map, while the first is open, and the wheel in both */
+  size_t second = MBV_NO_WINDOW;
+  opened = open_view(false, nullptr, &second);
+  QWidget *next = opened ? mbvq::window(second) : nullptr;
+  bool same = opened && scale_action(next, "Show")->isChecked() && scale_action(next, "Horizontal")->isChecked() &&
+              scale_action(next, "Lower Left")->isChecked() && mbvq::view_scale(mbvq::map_view(second))->place().horizontal &&
+              mbvq::view_scale(mbvq::map_view(second))->place().corner == mbvq::ScaleCorner::LowerLeft &&
+              scale_action(next, "200%")->isChecked() && mbvq::view_scale(mbvq::map_view(second))->place().percent == 200 &&
+              mouse_action(next, QStringLiteral("Wheel: Zoom to Pointer"))->isChecked();
+  if (opened) {
+    mouse_action(next, QStringLiteral("Wheel: Zoom to Center"))->trigger();
+    same = same && mouse_action(window, QStringLiteral("Wheel: Zoom to Center"))->isChecked();
+    mouse_action(next, QStringLiteral("Wheel: Zoom to Pointer"))->trigger();
+    scale_action(next, "Show")->trigger();
+    same = same && !scale_action(next, "Show")->isChecked() && scale_action(window, "Show")->isChecked();
+    next->close();
+  }
+  window->close();
+  spin(100);
+  check(same, "the next map starts as the last choice; the wheel zooms the same way in all maps, the scale is each map's own");
+  /* the next run */
+  mbvq::keep_map_settings(true, file);
+  const mbvq::MapSettings kept = mbvq::map_settings();
+  {
+    QSettings damaged(file, QSettings::IniFormat);
+    damaged.setValue(QStringLiteral("color_scale_corner"), 17);
+    damaged.setValue(QStringLiteral("color_scale_size"), 75);
+  }
+  mbvq::keep_map_settings(true, file);
+  check(!kept.scale_shown && kept.scale_place.horizontal && kept.scale_place.corner == mbvq::ScaleCorner::LowerLeft &&
+            kept.scale_place.percent == 200 && kept.zoom_to_pointer &&
+            mbvq::map_settings().scale_place.corner == mbvq::ScaleCorner::UpperRight && mbvq::map_settings().scale_place.percent == 100,
+        "the next run starts with what the last one kept, and without a corner or a size that there is not");
+  mbvq::set_map_settings(mbvq::MapSettings());
+}
+
 /* A map before its first drawing, which the null backend never makes: the tracks,
    sites and routes a program adds then need its projections, and the background
    work needs its slopes */
@@ -613,6 +1449,76 @@ void test_opened_map() {
         "a point has a position without the projections too, not a leftover of the memory");
   if (QWidget *window = mbvq::window(instance))
     window->close();
+  spin(100);
+}
+
+/* A map with an overlay grid: the program's name for it in the View menu, as
+   in the Motif window, and over the colour scale */
+void test_overlay_name() {
+  size_t instance = MBV_NO_WINDOW;
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  check(open_view(false, nullptr, &instance) && mbview_getdataptr(0, instance, &data, &error) == MB_SUCCESS,
+        "a map for an overlay opens");
+  if (data == nullptr)
+    return;
+  QWidget *window = mbvq::window(instance);
+  QAction *item = mouse_action(window, QStringLiteral("Overlay"));
+  QAction *shading = mouse_action(window, QStringLiteral("Shading by Overlay"));
+  std::vector<float> values(data->primary_nxy);
+  for (size_t k = 0; k < values.size(); k++)
+    values[k] = 0.25f + 0.01f * static_cast<float>(k % 176);
+  char name[] = "Standard Deviation";
+  const bool set = mbview_setsecondarygrid(0, instance, data->primary_grid_projection_mode, data->primary_grid_projection_id,
+                                           -1.0f, data->primary_n_columns, data->primary_n_rows, 0.25, 2.0, data->primary_xmin,
+                                           data->primary_xmax, data->primary_ymin, data->primary_ymax, data->primary_dx,
+                                           data->primary_dy, values.data(), &error) == MB_SUCCESS &&
+                   mbview_setsecondaryname(0, instance, name, &error) == MB_SUCCESS &&
+                   mbview_update(0, instance, &error) == MB_SUCCESS;
+  check(set && item != nullptr && shading != nullptr && item->text() == QStringLiteral("Standard Deviation") &&
+            shading->text() == QStringLiteral("Shading by Standard Deviation") && item->isEnabled() && shading->isEnabled(),
+        "the overlay's items in View bear the name the program gave it");
+  if (item != nullptr)
+    item->trigger();
+  struct mbvq_scale scale = {};
+  check(data->grid_mode == MBV_GRID_VIEW_SECONDARY && mbvq_c_scale(instance, &scale) &&
+            std::string(scale.label) == "Standard Deviation" && scale.value[0] == data->secondary_colortable_min &&
+            scale.value[MBVQ_SCALE_STEPS] == data->secondary_colortable_max,
+        "and the colour scale of the overlay too, from " + std::to_string(scale.value[0]) + " to " +
+            std::to_string(scale.value[MBVQ_SCALE_STEPS]));
+  /* closed while the wheel turns over it, in 3D: the turn, for which the
+     background work of all maps waits, ends with the map, before its time */
+  const auto notch = [](size_t map, double modelview[16]) {
+    QWidget *view = mbvq::map_view(map);
+    struct mbview_struct *shown = nullptr;
+    int status = MB_ERROR_NO_ERROR;
+    if (view == nullptr || mbview_getdataptr(0, map, &shown, &status) != MB_SUCCESS || !mbview_qt_test_project(map))
+      return false;
+    shown->display_mode = MBV_DISPLAY_3D;
+    wheel(view, QPointF(0.5 * view->width(), 0.5 * view->height()), 1.0);
+    double projection[16];
+    mbvq_c_camera(map, projection, modelview);
+    return true;
+  };
+  double camera[16] = {}, next_camera[16] = {};
+  const bool projected = notch(instance, camera);
+  const bool turning = mbvq::MapZoom::turning();
+  window->close();
+  spin(100);
+  check(projected && turning && !mbvq::MapZoom::turning() && mbvq::window(instance) == nullptr,
+        "a turn of the wheel ends with the map it is over");
+  /* the next map takes its place, and has no overlay */
+  size_t next = MBV_NO_WINDOW;
+  const bool opened = open_view(false, nullptr, &next);
+  item = opened ? mouse_action(mbvq::window(next), QStringLiteral("Overlay")) : nullptr;
+  check(opened && next == instance && std::string(mbvq_c_overlay_name(next)) == "Overlay" && item != nullptr &&
+            item->text() == QStringLiteral("Overlay"),
+        "and the overlay's name too: the next map in its place has none");
+  check(projected && opened && notch(next, next_camera) && next_camera[14] == camera[14],
+        "nor the distance the wheel zoomed from: its first notch is as long as the first one's (" + std::to_string(camera[14]) +
+            " and " + std::to_string(next_camera[14]) + ")");
+  if (opened && mbvq::window(next) != nullptr)
+    mbvq::window(next)->close();
   spin(100);
 }
 
@@ -827,6 +1733,8 @@ int test_null() {
   view_item("Map Display")->trigger();
   check(!mbvq_c_display_3d(instance) && !rotate->isEnabled(), "Map Display returns to 2D");
   test_axes(instance, window);
+  test_zoom(instance, window);
+  test_scale(instance, window);
   view_item("Bright Rainbow Colortable")->trigger();
   check(data->primary_colortable == MBV_COLORTABLE_BRIGHT && view_item("Bright Rainbow Colortable")->isChecked() &&
             !view_item("Haxby Colortable")->isChecked(),
@@ -1283,6 +2191,8 @@ int test_null() {
   check(dismissed == 2 && mbvq::window(second) == nullptr, "closing the window dismisses the instance once");
 
   test_opened_map();
+  test_overlay_name();
+  test_settings();
   test_threads();
   return failures == 0 ? 0 : 1;
 }
@@ -1434,6 +2344,207 @@ int test_drawing(bool mode3d, bool rhi) {
     if (label->text() == QStringLiteral("Already at full resolution"))
       status_text = label->text();
   check(!status_text.isEmpty(), "Full at full resolution says so in the status line");
+
+  /* the mouse wheel: eight notches enlarge the map almost sixfold about the
+     place under the pointer, which is still the one picked at that pixel, to
+     within the nodes round it; while the wheel turns the view draws as in a
+     drag (coarser with OpenGL), at rest in full detail again; what a notch
+     back brings into view is in its first picture; a pan there takes the
+     place along with the pointer; and eight notches back give the picture of
+     before; then a few notches about the centre of the view */
+  {
+    mouse_action(mbvq::window(instance), QStringLiteral("Wheel: Zoom to Pointer"))->trigger();
+    const QPointF at(view->width() * 0.6, view->height() * 0.4);
+    struct Pick {
+      bool found;
+      double lon, lat;
+    };
+    const auto pick = [&](QPointF place) {
+      data->pick_type = MBV_PICK_NONE;
+      click(view, place);
+      spin(100);
+      const Pick result = {data->pick_type == MBV_PICK_ONEPOINT, data->pick.endpoints[0].xlon, data->pick.endpoints[0].ylat};
+      mbvq_c_clearpicks(instance);
+      spin(100);
+      return result;
+    };
+    /* the pixels that differ between two pictures, in percent */
+    const auto differ = [](const QImage &a, const QImage &b) {
+      long n = 0;
+      if (a.size() != b.size() || a.isNull())
+        return 100.0;
+      for (int y = 0; y < a.height(); y++)
+        for (int x = 0; x < a.width(); x++) {
+          const QRgb p = a.pixel(x, y), q = b.pixel(x, y);
+          n += std::max({std::abs(qRed(p) - qRed(q)), std::abs(qGreen(p) - qGreen(q)), std::abs(qBlue(p) - qBlue(q))}) > 8;
+        }
+      return 100.0 * static_cast<double>(n) / (static_cast<double>(a.width()) * a.height());
+    };
+    /* the resolution drawn last while the wheel turns, or that it turns */
+    const auto turning = [&]() {
+#ifdef MBVQ_HAVE_RHI
+      if (rhi)
+        return mbvq::view_state(view).buttons == 8;
+#endif
+      return mbvq_c_lastdrawrez(instance) == MBVQ_REZ_LOW;
+    };
+    const auto rest = [&]() {
+#ifdef MBVQ_HAVE_RHI
+      if (rhi)
+        return mbvq::view_state(view).buttons == 0 && !mbvq::view_state(view).fill_due;
+#endif
+      return mbvq_c_lastdrawrez(instance) >= MBVQ_REZ_HIGH;
+    };
+    /* how far two picks are apart, in cells of the grid */
+    const auto apart = [data](const Pick &a, const Pick &b) {
+      return a.found && b.found ? std::hypot((b.lon - a.lon) / data->primary_dx, (b.lat - a.lat) / data->primary_dy) : 1.0e9;
+    };
+    const Pick pick0 = pick(at);
+    spin(1500);
+    const QImage picture0 = grab(view);
+    /* the background work, which draws a map that has rested for more than a
+       second in full detail as soon as it can, has to wait while the wheel
+       turns */
+    spin(1500);
+    int turned = 0, full = 0;
+    for (int k = 0; k < 8; k++) {
+      wheel(view, at, 1.0);
+      spin(60);
+      turned += turning();
+      full += !rhi && mbvq_c_lastdrawrez(instance) == MBVQ_REZ_FULL;
+    }
+    QElapsedTimer resting;
+    resting.start();
+    while (!rest() && resting.elapsed() < 10000)
+      spin(50);
+    const bool rested = rest();
+    const Pick pick1 = pick(at);
+    spin(1500);
+    const QImage picture1 = grab(view);
+    if (const char *snapshot = std::getenv("MBVIEW_QT_TEST_ZOOM"))
+      picture1.save(QString::fromLocal8Bit(snapshot));
+    /* the part of the view, in percent, that is background in the first
+       picture after a notch back and map in the one at rest */
+    wheel(view, at, -1.0);
+    spin(60);
+    const QImage first = grab(view).convertToFormat(QImage::Format_RGB32);
+    spin(1500);
+    const QImage later = grab(view).convertToFormat(QImage::Format_RGB32);
+    long missing = first.size() == later.size() ? 0 : -1;
+    for (int y = 0; missing >= 0 && y < first.height(); y++)
+      for (int x = 0; x < first.width(); x++)
+        missing += first.pixel(x, y) == qRgb(255, 255, 255) && later.pixel(x, y) != qRgb(255, 255, 255);
+    const double left_out = 100.0 * static_cast<double>(missing) / (static_cast<double>(first.width()) * first.height());
+    wheel(view, at, 1.0);
+    spin(400);
+    const QPointF to(view->width() * 0.35, view->height() * 0.65);
+    const auto drag = [&](QPointF from, QPointF end) {
+      mouse(view, QEvent::MouseButtonPress, from, Qt::MiddleButton, Qt::MiddleButton);
+      for (int k = 1; k <= 4; k++) {
+        mouse(view, QEvent::MouseMove, from + (end - from) * (k / 4.0), Qt::NoButton, Qt::MiddleButton);
+        spin(30);
+      }
+      mouse(view, QEvent::MouseButtonRelease, end, Qt::MiddleButton, Qt::NoButton);
+      spin(200);
+    };
+    drag(at, to);
+    const Pick panned = pick(to);
+    drag(to, at);
+    for (int k = 0; k < 8; k++)
+      wheel(view, at, -1.0);
+    spin(2000);
+    const QImage picture2 = grab(view);
+    mouse_action(mbvq::window(instance), QStringLiteral("Wheel: Zoom to Center"))->trigger();
+    const QPointF center(0.5 * view->width(), 0.5 * view->height());
+    const Pick center0 = pick(center);
+    for (int k = 0; k < 8; k++)
+      wheel(view, at, 0.5);
+    spin(400);
+    const Pick center1 = pick(center);
+    for (int k = 0; k < 8; k++)
+      wheel(view, at, -0.5);
+    spin(400);
+    check(apart(pick0, pick1) < 1.5, "eight notches of the wheel leave the same place under the pointer (" +
+                                         std::to_string(apart(pick0, pick1)) + " cells off)");
+    check(apart(pick1, panned) < 1.5, "a pan in the enlarged map takes it along with the pointer (" +
+                                          std::to_string(apart(pick1, panned)) + " cells off)");
+    check(apart(center0, center1) < 1.5, "zoomed to the centre, the same place stays there (" +
+                                             std::to_string(apart(center0, center1)) + " cells off)");
+    check(turned > 0 && full == 0 && rested,
+          std::string(rhi ? "the view draws as in a drag while the wheel turns" : "the view draws coarser while the wheel turns") + " (" +
+              std::to_string(turned) + " of 8 notches, " + std::to_string(full) + " in full detail) and in full detail at rest");
+    check(missing >= 0 && left_out < 3.0,
+          "what a notch back brings into view is in its first picture (" + std::to_string(left_out) + " % of the view left out)");
+    check(differ(picture0, picture1) > 20.0 && differ(picture0, picture2) < 1.0,
+          "the enlarged map is another picture (" + std::to_string(differ(picture0, picture1)) +
+              " % of its pixels), and eight notches back give the first one again (" +
+              std::to_string(differ(picture0, picture2)) + " % differ)");
+  }
+
+  /* the colour scale over the corners of the view, upright and lying: its
+     picture blended over the map there, nothing changed beside it, and the map
+     as before when it is hidden again */
+  {
+    QWidget *window = mbvq::window(instance);
+    const double ratio = view->devicePixelRatioF();
+    /* from the map at rest: with OpenGL the background work draws it once more,
+       in full detail, after a second */
+    QElapsedTimer resting;
+    resting.start();
+    while (!rhi && mbvq_c_lastdrawrez(instance) != MBVQ_REZ_FULL && resting.elapsed() < 10000)
+      spin(50);
+    const QImage without = grab(view).convertToFormat(QImage::Format_RGB32);
+    long inside = 0, wrong = 0, beside = 0, left = 0;
+    std::string sizes;
+    for (const char *size : {"50%", "200%", "100%"})
+      for (const char *direction : {"Horizontal", "Vertical"})
+        for (const char *corner : {"Lower Left", "Lower Right", "Upper Left", "Upper Right"}) {
+          /* the other sizes in two of the corners */
+          if (std::strcmp(size, "100%") != 0 && (std::strcmp(corner, "Lower Right") == 0 || std::strcmp(corner, "Upper Left") == 0))
+            continue;
+          scale_action(window, size)->trigger();
+          scale_action(window, direction)->trigger();
+          scale_action(window, corner)->trigger();
+          spin(150);
+          const QImage with = grab(view).convertToFormat(QImage::Format_RGB32);
+          /* the pictures, in a folder */
+          if (const char *folder = std::getenv("MBVIEW_QT_TEST_SCALE"))
+            with.save(QStringLiteral("%1/%2 %3 %4.png").arg(QString::fromLocal8Bit(folder), QLatin1String(corner), QLatin1String(direction),
+                                                            QLatin1String(size).chopped(1)));
+          const mbvq::ScalePlace place = mbvq::view_scale(view)->place();
+          struct mbvq_scale scale;
+          const QImage drawn = mbvq_c_scale(instance, &scale) ? mbvq::scale_picture(scale, with.size(), ratio, place) : QImage();
+          const QRect at = mbvq::scale_rect(with.size(), drawn.size(), ratio, place, false);
+          for (int y = 0; y < with.height() && without.size() == with.size(); y++) {
+            const uchar *row = at.top() <= y && y <= at.bottom() && !drawn.isNull() ? drawn.constScanLine(y - at.top()) : nullptr;
+            for (int x = 0; x < with.width(); x++) {
+              const QRgb before = without.pixel(x, y), now = with.pixel(x, y);
+              if (row == nullptr || x < at.left() || x > at.right()) {
+                beside += now != before;
+                continue;
+              }
+              const uchar *p = row + 4 * (x - at.left());
+              const double through = (255 - p[3]) / 255.0;
+              inside++;
+              wrong += std::fabs(qRed(now) - (p[0] + through * qRed(before))) > 2.0 ||
+                       std::fabs(qGreen(now) - (p[1] + through * qGreen(before))) > 2.0 ||
+                       std::fabs(qBlue(now) - (p[2] + through * qBlue(before))) > 2.0;
+            }
+          }
+          if (std::strcmp(corner, "Upper Right") == 0)
+            sizes += (sizes.empty() ? "" : ", ") + std::string(size) + " " + std::to_string(at.width()) + " x " + std::to_string(at.height());
+        }
+    scale_action(window, "Show")->trigger();
+    spin(500);
+    const QImage hidden = grab(view).convertToFormat(QImage::Format_RGB32);
+    for (int y = 0; y < without.height() && hidden.size() == without.size(); y++)
+      for (int x = 0; x < without.width(); x++)
+        left += hidden.pixel(x, y) != without.pixel(x, y);
+    check(!scale_action(window, "Show")->isChecked() && hidden.size() == without.size() && inside > 80000 && wrong == 0 && beside == 0 &&
+              left == 0,
+          "the colour scale is drawn over each corner, lying and upright, in every size (" + sizes + " pixels, " + std::to_string(wrong) + " wrong, " +
+              std::to_string(beside) + " changed beside it), and hidden again (" + std::to_string(left) + " differ from before)");
+  }
 
   /* a two-point pick (drag) gives a profile, drawn in its own OpenGL view */
   {

@@ -52,6 +52,8 @@
 #include "mb3dsoundingsprivate.h"
 #include "mbview.h"
 #include "mbviewprivate.h"
+#include "mbv_camera.h"
+#include "mbv_input.h"
 #include "mbv_render.h"
 #include "mbv_ui.h"
 
@@ -163,12 +165,35 @@ void mbvq_c_start(int verbose) {
 }
 
 /*------------------------------------------------------------------------------*/
+/* What this half keeps about each map, set back as its window opens: the names
+   of the overlay grids (mbview_setsecondaryname()), empty for none; the
+   distance of the place that the wheel zooms about, at the pixel (x, y), kept
+   over the steps of one turn of the wheel: found once, then divided by each
+   step's factor; and the distance of the place that a 3D pan holds under the
+   pointer, 0 while there is none. */
+static char mbvq_overlay_name[MBV_MAX_WINDOWS][MBVQ_SCALE_LABEL];
+static struct {
+	bool set;
+	int x;
+	int y;
+	double distance;
+} mbvq_zoom_place[MBV_MAX_WINDOWS];
+static double mbvq_pan_distance[MBV_MAX_WINDOWS];
+
+const char *mbvq_c_overlay_name(size_t instance) {
+	return (mbvq_overlay_name[instance][0] != '\0' ? mbvq_overlay_name[instance] : "Overlay");
+}
+
+/*------------------------------------------------------------------------------*/
 int mbvq_c_open(int verbose, size_t instance, int *error) {
 	struct mbview_world_struct *view = &(mbviews[instance]);
 	struct mbview_struct *data = &(view->data);
 
 	/* set active */
 	data->active = true;
+	mbvq_overlay_name[instance][0] = '\0';
+	mbvq_zoom_place[instance].set = false;
+	mbvq_pan_distance[instance] = 0.0;
 
 	/* label stand-ins, then the window */
 	view->mb3dview.mbview_label_pickinfo = (Widget)&mbvq_label_token[instance][MBVQ_LABEL_PICKINFO];
@@ -260,7 +285,16 @@ int mbvq_c_plot(size_t instance, int rez) {
 /*------------------------------------------------------------------------------*/
 int mbvq_c_lastdrawrez(size_t instance) { return (mbviews[instance].lastdrawrez); }
 
-void mbvq_c_work(size_t instance) { do_mbview_workfunction((XtPointer)instance); }
+void mbvq_c_work(size_t instance, bool busy) {
+	if (!busy) {
+		do_mbview_workfunction((XtPointer)instance);
+		return;
+	}
+	/* what do_mbview_workfunction() does while a mouse button is down */
+	work_function_set = false;
+	do_mbview_settimer();
+	timer_count = 0;
+}
 
 int mbvq_c_mouse_mode(size_t instance) { return (mbviews[instance].data.mouse_mode); }
 
@@ -612,6 +646,203 @@ void mbvq_c_apply(size_t instance, int dialog, const char *const *text, const in
 	}
 }
 
+/*------------------------------------------------------------------------------*/
+/* The zoom with the mouse wheel, which the Motif window does not have, and the
+   pan of the 3D view, which follows the pointer here. Both change the values
+   that the Pan & Zoom mouse mode changes (mbview_input). */
+
+/* The limits of a step: the 2D zoom (view->size2d), and in 3D the distance of
+   the place it zooms about, from twice the near plane of mbview_camera() to
+   ten times the distance of the map in a new view. */
+#define MBVQ_NOTCH 1.25 /* the factor of a notch */
+#define MBVQ_ZOOM2D_MIN 0.1
+#define MBVQ_ZOOM2D_MAX 10000.0
+#define MBVQ_ZOOM3D_NEAR (0.02 * MBV_OPENGL_WIDTH)
+#define MBVQ_ZOOM3D_FAR(aspect_ratio) (10.0 * 2.0 * 0.48 * MBV_OPENGL_WIDTH * MBV_OPENGL_WIDTH / (aspect_ratio))
+
+/* only a view that has been drawn: outside a plot the projection could stop
+   after one column (mbview_projectdata) */
+static bool mbvq_view_drawn(const struct mbview_world_struct *view) {
+	return (view->data.active && view->projected && view->data.width > 0 && view->data.height > 0 &&
+	        view->aspect_ratio > 0.0);
+}
+
+/* the part of a step that keeps value * factor within the limits: 1, no
+   zoom, where value is at the limit of the step's direction or beyond it */
+static double mbvq_zoom_limit(double factor, double value, double min, double max) {
+	return (factor > 1.0 ? fmax(1.0, fmin(factor, max / value)) : fmin(1.0, fmax(factor, min / value)));
+}
+
+/* the distance along the view axis from the eye to the terrain seen at a
+   pixel of the 3D view (y from below); false where the pixel shows none */
+static bool mbvq_terrain_distance(size_t instance, const double modelview[16], int x, int y, double *distance) {
+	double xgrid, ygrid, zdata, xlon, ylat, xdisplay, ydisplay, zdisplay;
+	if (!mbvq_pick_cpu_terrain(instance, x, y, &xgrid, &ygrid, &zdata))
+		return (false);
+	mbview_projectgrid2ll(instance, xgrid, ygrid, &xlon, &ylat);
+	mbview_projectll2display(instance, xlon, ylat, zdata, &xdisplay, &ydisplay, &zdisplay);
+	*distance = -(modelview[2] * xdisplay + modelview[6] * ydisplay + modelview[10] * zdisplay + modelview[14]);
+	return (*distance > 0.0);
+}
+
+/* The distance to zoom and pan by at a pixel of the 3D view (y from below):
+   that of the terrain there; where the pixel shows none (a gap in the data,
+   the background), of the nearest terrain on a ring round it, so that a step
+   there is no longer than one beside it; where the view shows none, of the
+   centre of the map. */
+static double mbvq_place_distance(size_t instance, const double modelview[16], int x, int y) {
+	const struct mbview_world_struct *view = &(mbviews[instance]);
+	const int width = view->data.width;
+	const int height = view->data.height;
+	double distance = 0.0;
+
+	if (mbvq_terrain_distance(instance, modelview, x, y, &distance))
+		return (distance);
+	for (double radius = height / 16.0; radius < MAX(width, height); radius *= 2.0) {
+		bool found = false;
+		for (int k = 0; k < 8; k++) {
+			const int xring = x + (int)lround(radius * cos(0.25 * M_PI * k));
+			const int yring = y + (int)lround(radius * sin(0.25 * M_PI * k));
+			double ring = 0.0;
+			if (xring >= 0 && xring < width && yring >= 0 && yring < height &&
+			    mbvq_terrain_distance(instance, modelview, xring, yring, &ring)) {
+				distance = found ? fmin(distance, ring) : ring;
+				found = true;
+			}
+		}
+		if (found)
+			return (distance);
+	}
+	return (fmax(-modelview[14], MBVQ_ZOOM3D_NEAR));
+}
+
+/* The 3D model at the offsets from (x, y, z) and moved from there by shift, in
+   the directions of the view (right, up and towards the eye): in those of the
+   offsets by the view rotation's inverse, its transpose. */
+static void mbvq_move3d(size_t instance, const double from[3], const double shift[3]) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	double turn[16];
+
+	mbv_camera_identity(turn);
+	mbv_camera_rotate(turn, (float)(view->data.viewelevation3d - 90.0), 1.0, 0.0, 0.0);
+	mbv_camera_rotate(turn, (float)(view->data.viewazimuth3d), 0.0, 1.0, 1.0);
+	view->offset3d_x = from[0] + turn[0] * shift[0] + turn[1] * shift[1] + turn[2] * shift[2];
+	view->offset3d_y = from[1] + turn[4] * shift[0] + turn[5] * shift[1] + turn[6] * shift[2];
+	view->offset3d_z = from[2] + turn[8] * shift[0] + turn[9] * shift[1] + turn[10] * shift[2];
+	mbv_ui_view_values_changed(instance, MBV_VALUES_MODEL_3DZOOM);
+	mbv_ui_view_values_changed(instance, MBV_VALUES_VIEW_3DOFFSET);
+}
+
+bool mbvq_c_zoom(size_t instance, double factor, bool pointer, int x, int y) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	struct mbview_struct *data = &(view->data);
+
+	if (!mbvq_view_drawn(view) || !(view->size2d > 0.0) || !(factor > 0.0))
+		return (false);
+
+	/* the place in the view, from -1 at the left and lower edges to 1: under
+	   the pointer, or the centre */
+	const double across = pointer ? 2.0 * (x + 0.5) / data->width - 1.0 : 0.0;
+	const double up = pointer ? 1.0 - 2.0 * (y + 0.5) / data->height : 0.0;
+	if (!pointer) {
+		x = data->width / 2;
+		y = data->height / 2;
+	}
+
+	double projection[16], modelview[16];
+	mbview_camera(instance, projection, modelview);
+	if (data->display_mode == MBV_DISPLAY_2D) {
+		factor = mbvq_zoom_limit(factor, view->size2d, MBVQ_ZOOM2D_MIN, MBVQ_ZOOM2D_MAX);
+		if (factor == 1.0)
+			return (false);
+		view->offset2d_x += view->right * across * (1.0 / factor - 1.0);
+		view->offset2d_y += view->top * up * (1.0 / factor - 1.0);
+		view->size2d *= factor;
+		/* the extent of the view at its new size, from which the next plot
+		   finds the part of the grid in view */
+		mbview_camera(instance, projection, modelview);
+		mbv_ui_view_values_changed(instance, MBV_VALUES_VIEW_2DZOOM);
+		mbv_ui_view_values_changed(instance, MBV_VALUES_VIEW_2DOFFSET);
+	}
+	else {
+		if (!mbvq_zoom_place[instance].set || mbvq_zoom_place[instance].x != x || mbvq_zoom_place[instance].y != y) {
+			mbvq_zoom_place[instance].set = true;
+			mbvq_zoom_place[instance].x = x;
+			mbvq_zoom_place[instance].y = y;
+			mbvq_zoom_place[instance].distance = mbvq_place_distance(instance, modelview, x, data->height - 1 - y);
+		}
+		const double distance = mbvq_zoom_place[instance].distance;
+		factor = mbvq_zoom_limit(factor, 1.0 / distance, 1.0 / MBVQ_ZOOM3D_FAR(view->aspect_ratio), 1.0 / MBVQ_ZOOM3D_NEAR);
+		if (factor == 1.0)
+			return (false);
+		mbvq_zoom_place[instance].distance = distance / factor;
+
+		/* the model moves along the line from the eye to that place, until
+		   it is factor times nearer */
+		const double part = 1.0 / factor - 1.0;
+		const double from[3] = {view->offset3d_x, view->offset3d_y, view->offset3d_z};
+		const double shift[3] = {part * across * distance / projection[0], part * up * distance / projection[5],
+		                         -part * distance};
+		mbvq_move3d(instance, from, shift);
+	}
+
+	/* as after a motion of the zoom's button; but a notch of the wheel zooms
+	   as far as many of those, after which the part of the grid in view is
+	   found anew */
+	view->viewboundscount += (int)ceil(MBV_BOUNDSFREQUENCY * fabs(log(factor)) / log(MBVQ_NOTCH));
+	mbview_plotlow(instance);
+	return (true);
+}
+
+void mbvq_c_input(size_t instance, const struct mbv_input_event *event) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	const struct mbview_struct *data = &(view->data);
+	const bool pan = data->mouse_mode == MBV_MOUSE_MOVE && data->display_mode == MBV_DISPLAY_3D;
+	double projection[16], modelview[16];
+
+	if (event->type != MBV_INPUT_MOTION || !pan || !view->button2down || view->button1down ||
+	    !(mbvq_pan_distance[instance] > 0.0)) {
+		mbview_input(instance, event);
+		/* the place under the pointer as the pan begins */
+		if (event->type == MBV_INPUT_PRESS || event->type == MBV_INPUT_RELEASE)
+			mbvq_pan_distance[instance] = 0.0;
+		if (event->type == MBV_INPUT_PRESS && event->button == 2 && pan && mbvq_view_drawn(view)) {
+			mbview_camera(instance, projection, modelview);
+			mbvq_pan_distance[instance] = mbvq_place_distance(instance, modelview, event->x, data->height - 1 - event->y);
+			view->offset3d_z_save = view->offset3d_z;
+		}
+		return;
+	}
+
+	/* the motion as mbview_input() handles it, but for the length of the
+	   way: across the view, by as much as the pointer at that distance */
+	view->plot_interrupt_allowed = false;
+	view->button_move_x = event->x;
+	view->button_move_y = event->y;
+	mbv_ui_cursor(instance, MBV_CURSOR_FLEUR_RED);
+	mbview_camera(instance, projection, modelview);
+	const double distance = mbvq_pan_distance[instance];
+	const double from[3] = {view->offset3d_x_save, view->offset3d_y_save, view->offset3d_z_save};
+	const double shift[3] = {2.0 * (event->x - view->button_down_x) / data->width * distance / projection[0],
+	                         2.0 * (view->button_down_y - event->y) / data->height * distance / projection[5], 0.0};
+	mbvq_move3d(instance, from, shift);
+	view->viewboundscount++;
+	mbview_plotlow(instance);
+}
+
+void mbvq_c_zoom_end(size_t instance) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+
+	mbvq_zoom_place[instance].set = false;
+	if (!view->data.active)
+		return;
+	/* as after the release of the zoom's button */
+	view->viewboundscount = MBV_BOUNDSFREQUENCY;
+	if (view->lastdrawrez == MBV_REZ_LOW)
+		mbview_plothigh(instance);
+}
+
+/*------------------------------------------------------------------------------*/
 void mbvq_c_setresolution(size_t instance, int lorez_dimension, int hirez_dimension, int lorez_navdecimate,
                           int hirez_navdecimate) {
 	mbview_setresolution(instance, lorez_dimension, hirez_dimension, lorez_navdecimate, hirez_navdecimate);
@@ -1145,7 +1376,7 @@ void mbv_ui_bell(size_t instance) {
 }
 void mbv_ui_secondary_colortable_changed(size_t instance) { mbvq_qt_modes_changed(instance); }
 void mbv_ui_secondary_name_changed(size_t instance, char *name) {
-	(void)name;
+	snprintf(mbvq_overlay_name[instance], sizeof(mbvq_overlay_name[instance]), "%s", name != NULL ? name : "");
 	mbvq_qt_modes_changed(instance);
 }
 void mbv_ui_cursor(size_t instance, int cursor) { mbvq_qt_cursor(instance, cursor); }

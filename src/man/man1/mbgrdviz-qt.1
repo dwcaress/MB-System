@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "22 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "31 December 2026" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -199,6 +199,45 @@ display, which does not rotate, a north arrow points to
 true north: straight up in a geographic display, and in a projected display,
 such as UTM, leaning from the vertical by the convergence of the projection
 at that place, as Y does in the 3D display.
+
+The View menu also has a submenu Color Scale that \fBmbgrdviz\fP does not
+have. Its first item, Show, checked at the first start, shows in a map window
+the colours of the grid shown and the values they stand for: the
+topography in meters, the slope as rise over run, or the overlay in its own
+unit. The bar stands upright with the largest value at its top (Vertical), or
+lies with it at its right end (Horizontal), in the corner of the window chosen
+below these. The submenu Size makes the scale half (50%) or twice (200%) as
+large as at first (100%), but its letters no smaller than can be read. To
+choose one of these also shows the scale. In the lower left
+corner it stands above the axes, or beside them. The two ends of the bar
+are the color bounds of the Colors and Contours dialog,
+with round values between them. With histogram equalization every colour keeps
+its part of the bar, and the values beside it are those the equalization gives
+it; "equalized" is then written over the bar. Where the map gives values
+beyond a bound a colour of their own, as slopes steeper than it, the bar ends
+there in a tip of that colour. The colours are those without the shading,
+which makes them lighter or darker in the map. In a window without room for
+the size chosen the scale takes the next smaller one, and a window without room
+for the smallest shows none.
+
+The mouse wheel zooms a map in every mouse mode, which it does not do in
+\fBmbgrdviz\fP: a notch enlarges the map by a quarter, or reduces it by as
+much, about the centre of the window, as the drag that zooms in the Pan & Zoom
+mode does. With the item Wheel: Zoom to Pointer of the Mouse menu it zooms
+about the place under the mouse pointer, which then stays under it, and with
+Wheel: Zoom to Center about the centre again, in all map windows. In the 3D
+display the model comes nearer, or moves away, along the line of sight to that
+place. Two fingers moved on a trackpad as for scrolling, or apart and
+together, do the same. The wheel does nothing while a mouse button is held.
+
+The color scale of a new map window and what the wheel zooms about are as last
+chosen, also in the next run of \fBmbgrdviz-qt\fP, \fBmbeditviz-qt\fP or
+\fBmbnavadjust-qt\fP, which keep them together.
+
+In the 3D display a pan (the middle button in the Pan & Zoom mode) moves the
+map with the mouse pointer: the place on which the button was pressed stays
+under it. In \fBmbgrdviz\fP the way of the map does not depend on how near it
+is, so an enlarged map moves faster than the pointer.
 
 Messages name the program \fBmbgrdviz-qt\fP; the files it writes say "Output
 by Program MBgrdviz", as those of \fBmbgrdviz\fP do.

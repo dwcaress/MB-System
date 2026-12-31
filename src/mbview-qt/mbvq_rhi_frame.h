@@ -52,10 +52,11 @@
  * in each of these frames and take the place of the old ones. The markers
  * (sites, routes, GIS points, vectors) take their sizes from the nodes at the
  * corners of the view bounds, found again every MBV_BOUNDSFREQUENCY motions
- * as in a fill: a batch with markers is filled when those sizes change. The
- * core has no change marks for its overlays, so every other drawing it asks
- * for fills, and so do a frame nobody asked for (an exposure), a new size
- * and the frame after a release.
+ * as in a fill, or at every notch of the mouse wheel: the radii of the
+ * marker shapes, all of them parts of the distance of those nodes, then
+ * change in the batch. The core has no change marks for its overlays, so
+ * every other drawing it asks for fills, and so do a frame nobody asked for
+ * (an exposure), a new size and the frame after a release.
  *
  * The batch target is one for the whole process (mbv_draw.c): a fill sets it,
  * calls the core and sets it back to none. A fill asked for while another one
@@ -244,7 +245,7 @@ class MapFrame {
   struct mbv_draw_batch batch_;
   struct mbv_draw_batch pick_; /* the pick marks alone, drawn again by keep() */
   bool pick_drawn_ = false;    /* ... and put into the batch in this frame */
-  double marker_scale_ = 0.0;  /* what the last fill took the markers' sizes from */
+  double marker_scale_ = 0.0;  /* what the batch's markers have their sizes from */
   int rez_ = MBVQ_REZ_NONE;
   int fills_ = 0;
   int refusals_ = 0;

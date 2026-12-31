@@ -40,6 +40,8 @@
 #include <QStatusBar>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 #include "mbv_ui.h"
 #include "mbvq.h"
@@ -49,6 +51,8 @@
 #include "mbvq_lists.h"
 #include "mbvq_message.h"
 #include "mbvq_profile.h"
+#include "mbvq_scale.h"
+#include "mbvq_settings.h"
 
 namespace mbvq {
 
@@ -59,6 +63,13 @@ constexpr int kMouseOrder[MBVQ_MOUSE_MODES] = {0, 1, 3, 2, 4, 5, 6, 7, 8};
 
 /* a label for Qt menus and buttons, where '&' marks a shortcut key */
 QString plain(const char *text) { return QString::fromLatin1(text).replace(QLatin1Char('&'), QStringLiteral("&&")); }
+
+/* what the mouse does in a view: the text of the Motif window, and the wheel,
+   which that window does not use */
+QString mouse_help(const struct mbvq_state &state) {
+  return QString::fromLatin1(state.mouse_help) +
+         (map_settings().zoom_to_pointer ? QStringLiteral("\nWheel: Zoom to pointer") : QStringLiteral("\nWheel: Zoom to center"));
+}
 
 /* the View menu, in the order of the Motif View menu; 0 marks a separator */
 struct ViewItem {
@@ -159,9 +170,27 @@ MapWidget::MapWidget(size_t instance, QWidget *parent) : QWidget(parent), instan
     connect(mouse_button_[mode], &QRadioButton::clicked, this, [this, mode] { mbvq_c_set_mouse_mode(instance_, mode); });
   }
 
-  /* what each mouse button does in the chosen mode, below the mouse modes as
-     in the Motif window; every text has four lines, so the panel does not move */
-  mouse_help_ = new QLabel(QString::fromLatin1(state.mouse_help));
+  /* not in Motif: what the mouse wheel zooms about, in all maps */
+  mouse_menu->addSeparator();
+  auto *wheel_actions = new QActionGroup(this);
+  for (const bool pointer : {false, true}) {
+    QAction *action = mouse_menu->addAction(pointer ? tr("Wheel: Zoom to Pointer") : tr("Wheel: Zoom to Center"));
+    action->setCheckable(true);
+    wheel_actions->addAction(action);
+    connect(action, &QAction::triggered, this, [pointer] {
+      MapSettings settings = map_settings();
+      settings.zoom_to_pointer = pointer;
+      set_map_settings(settings);
+      for (size_t map = 0; map < MBVQ_MAX_WINDOWS; map++)
+        mbvq_qt_modes_changed(map);
+    });
+    wheel_action_[pointer] = action;
+  }
+
+  /* what each mouse button and the wheel do in the chosen mode, below the
+     mouse modes as in the Motif window; every text has five lines, so the
+     panel does not move */
+  mouse_help_ = new QLabel(mouse_help(state));
   mouse_help_->setTextFormat(Qt::PlainText);
   mouse_help_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
   mouse_help_->setWordWrap(true);
@@ -219,6 +248,11 @@ MapWidget::MapWidget(size_t instance, QWidget *parent) : QWidget(parent), instan
   if (AxesPainter *axes = view_axes(map_view_)) {
     axes->set_source([instance](struct mbvq_axes *out) { return mbvq_c_map_axes(instance, out); });
     axes->set_shown(axes_default());
+  }
+  if (ScalePainter *scale = view_scale(map_view_)) {
+    scale->set_source([instance](struct mbvq_scale *out) { return mbvq_c_scale(instance, out); });
+    scale->set_shown(map_settings().scale_shown);
+    scale->set_place(map_settings().scale_place);
   }
   layout->addWidget(map_view_, 1);
   outer_->addWidget(central, 1);
@@ -293,7 +327,8 @@ void MapWidget::build_view_menu() {
     view_action_[item] = action;
   }
 
-  /* not in Motif: the axes over a 3D map, the north arrow over a 2D map */
+  /* not in Motif: the axes over a 3D map, the north arrow over a 2D map, and
+     the colour scale */
   menu->addSeparator();
   QAction *axes_action = menu->addAction(tr("Axes and North Arrow"));
   axes_action->setCheckable(true);
@@ -305,6 +340,71 @@ void MapWidget::build_view_menu() {
     axes->set_shown(shown);
     map_view_->update();
   });
+  build_scale_menu(menu->addMenu(tr("Color Scale")));
+}
+
+/* the colour scale of this window: shown or not, upright or lying, its corner
+   and its size; to choose one of these shows it */
+void MapWidget::build_scale_menu(QMenu *menu) {
+  QAction *show = menu->addAction(tr("Show"));
+  show->setCheckable(true);
+  show->setChecked(map_settings().scale_shown);
+  const auto place = [this] {
+    const ScalePainter *scale = view_scale(map_view_);
+    return scale != nullptr ? scale->place() : ScalePlace();
+  };
+  const auto set = [this, show](bool shown, const ScalePlace &at) {
+    ScalePainter *scale = view_scale(map_view_);
+    if (scale == nullptr)
+      return;
+    scale->set_shown(shown);
+    scale->set_place(at);
+    map_view_->update();
+    show->setChecked(shown);
+    /* the next map as this one */
+    MapSettings settings = map_settings();
+    settings.scale_shown = shown;
+    settings.scale_place = at;
+    set_map_settings(settings);
+  };
+  connect(show, &QAction::triggered, this, [set, place](bool shown) { set(shown, place()); });
+
+  /* one of several choices */
+  const auto choice = [this, set, place](QActionGroup *group, const QString &text, bool chosen,
+                                         const std::function<void(ScalePlace *)> &choose) {
+    QAction *action = group->addAction(text);
+    action->setCheckable(true);
+    action->setChecked(chosen);
+    connect(action, &QAction::triggered, this, [set, place, choose] {
+      ScalePlace at = place();
+      choose(&at);
+      set(true, at);
+    });
+  };
+  const ScalePlace first = map_settings().scale_place;
+
+  auto *directions = new QActionGroup(this);
+  for (const bool horizontal : {false, true})
+    choice(directions, horizontal ? tr("Horizontal") : tr("Vertical"), first.horizontal == horizontal,
+           [horizontal](ScalePlace *at) { at->horizontal = horizontal; });
+  menu->addSeparator();
+  menu->addActions(directions->actions());
+
+  auto *corners = new QActionGroup(this);
+  const std::pair<const char *, ScaleCorner> names[] = {{"Upper Left", ScaleCorner::UpperLeft},
+                                                        {"Upper Right", ScaleCorner::UpperRight},
+                                                        {"Lower Left", ScaleCorner::LowerLeft},
+                                                        {"Lower Right", ScaleCorner::LowerRight}};
+  for (const auto &name : names)
+    choice(corners, tr(name.first), first.corner == name.second, [corner = name.second](ScalePlace *at) { at->corner = corner; });
+  menu->addSeparator();
+  menu->addActions(corners->actions());
+
+  auto *sizes = new QActionGroup(this);
+  for (const int percent : kScaleSizes)
+    choice(sizes, tr("%1%").arg(percent), first.percent == percent, [percent](ScalePlace *at) { at->percent = percent; });
+  menu->addSeparator();
+  menu->addMenu(tr("Size"))->addActions(sizes->actions());
 }
 
 void MapWidget::refresh_modes() {
@@ -316,6 +416,11 @@ void MapWidget::refresh_modes() {
     view_action_[item]->setChecked(state.view_checked[item]);
     view_action_[item]->setEnabled(state.view_enabled[item]);
   }
+  /* the overlay's items by the name the program gave it, as in the Motif
+     window */
+  const QString overlay = plain(mbvq_c_overlay_name(instance_));
+  view_action_[MBVQ_VIEW_GRID_SECONDARY]->setText(overlay);
+  view_action_[MBVQ_VIEW_SHADE_OVERLAY]->setText(tr("Shading by %1").arg(overlay));
   for (int mode = 0; mode < MBVQ_MOUSE_MODES; mode++) {
     const QString text = plain(state.mouse_label[mode]);
     mouse_action_[mode]->setText(text);
@@ -325,7 +430,8 @@ void MapWidget::refresh_modes() {
     mouse_action_[mode]->setChecked(mode == state.mouse_mode);
     mouse_button_[mode]->setChecked(mode == state.mouse_mode);
   }
-  mouse_help_->setText(QString::fromLatin1(state.mouse_help));
+  wheel_action_[map_settings().zoom_to_pointer]->setChecked(true);
+  mouse_help_->setText(mouse_help(state));
 }
 
 void MapWidget::delete_map_view() {

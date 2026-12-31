@@ -55,6 +55,8 @@ extern "C" {
 #define MBVQ_LABEL_PROJECTION 3
 #define MBVQ_LABEL_OTHER 4
 
+struct mbv_input_event; /* mbv_input.h */
+
 /* ---- implemented by the C half (mbvq_core.c) ---- */
 
 /* the Motif-free tail of mbview_open() */
@@ -65,8 +67,10 @@ void mbvq_c_resize(size_t instance, int width, int height);
 int mbvq_c_plot(size_t instance, int rez);
 /* the resolution drawn last, MBV_REZ_NONE before the first drawing */
 int mbvq_c_lastdrawrez(size_t instance);
-/* run the background work function once; instance MBV_NO_WINDOW for the timer */
-void mbvq_c_work(size_t instance);
+/* run the background work function once; instance MBV_NO_WINDOW for the timer.
+   busy: the user turns the mouse wheel over a map (mbvq::MapZoom), so the work
+   waits, as the core lets it wait while a mouse button is down */
+void mbvq_c_work(size_t instance, bool busy);
 /* simple getters for the windows */
 int mbvq_c_mouse_mode(size_t instance);
 bool mbvq_c_display_3d(size_t instance);
@@ -243,6 +247,22 @@ void mbvq_c_controls(size_t instance, struct mbvq_controls *controls);
 void mbvq_c_apply(size_t instance, int dialog, const char *const *text, const int *toggle);
 void mbvq_c_setresolution(size_t instance, int lorez_dimension, int hirez_dimension, int lorez_navdecimate,
                           int hirez_navdecimate);
+/* A mouse or key event of the map view: for mbview_input(), but for the motion
+   of a 3D pan (the middle button in the Pan & Zoom mouse mode). There the core
+   moves the map by a fixed amount per pixel, in a view zoomed in many times as
+   fast as the pointer; here the place the button was pressed on stays under
+   the pointer. */
+void mbvq_c_input(size_t instance, const struct mbv_input_event *event);
+/* A step of the mouse wheel over the map view (mbvq::MapZoom), in every mouse
+   mode: the map grows (factor > 1) or shrinks about the place under the pointer
+   at x, y (physical pixels from the top left) or, without pointer, about the
+   centre of the view, by the 2D zoom and pan or, in 3D, by moving the map along
+   the line from the eye to that place; then the drawing that a motion of the
+   Pan & Zoom drag asks for. False if nothing changed: before the first
+   drawing, or at the limit of the zoom. mbvq_c_zoom_end(): the wheel rests;
+   what the release of that drag does. */
+bool mbvq_c_zoom(size_t instance, double factor, bool pointer, int x, int y);
+void mbvq_c_zoom_end(size_t instance);
 /* build the projection label (MBVQ_LABEL_PROJECTION), as the Motif popup does */
 void mbvq_c_projection_label(size_t instance);
 /* projection: 0 geographic, 1 UTM, 2 spheroid */
@@ -426,14 +446,15 @@ bool mbvq_c_contours_made(size_t instance, int rez);
 /* Before a full-resolution fill of a 3D map: what the core's low and high
    resolution plots do every MBV_BOUNDSFREQUENCY plots (mbview_plot), which a
    full-resolution plot in 3D skips because it takes the whole grid as view
-   bounds: once the view-bounds counter has reached it, the view bounds of
-   the zoomed view (through the renderer's view bounds) and, with a pick, the
-   size of the pick marks from them (mbview_picksize); the counter back to
-   0. So it changes the core's state: the counter, data->viewbounds, the
-   CPU pick's cache of the view bounds (mbvq_pick_cpu_viewbounds) and the
-   pick marks, draped again. Nothing while the data are not projected (the
-   next fill projects them) or in 2D. Call once per full fill, with the
-   batch target set. True if it took the bounds. */
+   bounds: once the view-bounds counter has reached it, with a pick, the
+   view bounds of the zoomed view (through the renderer's view bounds) and
+   the size of the pick marks from them (mbview_picksize); the counter back
+   to 0. So it changes the core's state: the counter and, with a pick,
+   data->viewbounds, the CPU pick's cache of the view bounds
+   (mbvq_pick_cpu_viewbounds) and the pick marks, draped again. Nothing
+   while the data are not projected (the next fill projects them) or in 2D.
+   Call once per full fill, with the batch target set. True if the counter
+   had reached it. */
 bool mbvq_c_pick_size(size_t instance);
 /* Whether a mouse motion now only moves the camera of the map (mbview_input):
    the middle button in the move, rotate or viewpoint mode, or the right
@@ -444,13 +465,14 @@ bool mbvq_c_camera_drag(size_t instance);
 /* Instead of a fill, when only the camera moved since the last one, made at
    resolution rez: what a plot at that resolution does with the view bounds
    (mbview_plot: found again once the counter is due, with the size of the
-   3D pick marks; the whole grid in 3D at full resolution), then the pick
+   3D pick marks; the whole grid in 3D at full resolution, where those of the
+   camera are found only for pick marks), then the pick
    marks alone, drawn into the batch target: their size follows the zoom in
    2D and the view bounds in 3D. The other overlays follow the camera only
    through data->viewbounds, from which the markers (sites, routes, GIS
-   points, vectors) take their sizes: where those bounds changed and the
-   batch has markers, the caller fills. False, and nothing done, while the
-   data are not projected. Call with the batch target set. */
+   points, vectors) take their sizes: where those bounds changed, the caller
+   scales the markers of the batch. False, and nothing done, while the data
+   are not projected. Call with the batch target set. */
 bool mbvq_c_camera_moved(size_t instance, int rez);
 /* the camera of the profile view of an instance, column-major, in double
    precision, as the profile drawing sets it up (mbview_profile_camera) */
@@ -503,6 +525,34 @@ bool mbvq_c_map_axes(size_t instance, struct mbvq_axes *axes);
    a size. */
 bool mbvq_c_soundings_axes(struct mbvq_axes *axes);
 
+/* What the colour scale of a map (mbvq_scale.h) shows: the colours of the
+   grid shown, without shading, from the lower to the upper end of its colour
+   range, in MBVQ_SCALE_STEPS steps of equal length along the scale. The
+   steps are of equal value, or, with histogram equalization, of equal
+   colour change: the equalization gives each colour about the same part of
+   the grid, so that steps of equal value would squeeze most colours together
+   where most values lie. */
+#define MBVQ_SCALE_STEPS 256
+#define MBVQ_SCALE_LABEL 64
+struct mbvq_scale {
+	char label[MBVQ_SCALE_LABEL];              /* the grid shown, with its unit where it is known */
+	bool equalized;                            /* histogram equalization */
+	double value[MBVQ_SCALE_STEPS + 1];        /* at the ends of the steps, rising, the colour range's ends included */
+	unsigned char color[MBVQ_SCALE_STEPS][3];  /* red, green, blue in the middle of each step */
+	/* whether values below or above the range have a colour of their own, and
+	   that colour (slopes steeper than the range, with most colour tables) */
+	bool below, above;
+	unsigned char below_color[3];
+	unsigned char above_color[3];
+};
+/* The colour scale of a map view. False without data, for an empty or
+   reversed colour range (then every node has the middle colour), and while
+   the equalization is not made (the next drawing makes it). */
+bool mbvq_c_scale(size_t instance, struct mbvq_scale *scale);
+/* The name of a map's overlay grid (mbview_setsecondaryname()), "Overlay"
+   if the program gave none. */
+const char *mbvq_c_overlay_name(size_t instance);
+
 /* ---- implemented by the Qt half ---- */
 
 /* true if the backend draws (the legacy OpenGL and the QRhi backends), false
@@ -537,7 +587,7 @@ void mbvq_qt_values_changed(size_t instance, int values);
 void mbvq_qt_add_action(size_t instance, int index, const char *label);
 void mbvq_qt_add_action_separator(size_t instance);
 void mbvq_qt_action_enabled(size_t instance, int index, bool enabled);
-/* run mbvq_c_work(instance) after delay_ms milliseconds */
+/* run mbvq_c_work() for instance after delay_ms milliseconds */
 void mbvq_qt_schedule_work(size_t instance, int delay_ms);
 /* the soundings window: create (hidden), show, hide, destroy */
 void mbvq_qt_soundings_create(void);

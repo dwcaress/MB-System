@@ -63,7 +63,10 @@ double marker_scale(const struct mbvq_grid &grid) {
       return std::numeric_limits<double>::quiet_NaN();
   const size_t k0 = static_cast<size_t>(vb[0]) * grid.n_rows + vb[2];
   const size_t k1 = static_cast<size_t>(vb[1]) * grid.n_rows + vb[3];
-  return std::hypot(static_cast<double>(grid.x[k1]) - grid.x[k0], static_cast<double>(grid.y[k1]) - grid.y[k0]);
+  /* the differences in single precision, as the core takes them */
+  const double xx = grid.x[k1] - grid.x[k0];
+  const double yy = grid.y[k1] - grid.y[k0];
+  return std::sqrt(xx * xx + yy * yy);
 }
 
 }  // namespace
@@ -280,10 +283,20 @@ bool MapFrame::keep() {
   mbv_draw_set_target(nullptr);
   set_fill_active(false);
 
-  /* the markers' sizes would be those of the last fill */
+  /* the radii of all markers are parts of one distance: for other view
+     bounds those few numbers change, and the batch stays */
   struct mbvq_grid grid;
   mbvq_c_grid(instance_, &grid);
-  const bool sized = batch_.num_shapes == 0 || marker_scale(grid) == marker_scale_;
+  const double scale = marker_scale(grid);
+  bool sized = batch_.num_shapes == 0 || scale == marker_scale_;
+  if (!sized && scale > 0.0 && marker_scale_ > 0.0) {
+    for (int s = 0; s < batch_.num_shapes; s++) {
+      batch_.shapes[s].outer *= scale / marker_scale_;
+      batch_.shapes[s].inner *= scale / marker_scale_;
+    }
+    marker_scale_ = scale;
+    sized = true;
+  }
   const bool kept = moved && !pick_.failed && sized && replace_pick(group);
   fill_ms_ += milliseconds(start, Clock::now());
   return kept;
