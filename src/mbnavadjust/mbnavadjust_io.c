@@ -3377,10 +3377,10 @@ int mbnavadjust_remove_short_sections(int verbose, struct mbna_project *project,
           if (project->num_crossings_alloc <= project->num_crossings) {
             void *tptr = realloc(
                 project->crossings,
-                sizeof(struct mbna_crossing) * (project->num_crossings_alloc + ALLOC_NUM));
+                sizeof(struct mbna_crossing) * mbnavadjust_crossings_enlarged(project->num_crossings_alloc));
             if (tptr != NULL) {
               project->crossings = (struct mbna_crossing *)tptr;
-              project->num_crossings_alloc += ALLOC_NUM;
+              project->num_crossings_alloc = mbnavadjust_crossings_enlarged(project->num_crossings_alloc);
             }
             else {
               status = MB_FAILURE;
@@ -7829,10 +7829,10 @@ int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int
               /* allocate mbna_crossing array if needed */
               if (project->num_crossings_alloc <= project->num_crossings) {
                 void *tptr = realloc(
-                  project->crossings, sizeof(struct mbna_crossing) * (project->num_crossings_alloc + ALLOC_NUM));
+                  project->crossings, sizeof(struct mbna_crossing) * mbnavadjust_crossings_enlarged(project->num_crossings_alloc));
                 if (tptr != NULL) {
                   project->crossings = (struct mbna_crossing *)tptr;
-                  project->num_crossings_alloc += ALLOC_NUM;
+                  project->num_crossings_alloc = mbnavadjust_crossings_enlarged(project->num_crossings_alloc);
                 }
                 else {
                   status = MB_FAILURE;
@@ -7882,6 +7882,13 @@ int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int
   return (status);
 }
 /*--------------------------------------------------------------------*/
+/* The size of an array of num_alloc crossings that is full. It grows by half
+   of its size: growing by a fixed amount copies all crossings again and again
+   where the system cannot enlarge an array in its place. */
+int mbnavadjust_crossings_enlarged(int num_alloc) {
+  return num_alloc + MAX(ALLOC_NUM, num_alloc / 2);
+}
+/*--------------------------------------------------------------------*/
 int mbnavadjust_addcrossing(int verbose, struct mbna_project *project, int ifile1, int isection1, int ifile2, int isection2, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -7923,10 +7930,10 @@ int mbnavadjust_addcrossing(int verbose, struct mbna_project *project, int ifile
     /* allocate mbna_crossing array if needed */
     if (project->num_crossings_alloc <= project->num_crossings) {
       void *tptr = realloc(project->crossings, sizeof(struct mbna_crossing) *
-                       (project->num_crossings_alloc + ALLOC_NUM));
+                       mbnavadjust_crossings_enlarged(project->num_crossings_alloc));
       if (tptr != NULL) {
         project->crossings = (struct mbna_crossing *)tptr;
-        project->num_crossings_alloc += ALLOC_NUM;
+        project->num_crossings_alloc = mbnavadjust_crossings_enlarged(project->num_crossings_alloc);
       }
       else {
         status = MB_FAILURE;

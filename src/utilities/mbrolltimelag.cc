@@ -43,6 +43,8 @@
 #include <getopt.h>
 #include <unistd.h>
 
+#include <algorithm>
+
 #include "mb_define.h"
 #include "mb_format.h"
 #include "mb_status.h"
@@ -54,6 +56,13 @@ static const char *shell_word(const char *text, char *out, size_t size) {
 }
 
 constexpr int MBRTL_ALLOC_CHUNK = 1000;
+
+/* The size of an array of n_alloc values that is full. It grows by half of its size.
+   Growing by a fixed amount copies the values again and again while a long survey is read, which takes most
+   of the time where the system cannot enlarge an array in its place. */
+static int mbrolltimelag_enlarged(int n_alloc) {
+	return n_alloc + std::max(MBRTL_ALLOC_CHUNK, n_alloc / 2);
+}
 
 constexpr char program_name[] = "MBrolltimelag";
 constexpr char help_message[] =
@@ -292,7 +301,7 @@ int main(int argc, char **argv) {
   int nscan;
   while ((nscan = fscanf(fp, "%lf %lf", &time_d, &roll)) == 2) {
 		if (nroll >= nroll_alloc) {
-			nroll_alloc += MBRTL_ALLOC_CHUNK;
+			nroll_alloc = mbrolltimelag_enlarged(nroll_alloc);
 			status &= mb_reallocd(verbose, __FILE__, __LINE__, nroll_alloc * sizeof(double), (void **)&roll_time_d, &error);
 			status &= mb_reallocd(verbose, __FILE__, __LINE__, nroll_alloc * sizeof(double), (void **)&roll_roll, &error);
 			if (status != MB_SUCCESS) {
@@ -418,7 +427,7 @@ int main(int argc, char **argv) {
 		fp = popen(cmdfile, "r");
 		while ((nscan = fscanf(fp, "%lf %lf %lf", &time_d, &slope, &roll)) == 3) {
 			if (nslope >= nslope_alloc) {
-				nslope_alloc += MBRTL_ALLOC_CHUNK;
+				nslope_alloc = mbrolltimelag_enlarged(nslope_alloc);
 				status &= mb_reallocd(verbose, __FILE__, __LINE__, nslope_alloc * sizeof(double), (void **)&slope_time_d, &error);
 				status &= mb_reallocd(verbose, __FILE__, __LINE__, nslope_alloc * sizeof(double), (void **)&slope_slope, &error);
 				status &= mb_reallocd(verbose, __FILE__, __LINE__, nslope_alloc * sizeof(double), (void **)&slope_roll, &error);
