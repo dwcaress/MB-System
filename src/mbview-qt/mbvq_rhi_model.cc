@@ -2158,8 +2158,9 @@ void SoundingsPlan::reset(int count, int chunk, size_t budget) {
   chunk_ = std::max(1, chunk);
   chunks_ = static_cast<int>((static_cast<int64_t>(count_) + chunk_ - 1) / chunk_);
   budget_ = std::max<size_t>(1, budget);
-  list_bytes_.assign(static_cast<size_t>(chunks_), 0);
+  joined_.assign(static_cast<size_t>(chunks_), 0);
   for (int s = 0; s < kStreams; s++) {
+    data_[s].assign(static_cast<size_t>(chunks_), 0);
     for (std::vector<uint64_t> &set : held_[s])
       set.assign(static_cast<size_t>(chunks_), 0);
     front_[s] = 0;
@@ -2188,21 +2189,13 @@ size_t SoundingsPlan::bytes(int stream, int c) const {
   case kColours:
     return 4 * static_cast<size_t>(points(c));
   case kLists:
-    return c >= 0 && static_cast<size_t>(c) < list_bytes_.size() ? list_bytes_[static_cast<size_t>(c)] : 0;
   case kPairColours:
-    return 4 * static_cast<size_t>(pairs(c));
+    if (c < 0 || c >= chunks_ || joined_[static_cast<size_t>(c)] == 0)
+      return 0;
+    return (stream == kLists ? 8 : 4) * static_cast<size_t>(pairs(c));
   default:
     return 0;
   }
-}
-
-bool SoundingsPlan::double_buffered(int stream) const {
-  if (stream != kPositions && stream != kColours)
-    return false;
-  size_t total = 0;
-  for (int c = 0; c < chunks_; c++)
-    total += bytes(stream, c);
-  return total > budget_;
 }
 
 bool SoundingsPlan::complete(int stream, int set) const {
@@ -2223,27 +2216,43 @@ int SoundingsPlan::soundings_drawn() const {
   return n;
 }
 
+void SoundingsPlan::change(int stream, const std::vector<unsigned char> *changed) {
+  versions_++;
+  for (size_t c = 0; c < data_[stream].size(); c++)
+    if (changed == nullptr || (*changed)[c] != 0)
+      data_[stream][c] = versions_;
+}
+
 void SoundingsPlan::start(int stream) {
-  if (busy(stream) || chunks_ == 0)
+  if (busy(stream))
     return;
-  /* Into the second set where the stream has one and the drawn set is
-     complete, so that the frames draw the drawn set until the new data are
-     complete; else into the drawn set: whole within one frame where it is
-     complete (positions and colours), so that no frame draws a mix of old
-     and new data, chunk by chunk where it is not (the first upload) and for
-     the profile lines. */
+  const int front = front_[stream];
+  bool any = false;
+  size_t total = 0;
+  for (int c = 0; c < chunks_; c++)
+    if (lacks(stream, front, c)) {
+      any = true;
+      total += bytes(stream, c);
+    }
+  if (!any)
+    return;
+  /* The profile lines chunk by chunk into the drawn set, and so the positions
+     and colours while it is not complete (the first upload). Where it is, no
+     frame may draw a mix of old and new data: what it lacks is written there
+     whole within one frame where it fits the budget, else into the second
+     set, while the frames draw the drawn one until the new data are
+     complete. */
   Job &job = jobs_[stream];
-  job.version = ++versions_;
+  const bool keep = (stream == kPositions || stream == kColours) && complete(stream, front);
+  job.on = true;
   job.next = 0;
-  const bool full = complete(stream, front_[stream]);
-  const bool second = double_buffered(stream);
-  job.set = second && full ? 1 - front_[stream] : front_[stream];
-  job.whole = !second && full && (stream == kPositions || stream == kColours);
+  job.whole = keep && total <= budget_;
+  job.set = keep && !job.whole ? 1 - front : front;
 }
 
 bool SoundingsPlan::waiting() const {
   for (const Job &job : jobs_)
-    if (job.version != 0)
+    if (job.on)
       return true;
   return false;
 }
@@ -2259,7 +2268,7 @@ std::vector<SoundingsPlan::Upload> SoundingsPlan::frame() {
     upload.chunk = c;
     upload.bytes = bytes(s, c);
     uploads.push_back(upload);
-    held_[s][upload.set][static_cast<size_t>(c)] = jobs_[s].version;
+    held_[s][upload.set][static_cast<size_t>(c)] = data_[s][static_cast<size_t>(c)];
     writes_[s]++;
     remaining -= std::min(remaining, upload.bytes);
     any = true;
@@ -2273,17 +2282,19 @@ std::vector<SoundingsPlan::Upload> SoundingsPlan::frame() {
     jobs_[s] = Job();
   };
 
-  /* the streams written whole: all their chunks in this frame, or none */
+  /* the streams written whole: all the chunks they lack in this frame, or
+     none */
   for (int s = 0; s < kStreams; s++) {
     if (!busy(s) || !jobs_[s].whole)
       continue;
     size_t total = 0;
-    for (int c = jobs_[s].next; c < chunks_; c++)
-      total += bytes(s, c);
+    for (int c = 0; c < chunks_; c++)
+      total += lacks(s, jobs_[s].set, c) ? bytes(s, c) : 0;
     if (any && total > remaining)
       continue;
-    for (int c = jobs_[s].next; c < chunks_; c++)
-      write(s, c);
+    for (int c = 0; c < chunks_; c++)
+      if (lacks(s, jobs_[s].set, c))
+        write(s, c);
     finish(s);
   }
 
@@ -2293,9 +2304,11 @@ std::vector<SoundingsPlan::Upload> SoundingsPlan::frame() {
     for (int s = 0; s < kStreams; s++) {
       if (!busy(s) || jobs_[s].whole || jobs_[s].next != c)
         continue;
-      if (any && bytes(s, c) > remaining)
-        return uploads;
-      write(s, c);
+      if (lacks(s, jobs_[s].set, c)) {
+        if (any && bytes(s, c) > remaining)
+          return uploads;
+        write(s, c);
+      }
       if (++jobs_[s].next == chunks_)
         finish(s);
     }
@@ -2303,86 +2316,38 @@ std::vector<SoundingsPlan::Upload> SoundingsPlan::frame() {
   return uploads;
 }
 
-void split_pairs(const SoundingsPlan &plan, std::vector<uint32_t> *list, std::vector<size_t> *range) {
-  const int chunks = plan.chunks();
-  range->assign(static_cast<size_t>(chunks) + 1, list->size());
-  size_t k = 0;
-  for (int c = 0; c < chunks; c++) {
-    (*range)[static_cast<size_t>(c)] = k;
-    const uint32_t first = static_cast<uint32_t>(plan.first(c));
-    const uint32_t end = first + static_cast<uint32_t>(plan.points(c));
-    while (k + 1 < list->size() && (*list)[k] < end) {
-      (*list)[k] -= first;
-      (*list)[k + 1] -= first;
-      k += 2;
+PairCounts count_pairs(const unsigned char *kinds, int n) {
+  PairCounts counts;
+  counts.black = static_cast<int>(std::count(kinds, kinds + n, static_cast<unsigned char>(MBVQ_SDG_PAIR_BLACK)));
+  counts.red = static_cast<int>(std::count(kinds, kinds + n, static_cast<unsigned char>(MBVQ_SDG_PAIR_RED)));
+  return counts;
+}
+
+void pair_list(const unsigned char *kinds, int n, const PairCounts &counts, void *out) {
+  constexpr size_t kPair = 2 * sizeof(uint32_t);
+  char *black = static_cast<char *>(out);
+  char *red = black + kPair * static_cast<size_t>(counts.black);
+  char *const end = black + kPair * static_cast<size_t>(n);
+  for (int i = 0; i < n; i++) {
+    const uint32_t pair[2] = {static_cast<uint32_t>(i), static_cast<uint32_t>(i) + 1};
+    if (kinds[i] == MBVQ_SDG_PAIR_BLACK) {
+      std::memcpy(black, pair, kPair);
+      black += kPair;
+    }
+    else if (kinds[i] == MBVQ_SDG_PAIR_RED) {
+      std::memcpy(red, pair, kPair);
+      red += kPair;
     }
   }
-  (*range)[static_cast<size_t>(chunks)] = k;
+  std::fill(red, end, '\0');
 }
 
-size_t pair_entries(const std::vector<size_t> &range, int c) {
-  return range[static_cast<size_t>(c) + 1] - range[static_cast<size_t>(c)];
-}
-
-size_t inner_pair_entries(const SoundingsPlan &plan, const std::vector<uint32_t> &list, const std::vector<size_t> &range,
-                          int c) {
-  /* the pairs follow the order of the array: such a pair is the last */
-  const size_t n = pair_entries(range, c);
-  const size_t end = range[static_cast<size_t>(c) + 1];
-  return n >= 2 && list[end - 1] >= static_cast<uint32_t>(plan.points(c)) ? n - 2 : n;
-}
-
-size_t chunk_list_entries(const std::vector<size_t> &black_range, const std::vector<size_t> &red_range, int c) {
-  if (c < 0 || black_range.size() != red_range.size() || static_cast<size_t>(c) + 1 >= black_range.size())
-    return 0;
-  return pair_entries(black_range, c) + pair_entries(red_range, c);
-}
-
-void chunk_lists(const std::vector<uint32_t> &black, const std::vector<size_t> &black_range,
-                 const std::vector<uint32_t> &red, const std::vector<size_t> &red_range, int c, void *out) {
-  /* one copy per part that has entries: an empty list's data() may be null,
-     and a copy from null is undefined even for 0 bytes */
-  if (chunk_list_entries(black_range, red_range, c) == 0)
-    return;
-  const size_t nb = pair_entries(black_range, c);
-  const size_t nr = pair_entries(red_range, c);
-  char *to = static_cast<char *>(out);
-  if (nb > 0)
-    std::memcpy(to, black.data() + black_range[static_cast<size_t>(c)], 4 * nb);
-  if (nr > 0)
-    std::memcpy(to + 4 * nb, red.data() + red_range[static_cast<size_t>(c)], 4 * nr);
-}
-
-const uint32_t *chunk_list_piece(const std::vector<uint32_t> &black, const std::vector<size_t> &black_range,
-                                 const std::vector<uint32_t> &red, const std::vector<size_t> &red_range, int c) {
-  /* the entries chunk_lists() would write, where the lists hold them in
-     one piece (split_pairs made them local in place) */
-  if (chunk_list_entries(black_range, red_range, c) == 0)
-    return nullptr;
-  const size_t nb = pair_entries(black_range, c);
-  const size_t nr = pair_entries(red_range, c);
-  if (nb > 0 && nr > 0)
-    return nullptr;
-  return nb > 0 ? black.data() + black_range[static_cast<size_t>(c)] : red.data() + red_range[static_cast<size_t>(c)];
-}
-
-void pair_colours(const SoundingsPlan &plan, const std::vector<uint32_t> &black, const std::vector<size_t> &black_range,
-                  const std::vector<uint32_t> &red, const std::vector<size_t> &red_range,
-                  std::vector<unsigned char> *rgba) {
-  rgba->assign(4 * static_cast<size_t>(std::max(0, plan.count() - 1)), 0);
-  for (int c = 0; c < plan.chunks(); c++) {
-    const auto mark = [&](const std::vector<uint32_t> &list, const std::vector<size_t> &range, unsigned char r) {
-      for (size_t k = range[static_cast<size_t>(c)]; k + 1 < range[static_cast<size_t>(c) + 1]; k += 2) {
-        unsigned char *colour = &(*rgba)[4 * (static_cast<size_t>(plan.first(c)) + list[k])];
-        colour[0] = r;
-        colour[1] = 0;
-        colour[2] = 0;
-        colour[3] = 255;
-      }
-    };
-    mark(black, black_range, 0);
-    mark(red, red_range, 255);
-  }
+void pair_colours(const unsigned char *kinds, int n, void *out) {
+  /* by kind: none, black, red */
+  static constexpr unsigned char kColours[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 255}, {255, 0, 0, 255}};
+  char *const to = static_cast<char *>(out);
+  for (int i = 0; i < n; i++)
+    std::memcpy(to + 4 * static_cast<size_t>(i), kColours[kinds[i]], 4);
 }
 
 }  // namespace rhi

@@ -997,8 +997,9 @@ class BatchPlan {
    the soundings' positions (3 floats, 12 bytes per sounding) and colours
    (RGBA8, 4 bytes; alpha 0 for a sounding that is not drawn), and their
    profile lines as index lists (two 32-bit indices per pair; per chunk one
-   list, its black pairs, then its red ones) or, for wide lines, a colour
-   per pair (RGBA8: black, red, or alpha 0 for none). Every stream is cut
+   list with room for all its pairs, the black ones, then the red ones) or,
+   for wide lines, a colour per pair (RGBA8: black, red, or alpha 0 for
+   none); a chunk without pairs to draw has neither. Every stream is cut
    into chunks of a fixed number of soundings, each chunk of each stream a
    buffer of its own that is always written whole, at most a frame's upload
    budget (64 MB) per frame.
@@ -1021,31 +1022,34 @@ class BatchPlan {
      each frame draws the soundings whose positions and colours are both
      written (a prefix in the order of the array, which is spatially
      coherent in ping order) and the profile lines among them.
-   - Later, a stream whose data changed (start()) is written again. Positions
-     and colours above the budget are double-buffered: the new data go into
-     the second set of buffers over as many frames as they need, while the
-     frames draw the first, complete set; then the two swap. On Metal the
-     writes reach a buffer only when a frame binds it: a dynamic second set,
-     bound only from the swap on, is copied whole in the frame of the swap
-     and again in the next frame on the other slot (the budget spreads the
-     writes, not that copy); a second set with storage use is bound by the
-     renderer in the frame of each write (after a frame without the
-     soundings slot, in the next frame that has it), so its copies follow the
-     budget too. Below the
-     budget a stream is written whole within one frame. The index lists and
-     colours per pair are written chunk by chunk as the budget allows (each
-     chunk's lists are complete in themselves). A stream whose upload runs
-     is busy: its data, which the renderer keeps, must not change until the
-     upload is done, so a new change mark waits (a position mark during a
-     split upload does not restart it) and is read in a frame after it. */
+   - Later, a stream whose data changed (change(), which names the chunks
+     with other values than before) is written again (start()): the chunks
+     whose buffers hold older data, after an edit the few it touched. The
+     positions and colours of such chunks go into the buffers drawn where
+     they fit in one frame's budget, all in that frame, so that no frame
+     draws a mix of old and new data. More than that is double-buffered:
+     what the second set of buffers lacks is written there over as many
+     frames as it needs, while the frames draw the first, complete set; then
+     the two swap. On Metal the writes reach a buffer only when a frame binds
+     it: a dynamic second set, bound only from the swap on, is copied whole in
+     the frame of the swap and again in the next frame on the other slot (the
+     budget spreads the writes, not that copy); a second set with storage use
+     is bound by the renderer in the frame of each write (after a frame
+     without the soundings slot, in the next frame that has it), so its
+     copies follow the budget too. The index lists and colours per pair are
+     written chunk by chunk as the budget allows (each chunk's lists are
+     complete in themselves). A stream whose upload runs is busy: its data,
+     which the renderer keeps, must not change until the upload is done, so a
+     new change mark waits (a position mark during a split upload does not
+     restart it) and is read in a frame after it. */
 class SoundingsPlan {
  public:
   enum Stream { kPositions = 0, kColours = 1, kLists = 2, kPairColours = 3 };
   static constexpr int kStreams = 4;
-  /* soundings per chunk: 2^21, so that a chunk's streams take at most 56 MB
-     (24 MB of positions, 8 MB of colours, 16 MB of indices, 8 MB of pair
-     colours) */
-  static constexpr int kChunk = 1 << 21;
+  /* soundings per chunk: 2^19, so that a chunk's streams take at most 14 MB
+     (6 MB of positions, 2 MB of colours, 4 MB of indices, 2 MB of pair
+     colours), of which an edit writes the colours and the lines */
+  static constexpr int kChunk = 1 << 19;
 
   /* a write of one chunk of a stream into one of its two sets of buffers */
   struct Upload {
@@ -1069,17 +1073,19 @@ class SoundingsPlan {
   int points(int c) const;
   int positions(int c) const;
   int pairs(int c) const;
-  /* the bytes of a chunk of a stream; the index lists' bytes are set for
-     each upload (set_list_bytes), one entry per chunk */
+  /* the bytes of a chunk of a stream: the lists and the colours per pair
+     have room for all its pairs, and none while the chunk has no pair to
+     draw (set_joined; none after reset()) */
   size_t bytes(int stream, int c) const;
-  void set_list_bytes(const std::vector<size_t> &bytes) { list_bytes_ = bytes; }
-  /* positions and colours above the budget have a second set of buffers */
-  bool double_buffered(int stream) const;
+  void set_joined(int c, bool joined) { joined_[static_cast<size_t>(c)] = joined; }
 
-  /* the data of a stream changed and were read again: their upload starts;
-     not while the stream is busy */
+  /* the data of a stream were read again, not while the stream is busy:
+     changed names the chunks with other values than before (null: all) */
+  void change(int stream, const std::vector<unsigned char> *changed = nullptr);
+  /* the upload of the chunks whose buffers hold older data starts, if there
+     are any and the stream is not busy */
   void start(int stream);
-  bool busy(int stream) const { return jobs_[stream].version != 0; }
+  bool busy(int stream) const { return jobs_[stream].on; }
   /* the writes of this frame, at least one if any is waiting, within the
      budget; the plan takes them as made (a renderer that fails one drops
      everything and resets the plan) */
@@ -1109,19 +1115,25 @@ class SoundingsPlan {
 
  private:
   struct Job {
-    uint64_t version = 0; /* the data being written (0: none) */
-    int set = 0;          /* the set written */
-    int next = 0;         /* the next chunk to write */
-    bool whole = false;   /* written whole within one frame */
+    bool on = false;    /* an upload runs */
+    int set = 0;        /* the set written */
+    int next = 0;       /* the next chunk to write */
+    bool whole = false; /* written whole within one frame */
   };
   bool complete(int stream, int set) const;
+  /* the set's buffer of chunk c holds other data than those last read */
+  bool lacks(int stream, int set, int c) const {
+    return held_[stream][set][static_cast<size_t>(c)] != data_[stream][static_cast<size_t>(c)];
+  }
 
   int count_ = 0;
   int chunk_ = kChunk;
   int chunks_ = 0;
   size_t budget_ = kUploadBudget;
-  std::vector<size_t> list_bytes_;
-  /* the data each chunk of each set holds (0: none) */
+  std::vector<unsigned char> joined_;
+  /* the version of the data of each chunk as last read, and of the data that
+     each chunk of each set holds (0: none) */
+  std::vector<uint64_t> data_[kStreams];
   std::vector<uint64_t> held_[kStreams][2];
   int front_[kStreams] = {};
   Job jobs_[kStreams];
@@ -1130,42 +1142,21 @@ class SoundingsPlan {
   int swaps_ = 0;
 };
 
-/* The pairs of the profile lines, two entries per pair (i and i + 1, in the
-   order of the sounding array, as mbvq_c_soundings_profile_pairs gives
-   them), made local to the chunks of a plan, in place: each chunk's pairs
-   (those whose first sounding lies in the chunk) follow one another, and
-   their entries become indices from the chunk's first sounding, into the
-   chunk's positions (which reach one sounding into the next chunk). range
-   gets each chunk's first entry, and the end (chunks + 1 entries). */
-void split_pairs(const SoundingsPlan &plan, std::vector<uint32_t> *list, std::vector<size_t> *range);
-/* the entries of chunk c of a list made local (split_pairs), and of them
-   those of the pairs inside the chunk's soundings: all but a last pair that
-   reaches into the next chunk */
-size_t pair_entries(const std::vector<size_t> &range, int c);
-size_t inner_pair_entries(const SoundingsPlan &plan, const std::vector<uint32_t> &list, const std::vector<size_t> &range,
-                          int c);
-/* The entries of chunk c's index buffer: its black pairs, then its red
-   ones (both lists made local, split_pairs), so that the buffer keeps its
-   size while the chunk's pairs only change colour (all profiles shown); 0
-   for a chunk outside the ranges or for ranges of unequal size. */
-size_t chunk_list_entries(const std::vector<size_t> &black_range, const std::vector<size_t> &red_range, int c);
-/* Chunk c's entries (chunk_list_entries) copied into out: the black part,
-   then the red part from entry pair_entries(black_range, c); a part only
-   where it has entries. */
-void chunk_lists(const std::vector<uint32_t> &black, const std::vector<size_t> &black_range,
-                 const std::vector<uint32_t> &red, const std::vector<size_t> &red_range, int c, void *out);
-/* Chunk c's entries where they already lie in one piece (the chunk has
-   only black or only red pairs): their first entry in black or in red,
-   which a write can take as it is; nullptr for a chunk with both parts or
-   none. */
-const uint32_t *chunk_list_piece(const std::vector<uint32_t> &black, const std::vector<size_t> &black_range,
-                                 const std::vector<uint32_t> &red, const std::vector<size_t> &red_range, int c);
-/* the colour of each pair (i, i + 1), count - 1 entries of RGBA8: black (0,
-   0, 0, 255) for a black pair, red (255, 0, 0, 255) for a red one, none (0,
-   0, 0, 0) for the others, from the two lists made local (split_pairs) */
-void pair_colours(const SoundingsPlan &plan, const std::vector<uint32_t> &black, const std::vector<size_t> &black_range,
-                  const std::vector<uint32_t> &red, const std::vector<size_t> &red_range,
-                  std::vector<unsigned char> *rgba);
+/* The profile lines of a chunk, from the kinds of its n pairs
+   (MBVQ_SDG_PAIR_*; the pair (i, i + 1) at i, counted from the chunk's first
+   sounding): how many are black and how many red. */
+struct PairCounts {
+  int black = 0;
+  int red = 0;
+};
+PairCounts count_pairs(const unsigned char *kinds, int n);
+/* Their index list, 2 n entries of 32 bits: i and i + 1 of each black pair,
+   then of each red one (counts from count_pairs()), indices into the chunk's
+   positions, which reach one sounding into the next chunk; then zeros. */
+void pair_list(const unsigned char *kinds, int n, const PairCounts &counts, void *out);
+/* The colour of each, n entries of RGBA8: black (0, 0, 0, 255), red (255, 0,
+   0, 255), none (0, 0, 0, 0). */
+void pair_colours(const unsigned char *kinds, int n, void *out);
 
 }  // namespace rhi
 }  // namespace mbvq

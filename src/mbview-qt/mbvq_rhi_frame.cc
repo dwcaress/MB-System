@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -41,6 +42,7 @@ extern "C" {
 #include "mbview.h"
 }
 
+#include "mbv_ui.h"
 #include "mbvq_backend.h"
 
 namespace mbvq {
@@ -686,32 +688,129 @@ bool SoundingsFrame::begin(bool continued, int width, int height, SoundingsInput
   return ok;
 }
 
-bool SoundingsFrame::positions(int count, std::vector<float> *xyz) const {
-  xyz->resize(3 * static_cast<size_t>(std::max(0, count)));
+namespace {
+
+/* the soundings are read in parts of up to kReadPart, which end where the
+   renderer's chunks end; kReadThread of them (about 0.5 ms of work) are worth
+   a thread */
+constexpr int kReadPart = 8192;
+constexpr size_t kReadThread = 131072;
+struct ReadPart {
+  int first;
+  int count;
+  int chunk;
+  bool changed;
+};
+
+/* whether the core still has count soundings */
+bool have_soundings(int count) {
   int n = 0;
   int error = MB_ERROR_NO_ERROR;
-  return mb3dsoundings_positions(0, count, xyz->data(), &n, &error) == MB_SUCCESS && n == count;
+  return count > 0 && mb3dsoundings_getcount(0, &n, &error) == MB_SUCCESS && n == count;
 }
 
-bool SoundingsFrame::colours(int count, std::vector<unsigned char> *rgba) const {
-  rgba->resize(4 * static_cast<size_t>(std::max(0, count)));
-  int n = 0;
+/* The parts of count soundings to read again: those with a colour changed
+   after the mark since (0: all parts). What is read of a sounding depends on
+   its next reach soundings too. */
+std::vector<ReadPart> parts_changed(int count, int chunk, uint64_t since, int reach) {
+  std::vector<ReadPart> parts;
+  for (int first = 0; first < count;) {
+    const int n = std::min({kReadPart, chunk - first % chunk, count - first});
+    uint64_t version = 0;
+    int error = MB_ERROR_NO_ERROR;
+    if (since == 0 ||
+        mb3dsoundings_getversion(0, first, std::min(n + reach, count - first), &version, &error) != MB_SUCCESS ||
+        version > since)
+      parts.push_back({first, n, first / chunk, false});
+    first += n;
+  }
+  return parts;
+}
+
+/* the parts read by read(first, count, out), Values values of data for a
+   sounding; changed for the chunks (SoundingsFrame::positions); returns the
+   number of soundings read */
+template <int Values, typename Value, typename Read>
+int read_parts(std::vector<ReadPart> parts, int count, int chunk, const Read &read, Value *data,
+               std::vector<unsigned char> *changed) {
+  struct Work {
+    ReadPart *parts;
+    const Read *read;
+    Value *data;
+  } work = {parts.data(), &read, data};
+  int soundings = 0;
+  for (const ReadPart &part : parts)
+    soundings += part.count;
+  mbv_ui_run_parts(
+      mbv_ui_threads(static_cast<size_t>(soundings), kReadThread), static_cast<int>(parts.size()),
+      [](void *context, int i, int) {
+        const Work &w = *static_cast<const Work *>(context);
+        ReadPart &part = w.parts[i];
+        Value now[Values * kReadPart];
+        (*w.read)(part.first, part.count, now);
+        Value *const held = w.data + Values * static_cast<size_t>(part.first);
+        const size_t bytes = Values * sizeof(Value) * static_cast<size_t>(part.count);
+        part.changed = std::memcmp(held, now, bytes) != 0;
+        if (part.changed)
+          std::memcpy(held, now, bytes);
+      },
+      &work);
+  changed->assign(static_cast<size_t>((count - 1) / chunk) + 1, 0);
+  for (const ReadPart &part : parts)
+    if (part.changed)
+      (*changed)[static_cast<size_t>(part.chunk)] = 1;
+  return soundings;
+}
+
+}  // namespace
+
+int SoundingsFrame::positions(int count, int chunk, std::vector<float> *xyz,
+                              std::vector<unsigned char> *changed) const {
+  if (!have_soundings(count))
+    return -1;
+  xyz->resize(3 * static_cast<size_t>(count));
+  const auto read = [](int first, int n, float *out) { mb3dsoundings_positions_part(first, n, out); };
+  return read_parts<3>(parts_changed(count, chunk, 0, 0), count, chunk, read, xyz->data(), changed);
+}
+
+int SoundingsFrame::colours(int count, int chunk, uint64_t since, std::vector<unsigned char> *rgba,
+                            std::vector<unsigned char> *changed) const {
+  double range[2] = {};
   int error = MB_ERROR_NO_ERROR;
-  return mb3dsoundings_colors(0, count, rgba->data(), &n, &error) == MB_SUCCESS && n == count;
+  if (!have_soundings(count) || mb3dsoundings_colors_range(0, range, &error) != MB_SUCCESS)
+    return -1;
+  if (rgba->size() != 4 * static_cast<size_t>(count))
+    since = 0;
+  rgba->resize(4 * static_cast<size_t>(count));
+  const auto read = [&range](int first, int n, unsigned char *out) { mb3dsoundings_colors_part(range, first, n, out); };
+  return read_parts<4>(parts_changed(count, chunk, since, 0), count, chunk, read, rgba->data(), changed);
 }
 
-bool SoundingsFrame::pairs(int count, std::vector<uint32_t> *black, std::vector<uint32_t> *red) const {
-  /* counted first, so that the lists take only what they hold */
-  int n_black = 0;
-  int n_red = 0;
-  if (mbvq_c_soundings_profile_pairs(nullptr, &n_black, nullptr, &n_red) != count)
-    return false;
-  black->resize(static_cast<size_t>(n_black));
-  red->resize(static_cast<size_t>(n_red));
-  int m_black = 0;
-  int m_red = 0;
-  const int n = mbvq_c_soundings_profile_pairs(black->data(), &m_black, red->data(), &m_red);
-  return n == count && m_black == n_black && m_red == n_red;
+int SoundingsFrame::pairs(int count, int chunk, uint64_t since, std::vector<unsigned char> *kinds,
+                          std::vector<unsigned char> *changed) const {
+  if (!have_soundings(count))
+    return -1;
+  struct mbvq_soundings_state state;
+  mbvq_c_soundings_state(&state);
+  if (state.profiles == MBVQ_SDG_PROFILES_NONE) {
+    /* none: read from nothing, changed where there were some */
+    changed->assign(static_cast<size_t>((count - 1) / chunk) + 1, 0);
+    for (size_t c = 0; c < changed->size(); c++) {
+      const size_t first = std::min(kinds->size(), c * static_cast<size_t>(chunk));
+      const size_t end = std::min(kinds->size(), first + static_cast<size_t>(chunk));
+      (*changed)[c] = std::any_of(kinds->begin() + static_cast<std::ptrdiff_t>(first),
+                                  kinds->begin() + static_cast<std::ptrdiff_t>(end),
+                                  [](unsigned char kind) { return kind != MBVQ_SDG_PAIR_NONE; });
+    }
+    kinds->clear();
+    return 0;
+  }
+  if (kinds->size() != static_cast<size_t>(count))
+    since = 0;
+  kinds->resize(static_cast<size_t>(count), MBVQ_SDG_PAIR_NONE);
+  const auto read = [](int first, int n, unsigned char *out) { mbvq_c_soundings_pairs(first, n, out); };
+  /* the pair of a part's last sounding depends on the next one too */
+  return read_parts<1>(parts_changed(count, chunk, since, 1), count, chunk, read, kinds->data(), changed);
 }
 
 }  // namespace rhi

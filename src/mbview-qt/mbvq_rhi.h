@@ -156,9 +156,9 @@ struct RenderOptions {
      to 8; 3 draws the core's points as they are); a view takes the
      program's (set_soundings_point_size) */
   double soundings_point_size = 3.0;
-  /* soundings per chunk of the soundings' GPU buffers (2^21, the views'),
+  /* soundings per chunk of the soundings' GPU buffers (2^19, the views'),
      smaller in tests, so that small sets take several chunks and frames */
-  int soundings_chunk = 1 << 21;
+  int soundings_chunk = 1 << 19;
   /* the GPU-time fallback's input in ms, in place of the measured wait (the
      paint's after render(), or where the present is measured the time from
      the end of render() to the submission) and the frame's total (an
@@ -182,9 +182,9 @@ struct RenderOptions {
      the other soundings' buffers (dynamic on Metal, static elsewhere); taken
      when the renderer or its pipelines are made, as point_quads */
   int chunk_storage = -1;
-  /* the 3D soundings' index lists written as with Qt older than 6.10, which
-     cannot move an array into the batch (a chunk with both black and red
-     pairs through a staging copy): for tests of that path; read in every
+  /* the 3D soundings' profile lines (index lists or colours per pair)
+     written as with Qt older than 6.10, which cannot move an array into the
+     batch (through a staging copy): for tests of that path; read in every
      frame */
   bool lists_staging = false;
   /* the batch's runs of line strips of one state drawn strip by strip, each
@@ -430,14 +430,14 @@ struct RenderStats {
      wide, the profile lines' indices (thin) and instances (wide) drawn, the
      GPU bytes of the soundings' buffers, every copy counted (each buffer by
      the copies its type and use take: on Metal two of a dynamic buffer, one
-     of a storage buffer). Totals: the
-     allocations, the reads of the core's positions, colours and pairs, and
-     per stream (positions, colours, index lists, colours per pair) the
-     chunks written and their bytes; the buffers made per stream (a write of
-     more than 0 bytes that found no buffer or one of another size; on Metal
-     a dynamic buffer is two new MTLBuffers), and the index lists' writes
-     through a staging copy (a chunk with both black and red pairs, below
-     Qt 6.10 or with RenderOptions::lists_staging); the swaps of a
+     of a storage buffer). Totals: the allocations, the reads of the core's
+     positions, colours and pairs and the soundings read in them (after an
+     edit those around the ones it touched), and per stream (positions,
+     colours, index lists, colours per pair) the chunks written and their
+     bytes; the buffers made per stream (a write of more than 0 bytes that
+     found no buffer or one of another size; on Metal a dynamic buffer is two
+     new MTLBuffers), and the profile lines' writes through a staging copy
+     (below Qt 6.10 or with RenderOptions::lists_staging); the swaps of a
      double-buffered stream. */
   int soundings = 0;
   int sounding_chunks = 0;
@@ -451,6 +451,7 @@ struct RenderStats {
   bool soundings_waiting = false; /* writes of the soundings wait for later frames */
   int sounding_allocations = 0;
   int sounding_reads[3] = {};
+  size_t sounding_read_counts[3] = {};
   int sounding_writes[4] = {};
   size_t sounding_bytes[4] = {};
   int sounding_made[4] = {};

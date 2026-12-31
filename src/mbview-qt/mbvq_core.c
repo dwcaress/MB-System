@@ -1584,6 +1584,7 @@ int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints) {
 		soundingdata->num_soundings_unflagged--;
 		soundingdata->num_soundings_flagged++;
 		neditevent++;
+		mb3dsoundings_edited(i);
 
 		/* last sounding edited */
 		mb3dsoundings.last_sounding_defined = true;
@@ -1600,7 +1601,7 @@ int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints) {
 	/* as after a grab: raise the colour mark, draw, show the counts, and flush
 	   the edit events in the calling application */
 	if (neditevent > 0) {
-		mb3dsoundings_colors_changed(mbs_verbose, &mbs_error);
+		mb3dsoundings_edits_done();
 		mb3dsoundings_plot(mbs_verbose, &mbs_error);
 		mb3dsoundings_updatestatus();
 		if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1611,14 +1612,14 @@ int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints) {
 }
 
 /* The undo of the Qt window (mbvq_bridge.h) */
-int mbvq_c_soundings_flags(char *flags, int n) {
+int mbvq_c_soundings_flags(int first, int n, char *flags) {
 	struct mb3dsoundings_struct *soundingdata = (struct mb3dsoundings_struct *)mb3dsoundings.soundingdata;
 	if (soundingdata == NULL || soundingdata->soundings == NULL)
 		return 0;
 	if (flags != NULL) {
-		const int count = MIN(n, soundingdata->num_soundings);
+		const int count = MIN(n, soundingdata->num_soundings - first);
 		for (int i = 0; i < count; i++)
-			flags[i] = soundingdata->soundings[i].beamflag;
+			flags[i] = soundingdata->soundings[first + i].beamflag;
 	}
 	return (soundingdata->num_soundings);
 }
@@ -1626,6 +1627,12 @@ int mbvq_c_soundings_flags(char *flags, int n) {
 void mbvq_c_soundings_marks(uint64_t *color, uint64_t *mask) {
 	uint64_t position = 0;
 	mb3dsoundings_getmarks(mbs_verbose, &position, color, mask, &mbs_error);
+}
+
+uint64_t mbvq_c_soundings_version(int first, int n) {
+	uint64_t version = 0;
+	mb3dsoundings_getversion(mbs_verbose, first, n, &version, &mbs_error);
+	return (version);
 }
 
 int mbvq_c_soundings_setflags(const int *index, const char *from, const char *to, int n) {
@@ -1657,6 +1664,7 @@ int mbvq_c_soundings_setflags(const int *index, const char *from, const char *to
 		}
 		sounding->beamflag = to[k];
 		neditevent++;
+		mb3dsoundings_edited(index[k]);
 
 		/* communicate edit event back to calling application */
 		if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
@@ -1667,7 +1675,7 @@ int mbvq_c_soundings_setflags(const int *index, const char *from, const char *to
 	/* as after a grab: raise the colour mark, draw, show the counts, and flush
 	   the edit events in the calling application */
 	if (neditevent > 0) {
-		mb3dsoundings_colors_changed(mbs_verbose, &mbs_error);
+		mb3dsoundings_edits_done();
 		mb3dsoundings_plot(mbs_verbose, &mbs_error);
 		mb3dsoundings_updatestatus();
 		if (mb3dsoundings.mb3dsoundings_edit_notify != NULL)
