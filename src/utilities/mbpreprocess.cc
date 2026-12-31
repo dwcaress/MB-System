@@ -60,6 +60,13 @@ static const char *shell_word(const char *text, char *out, size_t size) {
 
 constexpr int MBPREPROCESS_ALLOC_CHUNK = 1000;
 
+/* The size of an array of n_alloc values that has to take n_more values more. It grows by half of its size:
+   growing by a fixed amount copies the values again and again while a long survey is read, which takes most
+   of the time where the system cannot enlarge an array in its place. */
+static int mbpreprocess_enlarged(int n_alloc, int n_more) {
+  return n_alloc + std::max(std::max(MBPREPROCESS_ALLOC_CHUNK, n_more), n_alloc / 2);
+}
+
 typedef enum {
     MBPREPROCESS_MERGE_OFF = 0,
     MBPREPROCESS_MERGE_FILE = 1,
@@ -1958,7 +1965,7 @@ int main(int argc, char **argv) {
 					/* allocate memory if needed */
 					if (extract_status == MB_SUCCESS && nanav > 0 && n_nav + nanav >= n_nav_alloc) {
 						error = MB_ERROR_NO_ERROR;
-						n_nav_alloc += std::max(MBPREPROCESS_ALLOC_CHUNK, nanav);
+						n_nav_alloc = mbpreprocess_enlarged(n_nav_alloc, nanav);
 						status = mb_reallocd(verbose, __FILE__, __LINE__, n_nav_alloc * sizeof(double), (void **)&nav_time_d, &error);
 						status &= mb_reallocd(verbose, __FILE__, __LINE__, n_nav_alloc * sizeof(double), (void **)&nav_navlon, &error);
 						status &= mb_reallocd(verbose, __FILE__, __LINE__, n_nav_alloc * sizeof(double), (void **)&nav_navlat, &error);
@@ -1999,7 +2006,7 @@ int main(int argc, char **argv) {
 					/* allocate memory if needed */
 					if (extract_status == MB_SUCCESS && nanav > 0 && n_sensordepth + nanav >= n_sensordepth_alloc) {
 						error = MB_ERROR_NO_ERROR;
-						n_sensordepth_alloc += std::max(MBPREPROCESS_ALLOC_CHUNK, nanav);
+						n_sensordepth_alloc = mbpreprocess_enlarged(n_sensordepth_alloc, nanav);
 						status = mb_reallocd(verbose, __FILE__, __LINE__, n_sensordepth_alloc * sizeof(double),
 																 (void **)&sensordepth_time_d, &error);
 						status &= mb_reallocd(verbose, __FILE__, __LINE__, n_sensordepth_alloc * sizeof(double),
@@ -2040,7 +2047,7 @@ int main(int argc, char **argv) {
 					/* allocate memory if needed */
 					if (extract_status == MB_SUCCESS && nanav > 0 && n_heading + nanav >= n_heading_alloc) {
 						error = MB_ERROR_NO_ERROR;
-						n_heading_alloc += std::max(MBPREPROCESS_ALLOC_CHUNK, nanav);
+						n_heading_alloc = mbpreprocess_enlarged(n_heading_alloc, nanav);
 						status = mb_reallocd(verbose, __FILE__, __LINE__, n_heading_alloc * sizeof(double), (void **)&heading_time_d,
 																 &error);
 						status &= mb_reallocd(verbose, __FILE__, __LINE__, n_heading_alloc * sizeof(double), (void **)&heading_heading,
@@ -2073,7 +2080,7 @@ int main(int argc, char **argv) {
 					/* allocate memory if needed */
 					if (extract_status == MB_SUCCESS && n_altitude + 1 >= n_altitude_alloc) {
 						error = MB_ERROR_NO_ERROR;
-						n_altitude_alloc += MBPREPROCESS_ALLOC_CHUNK;
+						n_altitude_alloc = mbpreprocess_enlarged(n_altitude_alloc, 1);
 						status = mb_reallocd(verbose, __FILE__, __LINE__, n_altitude_alloc * sizeof(double),
 																 (void **)&altitude_time_d, &error);
 						status &= mb_reallocd(verbose, __FILE__, __LINE__, n_altitude_alloc * sizeof(double),
@@ -2112,7 +2119,7 @@ int main(int argc, char **argv) {
 					/* allocate memory if needed */
 					if (extract_status == MB_SUCCESS && nanav > 0 && n_attitude + nanav >= n_attitude_alloc) {
 						error = MB_ERROR_NO_ERROR;
-						n_attitude_alloc += std::max(MBPREPROCESS_ALLOC_CHUNK, nanav);
+						n_attitude_alloc = mbpreprocess_enlarged(n_attitude_alloc, nanav);
 						status = mb_reallocd(verbose, __FILE__, __LINE__, n_attitude_alloc * sizeof(double),
 																 (void **)&attitude_time_d, &error);
 						status &= mb_reallocd(verbose, __FILE__, __LINE__, n_attitude_alloc * sizeof(double), (void **)&attitude_roll,
