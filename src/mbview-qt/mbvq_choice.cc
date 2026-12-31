@@ -38,6 +38,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
@@ -637,6 +638,15 @@ int restart_program(const std::string &path, const std::vector<std::string> &arg
     std::fprintf(stderr, failed, "it could not be started");
     return status_cannot_draw;
   }
+  /* in an event loop: Qt's hidden windows of this process live on, and on
+     Windows a program that sends a message to all windows waits until each
+     has answered */
+  if (QCoreApplication::instance() != nullptr) {
+    QEventLoop loop;
+    QObject::connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+  }
+  /* where the loop ended before the child */
   process.waitForFinished(-1);
   if (process.exitStatus() == QProcess::CrashExit) {
     std::fprintf(stderr, failed, "it crashed");

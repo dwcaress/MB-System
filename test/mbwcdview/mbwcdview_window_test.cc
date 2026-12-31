@@ -1429,7 +1429,15 @@ int main(int argc, char **argv) {
 
       /* no graphics memory for the vertices, then for the indices of the swath: the label again, and the next frame
          draws it; only where the platform gives the view a QRhi (not offscreen) */
+#ifdef _WIN32
+      /* the Direct3D 11 device that the start-up check leaves open closes with the view's first QRhi */
+      const bool works = mbvq::rhi_backend::probe_api(mbvq::RhiApi::Direct3D11).works;
+      CHECK(mbvq::rhi_backend::device_kept() == works);
+#endif
       const QImage frame = drawing->grabFramebuffer();
+#ifdef _WIN32
+      CHECK(frame.isNull() || !mbvq::rhi_backend::device_kept());
+#endif
       if (label != nullptr && !frame.isNull()) {
         CHECK(label->isHidden());
         for (int n = 1; n <= 2; n++) {

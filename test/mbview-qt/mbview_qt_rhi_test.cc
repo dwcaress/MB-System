@@ -48,6 +48,13 @@
  *        picture, incremental against from scratch, determinism, float
  *        colours; returns 77 (skipped) where no Metal QRhi can be made;
  *        --save file keeps the first picture
+ *   mbview_qt_rhi_test --check-device  the Direct3D 11 device that the
+ *        start-up check leaves open on Windows (release_check_device()):
+ *        open after the probe, closed by the first map view with a QRhi of
+ *        its own, and by the end of the QApplication where no view is made;
+ *        on the platform "windows" (on the offscreen platform no view gets a
+ *        QRhi), but without a window on the screen; returns 77 (skipped)
+ *        where no Direct3D 11 QRhi can be made
  *   The model, widgets, Null and Metal modes also check the profile and 3D
  *   soundings views (6d): the soundings plan, the frame drivers, the views
  *   without drawing, the soundings' uploads, the failed frames of both
@@ -16293,6 +16300,43 @@ void metal_splat() {
   mb3dsoundings_end(0, &error);
 }
 
+/* --check-device, with QApplications of its own */
+int test_check_device(char **argv) {
+  const auto probe = [] { return mbvq::rhi_backend::probe_api(mbvq::RhiApi::Direct3D11).works; };
+  {
+    int qt_argc = 1;
+    QApplication app(qt_argc, argv);
+    if (!probe()) {
+      std::printf("skipped: no Direct3D 11 QRhi can be made here\n");
+      return 77;
+    }
+    check(mbvq::rhi_backend::device_kept(), "a probe that works with Direct3D 11 leaves its device open");
+  }
+  check(!mbvq::rhi_backend::device_kept(), "the end of the QApplication closes it where no view was made");
+
+  int qt_argc = 1;
+  QApplication app(qt_argc, argv);
+  int error = MB_ERROR_NO_ERROR;
+  mbview_startup(0, nullptr, nullptr, &error);
+  const bool kept = probe() && mbvq::rhi_backend::device_kept();
+  /* the map in a host that is never shown: for a grab Qt gives its view a
+     QRhi of its own */
+  QWidget host;
+  mbvq::set_map_placement([&host](mbvq::MapWidget *map) { map->setParent(&host); });
+  Grid grid;
+  size_t instance = MBV_NO_WINDOW;
+  check(open_grid(grid, nullptr, &instance), "mbview_open under QRhi");
+  auto *view = qobject_cast<QRhiWidget *>(mbvq::map_view(instance));
+  const QImage picture = view != nullptr ? view->grabFramebuffer() : QImage();
+  check(kept && !picture.isNull() && !mbvq::rhi_backend::device_kept(),
+        "the first map view with a QRhi of its own closes it (open before it " + std::to_string(kept) +
+            ", a picture of " + std::to_string(picture.width()) + " x " + std::to_string(picture.height()) +
+            " px, open after it " + std::to_string(mbvq::rhi_backend::device_kept()) + ")");
+  close_instance(instance);
+  mbvq::set_map_placement(nullptr);
+  return result();
+}
+
 int test_render_metal(const char *save) {
   mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Metal);
   if (!renderer.valid()) {
@@ -20344,12 +20388,13 @@ int main(int argc, char **argv) {
   const bool known = arguments &&
                      (std::strcmp(mode, "--model") == 0 || std::strcmp(mode, "--widgets") == 0 ||
                       std::strcmp(mode, "--render-null") == 0 || std::strcmp(mode, "--render-metal") == 0 ||
-                      std::strcmp(mode, "--display") == 0 || bench_mode ||
+                      std::strcmp(mode, "--check-device") == 0 || std::strcmp(mode, "--display") == 0 || bench_mode ||
                       (quit && (std::strcmp(how, "close") == 0 || std::strcmp(how, "quit") == 0 ||
                                 std::strcmp(how, "exit") == 0 || std::strcmp(how, "float") == 0)));
   if (!known || (soundings_bench && sounding_count < 1)) {
     std::fprintf(stderr, "usage: mbview_qt_rhi_test --model | --widgets | --render-null | --render-metal [--save file] "
-                         "| --display [--3d] [--save file] [grid] | --quit close|quit|exit|float [--maps-only | "
+                         "| --check-device | --display [--3d] [--save file] [grid] "
+                         "| --quit close|quit|exit|float [--maps-only | "
                          "[--point-size p] [--splat auto|off|on]] [grid] "
                          "| --bench [--3d] [--frames n] [--size WxH] [--nav list] [--gis N] [grid] "
                          "| --bench-soundings n [--frames n] [--point-size p] [--splat auto|off|on] [--files k] "
@@ -20396,6 +20441,8 @@ int main(int argc, char **argv) {
   initial_api = mbvq::rhi_api();
   mbvq::set_backend(backend, api);
   mbvq::set_axes_default(axes);
+  if (std::strcmp(mode, "--check-device") == 0)
+    return test_check_device(argv);
   /* the program's own arguments stay away from Qt, whose X11 platform would
      take the one after --display for the name of a display */
   int qt_argc = 1;

@@ -89,7 +89,7 @@ set_tests_properties(mbview_qt_embed_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFOR
 # precedence over MB_RENDERER and the lines on stderr, in processes of its own
 # (--choose), without a window and with its own watchdog. The start-up check:
 # --decide its decision with scripted probes on the four platforms, --restart
-# the restart by exec and as a waited child (POSIX), --check the programs'
+# the restart by exec (POSIX) and as a waited child, --check the programs'
 # path through the check with the test hooks, each row in a process of its own
 # (a row this build cannot reach is skipped), and, with QRhi, --platform the
 # real platform and probe on the offscreen platform. --check --row10, --probe
@@ -105,15 +105,15 @@ add_test(NAME mbview_qt_choice_restart COMMAND mbview_qt_choice_test --restart)
 add_test(NAME mbview_qt_choice_check COMMAND mbview_qt_choice_test --check)
 set_tests_properties(mbview_qt_choice_decide mbview_qt_choice_restart mbview_qt_choice_check
                      PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
-# the restart's checks are POSIX only: 77 (skipped) on Windows
-set_tests_properties(mbview_qt_choice_restart PROPERTIES SKIP_RETURN_CODE 77)
 
 # The QRhi backend, where it is built (src/mbview-qt sets MBVQ_RHI): four
-# headless modes on the offscreen platform, each with its own watchdog. The
-# Metal mode returns 77 (skipped) where no Metal QRhi can be made. --display,
-# --quit and the two benches, --bench and --bench-soundings (frame times, also
-# of the legacy OpenGL backend where the legacy OpenGL drawing is built), draw
-# in a window and need a display; they are not run by ctest.
+# headless modes on the offscreen platform, each with its own watchdog, and on
+# Windows --check-device, the device that the start-up check leaves open. The
+# Metal mode returns 77 (skipped) where no Metal QRhi can be made,
+# --check-device where no Direct3D 11 one can. --display, --quit and the two
+# benches, --bench and --bench-soundings (frame times, also of the legacy
+# OpenGL backend where the legacy OpenGL drawing is built), draw in a window
+# and need a display; they are not run by ctest.
 if(MBVQ_RHI)
   add_executable(mbview_qt_rhi_test mbview_qt_rhi_test.cc)
   set_target_properties(mbview_qt_rhi_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -134,5 +134,11 @@ if(MBVQ_RHI)
     add_test(NAME mbview_qt_rhi_metal COMMAND mbview_qt_rhi_test --render-metal)
     set_tests_properties(mbview_qt_rhi_metal PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60
                                                         SKIP_RETURN_CODE 77)
+  endif()
+  if(WIN32)
+    # not offscreen, where no view gets a QRhi; it shows no window
+    add_test(NAME mbview_qt_rhi_check_device COMMAND mbview_qt_rhi_test --check-device)
+    set_tests_properties(mbview_qt_rhi_check_device PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 60
+                                                               SKIP_RETURN_CODE 77)
   endif()
 endif()

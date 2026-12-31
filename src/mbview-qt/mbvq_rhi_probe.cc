@@ -27,12 +27,15 @@
  * here as Qt's window code makes it for a QRhiWidget, with Qt's flags, and
  * can draw the program's views (OpenGL needs the feature the program asks
  * for: instancing by default, which every view of mbview-qt needs, or 32 bit
- * indices). Each probe makes no pipeline and no frame, deletes its QRhi
- * before it returns and runs on the GUI thread. Qt's own warnings are
- * neither captured nor silenced. The platform is asked RhiBasedRendering
- * only: on macOS asking it for OpenGL makes an OpenGL context.
+ * indices). Each probe makes no pipeline and no frame and runs on the GUI
+ * thread. It deletes its QRhi before it returns, except for one that works
+ * with Direct3D 11, which stays open until the first view has its own
+ * (release_check_device(), mbvq.h). Qt's own warnings are neither captured
+ * nor silenced. The platform is asked RhiBasedRendering only: on macOS asking
+ * it for OpenGL makes an OpenGL context.
  */
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QOffscreenSurface>
 #include <QSurfaceFormat>
@@ -89,6 +92,15 @@ QRhi::Flags window_flags() {
   return flags;
 }
 
+/* The QRhi of the last probe that worked with Direct3D 11, left open until a
+   view has its own (release_check_device()). Until the first picture Windows
+   opens the card twice more: for the first window, where Qt asks Direct3D 9
+   for the card's name, and for the view. That took 130 to 150 ms each where
+   it was measured, and 10 to 20 ms while the program had the card open. Never
+   a QRhi with Direct3D 12: those of a card share one device, and a lost one
+   would be handed out again as long as it is held. */
+QRhi *kept_rhi = nullptr;
+
 /* the device of a QRhi made, and whether it is a software renderer */
 void note_device(QRhi *rhi, bool cpu, ProbeResult *result) {
   const QRhiDriverInfo info = rhi->driverInfo();
@@ -109,6 +121,8 @@ void probe_metal(ProbeResult *result) {
 
 void probe_direct3d(RhiApi api, bool software, ProbeResult *result) {
 #ifdef _WIN32
+  /* a probe made again opens the card anew */
+  release_check_device();
   QRhi *rhi = nullptr;
   if (api == RhiApi::Direct3D12) {
     QRhiD3D12InitParams params;
@@ -122,7 +136,14 @@ void probe_direct3d(RhiApi api, bool software, ProbeResult *result) {
   if (rhi != nullptr) {
     result->made = result->works = true;
     note_device(rhi, true, result);
-    delete rhi;
+    if (api == RhiApi::Direct3D11) {
+      kept_rhi = rhi;
+      /* where no view is made */
+      qAddPostRoutine(release_check_device);
+    }
+    else {
+      delete rhi;
+    }
   }
 #else
   (void)software;
@@ -267,6 +288,13 @@ ProbeResult probe_api(RhiApi api, bool software, ProbeFeature feature) {
 
 ProbeResult probe_api(RhiApi api, bool software) { return probe_api(api, software, ProbeFeature::Instancing); }
 
+bool device_kept() { return kept_rhi != nullptr; }
+
 }  // namespace rhi_backend
+
+void release_check_device() {
+  delete rhi_backend::kept_rhi;
+  rhi_backend::kept_rhi = nullptr;
+}
 
 }  // namespace mbvq

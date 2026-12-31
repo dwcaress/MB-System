@@ -96,11 +96,12 @@ RendererOption take_renderer_option(int *argc, char **argv, const ProgramTexts &
 enum class Platform { AppleSilicon, IntelMac, Windows, Linux };
 
 /* one probe: a QRhi of the API made as Qt's window code makes it, and
-   deleted. made: a QRhi was made; works: the views can draw with it;
-   cpu_device: on a software renderer; device: the device's name; reason: why
-   it does not work; ms: the time of the whole probe. api and software name
-   the step: the API, and for Direct3D 11 whether it is the step on the
-   software adapter (WARP) */
+   deleted (one that works with Direct3D 11 only once a view has its own,
+   release_check_device() of mbvq.h). made: a QRhi was made; works: the views
+   can draw with it; cpu_device: on a software renderer; device: the device's
+   name; reason: why it does not work; ms: the time of the whole probe. api
+   and software name the step: the API, and for Direct3D 11 whether it is the
+   step on the software adapter (WARP) */
 struct ProbeResult {
   bool made = false, works = false, cpu_device = false;
   std::string reason, device;
@@ -172,9 +173,10 @@ std::vector<std::string> restart_arguments(const std::vector<std::string> &argum
 /* Exec: the program replaces this process (execv of path, or execvp of
    arguments[0] where path is empty; POSIX only, Child elsewhere) and the call
    returns only on failure. Child: the program runs as a child with this
-   process's standard channels, waited for. A failure writes the line about
-   it and gives 14; a child that ends gives its exit code. path is UTF-8 (on
-   POSIX the bytes Qt 6 gives a file name); the arguments are argv's. */
+   process's standard channels, waited for in an event loop where this process
+   has a QCoreApplication. A failure writes the line about it and gives 14; a
+   child that ends gives its exit code. path is UTF-8 (on POSIX the bytes Qt 6
+   gives a file name); the arguments are argv's. */
 enum class RestartMode { Exec, Child };
 int restart_program(const std::string &path, const std::vector<std::string> &arguments, RestartMode mode);
 
@@ -212,9 +214,9 @@ StartDecision check_start(const StartRequest &request, const RendererOption &opt
 void set_rhi_api(RhiApi api);
 
 /* the probes, in the library where QRhi is built: declared for it (its own
-   definition MBRENDERER_HAVE_PROBE) and for mbview-qt's tests
-   (MBVQ_HAVE_RHI) */
-#if defined(MBRENDERER_HAVE_PROBE) || defined(MBVQ_HAVE_RHI)
+   definition MBRENDERER_HAVE_PROBE) and for the tests of mbview-qt
+   (MBVQ_HAVE_RHI) and mbwcdview (MBWCD_HAVE_RHI) */
+#if defined(MBRENDERER_HAVE_PROBE) || defined(MBVQ_HAVE_RHI) || defined(MBWCD_HAVE_RHI)
 namespace rhi_backend {
 /* whether the platform composes its windows with QRhi (RhiBasedRendering, the
    question QRhiWidget asks); false without a platform integration */
@@ -224,12 +226,14 @@ bool platform_draws();
 bool probe_built(RhiApi api);
 /* whether the flags of Qt's window code have PreferSoftwareRenderer */
 bool prefer_software();
-/* a QRhi of the API made and deleted on the GUI thread, as Qt's window code
-   makes it; software: Direct3D 11 on the software adapter (WARP) */
+/* a QRhi of the API made on the GUI thread, as Qt's window code makes it, and
+   deleted (ProbeResult); software: Direct3D 11 on the software adapter (WARP) */
 ProbeResult probe_api(RhiApi api, bool software = false);
 /* the same where the OpenGL probe asks for the feature; the one above asks
    for instancing */
 ProbeResult probe_api(RhiApi api, bool software, ProbeFeature feature);
+/* whether the QRhi of a probe with Direct3D 11 is still open, for the tests */
+bool device_kept();
 }  // namespace rhi_backend
 #endif
 

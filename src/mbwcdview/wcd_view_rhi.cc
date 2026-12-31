@@ -174,6 +174,8 @@ void RhiSwathView::initialize(QRhiCommandBuffer *) {
     rhi_ = rhi();
     if (rhi_ != nullptr && !seen_.contains(rhi_)) {
       seen_.insert(rhi_);
+      /* this view has its own: the start-up check's QRhi can go */
+      mbvq::release_check_device();
       rhi_->addCleanupCallback(&seen_, [this](QRhi *dying) {
         seen_.remove(dying);
         if (dying == rhi_) {
