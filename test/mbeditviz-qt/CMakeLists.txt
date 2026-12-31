@@ -24,10 +24,11 @@
 
 # Tests of mbeditviz-qt. mbeditviz_qt_test runs without drawing (null backend,
 # offscreen platform): ctest checks the windows without data, with --copies it
-# loads, grids and unloads 40 copies of a real file, and with --bounds it checks
-# the port and starboard points of pings with usable beams (mb56), with null
-# beams only (mb172) and without beams (mb192); --data does the same as --copies
-# with a datalist (not run by ctest).
+# loads, grids and unloads 40 copies of a real file and erases and restores
+# soundings of an area picked in the map, and with --bounds it checks the port
+# and starboard points of pings with usable beams (mb56), with null beams only
+# (mb172) and without beams (mb192); --data does the same as --copies with a
+# datalist (not run by ctest).
 # mbeditviz_qt_test.py checks the usage text and --renderer (60 s per run).
 
 if(APPLE)

@@ -121,6 +121,7 @@ extern "C" {
 #include "mbvq_rhi_model.h"
 #endif
 #include "mbview_qt_test_axes.h"
+#include "mbview_qt_test_reach.h"
 
 /* from the private soundings header, which needs the Motif-shaped headers */
 extern "C" void mb3dsoundings_setviewtoggle(int toggle, bool state);
@@ -1149,6 +1150,56 @@ void test_undo(mbvq::SoundingsWindow *window) {
 }
 
 /*------------------------------------------------------------------------------*/
+/* The cursor of the Erase and Restore modes: a ring, red or green, with a dot
+   in its middle. A click changes the soundings inside it and no others
+   (mbview_qt_test_reach.h). A drag with the middle button has its own cursor,
+   then the ring is back. The view sets it again when the mouse enters, for a
+   window that came from a screen of another pixel ratio. The Toggle mode has
+   the cross. The flags are put back at the end. */
+void test_reach_cursor(mbvq::SoundingsWindow *window) {
+  QWidget *view = window->widget()->view();
+  const std::vector<char> flags = window_flags();
+  const int flagged = soundings.num_soundings_flagged, unflagged = soundings.num_soundings_unflagged;
+  for (const bool erase : {true, false}) {
+    const std::string mode = erase ? "Erase" : "Restore";
+    const QColor color = erase ? QColor(220, 0, 0) : QColor(0, 150, 0);
+    /* every sounding good for Erase, flagged for Restore */
+    for (auto &s : storage)
+      s.beamflag = erase ? static_cast<char>(MB_FLAG_NONE) : static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+    mode_key(view, erase ? Qt::Key_E : Qt::Key_R, erase ? "e" : "r");
+    const mbvq_test::Ring ring = mbvq_test::measure_ring(view);
+    const auto fits = [&] {
+      return mbvq_test::ring_fits(mbvq_test::measure_ring(view), color, mbvq_c_soundings_erase_reach());
+    };
+    check(fits(), "the cursor of the " + mode + " mode is a ring: " + mbvq_test::ring_text(ring));
+    const mbvq_test::Clicks clicks = mbvq_test::click_beside(view, ring, erase, soundings, 25);
+    check(clicks.wrong == 0 && clicks.near_in > 12 && clicks.near_out > 12,
+          "clicks in the " + mode + " mode change what is inside the ring: " + mbvq_test::clicks_text(clicks));
+
+    const QPointF at(0.5 * view->width(), 0.5 * view->height());
+    QMouseEvent press(QEvent::MouseButtonPress, at, view->mapToGlobal(at), Qt::MiddleButton, Qt::MiddleButton,
+                      Qt::NoModifier);
+    QApplication::sendEvent(view, &press);
+    const bool other = !fits();
+    QMouseEvent release(QEvent::MouseButtonRelease, at, view->mapToGlobal(at), Qt::MiddleButton, Qt::NoButton,
+                        Qt::NoModifier);
+    QApplication::sendEvent(view, &release);
+    check(other && fits(), "the middle button has another cursor, then the ring is back");
+    view->setCursor(Qt::CrossCursor);
+    QEnterEvent enter(at, at, view->mapToGlobal(at));
+    QApplication::sendEvent(view, &enter);
+    check(fits(), "the view sets the ring again when the mouse enters");
+  }
+  mode_key(view, Qt::Key_Q, "q");
+  check(edit_mode() == MBVQ_SDG_EDIT_TOGGLE && view->cursor().shape() == Qt::CrossCursor, "the Toggle mode has the cross");
+
+  for (size_t i = 0; i < storage.size(); i++)
+    storage[i].beamflag = flags[i];
+  soundings.num_soundings_flagged = flagged;
+  soundings.num_soundings_unflagged = unflagged;
+}
+
+/*------------------------------------------------------------------------------*/
 int test_null() {
   make_soundings(100, 50);
   open_soundings();
@@ -1166,7 +1217,6 @@ int test_null() {
   check(edit_mode() == MBVQ_SDG_EDIT_ERASE, "the Erase button sets the erase mode");
   check(label_containing(window, "Mouse Mode:").contains(QStringLiteral("L: Edit (Erase)")),
         "the mouse mode label names the erase mode");
-  check(window->widget()->view()->cursor().shape() == Qt::PointingHandCursor, "the erase mode has the exchange cursor");
   radio(window, "Info")->click();
   check(edit_mode() == MBVQ_SDG_EDIT_INFO, "the Info button sets the info mode");
 
@@ -1422,6 +1472,7 @@ int test_null() {
 
   test_lasso(window);
   test_undo(window);
+  test_reach_cursor(window);
 
   /* the drawing as data (src/mbview/mbv_draw_batch.h): with a batch as the
      target the view is recorded, not drawn - here without any OpenGL context,
@@ -1891,6 +1942,9 @@ int test_gl(bool rhi) {
               std::to_string(picture.differ) + " pixels off in the corner, " + std::to_string(picture.outside) +
               " changed outside it, " + std::to_string(picture.changed) + " changed without them");
   }
+
+  /* the ring of the Erase and Restore modes as the cursor of this platform */
+  test_reach_cursor(window);
 
   int error = MB_ERROR_NO_ERROR;
   mb3dsoundings_end(0, &error);

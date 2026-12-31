@@ -29,6 +29,8 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCloseEvent>
+#include <QColor>
+#include <QCursor>
 #include <QDoubleSpinBox>
 #include <QFocusEvent>
 #include <QGridLayout>
@@ -39,6 +41,7 @@
 #include <QMenuBar>
 #include <QPainter>
 #include <QPen>
+#include <QPixmap>
 #include <QPointer>
 #include <QPolygonF>
 #include <QPushButton>
@@ -160,6 +163,57 @@ const char *edit_step_label() {
   int mouse_mode = 0;
   mbvq_c_soundings_modes(&edit_mode, &mouse_mode);
   return edit_mode >= 0 && edit_mode < MBVQ_SDG_EDIT_MODES ? kEditLabels[edit_mode] : nullptr;
+}
+
+/* The cursor of the Erase and Restore modes at a pixel ratio of the screen: a
+   ring around the soundings that a click changes, those whose pixel is less
+   than the core's distance from the pixel under the mouse, with a dot in its
+   middle. White edges show both over soundings of any colour. A cursor of the
+   system, so that it never lags behind the mouse and draws no frame. */
+QCursor reach_cursor(const QColor &color, double ratio) {
+  const QString platform = QGuiApplication::platformName();
+  const bool wayland = platform.startsWith(QLatin1String("wayland"));
+
+  /* macOS and Wayland do not enlarge a cursor by QT_SCALE_FACTOR, so that its
+     ratio is the one without that factor there */
+  const double factor = qEnvironmentVariable("QT_SCALE_FACTOR").toDouble();
+  if (factor > 0.0 && (wayland || platform == QLatin1String("cocoa")))
+    ratio /= factor;
+
+  /* all lengths are logical pixels, but the core counts those of the screen */
+  const double reach = mbvq_c_soundings_erase_reach() / ratio;
+  const double line = std::max(0.1 * reach, 1.0);
+  const double edge = 0.55 * line;
+  const double dot = std::max(reach / 12.0, 0.9);
+
+  /* the mouse's position is the upper left corner of the pixel under it; a
+     multiple of 4 is a whole number of the screen's pixels at every quarter
+     step of the ratio */
+  const int hot = 4 * static_cast<int>(std::ceil((reach + 0.5 * line + edge + 1.5 / ratio) / 4.0));
+  const QPointF middle(hot + 0.5 / ratio, hot + 0.5 / ratio);
+
+  /* the picture has the screen's pixels, but under Wayland, which takes only
+     whole ratios of a cursor, those of the next one, scaled down there */
+  const double density = wayland ? std::ceil(ratio) : ratio;
+  QPixmap pixmap(QSize(2 * hot, 2 * hot) * density);
+  pixmap.setDevicePixelRatio(density);
+  pixmap.fill(Qt::transparent);
+  QPainter painter(&pixmap);
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(QPen(Qt::white, line + 2.0 * edge));
+  painter.drawEllipse(middle, reach, reach);
+  painter.setPen(QPen(color, line));
+  painter.drawEllipse(middle, reach, reach);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(Qt::white);
+  painter.drawEllipse(middle, dot + edge, dot + edge);
+  painter.setBrush(color);
+  painter.drawEllipse(middle, dot, dot);
+  painter.end();
+
+  /* Qt gives X11 the hot spot as it is, for a picture in the screen's pixels */
+  const int spot = platform == QLatin1String("xcb") ? static_cast<int>(std::lround(hot * ratio)) : hot;
+  return QCursor(pixmap, spot, spot);
 }
 
 /* The lasso's outline over the soundings view: a child widget that QPainter
@@ -552,6 +606,17 @@ void SoundingsWidget::set_status(const QString &text, bool sliders) {
 }
 
 void SoundingsWidget::set_view_cursor(int cursor) {
+  cursor_ = cursor;
+  if (view_ == nullptr)
+    return;
+
+  /* Erase and Restore: how far they reach, red and green as in mbedit-qt */
+  if (cursor == MBV_CURSOR_EXCHANGE_RED || cursor == MBV_CURSOR_EXCHANGE_GREEN) {
+    const QColor color = cursor == MBV_CURSOR_EXCHANGE_RED ? QColor(220, 0, 0) : QColor(0, 150, 0);
+    view_->setCursor(reach_cursor(color, view_->devicePixelRatioF()));
+    return;
+  }
+
   /* Qt has no coloured cursors; the shape carries the meaning */
   Qt::CursorShape shape = Qt::CrossCursor;
   switch (cursor) {
@@ -564,16 +629,13 @@ void SoundingsWidget::set_view_cursor(int cursor) {
     shape = Qt::SizeFDiagCursor;
     break;
   case MBV_CURSOR_EXCHANGE_BLACK:
-  case MBV_CURSOR_EXCHANGE_GREEN:
-  case MBV_CURSOR_EXCHANGE_RED:
     shape = Qt::PointingHandCursor;
     break;
   default:
     shape = Qt::CrossCursor;
     break;
   }
-  if (view_ != nullptr)
-    view_->setCursor(shape);
+  view_->setCursor(shape);
 }
 
 void SoundingsWidget::delete_view() {
@@ -850,6 +912,11 @@ bool SoundingsWidget::eventFilter(QObject *watched, QEvent *event) {
       break;
     case QEvent::FocusOut:
       lost = static_cast<QFocusEvent *>(event)->reason() == Qt::PopupFocusReason;
+      break;
+    case QEvent::Enter:
+      /* the window may have moved to a screen of another pixel ratio since
+         the ring of Erase or Restore was drawn */
+      set_view_cursor(cursor_);
       break;
     default:
       break;

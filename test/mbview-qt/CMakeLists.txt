@@ -66,6 +66,13 @@ target_link_libraries(mbview_qt_soundings_test PRIVATE mbview-qt mbio Qt6::Widge
 
 add_test(NAME mbview_qt_soundings_test COMMAND mbview_qt_soundings_test --null)
 set_tests_properties(mbview_qt_soundings_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# the same for screens of other pixel ratios, where the cursor that shows the
+# reach of the Erase and Restore modes has another size
+foreach(ratio 1.5 2)
+  add_test(NAME mbview_qt_soundings_test_ratio${ratio} COMMAND mbview_qt_soundings_test --null)
+  set_tests_properties(mbview_qt_soundings_test_ratio${ratio} PROPERTIES
+                       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${ratio}" TIMEOUT 60)
+endforeach()
 
 # Maps and the 3D soundings editor inside another program's window: ctest runs
 # the checks without drawing; --gl (where the legacy OpenGL drawing is built)

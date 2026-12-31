@@ -1504,6 +1504,8 @@ void mbvq_c_soundings_modes(int *edit_mode, int *mouse_mode) {
 	*mouse_mode = mb3dsoundings.mouse_mode;
 }
 
+int mbvq_c_soundings_erase_reach(void) { return (MBS_ERASE_THRESHOLD); }
+
 /* The lasso (mbvq_bridge.h): as mb3dsoundings_grab() at the end of its box,
    with the even-odd rule for the outline, closed from its last point to its
    first; a sounding exactly on the outline may count either way. */

@@ -82,6 +82,8 @@ class SoundingsWidget final : public QWidget {
   void refresh();
   void set_mousemode(const QString &text);
   void set_status(const QString &text, bool sliders);
+  /* a cursor of the core (MBV_CURSOR_*); that of the Erase and Restore modes
+     is a ring that shows their reach */
   void set_view_cursor(int cursor);
   QWidget *view() const { return view_; }
   /* free the drawing view now (an OpenGL view with its context; a QRhi view
@@ -142,6 +144,8 @@ class SoundingsWidget final : public QWidget {
   QVBoxLayout *layout_ = nullptr;
   QMenuBar *menu_bar_ = nullptr;
   QWidget *view_ = nullptr;
+  /* the cursor the core set last */
+  int cursor_ = 0;
   QLabel *status_ = nullptr;
   QLabel *mousemode_ = nullptr;
   QRadioButton *edit_[MBVQ_SDG_EDIT_MODES] = {};
