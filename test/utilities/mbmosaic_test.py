@@ -221,6 +221,33 @@ class MbmosaicTest(unittest.TestCase):
       self.assertEqual(len(cells), 23 * 28)
       self.assertGreater(sum(1 for v in cells if v != nodata), 20)
 
+  def testFootprintNearVertical(self):
+    # a beam's footprint is half the transmit beam width long either side of the
+    # beam at its slant range, also near vertical incidence; footprints that
+    # shrank to a few meters near nadir left empty cells between set cells in
+    # the inner swath (two Kongsberg EM122 pings in about 5000 m depth)
+    testdata = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 'mb58')
+    swath = '0008_20111219_210356_METEOR_EM122.snipped.all'
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      shutil.copy(os.path.join(testdata, swath), tmpdir)
+      with open(os.path.join(tmpdir, 'datalist.mb-1'), 'w') as datalist:
+        datalist.write(swath + ' 58\n')
+      for spacing in ('10', '25'):
+        root = 'amp' + spacing
+        cmd = [os.path.abspath(self.cmd), '--input=datalist.mb-1', '--data-type=3',
+               '--grid-spacing=' + spacing + '/' + spacing + '/meters!', '--grid-format=4', '--output=' + root]
+        subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=tmpdir)
+        with open(os.path.join(tmpdir, root + '.asc')) as asc:
+          lines = asc.read().split('\n')
+        nodata = float([line.split()[1] for line in lines[:6] if line.lower().startswith('nodata_value')][0])
+        rows = [[float(v) != nodata for v in line.split()] for line in lines[6:] if line.strip()]
+        self.assertGreater(sum(sum(row) for row in rows), 4000, spacing)
+        # empty cells whose four neighbours are all set
+        pinholes = [(j, i) for j in range(1, len(rows) - 1) for i in range(1, len(rows[j]) - 1)
+                    if not rows[j][i] and rows[j - 1][i] and rows[j + 1][i] and rows[j][i - 1] and rows[j][i + 1]]
+        self.assertEqual([], pinholes, spacing)
+
   def testSplineInterpolation(self):
     # spline interpolation (-C) takes every cell set from the data as a point, fills
     # empty cells within clip cells of the data (mode 2) and leaves the cells set
