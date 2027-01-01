@@ -4690,17 +4690,25 @@ int mb_pr_set_bathyslope(int verbose, int nsmooth, int nbath, char *beamflag, do
 		}
 	}
 
-	/* now calculate slopes */
+	/* now calculate slopes - two neighboring beams at the same acrosstrack
+	   distance define no slope and are left out, so that mb_pr_get_bathyslope()
+	   interpolates there between the slopes on both sides */
 	if (nbathgood > 0) {
-		*nslopes = nbath + 1;
-		for (int i = 0; i < nbath - 1; i++) {
-			slopes[i + 1] = (depths[i + 1] - depths[i]) / (depthacrosstrack[i + 1] - depthacrosstrack[i]);
-			slopeacrosstrack[i + 1] = 0.5 * (depthacrosstrack[i + 1] + depthacrosstrack[i]);
-		}
+		int n = 0;
 		slopes[0] = 0.0;
 		slopeacrosstrack[0] = depthacrosstrack[0];
-		slopes[nbath] = 0.0;
-		slopeacrosstrack[nbath] = depthacrosstrack[nbath - 1];
+		for (int i = 0; i < nbath - 1; i++) {
+			const double dxtrack = depthacrosstrack[i + 1] - depthacrosstrack[i];
+			if (dxtrack != 0.0) {
+				n++;
+				slopes[n] = (depths[i + 1] - depths[i]) / dxtrack;
+				slopeacrosstrack[n] = 0.5 * (depthacrosstrack[i + 1] + depthacrosstrack[i]);
+			}
+		}
+		n++;
+		slopes[n] = 0.0;
+		slopeacrosstrack[n] = depthacrosstrack[nbath - 1];
+		*nslopes = n + 1;
 	}
 
 	const int status = MB_SUCCESS;
@@ -4765,7 +4773,8 @@ int mb_pr_get_bathyslope(int verbose, int ndepths, double *depths, double *depth
 			int idepth = -1;
 			while (!found_depth && idepth < ndepths - 2) {
 				idepth++;
-				if (acrosstrack >= depthacrosstrack[idepth] && acrosstrack <= depthacrosstrack[idepth + 1]) {
+				if (acrosstrack >= depthacrosstrack[idepth] && acrosstrack <= depthacrosstrack[idepth + 1] &&
+				    depthacrosstrack[idepth] < depthacrosstrack[idepth + 1]) {
 					*depth = depths[idepth] + (acrosstrack - depthacrosstrack[idepth]) /
 					                              (depthacrosstrack[idepth + 1] - depthacrosstrack[idepth]) *
 					                              (depths[idepth + 1] - depths[idepth]);
