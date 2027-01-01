@@ -728,6 +728,11 @@ struct mb_io_struct {
   int *regarray_type;
   size_t *regarray_size;
 
+  /* set by programs that need the backscatter in dB with the gains of the sonar (level
+        reduction, beam pattern) after opening a file: linear beam amplitudes and snippets
+        are converted as they are read, by the formats that know these gains (GSF) */
+  bool backscatter_to_db;
+
   /* variables for alternative navigation that will be used to replace the
         embedded navigation during reading (if specified) */
   bool alternative_navigation;
@@ -799,6 +804,7 @@ struct mb_io_struct {
   int (*mb_io_segynumber)(int verbose, void *mbio_ptr, unsigned int *line, unsigned int *shot, unsigned int *cdp, int *error);
   int (*mb_io_sonartype)(int verbose, void *mbio_ptr, void *store_ptr, int *sonartype, int *error);
   int (*mb_io_sidescantype)(int verbose, void *mbio_ptr, void *store_ptr, int *ss_type, int *error);
+  int (*mb_io_amplitudetype)(int verbose, void *mbio_ptr, void *store_ptr, int *amp_type, int *error);
   int (*mb_io_preprocess)(int verbose, void *mbio_ptr, void *store_ptr, void *platform_ptr, void *preprocess_pars, int *error);
   int (*mb_io_extract_platform)(int verbose, void *mbio_ptr, void *store_ptr, int *kind, void **platform_ptr, int *error);
   int (*mb_io_sensorhead)(int verbose, void *mbio_ptr, void *store_ptr, int *sensorhead, int *error);

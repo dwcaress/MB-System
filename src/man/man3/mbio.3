@@ -542,8 +542,9 @@ The following swath mapping sonar data formats are supported in this version of
     Format name:          MBF_GSFGENMB
     Informal Description: Leidos Generic Sensor Format (GSF) version GSF-v03.11
     Attributes:           variable beams,  bathymetry, amplitude and
-                          sidescan (beam snippets; for R2Sonic only the
-                          samples inside the footprint of their beam),
+                          sidescan (beam snippets; for R2Sonic and the
+                          Reson 8100 series only the samples inside the
+                          footprint of their beam),
                           binary, single files, Leidos (formerly SAIC).
 
     MBIO Data Format ID:  131
@@ -1735,6 +1736,21 @@ The function \fBmb_sidescantype\fP returns a code (one of the
 imagery associated with the current data record is referenced to
 a linear (uncorrected) or logarithmic (corrected) intensity scale,
 where the data format and system can distinguish this.
+
+\---------------------------------------------------------
+.br
+int \fBmb_amplitudetype\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*mbio_ptr\fP,
+ 		void \fI*store_ptr\fP,
+ 		int \fI*amp_type\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_amplitudetype\fP returns a code
+(\fBMB_AMPLITUDE_LOGARITHMIC\fP or \fBMB_AMPLITUDE_LINEAR\fP)
+indicating whether the beam amplitudes of the current data record
+are in dB or linear. It is available for GSF data (format 121), whose
+files hold either kind, and fails for other formats.
 
 \---------------------------------------------------------
 .br

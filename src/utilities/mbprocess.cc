@@ -768,6 +768,9 @@ double mbprocess_correct_angle(int verbose, const struct mbprocess_theme_struct 
   if (theme == nullptr || !mbprocess_theme_at(theme, lon, lat, &itheme, &w)) {
     if (subtraction)
       return (value - correction + reference);
+    /* no correction, as the angle of the beam could not be computed: do not divide by zero */
+    if (correction == 0.0)
+      return (value);
     return (value / correction * reference);
   }
   (*ntheme)++;
@@ -1002,6 +1005,8 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
   int bspattern_namp_fallback_total = 0;
   int bspattern_nping_skipped = 0;
   int bspattern_sonar_calibration = MB_PR_BSPATTERN_SONARCAL_UNKNOWN;
+  int ampcorr_nping_mismatch = 0;
+  int sscorr_nping_mismatch = 0;
   double slope;
   double bathy;
   double altitude_use;
@@ -3638,6 +3643,8 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
                                  (void **)&slopeacrosstrack, error);
   }
   if (process->mbp_bslevel_mode == MBP_BSLEVEL_ON || process->mbp_bspattern_mode == MBP_BSPATTERN_ON) {
+    /* both work in dB */
+    static_cast<struct mb_io_struct *>(imbio_ptr)->backscatter_to_db = true;
     if (*error == MB_ERROR_NO_ERROR)
       *status = mb_register_array(verbose, imbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(int), (void **)&rad_sector, error);
     double **rad_arrays[] = {&rad_frequency, &rad_pulse_length, &rad_absorption, &rad_source_level,
@@ -5794,6 +5801,25 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
       apply grazing angle corrections to amplitude and sidescan
       --------------------------------------------*/
 
+    /* count the pings with values of the other kind than the correction tables (linear or dB),
+       for the format that can hold both (GSF) */
+    if ((process->mbp_ampcorr_mode == MBP_AMPCORR_ON || process->mbp_sscorr_mode == MBP_SSCORR_ON) &&
+        *error == MB_ERROR_NO_ERROR && kind == MB_DATA_DATA) {
+      int amp_type, ss_type;
+      int type_error = MB_ERROR_NO_ERROR;
+      if (mb_amplitudetype(verbose, imbio_ptr, store_ptr, &amp_type, &type_error) == MB_SUCCESS &&
+          mb_sidescantype(verbose, imbio_ptr, store_ptr, &ss_type, &type_error) == MB_SUCCESS) {
+        if (process->mbp_ampcorr_mode == MBP_AMPCORR_ON &&
+            (amp_type == MB_AMPLITUDE_LINEAR) == (process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION) &&
+            std::any_of(amp, amp + namp, [](double value) { return value != 0.0; }))
+          ampcorr_nping_mismatch++;
+        if (process->mbp_sscorr_mode == MBP_SSCORR_ON &&
+            (ss_type == MB_SIDESCAN_LINEAR) == (process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION) &&
+            std::any_of(ss, ss + nss, [](double value) { return value > MB_SIDESCAN_NULL; }))
+          sscorr_nping_mismatch++;
+      }
+    }
+
     /* correct amplitude and sidescan using slopes from multibeam swath data */
     if ((process->mbp_ampcorr_mode == MBP_AMPCORR_ON && (process->mbp_ampcorr_slope == MBP_AMPCORR_IGNORESLOPE ||
                                                         process->mbp_ampcorr_slope == MBP_AMPCORR_USESLOPE)) ||
@@ -6459,6 +6485,22 @@ void process_file(int verbose, int thread_id, struct mb_process_struct *process,
             "manufacturer calibration (%s in the table's reference data) differs\n",
             bspattern_nping_skipped,
             bspattern_sonar_calibration == MB_PR_BSPATTERN_SONARCAL_APPLIED ? "applied" : "not applied");
+  if (ampcorr_nping_mismatch > 0)
+    fprintf(stderr,
+            "\nWarning: %d of %d pings of <%s>\n"
+            "hold %s amplitudes, but their correction table is for %s amplitudes (AMPCORRTYPE %d):\n"
+            "run mbbackangle again\n",
+            ampcorr_nping_mismatch, idata, process->mbp_ifile,
+            process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION ? "linear" : "dB",
+            process->mbp_ampcorr_type == MBP_AMPCORR_SUBTRACTION ? "dB" : "linear", process->mbp_ampcorr_type);
+  if (sscorr_nping_mismatch > 0)
+    fprintf(stderr,
+            "\nWarning: %d of %d pings of <%s>\n"
+            "hold %s sidescan values, but their correction table is for %s values (SSCORRTYPE %d):\n"
+            "run mbbackangle again\n",
+            sscorr_nping_mismatch, idata, process->mbp_ifile,
+            process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION ? "linear" : "dB",
+            process->mbp_sscorr_type == MBP_SSCORR_SUBTRACTION ? "dB" : "linear", process->mbp_sscorr_type);
 
 }
 /*--------------------------------------------------------------------*/

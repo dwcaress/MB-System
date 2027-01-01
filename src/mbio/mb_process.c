@@ -5139,7 +5139,7 @@ struct mb_pr_angle_model {
    logged (absorption); the range loss applied instead uses absorption_use when it
    is finite (an absorption from a CTD cast), else the logged one. */
 static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
-                               double beamwidth_across, double soundspeed, double tvg, double range_flat,
+                               double beamwidth_across, double soundspeed, bool gain_range, double tvg, double range_flat,
                                double absorption, double absorption_use, double pulse_length, double rx_angle,
                                double acrosstrack,
                                double alongtrack, const struct mb_pr_angle_model *model, double *value) {
@@ -5147,6 +5147,14 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
 		return false;
 	double incidence_across, incidence_along, range;
 	mb_pr_bs_geometry(verbose, geometry, acrosstrack, alongtrack, &incidence_across, &incidence_along, &range);
+	/* the slope between noisy soundings can turn the seafloor away from the sonar, which gives no
+	   area: a value that holds the gain and source level of the sonar (gain_range) is then reduced
+	   as on a flat seafloor, as it would stand far above all others */
+	if (gain_range && !(fabs(incidence_across) < 90.0)) {
+		struct mb_pr_bs_geometry_struct flat = *geometry;
+		flat.slope_mode = MBP_AMPCORR_IGNORESLOPE;
+		mb_pr_bs_geometry(verbose, &flat, acrosstrack, alongtrack, &incidence_across, &incidence_along, &range);
+	}
 	if (!(range > 0.0))
 		return false;
 	double across = beamwidth_across;
@@ -5238,7 +5246,8 @@ static bool mb_pr_bs_level_one(int verbose, const struct mb_pr_bs_geometry_struc
    set MB_RADIO_RANGE_LOSS and MB_RADIO_AREA_TRUE.
    A state with MB_RADIO_GAIN_RANGE in place of RANGE_LOSS and AREA_FLAT (R2Sonic
    GSF) says that tvg is the sonar's time varying gain plus its source level, with no
-   area: the values are reduced in the same way, and their new state also sets
+   area: the values are reduced in the same way, on a flat seafloor where the slope
+   turns it away from the sonar, and their new state also sets
    MB_RADIO_SOURCE_LEVEL. */
 int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geometry, double beamwidth_along,
                         double beamwidth_across, double soundspeed, bool remove_lambert, double bs_normal, double bs_oblique,
@@ -5338,7 +5347,8 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			if (!mb_beam_ok(beamflag[i]))
 				continue;
 			double value = amp_has_gain ? amp[i] : ss_mean[i];
-			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[i], range_flat,
+			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, amp_gain_sl != 0,
+			                       tvg[i], range_flat,
 			                       absorption[i], absorption_use != NULL ? absorption_use[i] : NAN, pulse_length[i],
 			                       rx_angle[i], bathacrosstrack[i], bathalongtrack[i],
 			                       gain_has_model && isfinite(tvg[i]) ? gain_model : amp_model, &value)) {
@@ -5371,8 +5381,8 @@ int mb_pr_get_bs_levels(int verbose, const struct mb_pr_bs_geometry_struct *geom
 			if (inearest < 0)
 				continue;
 			double value = ss[j];
-			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, tvg[inearest],
-			                       range_flat, absorption[inearest],
+			if (mb_pr_bs_level_one(verbose, geometry, beamwidth_along, beamwidth_across, soundspeed, ss_gain_sl != 0,
+			                       tvg[inearest], range_flat, absorption[inearest],
 			                       absorption_use != NULL ? absorption_use[inearest] : NAN, pulse_length[inearest],
 			                       rx_angle[inearest],
 			                       ssacrosstrack[j], ssalongtrack[j],

@@ -6,7 +6,7 @@ mblist lists the settings each ping logs in its R2Sonic subrecord (.h, .T,
 .t, .L, .r, .a), and mbcopy --frequency-range (-K) splits a MultiMode file
 into the pings of one frequency. mbcopy --amplitude-to-db (-A) converts the
 beam amplitudes from magnitudes to dB, and mbprocess (BSLEVELMODE) reduces
-them with the gain the sonar logged, once only. The snippets follow the beam
+them, converted or not, with the gain the sonar logged, once only. The snippets follow the beam
 amplitudes, stored as dB in MB-System's encoding (MBSYS_GSF_INTENSITY_DB,
 mbsys_gsf.h), which read_snippets() decodes from the GSF records themselves.
 The snippet samples are placed with
@@ -69,6 +69,25 @@ def read_snippets(path):
             p += 2 * count
           pings.append((corrections, series))
         offset += 4 + sub_size
+
+
+def move_beam(path, beam, other):
+  """Give a beam the across-track distance (subrecord 2, two bytes) of another beam."""
+  with open(path, 'rb') as f:
+    data = bytearray(f.read())
+  k = 0
+  while k + 8 <= len(data):
+    size, record_id = struct.unpack('>II', data[k:k + 8])
+    k += 8
+    if (record_id & 0x3fffff) == 2:  # GSF_RECORD_SWATH_BATHYMETRY_PING
+      s = k + 56  # ping header
+      while s < k + size and data[s] != 2:
+        s += 4 + int.from_bytes(data[s + 1:s + 4], 'big')
+      s += 4
+      data[s + 2 * beam:s + 2 * beam + 2] = data[s + 2 * other:s + 2 * other + 2]
+    k += size
+  with open(path, 'wb') as f:
+    f.write(data)
 
 
 def magnitude(ping, beam, sample):
@@ -357,18 +376,44 @@ class R2SonicGsfTest(unittest.TestCase):
   def testLinearSnippetsUnchanged(self):
     # mbprocess overwrote the snippets of flagged beams before
     path = self.write('multifreq.gsf')
-    processed = self.reduce(path, 'p.gsf')
+    processed = self.process(path, 'p.gsf')
     self.assertEqual(read_snippets(path), read_snippets(processed))
     self.assertEqual('unknown', self.sidescan_state(processed))
 
-  def testLinearAmplitudesNotReduced(self):
+  def testLinearAmplitudesUnchanged(self):
+    path = self.write('multifreq.gsf')
+    processed = self.process(path, 'p.gsf')
+    self.assertEqual(self.run_mblist(path, 'M#B', '-MA'), self.run_mblist(processed, 'M#B', '-MA'))
+    # a processed file that was not reduced still reads as linear and can be converted
+    self.assertEqual('unknown', self.amplitude_state(processed))
+    db = self.to_db(processed, 'pdb.gsf', '-A')
+    self.assertEqual('gain: range law and source level', self.amplitude_state(db))
+
+  def testLinearFileReduced(self):
+    # a linear file gives the levels of the same file converted to dB before
     path = self.write('multifreq.gsf')
     reduced = self.reduce(path, 'p.gsf')
-    self.assertEqual(self.run_mblist(path, 'M#B', '-MA'), self.run_mblist(reduced, 'M#B', '-MA'))
-    # a processed file that was not reduced still reads as linear and can be converted
-    self.assertEqual('unknown', self.amplitude_state(reduced))
-    db = self.to_db(reduced, 'pdb.gsf', '-A')
-    self.assertEqual('gain: range law and source level', self.amplitude_state(db))
+    converted = self.reduce(self.to_db(path, 'db.gsf', '-A'), 'dbp.gsf')
+    self.assertEqual('source level, range loss, true-seafloor area', self.amplitude_state(reduced))
+    self.assertEqual('source level, range loss, true-seafloor area', self.sidescan_state(reduced))
+    self.assertEqual(read_snippets(converted), read_snippets(reduced))
+    rows = self.run_mblist(reduced, 'M#B', '-MA')
+    self.assertGreater(len(rows), 0)
+    for row, row_converted in zip(rows, self.run_mblist(converted, 'M#B', '-MA')):
+      self.assertEqual(row[:2], row_converted[:2])
+      # the one-byte field of the converted file keeps steps of 1/6 dB
+      self.assertAlmostEqual(float(row[2]), float(row_converted[2]), delta=0.1)
+
+  def testReductionWithoutSlope(self):
+    # two beams at the same across-track distance give no seafloor slope: they and their
+    # neighbours are reduced as on a flat seafloor, and do not keep the level of the file
+    path = self.write('multifreq.gsf')
+    move_beam(path, 8, 9)
+    subprocess.check_output([self.mbset, '-F121', '-I', path, '-PBSLEVELSLOPE:1'], stderr=subprocess.STDOUT)
+    rows = self.run_mblist(self.reduce(path, 'p.gsf'), '#B', '-MA')
+    self.assertGreater(len(rows), 0)
+    for beam, level in rows:
+      self.assertLess(float(level), -100.0, beam)
 
   def process(self, path, outname, *parameters):
     out = os.path.join(self.tmpdir, outname)
