@@ -92,6 +92,8 @@
 #define MBEV_ALLOCK_NUM 1024
 #define MBEV_NODATA -10000000.0
 #define MBEV_NUM_ESF_OPEN_MAX 25
+/* the most soundings of an edit that are collected to grid them together */
+#define MBEV_EDITS_NUM 262144
 
 typedef enum {
      MBEV_GRID_ALGORITHM_SIMPLEMEAN = 0,
@@ -103,12 +105,6 @@ typedef enum {
      MBEV_OUTPUT_MODE_EDIT = 0,
      MBEV_OUTPUT_MODE_BROWSE = 1,
  } output_mode_t;
-
-
-/* usage of footprint based weight */
-#define MBEV_USE_NO 0
-#define MBEV_USE_YES 1
-#define MBEV_USE_CONDITIONAL 2
 
 /* mbeditviz structures */
 struct mbev_ping_struct {
@@ -264,6 +260,9 @@ MBVIEW_EXTERNAL struct mbev_file_struct *mbev_files;
 MBVIEW_EXTERNAL struct mbev_grid_struct mbev_grid;
 MBVIEW_EXTERNAL size_t mbev_instance;
 
+/* true to grid all soundings of an edit in the 3D soundings window together */
+MBVIEW_EXTERNAL bool mbev_collect_edits;
+
 /* gridding parameters */
 MBVIEW_EXTERNAL double mbev_grid_bounds[4];
 MBVIEW_EXTERNAL double mbev_grid_boundsutm[4];
@@ -371,9 +370,6 @@ int mbeditviz_beam_position(double navlon, double navlat, double mtodeglon, doub
                             double *bathcorr, double *lon, double *lat);
 int mbeditviz_unload_file(int ifile, bool assertUnlock);
 int mbeditviz_delete_file(int ifile);
-double mbeditviz_erf(double x);
-int mbeditviz_bin_weight(double foot_a, double foot_b, double scale, double pcx, double pcy, double dx, double dy, double *px,
-                         double *py, double *weight, int *use);
 
 /** Read grid bounds of loaded files into global mbev_grid_bounds array */
 int mbeditviz_get_grid_bounds(void);
