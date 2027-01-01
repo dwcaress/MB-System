@@ -54,6 +54,14 @@
  *                                  usable beam; the files together must have
  *                                  pings with usable beams, with unusable
  *                                  beams only and without beams
+ *   mbeditviz_qt_test --saves FILE FORMAT
+ *                                  Edit mode with a copy of FILE and its .inf
+ *                                  file: soundings are erased, a new grid is made
+ *                                  or the map closed and opened again (both save
+ *                                  the edits, as Quit does), and some of them are
+ *                                  restored; the edit save file must have each
+ *                                  change once, and the file loaded again must
+ *                                  have the flags it had
  *   mbeditviz_qt_test [--rhi] --parity-qt LIST EDITS N [OFFSET]
  *                                  edit parity, Qt side (the legacy OpenGL
  *                                  backend, where it is built, 77 elsewhere,
@@ -121,6 +129,7 @@
 extern "C" {
 #include "mb_define.h"
 #include "mb_status.h"
+#include "mb_process.h"
 #include "mbv_xtypes.h"
 #include "mbview.h"
 #include "mbeditviz.h"
@@ -335,6 +344,17 @@ void check_tracks(int files) {
 
 }  // namespace
 
+/* Apply in the grid parameters window: the loaded files are gridded */
+bool apply_grid(MbeditvizWindow &window) {
+  spin(200);
+  QDialog *grid = visible_dialog(&window, "Grid Parameters");
+  if (grid == nullptr)
+    return false;
+  button(grid, QStringLiteral("Apply"))->click();
+  spin(300);
+  return mbev_grid.status == MBEV_GRID_VIEWED && mbev_num_files_loaded == mbev_num_files;
+}
+
 /* open the datalist, Edit mode, View All, Apply: files loaded and gridded */
 bool parity_open(MbeditvizWindow &window, const char *datalist) {
   char program[] = "mbeditviz-qt";
@@ -345,13 +365,7 @@ bool parity_open(MbeditvizWindow &window, const char *datalist) {
   spin(200);
   window.controller()->setEditMode(true);
   button(&window, kViewAll)->click();
-  spin(200);
-  QDialog *grid = visible_dialog(&window, "Grid Parameters");
-  if (grid == nullptr)
-    return false;
-  button(grid, QStringLiteral("Apply"))->click();
-  spin(300);
-  return mbev_grid.status == MBEV_GRID_VIEWED && mbev_num_files_loaded == mbev_num_files;
+  return apply_grid(window);
 }
 
 struct Edit {
@@ -555,6 +569,108 @@ int swath_bounds(int count, char **arguments) {
   return failures == 0 ? 0 : 1;
 }
 
+/* the flags of all soundings of the loaded files */
+std::vector<int> loaded_flags() {
+  std::vector<int> flags;
+  for (int i = 0; i < mbev_num_files; i++)
+    for (int j = 0; mbev_files[i].load_status && j < mbev_files[i].num_pings; j++)
+      for (int k = 0; k < mbev_files[i].pings[j].beams_bath; k++)
+        flags.push_back(static_cast<unsigned char>(mbev_files[i].pings[j].beamflag[k]));
+  return flags;
+}
+
+/* gives soundings another flag, as the 3D soundings window does */
+void set_flags(const std::vector<Edit> &soundings, int flag) {
+  for (const Edit &e : soundings)
+    mbeditviz_mb3dsoundings_edit(e.ifile, e.iping, e.ibeam, static_cast<char>(flag), MB3DSDG_EDIT_NOFLUSH);
+  mbeditviz_mb3dsoundings_edit(0, 0, 0, MB_FLAG_NULL, MB3DSDG_EDIT_FLUSHPREVIOUS);
+}
+
+/* The edits are saved each time the grid goes: with Generate New Grid, when the
+   map is closed and with Quit. A sounding that gets back the flag it was loaded
+   with after one of them has to be saved again. */
+int saved_edits(const char *file, const char *format) {
+  QTemporaryDir copies;
+  const std::string datalist = mbvq_test::make_copies(copies, file, format, 1);
+  check(!datalist.empty(), "a copy of the swath file and its .inf file");
+  int qt_argc = 1;
+  char name[] = "mbeditviz_qt_test";
+  char *qt_argv[] = {name, nullptr};
+  QApplication app(qt_argc, qt_argv);
+  MbeditvizWindow window;
+  window.show();
+  const bool opened = !datalist.empty() && parity_open(window, datalist.c_str());
+  check(opened, "Edit mode, View All and Apply load and grid the file");
+  if (!opened)
+    return 1;
+
+  /* ends a session and starts the next one: Quit, without closing the window, and View All */
+  const auto next_session = [&window] {
+    const std::vector<int> flags = loaded_flags();
+    mbeditviz_qt_quit();
+    check(mbev_num_files_loaded == 0, "Quit unloads the file");
+    button(&window, kViewAll)->click();
+    const std::vector<int> again = loaded_flags();
+    size_t different = 0;
+    for (size_t i = 0; i < flags.size() && i < again.size(); i++)
+      different += flags[i] != again[i] ? 1 : 0;
+    check(again.size() == flags.size() && different == 0, "loaded again, " + std::to_string(different) + " of " +
+                                                              std::to_string(flags.size()) + " soundings have another flag");
+  };
+
+  /* the first session flags one of four groups of the good soundings, as a filter does */
+  const int by_filter = MB_FLAG_FLAG + MB_FLAG_FILTER, by_hand = MB_FLAG_FLAG + MB_FLAG_MANUAL;
+  std::vector<Edit> group[4];
+  size_t count = 0;
+  for (int j = 0; j < mbev_files[0].num_pings; j++)
+    for (int k = 0; k < mbev_files[0].pings[j].beams_bath; k++)
+      if (mb_beam_ok(mbev_files[0].pings[j].beamflag[k]))
+        group[count++ % 4].push_back({0, j, k, MB_FLAG_NONE});
+  check(group[3].size() > 100, "the file has " + std::to_string(count) + " good soundings");
+  set_flags(group[3], by_filter);
+  next_session();
+  check(apply_grid(window), "Apply grids the file");
+
+  /* the second one erases the other groups and restores this one, and makes a new grid */
+  for (int i = 0; i < 3; i++)
+    set_flags(group[i], by_hand);
+  set_flags(group[3], MB_FLAG_NONE);
+  menu_action(&window, "Options", "Generate New Grid")->trigger();
+  check(apply_grid(window), "Generate New Grid and Apply grid it again");
+  size_t kept = 0;
+  for (const Edit &e : group[3])
+    kept += static_cast<unsigned char>(mbev_files[0].pings[e.iping].beamflagorg[e.ibeam]) == by_filter ? 1 : 0;
+  check(kept == group[3].size(), "the flags from the file, which erasing a restored sounding gives back, are kept");
+
+  /* then it restores the first group and flags the last one again, and closes the map */
+  set_flags(group[0], MB_FLAG_NONE);
+  set_flags(group[3], by_filter);
+  window.controller()->mapWindow()->close();
+  spin(100);
+  check(mbev_grid.status == MBEV_GRID_NONE, "the map is closed");
+  button(&window, kViewAll)->click();
+  check(apply_grid(window), "View All and Apply open it again");
+
+  /* at last it restores the second group; the third one stays erased */
+  set_flags(group[1], MB_FLAG_NONE);
+  next_session();
+
+  struct mb_esf_struct esf;
+  mb_path esffile = "";
+  int error = MB_ERROR_NO_ERROR;
+  const bool read = mb_esf_load(0, name, mbev_files[0].path, true, MBP_ESF_NOWRITE, esffile, &esf, &error) == MB_SUCCESS;
+  const size_t saved = read ? static_cast<size_t>(esf.nedit) : 0;
+  const size_t changes = 2 * (group[0].size() + group[1].size()) + group[2].size() + 3 * group[3].size();
+  if (read)
+    mb_esf_close(0, &esf, &error);
+  check(saved == changes, std::to_string(changes) + " changes of flags, " + std::to_string(saved) + " edits in the edit save file");
+
+  window.close();
+  spin(200);
+  std::printf("%d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   /* --rhi: the QRhi backend for the modes that draw */
@@ -588,6 +704,11 @@ int main(int argc, char **argv) {
     start_watchdog(100);
     return swath_bounds(argc - 2, argv + 2);
   }
+  if (argc == 4 && std::strcmp(argv[1], "--saves") == 0) {
+    mbvq::set_backend(mbvq::Backend::Null);
+    start_watchdog(50);
+    return saved_edits(argv[2], argv[3]);
+  }
   const char *datalist = nullptr;
   bool gl = argc > 1 && std::strcmp(argv[1], "--gl") == 0;
   if (gl) {
@@ -614,8 +735,8 @@ int main(int argc, char **argv) {
   }
   else if (argc != 1 || gl || rhi) {
     std::fprintf(stderr, "usage: mbeditviz_qt_test [[--gl | --rhi] (--data datalist | --copies file format n)] | "
-                         "--bounds file format [file format ...] | [--rhi] --parity-qt list edits n [offset] | "
-                         "--parity-ref list edits\n");
+                         "--bounds file format [file format ...] | --saves file format | "
+                         "[--rhi] --parity-qt list edits n [offset] | --parity-ref list edits\n");
     return 2;
   }
   /* before any backend or QApplication: asks_for_help() is pure */
