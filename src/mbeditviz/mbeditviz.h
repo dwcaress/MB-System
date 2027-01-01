@@ -104,12 +104,6 @@ typedef enum {
      MBEV_OUTPUT_MODE_BROWSE = 1,
  } output_mode_t;
 
-
-/* usage of footprint based weight */
-#define MBEV_USE_NO 0
-#define MBEV_USE_YES 1
-#define MBEV_USE_CONDITIONAL 2
-
 /* mbeditviz structures */
 struct mbev_ping_struct {
 	int time_i[7];
@@ -371,9 +365,6 @@ int mbeditviz_beam_position(double navlon, double navlat, double mtodeglon, doub
                             double *bathcorr, double *lon, double *lat);
 int mbeditviz_unload_file(int ifile, bool assertUnlock);
 int mbeditviz_delete_file(int ifile);
-double mbeditviz_erf(double x);
-int mbeditviz_bin_weight(double foot_a, double foot_b, double scale, double pcx, double pcy, double dx, double dy, double *px,
-                         double *py, double *weight, int *use);
 
 /** Read grid bounds of loaded files into global mbev_grid_bounds array */
 int mbeditviz_get_grid_bounds(void);

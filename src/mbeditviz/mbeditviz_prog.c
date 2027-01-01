@@ -2260,109 +2260,6 @@ int mbeditviz_delete_file(int ifile) {
   return (mbev_status);
 }
 /*--------------------------------------------------------------------*/
-/* approximate error function altered from numerical recipies */
-double mbeditviz_erf(double x) {
-  const double z = fabs(x);
-  const double t = 1.0 / (1.0 + 0.5 * z);
-  double erfc_d =
-      t *
-      exp(-z * z - 1.26551223 +
-          t * (1.00002368 +
-               t * (0.37409196 +
-                    t * (0.09678418 +
-                         t * (-0.18628806 +
-                              t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
-  erfc_d = x >= 0.0 ? erfc_d : 2.0 - erfc_d;
-  const double erf_d = 1.0 - erfc_d;
-  return erf_d;
-}
-/*--------------------------------------------------------------------*/
-/*
- * function mbeditviz_bin_weight calculates the integrated weight over a bin
- * given the footprint of a sounding
- */
-int mbeditviz_bin_weight(double foot_a, double foot_b, double scale, double pcx, double pcy, double dx, double dy, double *px,
-                         double *py, double *weight, int *use) {
-  if (mbev_verbose >= 2) {
-    fprintf(stderr, "\ndbg2  Function <%s> called\n", __func__);
-    fprintf(stderr, "dbg2  Input arguments:\n");
-    fprintf(stderr, "dbg2       foot_a:     %f\n", foot_a);
-    fprintf(stderr, "dbg2       foot_b:     %f\n", foot_b);
-    fprintf(stderr, "dbg2       scale:      %f\n", scale);
-    fprintf(stderr, "dbg2       pcx:        %f\n", pcx);
-    fprintf(stderr, "dbg2       pcy:        %f\n", pcy);
-    fprintf(stderr, "dbg2       dx:         %f\n", dx);
-    fprintf(stderr, "dbg2       dy:         %f\n", dy);
-    fprintf(stderr, "dbg2       p1 x:       %f\n", px[0]);
-    fprintf(stderr, "dbg2       p1 y:       %f\n", py[0]);
-    fprintf(stderr, "dbg2       p2 x:       %f\n", px[1]);
-    fprintf(stderr, "dbg2       p2 y:       %f\n", py[1]);
-    fprintf(stderr, "dbg2       p3 x:       %f\n", px[2]);
-    fprintf(stderr, "dbg2       p3 y:       %f\n", py[2]);
-    fprintf(stderr, "dbg2       p4 x:       %f\n", px[3]);
-    fprintf(stderr, "dbg2       p4 y:       %f\n", py[3]);
-  }
-
-  /* The weighting function is
-      w(x, y) = (1 / (PI * a * b)) * exp(-(x**2/a**2 + y**2/b**2))
-      in the footprint coordinate system, where the x axis
-      is along the horizontal projection of the beam and the
-      y axix is perpendicular to that. The integral of the
-      weighting function over an simple rectangle defined
-      by corners (x1, y1), (x2, y1), (x1, y2), (x2, y2) is
-          x2 y2
-      W = I  I { w(x, y) } dx dy
-          x1 y1
-
-        = 1 / 4 * ( erfc(x1/a) - erfc(x2/a)) * ( erfc(y1/a) - erfc(y2/a))
-      where erfc(u) is the complementary error function.
-      Each bin is represented as a simple integral in geographic
-      coordinates, but is rotated in the footprint coordinate system.
-      I can't figure out how to evaluate this integral over a
-      rotated rectangle,  and so I am crudely and incorrectly
-      approximating the integrated weight value by evaluating it over
-      the same sized rectangle centered at the same location.
-      Maybe someday I'll figure out how to do it correctly.
-      DWC 11/18/99 */
-
-  /* use if any corner is inside the footprint 1/e distance */
-  *use = MBEV_USE_NO;
-  for (int i = 0; i < 4 && *use != MBEV_USE_YES; i++) {
-    const double xe = px[i] / foot_a;
-    const double ye = py[i] / foot_b;
-    const double ratio = sqrt(xe * xe + ye * ye);
-    if (ratio <= 1.0)
-      *use = MBEV_USE_YES;
-    else if (ratio <= 2.0)
-      *use = MBEV_USE_CONDITIONAL;
-  }
-
-  /* get integrated weight, use if it is large; it cannot be larger than w(0, 0)
-     times the area of the bin, so that the many small bins outside the
-     footprint need no integral */
-  const double fa = scale * foot_a;
-  const double fb = scale * foot_b;
-  *weight = 0.0;
-  if (*use == MBEV_USE_YES || 4.0 * dx * dy / (M_PI * fa * fb) > 0.05) {
-    *weight = 0.25 * (mbeditviz_erf((pcx + dx) / fa) - mbeditviz_erf((pcx - dx) / fa)) *
-              (mbeditviz_erf((pcy + dy) / fb) - mbeditviz_erf((pcy - dy) / fb));
-    if (*weight > 0.05)
-      *use = MBEV_USE_YES;
-  }
-
-  if (mbev_verbose >= 2) {
-    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
-    fprintf(stderr, "dbg2  Return values:\n");
-    fprintf(stderr, "dbg2       error:      %d\n", mbev_error);
-    fprintf(stderr, "dbg2       weight:     %f\n", *weight);
-    fprintf(stderr, "dbg2       use:        %d\n", *use);
-    fprintf(stderr, "dbg2  Return status:\n");
-    fprintf(stderr, "dbg2       mbev_status:%d\n", mbev_status);
-  }
-
-  return (mbev_status);
-}
-/*--------------------------------------------------------------------*/
 int mbeditviz_get_grid_bounds() {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2816,6 +2713,137 @@ static bool mbeditviz_beam_footprint(const struct mbev_file_struct *file, const 
 }
 
 /*--------------------------------------------------------------------*/
+/* The weights of a sounding in the bins of its footprint are worked out for up
+   to 32 rows of a column at once, in short loops that compilers turn into
+   instructions for several values. */
+#define MBEV_FOOT_ROWS 32
+
+/* approximate error function altered from numerical recipies, for n values */
+static void mbeditviz_erf(int n, const double *x, double *erf_d) {
+  double t[4 * MBEV_FOOT_ROWS];
+  for (int i = 0; i < n; i++) {
+    const double z = fabs(x[i]);
+    t[i] = 1.0 / (1.0 + 0.5 * z);
+    erf_d[i] = -z * z - 1.26551223 +
+               t[i] * (1.00002368 +
+                    t[i] * (0.37409196 +
+                         t[i] * (0.09678418 +
+                              t[i] * (-0.18628806 +
+                                   t[i] * (0.27886807 + t[i] * (-1.13520398 + t[i] * (1.48851587 + t[i] * (-0.82215223 + t[i] * 0.17087277))))))));
+  }
+  for (int i = 0; i < n; i++)
+    erf_d[i] = exp(erf_d[i]);
+  for (int i = 0; i < n; i++) {
+    double erfc_d = t[i] * erf_d[i];
+    erfc_d = x[i] >= 0.0 ? erfc_d : 2.0 - erfc_d;
+    erf_d[i] = 1.0 - erfc_d;
+  }
+}
+
+/* calculates the integrated weights over the bins of a column from row jj1 to jj2
+   given the footprint of a sounding, and gives the number of bins that the
+   sounding affects, their rows and weights; xx0 is the distance of the centers
+   of the bins from the sounding center along x */
+static int mbeditviz_bin_weights(const struct mbev_footprint_struct *foot, double xx0, double bathy, int jj1, int jj2,
+                                 int *rows, double *weights) {
+  /* The weighting function is
+      w(x, y) = (1 / (PI * a * b)) * exp(-(x**2/a**2 + y**2/b**2))
+      in the footprint coordinate system, where the x axis
+      is along the horizontal projection of the beam and the
+      y axix is perpendicular to that. The integral of the
+      weighting function over an simple rectangle defined
+      by corners (x1, y1), (x2, y1), (x1, y2), (x2, y2) is
+          x2 y2
+      W = I  I { w(x, y) } dx dy
+          x1 y1
+
+        = 1 / 4 * ( erfc(x1/a) - erfc(x2/a)) * ( erfc(y1/a) - erfc(y2/a))
+      where erfc(u) is the complementary error function.
+      Each bin is represented as a simple integral in geographic
+      coordinates, but is rotated in the footprint coordinate system.
+      I can't figure out how to evaluate this integral over a
+      rotated rectangle,  and so I am crudely and incorrectly
+      approximating the integrated weight value by evaluating it over
+      the same sized rectangle centered at the same location.
+      Maybe someday I'll figure out how to do it correctly.
+      DWC 11/18/99 */
+
+  const double foot_a = foot->hwidth;
+  const double foot_b = foot->hlength;
+  const double bdx = 0.5 * mbev_grid.dx;
+  const double bdy = 0.5 * mbev_grid.dy;
+
+  /* two corners of a bin from its center, as parts of the footprint; the other
+     two lie opposite */
+  const double cx1 = (bdx * foot->dxn + bdy * foot->dyn) / foot_a;
+  const double cy1 = (-bdx * foot->dyn + bdy * foot->dxn) / foot_b;
+  const double cx2 = (bdx * foot->dxn - bdy * foot->dyn) / foot_a;
+  const double cy2 = (-bdx * foot->dyn - bdy * foot->dxn) / foot_b;
+  const double scale_a = 1.0 / foot_a;
+  const double scale_b = 1.0 / foot_b;
+
+  /* the center of each bin in meters from the sounding center, in footprint
+     coordinates, and the squared distance of its nearest corner, 1.0 at the 1/e
+     distance of the footprint */
+  double pcx[MBEV_FOOT_ROWS], pcy[MBEV_FOOT_ROWS], corner[MBEV_FOOT_ROWS];
+  const int n = jj2 - jj1 + 1;
+  for (int m = 0; m < n; m++) {
+    const double yy0 = (mbev_grid.boundsutm[2] + (jj1 + m) * mbev_grid.dy - bathy);
+    pcx[m] = xx0 * foot->dxn + yy0 * foot->dyn;
+    pcy[m] = -xx0 * foot->dyn + yy0 * foot->dxn;
+    const double x = pcx[m] * scale_a;
+    const double y = pcy[m] * scale_b;
+    const double r1 = (x + cx1) * (x + cx1) + (y + cy1) * (y + cy1);
+    const double r2 = (x - cx1) * (x - cx1) + (y - cy1) * (y - cy1);
+    const double r3 = (x + cx2) * (x + cx2) + (y + cy2) * (y + cy2);
+    const double r4 = (x - cx2) * (x - cx2) + (y - cy2) * (y - cy2);
+    const double r12 = MIN(r1, r2);
+    const double r34 = MIN(r3, r4);
+    corner[m] = MIN(r12, r34);
+  }
+
+  /* use if any corner is inside the footprint 1/e distance, or if the integrated
+     weight is large, more than 0.05; it cannot be if w(0, 0) times the area of the
+     bin is not, nor if the bin is more than 1.17 times the 1/e distance from the
+     sounding center, so that the many other bins outside need no integral */
+  const bool large = 4.0 * bdx * bdy > 0.05 * M_PI * foot_a * foot_b;
+  const double xmax = bdx + 1.17 * foot_a;
+  const double ymax = bdy + 1.17 * foot_b;
+  int num = 0;
+  bool inside[MBEV_FOOT_ROWS];
+  for (int m = 0; m < n; m++) {
+    const bool corner_inside = corner[m] <= 1.0;
+    if (corner_inside || (large && fabs(pcx[m]) < xmax && fabs(pcy[m]) < ymax)) {
+      rows[num] = jj1 + m;
+      pcx[num] = pcx[m];
+      pcy[num] = pcy[m];
+      inside[num] = corner_inside;
+      num++;
+    }
+  }
+
+  /* get integrated weights */
+  double ends[4 * MBEV_FOOT_ROWS], erf_d[4 * MBEV_FOOT_ROWS];
+  for (int m = 0; m < num; m++) {
+    ends[4 * m] = (pcx[m] + bdx) / foot_a;
+    ends[4 * m + 1] = (pcx[m] - bdx) / foot_a;
+    ends[4 * m + 2] = (pcy[m] + bdy) / foot_b;
+    ends[4 * m + 3] = (pcy[m] - bdy) / foot_b;
+  }
+  mbeditviz_erf(4 * num, ends, erf_d);
+  int num_used = 0;
+  for (int m = 0; m < num; m++) {
+    const double weight = 0.25 * (erf_d[4 * m] - erf_d[4 * m + 1]) * (erf_d[4 * m + 2] - erf_d[4 * m + 3]);
+    if (inside[m] || weight > 0.05) {
+      rows[num_used] = rows[m];
+      weights[num_used] = MAX(weight, MBEV_FOOT_WEIGHT_MIN);
+      num_used++;
+    }
+  }
+  return num_used;
+}
+
+/*--------------------------------------------------------------------*/
 /* Footprint gridding of a file shared out over threads: each part is some
    columns of the grid, into which all soundings of the file are gridded in
    their order, so that the grid is the same as from one thread. 2000 soundings
@@ -3145,45 +3173,19 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
       const int iy2 = MIN(j + foot.diy, mbev_grid.n_rows - 1);
 
       /* loop over neighborhood of bins */
-      for (int ii = ix1; ii <= ix2; ii++)
-        for (int jj = iy1; jj <= iy2; jj++) {
-          /* find distance of bin center from sounding center */
-          const double xx = (mbev_grid.boundsutm[0] + ii * mbev_grid.dx - ping->bathx[ibeam]);
-          const double yy = (mbev_grid.boundsutm[2] + jj * mbev_grid.dy - ping->bathy[ibeam]);
+      for (int ii = ix1; ii <= ix2; ii++) {
+        const double xx = (mbev_grid.boundsutm[0] + ii * mbev_grid.dx - ping->bathx[ibeam]);
+        for (int jj1 = iy1; jj1 <= iy2; jj1 += MBEV_FOOT_ROWS) {
+          /* get weights integrated over the bins that the beam affects */
+          int rows[MBEV_FOOT_ROWS];
+          double weights[MBEV_FOOT_ROWS];
+          const int num = mbeditviz_bin_weights(&foot, xx, ping->bathy[ibeam], jj1, MIN(jj1 + MBEV_FOOT_ROWS - 1, iy2), rows,
+                                                weights);
 
-          /* get center and corners of bin in meters from sounding center */
-          const double xx0 = xx;
-          const double yy0 = yy;
-          const double bdx = 0.5 * mbev_grid.dx;
-          const double bdy = 0.5 * mbev_grid.dy;
-          const double xx1 = xx0 - bdx;
-          const double xx2 = xx0 + bdx;
-          const double yy1 = yy0 - bdy;
-          const double yy2 = yy0 + bdy;
-
-          /* rotate center and corners of bin to footprint coordinates */
-          double prx[5];
-          double pry[5];
-          prx[0] = xx0 * foot.dxn + yy0 * foot.dyn;
-          pry[0] = -xx0 * foot.dyn + yy0 * foot.dxn;
-          prx[1] = xx1 * foot.dxn + yy1 * foot.dyn;
-          pry[1] = -xx1 * foot.dyn + yy1 * foot.dxn;
-          prx[2] = xx2 * foot.dxn + yy1 * foot.dyn;
-          pry[2] = -xx2 * foot.dyn + yy1 * foot.dxn;
-          prx[3] = xx1 * foot.dxn + yy2 * foot.dyn;
-          pry[3] = -xx1 * foot.dyn + yy2 * foot.dxn;
-          prx[4] = xx2 * foot.dxn + yy2 * foot.dyn;
-          pry[4] = -xx2 * foot.dyn + yy2 * foot.dxn;
-
-          /* get weight integrated over bin */
-          double weight;
-          int use_weight;
-          mbeditviz_bin_weight(foot.hwidth, foot.hlength, 1.0, prx[0], pry[0], bdx, bdy, &prx[1], &pry[1], &weight,
-                               &use_weight);
-
-          /* if beam affects cell apply using weight */
-          if (use_weight == MBEV_USE_YES) {
-            weight = MAX(weight, MBEV_FOOT_WEIGHT_MIN);
+          /* apply using weight */
+          for (int m = 0; m < num; m++) {
+            const int jj = rows[m];
+            const double weight = weights[m];
 
             /* get location in grid arrays */
             const size_t kk = (size_t)ii * (size_t)mbev_grid.n_rows + (size_t)jj;
@@ -3224,6 +3226,7 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
             }
           }
         }
+      }
     }
   }
 
