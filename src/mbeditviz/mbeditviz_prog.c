@@ -162,6 +162,7 @@ int mbeditviz_init(int argc, char **argv,
   mbev_grid.nodatavalue = 0.0;
   mbev_grid.sum = NULL;
   mbev_grid.wgt = NULL;
+  mbev_grid.sumsq = NULL;
   mbev_grid.val = NULL;
   mbev_grid.sgm = NULL;
   for (int i = 0; i < 4; i++) {
@@ -2433,6 +2434,36 @@ int mbeditviz_get_grid_bounds() {
 }
 
 /*--------------------------------------------------------------------*/
+/* releases the arrays of the grid */
+static void mbeditviz_free_grid(void) {
+  free(mbev_grid.sum);
+  free(mbev_grid.wgt);
+  free(mbev_grid.sumsq);
+  free(mbev_grid.val);
+  free(mbev_grid.sgm);
+  mbev_grid.sum = NULL;
+  mbev_grid.wgt = NULL;
+  mbev_grid.sumsq = NULL;
+  mbev_grid.val = NULL;
+  mbev_grid.sgm = NULL;
+}
+
+/* allocates the arrays of the grid, all of them or, if there is not enough memory, none */
+static bool mbeditviz_allocate_grid(void) {
+  const size_t ncells = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows;
+  mbev_grid.sum = (double *)calloc(ncells, sizeof(double));
+  mbev_grid.wgt = (double *)calloc(ncells, sizeof(double));
+  mbev_grid.sumsq = (double *)calloc(ncells, sizeof(double));
+  mbev_grid.val = (float *)calloc(ncells, sizeof(float));
+  mbev_grid.sgm = (float *)calloc(ncells, sizeof(float));
+  if (mbev_grid.sum != NULL && mbev_grid.wgt != NULL && mbev_grid.sumsq != NULL && mbev_grid.val != NULL &&
+      mbev_grid.sgm != NULL)
+    return true;
+  mbeditviz_free_grid();
+  return false;
+}
+
+/*--------------------------------------------------------------------*/
 int mbeditviz_setup_grid() {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2545,25 +2576,15 @@ int mbeditviz_setup_grid() {
       mbev_error = MB_ERROR_MEMORY_FAIL;
       mbev_status = MB_FAILURE;
     }
-    else {
-      const size_t gridbytes = ncells * sizeof(float);
-      const size_t sumbytes = ncells * sizeof(double);
-      if ((mbev_grid.sum = (double *)malloc(sumbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.wgt = (double *)malloc(sumbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.val = (float *)malloc(gridbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.sgm = (float *)malloc(gridbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if (mbev_error == MB_ERROR_NO_ERROR) {
-        memset(mbev_grid.sum, 0, sumbytes);
-        memset(mbev_grid.wgt, 0, sumbytes);
-        memset(mbev_grid.val, 0, gridbytes);
-        memset(mbev_grid.sgm, 0, gridbytes);
-      }
-      else
-        mbev_status = MB_FAILURE;
+    else if (!mbeditviz_allocate_grid()) {
+      mbev_error = MB_ERROR_MEMORY_FAIL;
+      mbev_status = MB_FAILURE;
+    }
+
+    /* without a grid the projection is not needed either */
+    if (mbev_status != MB_SUCCESS) {
+      int error = MB_ERROR_NO_ERROR;
+      mb_proj_free(mbev_verbose, &(mbev_grid.pjptr), &error);
     }
   }
 
@@ -2955,6 +2976,14 @@ static bool mbeditviz_grid_file_threads(struct mbev_file_struct *file) {
 }
 
 /*--------------------------------------------------------------------*/
+/* works out the depth and the standard deviation of a cell from its sums and its weight */
+static void mbeditviz_calc_cell(size_t kk) {
+  const double mean = mbev_grid.sum[kk] / mbev_grid.wgt[kk];
+  mbev_grid.val[kk] = mean;
+  mbev_grid.sgm[kk] = sqrt(fabs(mbev_grid.sumsq[kk] / mbev_grid.wgt[kk] - mean * mean));
+}
+
+/*--------------------------------------------------------------------*/
 int mbeditviz_make_grid() {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2981,7 +3010,7 @@ int mbeditviz_make_grid() {
   /* if the preceding mbeditviz_setup_grid() call failed (e.g. it refused
      to allocate an unreasonably large grid), the grid arrays are NULL or
      stale - bail out here instead of using them */
-  if (mbev_status != MB_SUCCESS || mbev_grid.sum == NULL || mbev_grid.wgt == NULL ||
+  if (mbev_status != MB_SUCCESS || mbev_grid.sum == NULL || mbev_grid.wgt == NULL || mbev_grid.sumsq == NULL ||
       mbev_grid.val == NULL || mbev_grid.sgm == NULL) {
     fprintf(stderr, "\nMBeditviz: Grid arrays not available - skipping grid generation.\n");
     mbev_status = MB_FAILURE;
@@ -2991,12 +3020,10 @@ int mbeditviz_make_grid() {
   mbev_grid.algorithm = mbev_grid_algorithm;
 
   /* zero the grid arrays */
-  const size_t gridbytes = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows * sizeof(float);
   const size_t sumbytes = (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows * sizeof(double);
   memset(mbev_grid.sum, 0, sumbytes);
   memset(mbev_grid.wgt, 0, sumbytes);
-  /* memset(mbev_grid.val, 0, gridbytes);*/
-  memset(mbev_grid.sgm, 0, gridbytes);
+  memset(mbev_grid.sumsq, 0, sumbytes);
 
   /* loop over loaded files */
   int filecount = 0;
@@ -3024,8 +3051,7 @@ int mbeditviz_make_grid() {
     for (int j = 0; j < mbev_grid.n_rows; j++) {
       const size_t k = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
       if (mbev_grid.wgt[k] > 0.0) {
-        mbev_grid.val[k] = mbev_grid.sum[k] / mbev_grid.wgt[k];
-        mbev_grid.sgm[k] = sqrt(fabs(mbev_grid.sgm[k] / mbev_grid.wgt[k] - mbev_grid.val[k] * mbev_grid.val[k]));
+        mbeditviz_calc_cell(k);
         if (first) {
           mbev_grid.min = mbev_grid.val[k];
           mbev_grid.max = mbev_grid.val[k];
@@ -3073,12 +3099,11 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
   return (mbev_status);
 }
 
-/* recalculates a cell from its sums and weights */
+/* recalculates a cell from its sums and its weight */
 static void mbeditviz_recalc_cell(int i, int j, struct mbev_recalc_struct *recalc) {
   const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
   if (mbev_grid.wgt[kk] > 0.0) {
-    mbev_grid.val[kk] = mbev_grid.sum[kk] / mbev_grid.wgt[kk];
-    mbev_grid.sgm[kk] = sqrt(fabs(mbev_grid.sgm[kk] / mbev_grid.wgt[kk] - mbev_grid.val[kk] * mbev_grid.val[kk]));
+    mbeditviz_calc_cell(kk);
     recalc->min = MIN(recalc->min, mbev_grid.val[kk]);
     recalc->max = MAX(recalc->max, mbev_grid.val[kk]);
     recalc->smin = MIN(recalc->smin, mbev_grid.sgm[kk]);
@@ -3136,7 +3161,7 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
       if (beam_ok && (-ping->bathcorr[ibeam]) >  mbev_grid.sum[kk]) {
         mbev_grid.wgt[kk] = 1.0;
         mbev_grid.sum[kk] = (-ping->bathcorr[ibeam]);
-        mbev_grid.sgm[kk] = ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+        mbev_grid.sumsq[kk] = ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
       }
 
       /* recalculate grid cell if desired */
@@ -3163,12 +3188,12 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
       if (beam_ok) {
         mbev_grid.wgt[kk] += 1.0;
         mbev_grid.sum[kk] += (-ping->bathcorr[ibeam]);
-        mbev_grid.sgm[kk] += ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+        mbev_grid.sumsq[kk] += ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
       }
       else {
         mbev_grid.wgt[kk] -= 1.0;
         mbev_grid.sum[kk] -= (-ping->bathcorr[ibeam]);
-        mbev_grid.sgm[kk] -= ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+        mbev_grid.sumsq[kk] -= ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
         if (mbev_grid.wgt[kk] < MBEV_GRID_WEIGHT_TINY)
           mbev_grid.wgt[kk] = 0.0;
       }
@@ -3208,12 +3233,12 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
             if (beam_ok) {
               mbev_grid.wgt[kk] += weight;
               mbev_grid.sum[kk] += weight * (-ping->bathcorr[ibeam]);
-              mbev_grid.sgm[kk] += weight * ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+              mbev_grid.sumsq[kk] += weight * ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
             }
             else {
               mbev_grid.wgt[kk] -= weight;
               mbev_grid.sum[kk] -= weight * (-ping->bathcorr[ibeam]);
-              mbev_grid.sgm[kk] -= weight * ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+              mbev_grid.sumsq[kk] -= weight * ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
               if (mbev_grid.wgt[kk] < MBEV_GRID_WEIGHT_TINY)
                 mbev_grid.wgt[kk] = 0.0;
             }
@@ -3546,25 +3571,9 @@ int mbeditviz_make_grid_simple() {
       mbev_error = MB_ERROR_MEMORY_FAIL;
       mbev_status = MB_FAILURE;
     }
-    else {
-      const size_t gridbytes = ncells * sizeof(float);
-      const size_t sumbytes = ncells * sizeof(double);
-      if ((mbev_grid.sum = (double *)malloc(sumbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.wgt = (double *)malloc(sumbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.val = (float *)malloc(gridbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if ((mbev_grid.sgm = (float *)malloc(gridbytes)) == NULL)
-        mbev_error = MB_ERROR_MEMORY_FAIL;
-      if (mbev_error == MB_ERROR_NO_ERROR) {
-        memset(mbev_grid.sum, 0, sumbytes);
-        memset(mbev_grid.wgt, 0, sumbytes);
-        memset(mbev_grid.val, 0, gridbytes);
-        memset(mbev_grid.sgm, 0, gridbytes);
-      }
-      else
-        mbev_status = MB_FAILURE;
+    else if (!mbeditviz_allocate_grid()) {
+      mbev_error = MB_ERROR_MEMORY_FAIL;
+      mbev_status = MB_FAILURE;
     }
   }
 
@@ -3592,7 +3601,7 @@ int mbeditviz_make_grid_simple() {
                 const size_t k = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
                 mbev_grid.sum[k] += (-ping->bathcorr[ibeam]);
                 mbev_grid.wgt[k] += 1.0;
-                mbev_grid.sgm[k] += ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
+                mbev_grid.sumsq[k] += ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
               }
             }
           }
@@ -3605,8 +3614,7 @@ int mbeditviz_make_grid_simple() {
       for (int j = 0; j < mbev_grid.n_rows; j++) {
         const size_t k = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
         if (mbev_grid.wgt[k] > 0.0) {
-          mbev_grid.val[k] = mbev_grid.sum[k] / mbev_grid.wgt[k];
-          mbev_grid.sgm[k] = sqrt(fabs(mbev_grid.sgm[k] / mbev_grid.wgt[k] - mbev_grid.val[k] * mbev_grid.val[k]));
+          mbeditviz_calc_cell(k);
           if (first) {
             mbev_grid.min = mbev_grid.val[k];
             mbev_grid.max = mbev_grid.val[k];
@@ -3744,18 +3752,7 @@ int mbeditviz_destroy_grid() {
   /* deallocate memory and reset status */
   if (mbev_grid.status != MBEV_GRID_NONE) {
     /* deallocate arrays */
-    if (mbev_grid.sum != NULL)
-      free(mbev_grid.sum);
-    if (mbev_grid.wgt != NULL)
-      free(mbev_grid.wgt);
-    if (mbev_grid.val != NULL)
-      free(mbev_grid.val);
-    if (mbev_grid.sgm != NULL)
-      free(mbev_grid.sgm);
-    mbev_grid.sum = NULL;
-    mbev_grid.wgt = NULL;
-    mbev_grid.val = NULL;
-    mbev_grid.sgm = NULL;
+    mbeditviz_free_grid();
     free(mbev_edits);
     mbev_edits = NULL;
 

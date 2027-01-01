@@ -226,9 +226,14 @@ struct mbev_grid_struct {
 	double *sum;
 	double *wgt;
 
+	/* sums of the squares of the depths, double as well, because the standard deviation is
+	   a small difference of these large numbers */
+	double *sumsq;
+
         /// Depth values
   	float *val;
 
+        /// Standard deviations of the depths
 	float *sgm;
 };
 
