@@ -1548,17 +1548,20 @@ int main(int argc, char **argv) {
 				ss_corr_type = MBP_SSCORR_DIVISION;
 			/* format 89 sidescan is linear from snippets and dB from calibrated snippets:
 			   ask the format (mb_sidescantype()) */
-			else if (format == MBF_MBLDEOIH || format == MBF_RESON7K3)
+			else if (format == MBF_MBLDEOIH || format == MBF_RESON7K3 || format == MBF_GSFGENMB)
 				ss_corr_type = MBP_SSCORR_UNKNOWN;
 			else
 				ss_corr_type = MBP_SSCORR_SUBTRACTION;
 	    	if (format == MBF_3DWISSLR || format == MBF_3DWISSLP || format == MBF_RESON7K3)
 				amp_corr_type = MBP_AMPCORR_DIVISION;
+			/* format 121 amplitudes are in dB or linear: ask the format (mb_amplitudetype()) */
+			else if (format == MBF_GSFGENMB)
+				amp_corr_type = MBP_AMPCORR_UNKNOWN;
 		  	else
 				amp_corr_type = MBP_AMPCORR_SUBTRACTION;
-			if (average_linear && ((amplitude_on && amp_corr_type == MBP_AMPCORR_DIVISION) ||
-			                       (sidescan_on && ss_corr_type == MBP_SSCORR_DIVISION)))
-				fprintf(stderr, "\nWarning: %s holds linear values; they are averaged as they are, not as intensities\n", swathfile);
+			/* linear values in dB (--response): the linear values of format 121 are magnitudes (as in
+			   mbcopy --amplitude-to-db) */
+			const double linear_to_db = format == MBF_GSFGENMB ? 20.0 : 10.0;
 
 			/* allocate memory for data arrays */
 			if (error == MB_ERROR_NO_ERROR)
@@ -1800,7 +1803,8 @@ int main(int argc, char **argv) {
 					fprintf(atfp, "## Slope correction:      %d\n", amp_corr_slope);
 					fprintf(atfp, "## Data type:             beam amplitude\n");
 					if (average_linear && amp_corr_type != MBP_AMPCORR_DIVISION)
-						fprintf(atfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
+						fprintf(atfp, "## Averaging:             linear%s (10 log10 of the mean of 10^(value/10))\n",
+						        amp_corr_type == MBP_AMPCORR_UNKNOWN ? " for values in dB" : "");
 				}
 
 				if (sidescan_on && !response_only) {
@@ -1818,7 +1822,8 @@ int main(int argc, char **argv) {
 					fprintf(stfp, "## Slope Correction:      %d\n", ss_corr_slope);
 					fprintf(stfp, "## Data type:             sidescan\n");
 					if (average_linear && ss_corr_type != MBP_SSCORR_DIVISION)
-						fprintf(stfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
+						fprintf(stfp, "## Averaging:             linear%s (10 log10 of the mean of 10^(value/10))\n",
+						        ss_corr_type == MBP_SSCORR_UNKNOWN ? " for values in dB" : "");
 				}
 			}
 
@@ -2056,6 +2061,19 @@ int main(int argc, char **argv) {
 						}
 					}
 
+					/* the same for the amplitude correction type */
+					if (amp_corr_type == MBP_AMPCORR_UNKNOWN && kind == MB_DATA_DATA) {
+						bool ping_has_amp = false;
+						for (int i = 0; i < beams_amp && !ping_has_amp; i++)
+							ping_has_amp = mb_beam_ok(beamflag[i]) && amp[i] != 0.0;
+						if (ping_has_amp) {
+							int amp_type = MB_AMPLITUDE_LOGARITHMIC;
+							int type_error = MB_ERROR_NO_ERROR;
+							mb_amplitudetype(verbose, mbio_ptr, nullptr, &amp_type, &type_error);
+							amp_corr_type = amp_type == MB_AMPLITUDE_LINEAR ? MBP_AMPCORR_DIVISION : MBP_AMPCORR_SUBTRACTION;
+						}
+					}
+
 					/* increment record counter */
 					nrec++;
 					navg++;
@@ -2154,7 +2172,7 @@ int main(int argc, char **argv) {
 									if (j >= 0 && j < nangles) {
 										if (response_on) {
 											const double value = amp_corr_type == MBP_AMPCORR_DIVISION
-											                         ? (amp[i] > 0.0 ? 10.0 * log10(amp[i]) : NAN)
+											                         ? (amp[i] > 0.0 ? linear_to_db * log10(amp[i]) : NAN)
 											                         : amp[i];
 											mbba_response_add(&response_amp, j, value);
 											mbba_response_add(&response_amp_tot, j, value);
@@ -2260,7 +2278,7 @@ int main(int argc, char **argv) {
 									if (j >= 0 && j < nangles) {
 										if (response_on) {
 											const double value = ss_corr_type == MBP_SSCORR_DIVISION
-											                         ? (ss[i] > 0.0 ? 10.0 * log10(ss[i]) : NAN)
+											                         ? (ss[i] > 0.0 ? linear_to_db * log10(ss[i]) : NAN)
 											                         : ss[i];
 											mbba_response_add(&response_ss, j, value);
 											mbba_response_add(&response_ss_tot, j, value);
@@ -2315,6 +2333,12 @@ int main(int argc, char **argv) {
 					ss_corr_type = MBP_SSCORR_SUBTRACTION;
 				error = MB_ERROR_NO_ERROR;
 			}
+
+			if (amp_corr_type == MBP_AMPCORR_UNKNOWN)
+				amp_corr_type = MBP_AMPCORR_SUBTRACTION;
+			if (average_linear && ((amplitude_on && amp_corr_type == MBP_AMPCORR_DIVISION) ||
+			                       (sidescan_on && ss_corr_type == MBP_SSCORR_DIVISION)))
+				fprintf(stderr, "\nWarning: %s holds linear values; they are averaged as they are, not as intensities\n", swathfile);
 
 			/* close the swath sonar file */
 			status = mb_close(verbose, &mbio_ptr, &error);

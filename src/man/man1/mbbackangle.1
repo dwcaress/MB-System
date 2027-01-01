@@ -119,7 +119,11 @@ table at the reference angle (specified with the \fB\-R\fP option) is
 added back in. In the case of linear data, the correction operation is
 to divide by the correction value and then multiply by the reference
 value. Most amplitude and sidescan data supported by \fBMB-System\fP are
-in dB.
+in dB. GSF files (format 121) hold either kind: dB, as GSF asks for, or the
+linear values of the sonar (R2Sonic files written by Qimera, Reson 8101 files
+of NOAA). \fBmbbackangle\fP finds out which kind a file holds, separately for
+amplitude and sidescan, and writes the matching correction type (AMPCORRTYPE,
+SSCORRTYPE) into its parameter file.
 
 If the \fB\-G\fP option is used, then \fBmbbackangle\fP also generates
 gridded histograms of the amplitude versus grazing angle values for
@@ -383,7 +387,8 @@ angle bin with values: the angle at the bin centre (degrees, negative
 to port), the number of values, the mean of the linear intensities
 10^(value/10) given in dB, the mean of the values in dB, and their
 standard deviation in dB. A line with a single "#" ends the window.
-Values of formats stored as linear amplitudes are converted to dB.
+Values of formats stored as linear amplitudes are converted to dB
+(10 log10, for GSF files 20 log10 as in \fBmbcopy\fP \-\-amplitude\-to\-db).
 
 The angles are the grazing angles \fBmbbackangle\fP uses for the
 tables (with \fB\-Q\fP or \fB\-T\fP, on the seafloor slope).

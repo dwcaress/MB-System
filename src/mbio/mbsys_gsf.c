@@ -66,6 +66,31 @@ static bool mbsys_gsf_is_r2sonic(const gsfSwathBathyPing *mb_ping) {
 	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC;
 }
 /*--------------------------------------------------------------------*/
+/* true if the snippets of the ping hold linear magnitudes, although GSF asks for dB: the
+    file marks them so (GSF_INTENSITY_LINEAR: Reson 8101 files of NOAA), or they come from an
+    R2Sonic sonar (Qimera writes the samples of the sonar without that mark), and mbcopy
+    --amplitude-to-db has not converted them */
+static bool mbsys_gsf_snippet_linear(const gsfSwathBathyPing *mb_ping) {
+	const gsfBRBIntensity *brb = mb_ping->brb_inten;
+	return brb != NULL && !mbsys_gsf_snippet_db(brb)
+	    && ((brb->applied_corrections & GSF_INTENSITY_LINEAR) != 0 || mbsys_gsf_is_r2sonic(mb_ping));
+}
+/*--------------------------------------------------------------------*/
+/* true if the beam amplitudes of the ping are linear magnitudes, although GSF asks for dB
+    and has no mark for them: the numbers of an R2Sonic (files written by Qimera) or Reson
+    8101 sonar (files of NOAA), stored as they are (multiplier 1). Amplitudes in dB have
+    decimals and with them a larger multiplier (files written by HYPACK, which carry the
+    sensor id of the Reson 8101, or by mbcopy --amplitude-to-db). MB-System's own flags are
+    read on R2Sonic pings only: other software uses the same bits (Reson 8101 files of NOAA). */
+static bool mbsys_gsf_amplitude_linear(const gsfSwathBathyPing *mb_ping) {
+	if (mb_ping->mc_amplitude != NULL || mb_ping->mr_amplitude == NULL
+	    || mb_ping->scaleFactors.scaleTable[GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY - 1].multiplier != 1.0)
+		return false;
+	if (mbsys_gsf_is_r2sonic(mb_ping))
+		return !(mb_ping->ping_flags & (MBSYS_GSF_PING_AMP_DB | MBSYS_GSF_PING_AMP_REDUCED));
+	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8101_SPECIFIC;
+}
+/*--------------------------------------------------------------------*/
 #define MBSYS_GSF_R2SONIC_BEAMWIDTH 0.5              /* acrosstrack beamwidth (degrees) if none is logged */
 #define MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY 400.0e3 /* frequency (Hz) of the logged beamwidth */
 /* Place sample j of the snippet of beam i of an R2Sonic ping, whose sounding lies at
@@ -392,7 +417,7 @@ int mbsys_gsf_sidescantype(int verbose, void *mbio_ptr, void *store_ptr, int *ss
 	gsfSwathBathyPing *mb_ping = &(records->mb_ping);
 
 	/* get sidescan type */
-	if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_SEABEAM_2112_SPECIFIC) {
+	if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_SEABEAM_2112_SPECIFIC || mbsys_gsf_snippet_linear(mb_ping)) {
 		*ss_type = MB_SIDESCAN_LINEAR;
 	}
 	else {
@@ -405,6 +430,41 @@ int mbsys_gsf_sidescantype(int verbose, void *mbio_ptr, void *store_ptr, int *ss
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
 		fprintf(stderr, "dbg2  Return values:\n");
 		fprintf(stderr, "dbg2       ss_type:    %d\n", *ss_type);
+		fprintf(stderr, "dbg2       error:      %d\n", *error);
+		fprintf(stderr, "dbg2  Return status:\n");
+		fprintf(stderr, "dbg2       status:     %d\n", status);
+	}
+
+	return (status);
+}
+/*--------------------------------------------------------------------*/
+int mbsys_gsf_amplitudetype(int verbose, void *mbio_ptr, void *store_ptr, int *amp_type, int *error) {
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+		fprintf(stderr, "dbg2  Input arguments:\n");
+		fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+		fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+		fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+	}
+
+	/* get mbio descriptor */
+	// struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+	/* get data structure pointer */
+	struct mbsys_gsf_struct *store = (struct mbsys_gsf_struct *)store_ptr;
+	// gsfDataID *dataID = &(store->dataID);
+	gsfRecords *records = &(store->records);
+	gsfSwathBathyPing *mb_ping = &(records->mb_ping);
+
+	/* get amplitude type */
+	*amp_type = mbsys_gsf_amplitude_linear(mb_ping) ? MB_AMPLITUDE_LINEAR : MB_AMPLITUDE_LOGARITHMIC;
+
+	const int status = MB_SUCCESS;
+
+	if (verbose >= 2) {
+		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+		fprintf(stderr, "dbg2  Return values:\n");
+		fprintf(stderr, "dbg2       amp_type:    %d\n", *amp_type);
 		fprintf(stderr, "dbg2       error:      %d\n", *error);
 		fprintf(stderr, "dbg2  Return status:\n");
 		fprintf(stderr, "dbg2       status:     %d\n", status);
@@ -921,10 +981,14 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 			for (int i = 0; i < namp; i++) {
 				mb_ping->mc_amplitude[i] = amp[i];
 			}
-		else if (mb_ping->mr_amplitude != NULL)
+		else if (mb_ping->mr_amplitude != NULL) {
+			/* linear amplitudes are stored as they are, in two bytes at most: larger ones are
+			    clipped, as the sidescan */
+			const bool linear = mbsys_gsf_amplitude_linear(mb_ping);
 			for (int i = 0; i < namp; i++) {
-				mb_ping->mr_amplitude[i] = amp[i];
+				mb_ping->mr_amplitude[i] = linear ? MIN(amp[i], (double)USHRT_MAX) : amp[i];
 			}
+		}
 
 		/* reset GSF scale factors if needed */
 		mbsys_gsf_setscalefactors(verbose, false, mb_ping, error);
@@ -2924,6 +2988,15 @@ int mbsys_gsf_setscalefactors(int verbose, int reset_all, gsfSwathBathyPing *mb_
 					offset = -floor(min);
 				else
 					offset = 0.0;
+
+				/* one byte per value cannot hold linear amplitudes above 255: use two, and keep
+				    the multiplier of 1 that tells them from amplitudes in dB */
+				if (id == GSF_SWATH_BATHY_SUBRECORD_MEAN_REL_AMPLITUDE_ARRAY && max + offset > max_scale_factor
+				    && max_scale_factor == UCHAR_MAX) {
+					scale->compressionFlag = (scale->compressionFlag & 0x0F) | GSF_FIELD_SIZE_TWO;
+					max_scale_factor = USHRT_MAX;
+					highest_precision = 1.0;
+				}
 
 				/* the largest multiplier, up to the highest precision, that fits all values with this offset */
 				multiplier = highest_precision;

@@ -689,9 +689,11 @@ int mbr_register_gsfgenmb(int verbose, void *mbio_ptr, int *error) {
 	mb_io_ptr->mb_io_write_ping = &mbr_wt_gsfgenmb;
 	mb_io_ptr->mb_io_sonartype = &mbsys_gsf_sonartype;
 	mb_io_ptr->mb_io_sidescantype = &mbsys_gsf_sidescantype;
+	mb_io_ptr->mb_io_amplitudetype = &mbsys_gsf_amplitudetype;
 	mb_io_ptr->mb_io_dimensions = &mbsys_gsf_dimensions;
 	mb_io_ptr->mb_io_sonartype = &mbsys_gsf_sonartype;
 	mb_io_ptr->mb_io_sidescantype = &mbsys_gsf_sidescantype;
+	mb_io_ptr->mb_io_amplitudetype = &mbsys_gsf_amplitudetype;
 	mb_io_ptr->mb_io_extract = &mbsys_gsf_extract;
 	mb_io_ptr->mb_io_insert = &mbsys_gsf_insert;
 	mb_io_ptr->mb_io_extract_nav = &mbsys_gsf_extract_nav;

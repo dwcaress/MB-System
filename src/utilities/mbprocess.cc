@@ -768,6 +768,9 @@ double mbprocess_correct_angle(int verbose, const struct mbprocess_theme_struct 
   if (theme == nullptr || !mbprocess_theme_at(theme, lon, lat, &itheme, &w)) {
     if (subtraction)
       return (value - correction + reference);
+    /* no correction, as the angle of the beam could not be computed: do not divide by zero */
+    if (correction == 0.0)
+      return (value);
     return (value / correction * reference);
   }
   (*ntheme)++;

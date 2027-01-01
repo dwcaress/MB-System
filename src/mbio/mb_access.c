@@ -397,6 +397,45 @@ int mb_sidescantype(int verbose, void *mbio_ptr, void *store_ptr, int *ss_type, 
   return (status);
 }
 /*--------------------------------------------------------------------*/
+int mb_amplitudetype(int verbose, void *mbio_ptr, void *store_ptr, int *amp_type, int *error) {
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
+    fprintf(stderr, "dbg2  Input arguments:\n");
+    fprintf(stderr, "dbg2       verbose:    %d\n", verbose);
+    fprintf(stderr, "dbg2       mb_ptr:     %p\n", (void *)mbio_ptr);
+    fprintf(stderr, "dbg2       store_ptr:  %p\n", (void *)store_ptr);
+  }
+
+  /* get mbio descriptor */
+  struct mb_io_struct *mb_io_ptr = (struct mb_io_struct *)mbio_ptr;
+
+  /* reset error value */
+  *error = MB_ERROR_NO_ERROR;
+
+  /* call the appropriate mbsys_ extraction routine */
+  int status = MB_SUCCESS;
+  if (mb_io_ptr->mb_io_amplitudetype != NULL) {
+    if (store_ptr == NULL)
+      store_ptr = (void *)mb_io_ptr->store_data;
+    status = (*mb_io_ptr->mb_io_amplitudetype)(verbose, mbio_ptr, store_ptr, amp_type, error);
+  }
+  else {
+    status = MB_FAILURE;
+    *error = MB_ERROR_BAD_SYSTEM;
+  }
+
+  if (verbose >= 2) {
+    fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
+    fprintf(stderr, "dbg2  Return values:\n");
+    fprintf(stderr, "dbg2       amp_type:    %d\n", *amp_type);
+    fprintf(stderr, "dbg2       error:      %d\n", *error);
+    fprintf(stderr, "dbg2  Return status:\n");
+    fprintf(stderr, "dbg2       status:     %d\n", status);
+  }
+
+  return (status);
+}
+/*--------------------------------------------------------------------*/
 int mb_preprocess(int verbose, void *mbio_ptr, void *store_ptr, void *platform_ptr, void *preprocess_pars_ptr, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);

@@ -380,6 +380,11 @@ const char *unknown_notice_msg[] = {"Unknown notice identifier"};
 #define MB_SIDESCAN_LOGARITHMIC 0
 #define MB_SIDESCAN_LINEAR 1
 
+/* MBIO amplitude types
+    - beam amplitude values can be logarithmic (dB) or linear (usually voltage) */
+#define MB_AMPLITUDE_LOGARITHMIC 0
+#define MB_AMPLITUDE_LINEAR 1
+
 /* MBIO null sidescan:
     - value used to flag sidescan values as undefined */
 #define MB_SIDESCAN_NULL -1000000000.0
