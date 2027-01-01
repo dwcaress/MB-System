@@ -30,8 +30,10 @@
  *                        MBINFO and MBCOPY make; XTRACK and LTRACK are the
  *                        beam widths of its sonar in degrees
  * mbeditviz has to know the type of the sonar and these beam widths. Then the grid
- * is made with three cell sizes. Each time all soundings are flagged, which has to
- * leave an empty grid. A sounding of a file with impossible beam widths has to be
+ * is made with five cell sizes, and its weights, depths and standard deviations have to
+ * be those worked out cell by cell from the footprints, also after every third sounding
+ * is flagged. With three of them all soundings are flagged,
+ * which has to leave an empty grid. A sounding of a file with impossible beam widths has to be
  * gridded as if they were unknown, the altitude of the ping must not matter, and a
  * sounding of a beam with a nearly endless footprint has to be gridded without
  * footprint. Then each sounding is unflagged and flagged again alone. Its
@@ -165,13 +167,77 @@ struct Sounding {
 void edit(const Sounding &sounding, bool flagged) {
   mbeditviz_mb3dsoundings_edit(0, sounding.ping, sounding.beam,
                                static_cast<char>(flagged ? MB_FLAG_FLAG | MB_FLAG_MANUAL : MB_FLAG_NONE),
-                               MB3DSDG_EDIT_NOFLUSH);
+                               MB3DSDG_EDIT_FLUSH);
 }
 
 /* the part of a footprint inside its 1/e distance, and the smallest part of it in
    a cell for which the method uses the cell in any case */
 constexpr double kInsidePart = 0.632;
 constexpr double kUsedPart = 0.05;
+
+/* the grid of the soundings worked out cell by cell: the weight of a sounding in a cell
+   is the part of its footprint inside the cell, and it counts if it is large or if a
+   corner of the cell is inside the 1/e distance of the footprint. mbeditviz looks for
+   these cells up to one beyond the box around the footprint, and leaves out soundings
+   outside the grid */
+void check_weights(const std::vector<Sounding> &soundings, const std::string &what) {
+  const struct mbev_file_struct &file = mbev_files[0];
+  const size_t n = static_cast<size_t>(mbev_grid.n_columns) * static_cast<size_t>(mbev_grid.n_rows);
+  std::vector<double> weights(n, 0.0), sums(n, 0.0), squares(n, 0.0), counts(n, 0.0);
+  const double dx = 0.5 * mbev_grid.dx, dy = 0.5 * mbev_grid.dy;
+  int most_rows = 0;
+  for (const Sounding &sounding : soundings) {
+    const struct mbev_ping_struct &ping = file.pings[sounding.ping];
+    const double depth = ping.bathcorr[sounding.beam], altitude = depth - ping.sensordepth;
+    const double x = ping.bathx[sounding.beam] - mbev_grid.boundsutm[0], y = ping.bathy[sounding.beam] - mbev_grid.boundsutm[2];
+    const double east = ping.bathx[sounding.beam] - ping.navlonx, north = ping.bathy[sounding.beam] - ping.navlaty;
+    const double lateral = std::hypot(east, north), ux = east / lateral, uy = north / lateral;
+    /* half of the footprint in the direction of the beam and across it */
+    const double a = altitude * std::tan(std::atan2(lateral, altitude) + 0.5 * DTR * file.beamwidth_xtrack) - lateral;
+    const double b = std::hypot(lateral, altitude) * std::tan(0.5 * DTR * file.beamwidth_ltrack);
+    const int column = static_cast<int>(x / mbev_grid.dx + 0.5), row = static_cast<int>(y / mbev_grid.dy + 0.5);
+    const int columns = static_cast<int>(std::hypot(a * ux, b * uy) / mbev_grid.dx) + 1;
+    const int rows = static_cast<int>(std::hypot(a * uy, b * ux) / mbev_grid.dy) + 1;
+    if (column >= mbev_grid.n_columns || row >= mbev_grid.n_rows)
+      continue;
+    most_rows = std::max(most_rows, 2 * rows + 1);
+    for (int i = std::max(column - columns, 0); i <= std::min(column + columns, mbev_grid.n_columns - 1); i++)
+      for (int j = std::max(row - rows, 0); j <= std::min(row + rows, mbev_grid.n_rows - 1); j++) {
+        const double cx = i * mbev_grid.dx - x, cy = j * mbev_grid.dy - y, along = cx * ux + cy * uy, across = cy * ux - cx * uy;
+        bool inside = false;
+        for (const double ex : {cx - dx, cx + dx})
+          for (const double ny : {cy - dy, cy + dy})
+            inside = inside || std::hypot((ex * ux + ny * uy) / a, (ny * ux - ex * uy) / b) <= 1.0;
+        const double weight = 0.25 * (std::erf((along + dx) / a) - std::erf((along - dx) / a)) *
+                              (std::erf((across + dy) / b) - std::erf((across - dy) / b));
+        if (inside || weight > kUsedPart) {
+          const size_t k = static_cast<size_t>(i) * static_cast<size_t>(mbev_grid.n_rows) + static_cast<size_t>(j);
+          weights[k] += std::max(weight, MBEV_FOOT_WEIGHT_MIN);
+          sums[k] -= std::max(weight, MBEV_FOOT_WEIGHT_MIN) * depth;
+          squares[k] += std::max(weight, MBEV_FOOT_WEIGHT_MIN) * depth * depth;
+          counts[k] += 1.0;
+        }
+      }
+  }
+  double worst_weight = 0.0, worst_depth = 0.0, worst_deviation = 0.0;
+  size_t different = 0;
+  for (size_t k = 0; k < n; k++)
+    if ((weights[k] > 0.0) != (mbev_grid.wgt[k] > 0.0))
+      different++;
+    else if (weights[k] > 0.0) {
+      worst_weight = std::max(worst_weight, std::fabs(mbev_grid.wgt[k] - weights[k]) / counts[k]);
+      const double depth = sums[k] / weights[k], deviation = std::sqrt(std::fabs(squares[k] / weights[k] - depth * depth));
+      worst_depth = std::max(worst_depth, std::fabs(mbev_grid.sum[k] / mbev_grid.wgt[k] - depth));
+      worst_deviation = std::max(worst_deviation, std::fabs(mbev_grid.sgm[k] - deviation));
+    }
+  char text[256];
+  std::snprintf(text, sizeof(text),
+                "cells of %.1f m, %s: footprints in up to %d rows fill %zu cells otherwise, the weights differ by %.1e, the depths by "
+                "%.1e m and the standard deviations by %.1e m",
+                mbev_grid.dx, what.c_str(), most_rows, different, worst_weight, worst_depth, worst_deviation);
+  /* mbeditviz approximates the error function */
+  check(different == 0 && worst_weight < 5.0e-8 && worst_depth < 0.001 && worst_deviation < 0.01, text);
+}
 
 /* chooses an algorithm in the grid parameters window, without Apply */
 void choose(int algorithm) {
@@ -328,13 +394,14 @@ int main(int argc, char **argv) {
         soundings.push_back({iping, ibeam});
   check(soundings.size() > 100, std::to_string(soundings.size()) + " soundings in " + std::to_string(file.num_pings) + " pings");
 
-  /* the suggested cell size, a quarter of it and four times it, and much larger cells,
-     one of which has only soundings close to a corner */
+  /* the suggested cell size, a quarter of it and four times it, much smaller cells, so
+     that footprints reach more rows than mbeditviz works out at once, and much larger
+     ones, one of which has only soundings close to a corner */
   struct mbeditviz_qt_grid grid;
   mbeditviz_qt_grid_get(&grid);
   check(grid.algorithm == MBEV_GRID_ALGORITHM_FOOTPRINT, "footprint gridding is the default");
   const int suggested = grid.cellsize;
-  for (const int cellsize : {suggested, suggested / 4, 4 * suggested, 163 * (suggested / 10)}) {
+  for (const int cellsize : {suggested, suggested / 4, 4 * suggested, suggested / 10, 163 * (suggested / 10)}) {
     if (cellsize != suggested)
       mbeditviz_qt_regrid();
     grid.cellsize = cellsize;
@@ -348,7 +415,16 @@ int main(int argc, char **argv) {
     const double smallest = cells_of_grid().smallest;
     std::snprintf(text, sizeof(text), "cells of %.1f m: the smallest weight of a cell with a depth is %.2g", mbev_grid.dx, smallest);
     check(smallest >= MBEV_FOOT_WEIGHT_MIN, text);
-    if (cellsize <= 4 * suggested)
+    check_weights(soundings, "all soundings");
+    std::vector<Sounding> flagged, good;
+    for (size_t k = 0; k < soundings.size(); k++)
+      (k % 3 == 0 ? flagged : good).push_back(soundings[k]);
+    for (const Sounding &sounding : flagged)
+      edit(sounding, true);
+    check_weights(good, "every third flagged");
+    for (const Sounding &sounding : flagged)
+      edit(sounding, false);
+    if (cellsize >= suggested / 4 && cellsize <= 4 * suggested)
       check_grid(soundings);
   }
 

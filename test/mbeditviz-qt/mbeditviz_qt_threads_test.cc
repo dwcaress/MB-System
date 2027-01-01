@@ -24,7 +24,12 @@
 /*
  * The soundings mbeditviz-qt projects into the coordinates of its grid are at
  * the same positions, and the grid it makes of them with footprints is the same,
- * bit by bit, from several threads as from one (null backend, no drawing):
+ * bit by bit, from several threads as from one (null backend, no drawing). The
+ * grid is also the same whether the soundings of an edit are taken out of it and
+ * put back one by one, as in the Motif mbeditviz, or together, and the map shows
+ * its depths and their slopes after each edit, also those of a new grid with
+ * smaller cells. The sparse voxel filter flags the soundings of a region of the
+ * map that a simple count of them finds:
  *   mbeditviz_qt_threads_test DATALIST
  *                        with the swath files of the datalist, which need their
  *                        .inf files, in Browse mode: no edit is saved, but
@@ -53,6 +58,8 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include "mbeditviz_qt_controller.h"
 #include "mbeditviz_qt_window.h"
@@ -67,6 +74,12 @@ extern "C" {
 #include "mbview.h"
 #include "mbv_ui.h"
 #include "mbeditviz.h"
+/* mbview_region(), the region pick of the mouse */
+#include "MB3DView.h"
+#include "MB3DSiteList.h"
+#include "MB3DRouteList.h"
+#include "MB3DNavList.h"
+#include "mbviewprivate.h"
 }
 
 namespace {
@@ -182,6 +195,245 @@ uint64_t make_grid(size_t *filled) {
   return bits;
 }
 
+/* the bits of the whole grid with its standard deviations, and of their ranges */
+uint64_t grid_bits() {
+  uint64_t bits = kNoBits;
+  for (const double value : {mbev_grid.min, mbev_grid.max, mbev_grid.smin, mbev_grid.smax})
+    bits = add_bits(bits, value);
+  for (size_t k = 0; k < static_cast<size_t>(mbev_grid.n_columns) * static_cast<size_t>(mbev_grid.n_rows); k++)
+    for (const double value : {mbev_grid.sum[k], mbev_grid.wgt[k], static_cast<double>(mbev_grid.val[k]),
+                               static_cast<double>(mbev_grid.sgm[k])})
+      bits = add_bits(bits, value);
+  return bits;
+}
+
+/* the number of cells of the map that do not have the depth of the grid, or, after
+   soundings edited together, not the slopes that these depths give */
+size_t stale_cells() {
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  mbview_getdataptr(0, 0, &data, &error);
+  const size_t n = static_cast<size_t>(mbev_grid.n_columns) * static_cast<size_t>(mbev_grid.n_rows);
+  const std::vector<float> dzdx(data->primary_dzdx, data->primary_dzdx + n);
+  const std::vector<float> dzdy(data->primary_dzdy, data->primary_dzdy + n);
+  size_t stale = 0;
+  for (size_t k = 0; k < n; k++)
+    stale += data->primary_data[k] != mbev_grid.val[k] ? 1 : 0;
+  for (int i = 0; mbev_collect_edits && i < mbev_grid.n_columns; i++)
+    for (int j = 0; j < mbev_grid.n_rows; j++) {
+      const size_t k = static_cast<size_t>(i) * static_cast<size_t>(mbev_grid.n_rows) + static_cast<size_t>(j);
+      mbview_updateprimarygridcell(0, 0, i, j, mbev_grid.val[k], &error);
+      stale += data->primary_dzdx[k] != dzdx[k] || data->primary_dzdy[k] != dzdy[k] ? 1 : 0;
+    }
+  return stale;
+}
+
+/* soundings that are edited, at most 300000 of all */
+struct Sounding {
+  int file, ping, beam;
+};
+
+std::vector<Sounding> good_soundings() {
+  std::vector<Sounding> all, some;
+  for (int ifile = 0; ifile < mbev_num_files; ifile++)
+    for (int iping = 0; iping < mbev_files[ifile].num_pings; iping++)
+      for (int ibeam = 0; ibeam < mbev_files[ifile].pings[iping].beams_bath; ibeam++)
+        if (mb_beam_ok(mbev_files[ifile].pings[iping].beamflag[ibeam]))
+          all.push_back({ifile, iping, ibeam});
+  for (size_t k = 0; k < all.size(); k += all.size() / 300000 + 1)
+    some.push_back(all[k]);
+  return some;
+}
+
+/* flags a good sounding and unflags a flagged one, as the 3D soundings window does */
+void toggle(const Sounding &s) {
+  const bool good = mb_beam_ok(mbev_files[s.file].pings[s.ping].beamflag[s.beam]);
+  const char beamflag = static_cast<char>(good ? MB_FLAG_FLAG | MB_FLAG_MANUAL : MB_FLAG_NONE);
+  mbeditviz_mb3dsoundings_edit(s.file, s.ping, s.beam, beamflag, MB3DSDG_EDIT_NOFLUSH);
+}
+
+/* edits of a new grid and its map: every third sounding, every second one, flagged or
+   not, as many as mbeditviz collects at once and one more, a single one, then all
+   flagged and all unflagged; the bits of the grid after each, and the number of
+   cells in which the map differs */
+std::vector<uint64_t> edit_grid(const std::vector<Sounding> &soundings, int cores, size_t *stale) {
+  std::vector<uint64_t> bits;
+  size_t filled = 0;
+  int error = MB_ERROR_NO_ERROR;
+  mbvq_qt_fix_cores(1);
+  make_grid(&filled);
+  mbview_updateprimarygrid(0, 0, mbev_grid.n_columns, mbev_grid.n_rows, mbev_grid.val, &error);
+  mbvq_qt_fix_cores(cores);
+  /* no ranges of depths and standard deviations yet, so that the edits give them */
+  mbev_grid.min = mbev_grid.smin = 1.0e30;
+  mbev_grid.max = mbev_grid.smax = -1.0e30;
+  const auto end = [&] {
+    mbeditviz_mb3dsoundings_edit(0, 0, 0, MB_FLAG_NULL, MB3DSDG_EDIT_FLUSHPREVIOUS);
+    bits.push_back(grid_bits());
+    *stale += stale_cells();
+  };
+  const size_t n = soundings.size();
+  *stale = 0;
+  for (const size_t step : {3, 2}) {
+    for (size_t k = 0; k < n; k += step)
+      toggle(soundings[k]);
+    end();
+  }
+  for (size_t k = 0; k < MBEV_EDITS_NUM; k++)
+    toggle(soundings[k % n]);
+  toggle(soundings[n / 2]);
+  end();
+  toggle(soundings[n / 2]);
+  end();
+  for (size_t k = 0; k < n; k++)
+    if (mb_beam_ok(mbev_files[soundings[k].file].pings[soundings[k].ping].beamflag[soundings[k].beam]))
+      toggle(soundings[k]);
+  end();
+  for (const Sounding &sounding : soundings)
+    toggle(sounding);
+  end();
+  return bits;
+}
+
+/* the same edits of a grid one by one, as in the Motif mbeditviz, and together with
+   several threads. With shoal bias the soundings are always together, in the Motif
+   mbeditviz with one thread */
+void check_edits(const std::vector<Sounding> &soundings, gridalgorithm_t algorithm) {
+  const bool shoal_bias = algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS;
+  mbev_grid_algorithm = algorithm;
+  size_t stale = 0;
+  mbev_collect_edits = false;
+  const std::vector<uint64_t> one_by_one = edit_grid(soundings, shoal_bias ? 1 : 1000, &stale);
+  check(stale == 0 && mbvq_qt_fix_cores(0) == (shoal_bias ? 1 : 0),
+        std::to_string(one_by_one.size()) + " edits of " + std::to_string(soundings.size()) + " soundings " +
+            (shoal_bias ? "with one thread, with shoal bias" : "one by one, with ") +
+            (shoal_bias ? "" : algorithm == MBEV_GRID_ALGORITHM_FOOTPRINT ? "footprints" : "the simple mean"));
+  mbev_collect_edits = true;
+  for (const int cores : {1, 2, 4, 8, 12, 1000}) {
+    const auto start = std::chrono::steady_clock::now();
+    const std::vector<uint64_t> together = edit_grid(soundings, cores, &stale);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    const int most = mbv_ui_threads(1, 1), by = mbvq_qt_fix_cores(0);
+    size_t same = 0;
+    for (size_t k = 0; k < together.size(); k++)
+      same += together[k] == one_by_one[k] ? 1 : 0;
+    check(same == together.size() && stale == 0 && by == most,
+          "the same grid, bit by bit, after " + std::to_string(same) + " of the edits with their soundings together, with " +
+              std::to_string(cores) + (cores == 1 ? " core" : " cores") + " by " + std::to_string(by) +
+              (by == 1 ? " thread, " : " threads, ") + std::to_string(stale) + " cells of the map wrong (" +
+              std::to_string(std::lround(ms)) + " ms)");
+  }
+}
+
+/* picks a region over nearly the whole map, whose soundings mbeditviz then
+   selects for the 3D soundings window; how many */
+int select_region() {
+  struct mbview_struct *data = nullptr;
+  int error = MB_ERROR_NO_ERROR;
+  mbview_getdataptr(0, 0, &data, &error);
+  const int x0 = data->width * 3 / 100, x1 = data->width - x0, y0 = data->height * 3 / 100, y1 = data->height - y0;
+  mbview_region(0, MBV_REGION_DOWN, x0, y0);
+  mbview_region(0, MBV_REGION_MOVE, x1, y1);
+  mbview_region(0, MBV_REGION_UP, x1, y1);
+  spin(100);
+  return mbev_selected.num_soundings;
+}
+
+/* moves the soundings of the region so that the copies of the pings lie side by
+   side, three cells apart, and cover an area as in a survey */
+void spread_copies(int copies) {
+  const int pings = mbev_files[0].num_pings / copies;
+  const double apart = 3.0 * mbev_grid_cellsize;
+  for (int i = 0; i < mbev_selected.num_soundings; i++)
+    mbev_selected.soundings[i].x += mbev_selected.soundings[i].iping / pings * apart;
+  mbev_selected.xmax += (copies - 1) * apart;
+}
+
+/* the soundings that the sparse voxel filter has to flag: the good ones in each
+   voxel with fewer than threshold good soundings in it and the 26 around it */
+std::vector<bool> in_sparse_voxels(int size, int threshold) {
+  struct Voxel {
+    int good = 0;
+    bool sparse = false;
+  };
+  constexpr int64_t kStep = 1000000;
+  const double width = size * mbev_grid_cellsize;
+  const auto key = [width](const struct mb3dsoundings_sounding_struct &s) {
+    const int64_t i = static_cast<int64_t>((s.x - mbev_selected.xmin) / width);
+    const int64_t j = static_cast<int64_t>((s.y - mbev_selected.ymin) / width);
+    const int64_t k = static_cast<int64_t>((s.z - mbev_selected.zorigin - mbev_selected.zmin) / width);
+    return (i * kStep + j) * kStep + k;
+  };
+  const size_t n = static_cast<size_t>(mbev_selected.num_soundings);
+  std::unordered_map<int64_t, Voxel> voxels;
+  for (size_t i = 0; i < n; i++)
+    if (mb_beam_ok(mbev_selected.soundings[i].beamflag))
+      voxels[key(mbev_selected.soundings[i])].good++;
+  for (auto &voxel : voxels) {
+    int good = 0;
+    for (int64_t di = -1; di <= 1; di++)
+      for (int64_t dj = -1; dj <= 1; dj++)
+        for (int64_t dk = -1; dk <= 1; dk++) {
+          const auto found = voxels.find(voxel.first + (di * kStep + dj) * kStep + dk);
+          good += found != voxels.end() ? found->second.good : 0;
+        }
+    voxel.second.sparse = good < threshold;
+  }
+  std::vector<bool> sparse(n, false);
+  for (size_t i = 0; i < n; i++)
+    sparse[i] = mb_beam_ok(mbev_selected.soundings[i].beamflag) && voxels[key(mbev_selected.soundings[i])].sparse;
+  return sparse;
+}
+
+/* the sparse voxel filter flags these and no others, in the soundings of the region
+   and in the files; how many */
+int check_filter(int size, int threshold) {
+  const std::vector<bool> sparse = in_sparse_voxels(size, threshold);
+  const int good = mbev_selected.num_soundings_unflagged;
+  std::vector<char> before;
+  for (size_t i = 0; i < sparse.size(); i++)
+    before.push_back(mbev_selected.soundings[i].beamflag);
+  const auto start = std::chrono::steady_clock::now();
+  mbeditviz_mb3dsoundings_flagsparsevoxels(size, threshold);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  int flagged = 0, wrong = 0;
+  for (size_t i = 0; i < sparse.size(); i++) {
+    const struct mb3dsoundings_sounding_struct &s = mbev_selected.soundings[i];
+    const char expected = sparse[i] ? static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL) : before[i];
+    flagged += sparse[i] ? 1 : 0;
+    wrong += s.beamflag != expected || mbev_files[s.ifile].pings[s.iping].beamflag[s.ibeam] != expected ? 1 : 0;
+  }
+  check(wrong == 0 && mbev_selected.num_soundings_unflagged == good - flagged,
+        "the filter of voxels of " + std::to_string(size) + " cells with fewer than " + std::to_string(threshold) +
+            " soundings flags " + std::to_string(flagged) + " of " + std::to_string(good) + " soundings, " +
+            std::to_string(wrong) + " wrong (" + std::to_string(std::lround(ms)) + " ms)");
+  return flagged;
+}
+
+/* clicks the button with this text, if it is there */
+bool click(QWidget *parent, const QString &text) {
+  for (QPushButton *button : parent->findChildren<QPushButton *>())
+    if (button->text() == text && button->isEnabled()) {
+      button->click();
+      spin(100);
+      return true;
+    }
+  return false;
+}
+
+/* Apply in the Grid Parameters window, with this cell size or the one it suggests */
+bool apply_grid(MbeditvizWindow &window, double cellsize = 0.0) {
+  if (cellsize > 0.0) {
+    mbev_grid_cellsize = cellsize;
+    mbeditviz_set_grid_dimensions();
+  }
+  for (QDialog *dialog : window.findChildren<QDialog *>())
+    if (dialog->windowTitle() == QStringLiteral("Grid Parameters") && dialog->isVisible())
+      return click(dialog, QStringLiteral("Apply")) && mbev_grid.status == MBEV_GRID_VIEWED &&
+             mbev_num_files_loaded == mbev_num_files;
+  return false;
+}
+
 /* loads all files of the datalist in Browse mode and grids them, as with View All
    and Apply */
 bool load_and_grid(MbeditvizWindow &window, const char *datalist) {
@@ -192,22 +444,7 @@ bool load_and_grid(MbeditvizWindow &window, const char *datalist) {
   window.controller()->init(3, args);
   spin(100);
   window.controller()->setEditMode(false);
-  const auto click = [](QWidget *parent, const QString &text) {
-    for (QPushButton *button : parent->findChildren<QPushButton *>())
-      if (button->text() == text && button->isEnabled()) {
-        button->click();
-        spin(100);
-        return true;
-      }
-    return false;
-  };
-  if (mbev_num_files == 0 || !click(&window, mbvq::label_text(":::t\"View\":t\"All\"\"Files\"")))
-    return false;
-  for (QDialog *dialog : window.findChildren<QDialog *>())
-    if (dialog->windowTitle() == QStringLiteral("Grid Parameters") && dialog->isVisible())
-      return click(dialog, QStringLiteral("Apply")) && mbev_grid.status == MBEV_GRID_VIEWED &&
-             mbev_num_files_loaded == mbev_num_files;
-  return false;
+  return mbev_num_files > 0 && click(&window, mbvq::label_text(":::t\"View\":t\"All\"\"Files\"")) && apply_grid(window);
 }
 
 }  // namespace
@@ -256,6 +493,34 @@ int main(int argc, char **argv) {
           "the same grid, bit by bit, with " + std::to_string(cores) + " cores by " + std::to_string(by) +
               (by == 1 ? " thread" : " threads") + " (" + std::to_string(std::lround(ms)) + " ms)");
   }
+
+  /* edits of its soundings, then of a new grid with smaller cells */
+  const std::vector<Sounding> soundings = good_soundings();
+  check_edits(soundings, MBEV_GRID_ALGORITHM_SIMPLEMEAN);
+  check_edits(soundings, MBEV_GRID_ALGORITHM_SHOALBIAS);
+  check_edits(soundings, MBEV_GRID_ALGORITHM_FOOTPRINT);
+  const double cellsize = mbev_grid_cellsize;
+  const int columns = mbev_grid.n_columns;
+  window.controller()->updateGrid();
+  check(apply_grid(window, 0.5 * cellsize) && mbev_grid.n_columns > columns, "a new grid with cells of half the size");
+  check_edits(soundings, MBEV_GRID_ALGORITHM_FOOTPRINT);
+  window.controller()->updateGrid();
+  size_t cells = 0;
+  check(apply_grid(window, cellsize) && make_grid(&cells) == grid, "the first grid again");
+
+  /* the soundings of a region of the map, and the sparse voxel filter for them: with
+     the settings of its menu, and with one that flags many of a small file */
+  const int selected = select_region();
+  check(selected > 0, "a region of the map with " + std::to_string(selected) + " soundings");
+  if (repeat)
+    spread_copies(std::atoi(argv[5]));
+  const int good = mbev_selected.num_soundings_unflagged;
+  int flagged = 0;
+  for (const int size : {8, 4, 1})
+    for (const int threshold : {2, 10})
+      flagged += check_filter(size, threshold);
+  flagged += check_filter(4, 100);
+  check(flagged > 0 && flagged < good, "the filters flag some of the soundings");
 
   /* what Apply projected, with the threads the work was worth */
   const Positions applied = take_positions();

@@ -1,4 +1,4 @@
-.TH mbeditviz-qt 1 "31 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbeditviz-qt 1 "1 January 2027" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbeditviz-qt\fP \- Bathymetry editor and patch test tool (Qt6 version).
 
@@ -208,6 +208,15 @@ which no multibeam sonar has, 2 degrees are used. With cells several times as
 large as the footprints both algorithms give nearly the same grid, and Simple
 Mean is much faster.
 
+Shoal Bias gives each cell the depth of the shoalest unflagged sounding in it,
+so that one shoal sounding does not disappear in the mean of deeper ones. An
+outlier above the seafloor stands out as well; when it is flagged, the cell
+gets the depth of the next shoalest sounding.
+
+With each of the three, View > Standard Deviation in the map window colours the
+cells by the standard deviation of the depths in them. It is worked out when
+the grid is made: edits change the depths in the map, but not these colours.
+
 .SH THE 3D SOUNDINGS WINDOW
 Choose the Pick Area mouse mode in the map window and drag a line across the
 data, or pick a region or a navigation track, to show the soundings inside it.
@@ -307,8 +316,7 @@ and the Info text replaces the bias sliders while it is shown, as in
 \fBmbprocess\fP(1), \fBmbset\fP(1)
 
 .SH BUGS
-The Shoal Bias gridding algorithm gives an empty grid, in \fBmbeditviz\fP
-too. Tested on macOS; on Linux (Ubuntu under X11) only in automated tests
+Tested on macOS; on Linux (Ubuntu under X11) only in automated tests
 with software rendering, not with a graphics card or under Wayland; not yet
 run on Windows, where QRhi, first with Direct3D 11, is the default.
 Where the OpenGL context that can

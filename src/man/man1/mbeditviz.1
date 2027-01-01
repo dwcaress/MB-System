@@ -1,4 +1,4 @@
-.TH MBeditviz 1 "14 September 2026" "MB-System 5.0" "MB-System 5.0"
+.TH MBeditviz 1 "1 January 2027" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBMBeditviz\fP \- 3D visualization-based editing of swath bathymetry soundings.
 
@@ -68,6 +68,14 @@ is applied in the gridding, so too small a grid cell size will leave gaps betwee
 in the map view. When you click "Apply", MBeditviz grids the soundings, and then displays
 the grid using the same 2D/3D interface as MBgrdviz, including the navigation associated with
 the selected swath files.
+
+The gridding algorithm is chosen in the "Grid Parameters" dialog too. Footprint, the default, and
+Simple Mean are described with the \fB\-G\fP option below. Shoal Bias gives each cell the depth
+of the shoalest unflagged sounding in it, so that one shoal sounding does not disappear in the
+mean of deeper ones. An outlier above the seafloor stands out as well; when it is flagged, the
+cell gets the depth of the next shoalest sounding. With each of the three, "Standard Deviation"
+in the View menu of the map colors the cells by the standard deviation of the depths in them. It
+is worked out when the grid is made: edits change the depths in the map, but not these colors.
 
 The navigation associated with the selected swath files will be displayed as well, and can
 be selected or queried by setting the mouse mode to
