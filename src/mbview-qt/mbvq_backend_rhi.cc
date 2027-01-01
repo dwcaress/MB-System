@@ -104,6 +104,7 @@
 #include "mbvq_rhi.h"
 #include "mbvq_rhi_frame.h"
 #include "mbvq_rhi_renderer.h"
+#include "mbvq_scale.h"
 
 namespace mbvq {
 namespace rhi_backend {
@@ -179,6 +180,9 @@ class RhiView : public QRhiWidget {
   /* the axes the map and 3D soundings views draw over their lower left
      corner (mbvq_axes.h; view_axes()) */
   AxesPainter *axes() { return &axes_; }
+  /* the colour scale a map view draws over one of its corners
+     (mbvq_scale.h; view_scale()); the other views give it no source */
+  ScalePainter *scale() { return &scale_; }
 
  protected:
   void initialize(QRhiCommandBuffer *cb) override;
@@ -205,10 +209,11 @@ class RhiView : public QRhiWidget {
      another window. The QRhi of renderer_ whenever there is one. */
   QRhi *view_rhi() const { return rhi_; }
   double gpu_wait_ms() const { return gpu_wait_ms_; }
-  /* the axes' picture for a frame of pixels, after its camera is set: its
-     upload into the frame's updates, before the pass that takes them; drawn
-     by the renderer's record_corner() last in the pass */
-  void prepare_axes(rhi::BatchRenderer *renderer, QRhiResourceUpdateBatch *updates, QSize pixels);
+  /* the pictures of the axes and the colour scale for a frame of pixels,
+     after its camera is set and its nodes are coloured: their uploads into
+     the frame's updates, before the pass that takes them; drawn by the
+     renderer's record_corners() last in the pass */
+  void prepare_corners(rhi::BatchRenderer *renderer, QRhiResourceUpdateBatch *updates, QSize pixels);
 
   /* The mouse buttons of the map and 3D soundings views (bit 0 left, 1
      middle, 2 right). A release lost to a grab, a hide, another window, a
@@ -235,6 +240,7 @@ class RhiView : public QRhiWidget {
   int failures_ = 0;
   double gpu_wait_ms_ = -1.0;
   AxesPainter axes_;
+  ScalePainter scale_;
 };
 
 RhiView::RhiView(QWidget *parent) : QRhiWidget(parent) {
@@ -426,15 +432,20 @@ void RhiView::hide_failure() {
     failure_->hide();
 }
 
-void RhiView::prepare_axes(rhi::BatchRenderer *renderer, QRhiResourceUpdateBatch *updates, QSize pixels) {
-  /* the picture top down: the quad puts the texture's first row at its top
+void RhiView::prepare_corners(rhi::BatchRenderer *renderer, QRhiResourceUpdateBatch *updates, QSize pixels) {
+  /* the pictures top down: the quad puts the texture's first row at its top
      on every API */
   const double ratio = devicePixelRatioF();
-  if (!renderer->set_corner(updates, axes_.picture(ratio, false), axes_rect(pixels, ratio), pixels)) {
+  const bool axes = renderer->set_corner(updates, rhi::Corner::Axes, axes_.picture(ratio, false), axes_rect(pixels, ratio), pixels);
+  const QImage picture = scale_.picture(pixels, ratio, false);
+  const bool scale = renderer->set_corner(updates, rhi::Corner::Scale, picture,
+                                          scale_rect(pixels, picture.size(), ratio, scale_.place(), axes_.shown()), pixels);
+  if (!axes || !scale) {
     /* the view draws on without them: one line per process on stderr */
     static bool reported = false;
     if (!reported) {
-      std::fprintf(stderr, "mbview-qt: the axes could not be drawn with QRhi (%s)\n", widget_api_name(api()));
+      std::fprintf(stderr, "mbview-qt: the %s could not be drawn with QRhi (%s)\n", axes ? "color scale" : "axes",
+                   widget_api_name(api()));
       reported = true;
     }
   }
@@ -492,13 +503,18 @@ class RhiMapView final : public RhiView {
   /* a frame the view asks for itself, while it is shown */
   void ask_frame();
 
+  /* the bit of buttons_ for a turn of the mouse wheel (MapZoom), whose frames
+     are those of a drag of the camera */
+  static constexpr int kWheel = 8;
+
   size_t instance_;
   rhi::MapFrame frame_;
+  MapZoom zoom_;
   bool drawn_ = false;         /* a frame was drawn: input may reach the core */
-  int buttons_ = 0;            /* mouse buttons down: bit 0 left, 1 middle, 2 right */
+  int buttons_ = 0;            /* mouse buttons down: bit 0 left, 1 middle, 2 right, 3 the wheel turns */
   bool continued_ = false;     /* the next frame is one this view asked for to continue uploads */
   bool must_fill_ = false;     /* the next frame fills: the one after the last button's release */
-  bool camera_ = false;        /* the core handles a motion that only moves the camera */
+  bool camera_ = false;        /* the core handles a motion or a zoom that only moves the camera */
   bool upload_failed_ = false; /* a buffer could not be made: wait for the core's next request */
   bool shown_ = true;          /* not hidden: the renderer's latest levels are kept from other views' evictions */
   int requests_ = 0;           /* frames asked for by ask_frame() */
@@ -507,7 +523,10 @@ class RhiMapView final : public RhiView {
 
 RhiMapView *views[MBVQ_MAX_WINDOWS] = {};
 
-RhiMapView::RhiMapView(size_t instance, QWidget *parent) : RhiView(parent), instance_(instance), frame_(instance) {
+RhiMapView::RhiMapView(size_t instance, QWidget *parent)
+    : RhiView(parent), instance_(instance), frame_(instance), zoom_(instance, [this](bool turning) {
+        set_buttons(turning ? buttons_ | kWheel : buttons_ & ~kWheel);
+      }) {
   setFocusPolicy(Qt::StrongFocus);
   views[instance_] = this;
 }
@@ -696,14 +715,14 @@ void RhiMapView::render(QRhiCommandBuffer *cb) {
     hide_failure();
   }
 
-  /* the axes of this frame's camera, drawn over the map */
-  prepare_axes(renderer, updates, pixels);
+  /* the axes of this frame's camera and the colour scale, drawn over the map */
+  prepare_corners(renderer, updates, pixels);
   /* opaque white, as the OpenGL views show it */
   const rhi::Clock::time_point pass = rhi::Clock::now();
   cb->beginPass(renderTarget(), Qt::white, {1.0f, 0}, updates);
   const rhi::Clock::time_point commands = rhi::Clock::now();
   renderer->record(cb, pixels);
-  renderer->record_corner(cb);
+  renderer->record_corners(cb);
   cb->endPass();
   const rhi::Clock::time_point end = rhi::Clock::now();
   /* for measurements: QRhiWidget waits for its frame after render(), so the
@@ -732,6 +751,16 @@ bool RhiMapView::event(QEvent *qevent) {
     if (renderer_ != nullptr)
       static_cast<rhi::MapRenderer *>(renderer_.get())->set_visible(shown_);
   }
+  /* the mouse wheel, whose steps only move the camera; other events leave
+     camera_ alone, as a change of the cursor arrives inside a motion */
+  const bool wheel = qevent->type() == QEvent::Wheel || qevent->type() == QEvent::NativeGesture;
+  if (wheel)
+    camera_ = true;
+  const bool zoomed = zoom_.event(qevent, devicePixelRatioF(), drawn_);
+  if (wheel)
+    camera_ = false;
+  if (zoomed)
+    return true;
   /* the buttons each mouse event reports, then its own press or release
      (RhiView) */
   const int buttons = reported_buttons(qevent, buttons_);
@@ -742,7 +771,7 @@ bool RhiMapView::event(QEvent *qevent) {
        pick then would project the data outside a drawing */
     if (drawn_) {
       camera_ = event.type == MBV_INPUT_MOTION && mbvq_c_camera_drag(instance_);
-      mbview_input(instance_, &event);
+      mbvq_c_input(instance_, &event);
       camera_ = false;
     }
     return true;
@@ -1038,7 +1067,7 @@ void RhiSoundingsView::render(QRhiCommandBuffer *cb) {
 
   /* the axes of this frame's camera, drawn over the soundings; their upload
      goes with the frame's updates, which a compute pass may take */
-  prepare_axes(renderer, updates, pixels);
+  prepare_corners(renderer, updates, pixels);
   /* opaque white, as the OpenGL view clears; the splat's compute passes
      before the render pass, which then take the updates */
   const rhi::Clock::time_point pass = rhi::Clock::now();
@@ -1046,7 +1075,7 @@ void RhiSoundingsView::render(QRhiCommandBuffer *cb) {
   cb->beginPass(renderTarget(), Qt::white, {1.0f, 0}, updates);
   const rhi::Clock::time_point commands = rhi::Clock::now();
   renderer->record(cb, pixels);
-  renderer->record_corner(cb);
+  renderer->record_corners(cb);
   cb->endPass();
   const rhi::Clock::time_point end = rhi::Clock::now();
   const double gpu = cb->lastCompletedGpuTime();
@@ -1138,6 +1167,11 @@ AxesPainter *view_axes(QWidget *view) {
   if (auto *soundings = dynamic_cast<RhiSoundingsView *>(view))
     return soundings->axes();
   return nullptr;
+}
+
+ScalePainter *view_scale(QWidget *view) {
+  auto *map = dynamic_cast<RhiMapView *>(view);
+  return map != nullptr ? map->scale() : nullptr;
 }
 
 void cap_profile_view(QWidget *view) {

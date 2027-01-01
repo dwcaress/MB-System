@@ -33,8 +33,9 @@
  * and writes the uploads and the uniforms into the frame's resource update
  * batch, and record() draws inside the pass. A view and the offscreen
  * renderer of the tests run the same frame() and record(). After record(), a
- * map or 3D soundings view draws its axes (mbvq_axes.h) as one textured
- * quad, the last thing in the pass (set_corner(), record_corner()).
+ * map or 3D soundings view draws its axes (mbvq_axes.h), and a map its colour
+ * scale (mbvq_scale.h), each as one textured quad, the last things in the
+ * pass (set_corner(), record_corners()).
  *
  * BatchRenderer draws a view's batch (mbv_draw_batch.h): the commands in
  * stream order (BatchPlan, mbvq_rhi_model.h), each drawable command, or each
@@ -214,6 +215,11 @@ class ViewRenderer {
   std::unique_ptr<QRhiRenderPassDescriptor> pass_;
 };
 
+/* the pictures over a corner of the view (BatchRenderer::set_corner()): the
+   axes (mbvq_axes.h) and a map's colour scale (mbvq_scale.h) */
+enum class Corner { Axes, Scale };
+constexpr int kCorners = 2;
+
 /* the drawing of a view's batch, shared by the three views (above) */
 class BatchRenderer : public ViewRenderer {
  public:
@@ -223,7 +229,7 @@ class BatchRenderer : public ViewRenderer {
   bool create(QRhiRenderPassDescriptor *pass, int samples) override;
   int resources() const override;
   /* of them: pipelines, bindings, uniforms and pass (and the corner
-     picture's resources); the batch's buffers and meshes */
+     pictures' resources); the batch's buffers and meshes */
   int fixed_resources() const;
   int batch_resources() const;
   /* the options of the next frames (fail_create counts only when the
@@ -253,20 +259,21 @@ class BatchRenderer : public ViewRenderer {
   virtual QRhiResourceUpdateBatch *compute(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *updates, QSize pixels);
   /* draw inside the render pass */
   void record(QRhiCommandBuffer *cb, QSize pixels);
-  /* A picture over the view's lower left corner (the axes, mbvq_axes.h),
-     drawn by record_corner() as the last thing in the pass: one quad at
+  /* A picture over a corner of the view (the axes or the colour scale),
+     drawn by record_corners() as the last thing in the pass: one quad at
      rect, in physical pixels from the upper left corner of a render target
      of pixels, one texel per pixel, blended over the drawing with its
      colours premultiplied, without the depth test. picture: in
      QImage::Format_RGBA8888_Premultiplied, rows top down, of rect's size; a
-     null one draws nothing. Its sampler and quad are made with the first
-     picture; its texture, and the bindings and pipeline that name it, with
-     the first picture and again when the picture's size changes; a picture
-     is uploaded only when it changed (QImage::cacheKey()). False if one of
-     them cannot be made: then nothing is drawn and nothing of it held, and
-     pictures of that size are not tried again until create() runs again. */
-  bool set_corner(QRhiResourceUpdateBatch *updates, const QImage &picture, QRect rect, QSize pixels);
-  void record_corner(QRhiCommandBuffer *cb);
+     null one draws nothing. The pictures share a sampler and a pipeline,
+     made with the first picture; each has its quad, made with its first
+     picture, and its texture with the bindings that name it, made again when
+     its size changes; a picture is uploaded only when it changed
+     (QImage::cacheKey()). False if one of them cannot be made: then the
+     picture is not drawn and nothing of its own held, and pictures of that
+     size are not tried again until create() runs again. */
+  bool set_corner(QRhiResourceUpdateBatch *updates, Corner corner, const QImage &picture, QRect rect, QSize pixels);
+  void record_corners(QRhiCommandBuffer *cb);
   /* the times of the frame's pass, which its caller measures (RenderStats):
      the pass begun with the frame's updates, the commands recorded and the
      pass ended, the whole frame on the CPU, the GPU time the QRhi reports
@@ -476,10 +483,28 @@ class BatchRenderer : public ViewRenderer {
   /* group g's run lists from the plan, each written whole into a buffer of
      exactly its size (none for none); false if one cannot be made */
   bool write_runs(QRhiResourceUpdateBatch *updates, int group);
-  /* the corner picture's resources for a texture of size (set_corner());
+  /* a picture over a corner (set_corner()), nothing before the first: its
+     quad (the position and texture coordinates of its four corners, a
+     triangle strip), texture and bindings; the picture in the texture
+     (QImage::cacheKey(), 0: none), the rectangle and render-target size the
+     quad was written for, whether record_corners() draws it, and the size of
+     the picture whose resources could not be made, until create() runs again
+     (empty: none) */
+  struct CornerPicture {
+    std::unique_ptr<QRhiShaderResourceBindings> bindings;
+    std::unique_ptr<QRhiBuffer> quad;
+    std::unique_ptr<QRhiTexture> texture;
+    qint64 picture = 0;
+    QRect rect;
+    QSize pixels;
+    bool drawn = false;
+    QSize failed;
+  };
+  /* what the pictures share, and the resources of one for a texture of size;
      false if one cannot be made */
-  bool make_corner(QSize size);
-  void release_corner();
+  bool make_corner_pipeline();
+  bool make_corner(CornerPicture *corner, QSize size);
+  void release_corner(CornerPicture *corner);
 
   std::unique_ptr<QRhiBuffer> uniforms_; /* the ring of uniform slots, one per drawable command or run */
   quint32 slot_stride_ = 0;
@@ -520,26 +545,12 @@ class BatchRenderer : public ViewRenderer {
   std::vector<MeshGpu *> item_meshes_; /* the mesh of each draw of the plan (markers) */
   uint64_t mesh_clock_ = 0;
   double view_ratio_ = 0.0;
-  /* the corner picture (set_corner()), nothing before the first: its
-     pipeline, bindings, sampler, quad (the position and texture coordinates
-     of its four corners, a triangle strip) and texture; the picture in the
-     texture (QImage::cacheKey(), 0: none), the rectangle and render-target
-     size the quad was written for, and whether record_corner() draws */
-  struct Corner {
-    std::unique_ptr<QRhiGraphicsPipeline> pipeline;
-    std::unique_ptr<QRhiShaderResourceBindings> bindings;
-    std::unique_ptr<QRhiSampler> sampler;
-    std::unique_ptr<QRhiBuffer> quad;
-    std::unique_ptr<QRhiTexture> texture;
-    qint64 picture = 0;
-    QRect rect;
-    QSize pixels;
-    bool drawn = false;
-  };
-  Corner corner_;
-  /* the size of the picture whose resources could not be made
-     (set_corner()), until create() runs again; empty: none */
-  QSize corner_failed_;
+  /* the pictures over the corners (set_corner()), and the sampler, the
+     layout of the bindings and the pipeline they share */
+  CornerPicture corner_pictures_[kCorners];
+  std::unique_ptr<QRhiSampler> corner_sampler_;
+  std::unique_ptr<QRhiShaderResourceBindings> corner_layout_;
+  std::unique_ptr<QRhiGraphicsPipeline> corner_pipeline_;
 };
 
 class MapRenderer final : public BatchRenderer {

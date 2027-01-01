@@ -138,6 +138,10 @@ add_library(
   mbvq_message.h
   mbvq_profile.cc
   mbvq_profile.h
+  mbvq_scale.cc
+  mbvq_scale.h
+  mbvq_settings.cc
+  mbvq_settings.h
   mbvq_soundings.cc
   mbvq_soundings.h
   mbvq_threads.cc

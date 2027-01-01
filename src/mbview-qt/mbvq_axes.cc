@@ -487,6 +487,10 @@ QImage axes_picture(const struct mbvq_axes *axes, QSize pixels, double ratio, bo
     else
       draw_north(painter, ratio, *axes, centre);
   }
+  return texture_picture(painted, ratio, bottom_up);
+}
+
+QImage texture_picture(const QImage &painted, double ratio, bool bottom_up) {
   QImage picture = painted.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
   if (ratio > 0.0)
     picture.setDevicePixelRatio(ratio);

@@ -29,9 +29,9 @@
  * (their longitude and latitude, and the display place of a longitude,
  * latitude and value, for the spheroid's tile boxes), and which contours are
  * made; the cameras of the profile and 3D soundings views, and the pairs of
- * soundings their profile lines join; and, for the axes overlay of every
+ * soundings their profile lines join; and, for the overlays of every
  * backend, the directions of east, north and up in the map and 3D soundings
- * views. Only plain C types cross to the Qt
+ * views and the colour scale of a map. Only plain C types cross to the Qt
  * half (mbvq_bridge.h).
  * Compiled in every build, like the CPU pick (mbvq_pick_cpu.c); nothing here
  * draws or changes the core's state, apart from the view extents that
@@ -185,16 +185,20 @@ bool mbvq_c_contours_made(size_t instance, int rez) {
 }
 /*------------------------------------------------------------------------------*/
 /* the view bounds of the camera as it is now, once the counter is due, and the
-   3D pick marks sized from them, as in mbview_plot() */
-static bool mbvq_due_viewbounds(size_t instance) {
+   3D pick marks sized from them, as in mbview_plot(); not searched for where
+   the drawing takes the whole grid instead (3D at full resolution) and no pick
+   marks need them */
+static bool mbvq_due_viewbounds(size_t instance, bool whole_grid) {
 	struct mbview_world_struct *view = &(mbviews[instance]);
 	struct mbview_struct *data = &(view->data);
 
 	if (view->viewboundscount < MBV_BOUNDSFREQUENCY)
 		return (false);
-	mbview_viewbounds(instance);
+	const bool pick_marks = data->pick_type != MBV_PICK_NONE && data->display_mode == MBV_DISPLAY_3D;
+	if (pick_marks || !whole_grid)
+		mbview_viewbounds(instance);
 	view->viewboundscount = 0;
-	if (data->pick_type != MBV_PICK_NONE && data->display_mode == MBV_DISPLAY_3D)
+	if (pick_marks)
 		mbview_picksize(instance);
 	return (true);
 }
@@ -206,7 +210,7 @@ bool mbvq_c_pick_size(size_t instance) {
 	   (mbview_projectdata): the counter waits for a projected view */
 	if (!view->glx_init || !view->projected || view->data.display_mode != MBV_DISPLAY_3D)
 		return (false);
-	return (mbvq_due_viewbounds(instance));
+	return (mbvq_due_viewbounds(instance, true));
 }
 /*------------------------------------------------------------------------------*/
 bool mbvq_c_camera_drag(size_t instance) {
@@ -229,8 +233,9 @@ bool mbvq_c_camera_moved(size_t instance, int rez) {
 	/* a plot projects the data first */
 	if (!view->glx_init || !view->projected || !view->globalprojected)
 		return (false);
-	mbvq_due_viewbounds(instance);
-	if (rez == MBV_REZ_FULL && data->display_mode == MBV_DISPLAY_3D) {
+	const bool whole_grid = rez == MBV_REZ_FULL && data->display_mode == MBV_DISPLAY_3D;
+	mbvq_due_viewbounds(instance, whole_grid);
+	if (whole_grid) {
 		data->viewbounds[0] = 0;
 		data->viewbounds[1] = data->primary_n_columns - 1;
 		data->viewbounds[2] = 0;
@@ -474,6 +479,90 @@ bool mbvq_c_map_axes(size_t instance, struct mbvq_axes *axes) {
 		return (false);
 	}
 	axes->display_3d = display_3d;
+	return (true);
+}
+/*------------------------------------------------------------------------------*/
+/* Adds the values of a histogram equalization (mbview_make_histogram) between
+   two values to the knots of a colour scale, where they rise. */
+static int mbvq_scale_knots(const float *histogram, double min, double max, double *knot, int n) {
+	for (int i = 0; i < MBV_NUM_COLORS; i++) {
+		if (histogram[i] > knot[n - 1] && histogram[i] > min && histogram[i] < max)
+			knot[n++] = histogram[i];
+	}
+	return (n);
+}
+/* The colour of a value in a map, without shading. */
+static void mbvq_scale_color(size_t instance, double value, unsigned char color[3]) {
+	float rgb[3] = {0.0f, 0.0f, 0.0f};
+	mbview_colorvalue_instance(instance, value, &rgb[0], &rgb[1], &rgb[2]);
+	for (int c = 0; c < 3; c++)
+		color[c] = (unsigned char)(255.0 * fmin(fmax(rgb[c], 0.0), 1.0) + 0.5);
+}
+/* Whether two colours differ by more than neighbouring steps of a scale. */
+static bool mbvq_scale_differ(const unsigned char a[3], const unsigned char b[3]) {
+	return (abs(a[0] - b[0]) > 16 || abs(a[1] - b[1]) > 16 || abs(a[2] - b[2]) > 16);
+}
+/*------------------------------------------------------------------------------*/
+bool mbvq_c_scale(size_t instance, struct mbvq_scale *scale) {
+	struct mbview_world_struct *view = &(mbviews[instance]);
+	const struct mbview_struct *data = &(view->data);
+
+	memset(scale, 0, sizeof(*scale));
+	bool shown = data->active && data->primary_nxy > 0 && data->primary_data != NULL;
+	const float *histogram = view->primary_histogram;
+	bool histogram_set = view->primary_histogram_set;
+	const char *label = "Topography (m)";
+	scale->equalized = data->primary_histogram;
+	if (data->grid_mode == MBV_GRID_VIEW_PRIMARYSLOPE) {
+		histogram = view->primaryslope_histogram;
+		histogram_set = view->primaryslope_histogram_set;
+		label = "Slope (m/m)";
+		scale->equalized = data->primaryslope_histogram;
+	}
+	else if (data->grid_mode == MBV_GRID_VIEW_SECONDARY) {
+		shown = shown && data->secondary_nxy > 0 && data->secondary_data != NULL;
+		histogram = view->secondary_histogram;
+		histogram_set = view->secondary_histogram_set;
+		label = mbvq_c_overlay_name(instance);
+		scale->equalized = data->secondary_histogram;
+	}
+	mbview_setcolorparms(instance);
+	const double min = view->min, max = view->max;
+	if (!shown || !(max > min) || !isfinite(max - min) || (scale->equalized && !histogram_set))
+		return (false);
+	snprintf(scale->label, sizeof(scale->label), "%s", label);
+
+	/* the values at equal distances along the scale, linear between them: the
+	   ends, and with equalization the values of its colours, for the tables
+	   that change at sea level those below and those above it */
+	double knot[2 * MBV_NUM_COLORS + 2];
+	int nknot = 1;
+	knot[0] = min;
+	if (scale->equalized && view->colortable < MBV_COLORTABLE_SEALEVEL1)
+		nknot = mbvq_scale_knots(histogram, min, max, knot, nknot);
+	else if (scale->equalized) {
+		nknot = mbvq_scale_knots(&histogram[MBV_NUM_COLORS], min, max, knot, nknot);
+		nknot = mbvq_scale_knots(&histogram[2 * MBV_NUM_COLORS], min, max, knot, nknot);
+	}
+	knot[nknot++] = max;
+
+	for (int i = 0; i <= 2 * MBVQ_SCALE_STEPS; i++) {
+		const double at = (double)i * (nknot - 1) / (2 * MBVQ_SCALE_STEPS);
+		const int k = at < nknot - 2 ? (int)at : nknot - 2;
+		const double value = i < 2 * MBVQ_SCALE_STEPS ? knot[k] + (at - k) * (knot[k + 1] - knot[k]) : max;
+		if (i % 2 == 0)
+			scale->value[i / 2] = value;
+		else
+			mbvq_scale_color(instance, value, scale->color[i / 2]);
+	}
+
+	/* the values just beyond the range (there is no slope below 0) */
+	const double beyond = 1.0e-6 * (max - min);
+	mbvq_scale_color(instance, min - beyond, scale->below_color);
+	mbvq_scale_color(instance, max + beyond, scale->above_color);
+	scale->below = mbvq_scale_differ(scale->below_color, scale->color[0]) &&
+	               !(data->grid_mode == MBV_GRID_VIEW_PRIMARYSLOPE && min <= 0.0);
+	scale->above = mbvq_scale_differ(scale->above_color, scale->color[MBVQ_SCALE_STEPS - 1]);
 	return (true);
 }
 /*------------------------------------------------------------------------------*/

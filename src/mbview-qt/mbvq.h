@@ -33,6 +33,7 @@
 #ifndef MBVIEW_QT_MBVQ_H
 #define MBVIEW_QT_MBVQ_H
 
+#include <QString>
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -165,6 +166,15 @@ double soundings_point_size();
    windows, so that hosts and tests comparing pictures get none. */
 void set_axes_default(bool shown);
 bool axes_default();
+/* For the programs, before the first map: the maps start with what the user
+   set last in their View and Mouse menus, in this run or an earlier one of any
+   of the programs - the colour scale (mbvq_scale.h) and what the mouse wheel
+   zooms about - and each change is kept (QSettings, "MB-System", "mbview-qt").
+   scale_shown: whether the scale is shown while nothing is kept about it; file:
+   another place to keep them, for the tests. Without this call the maps start
+   without the scale and nothing is kept, so that hosts and tests comparing
+   pictures get none. */
+void keep_map_settings(bool scale_shown, const QString &file = QString());
 
 /* Starts mbview and the 3D soundings view, once however many tools in the
    program call it. mbview_startup() itself resets all maps and shared data. */

@@ -58,6 +58,7 @@
 #include "mbvq_backend.h"
 #include "mbvq_bridge.h"
 #include "mbvq_input.h"
+#include "mbvq_scale.h"
 
 namespace mbvq {
 namespace gl_backend {
@@ -71,6 +72,7 @@ class GlMapView final : public QOpenGLWidget {
   /* queue a drawing at resolution rez; false if it must be drawn now */
   bool defer(int rez);
   AxesPainter *axes() { return &axes_; }
+  ScalePainter *scale() { return &scale_; }
 
  protected:
   void initializeGL() override;
@@ -89,7 +91,9 @@ class GlMapView final : public QOpenGLWidget {
   std::deque<int> queue_;
   bool painting_ = false;
   std::unique_ptr<QOpenGLFramebufferObject> pick_fbo_;
+  MapZoom zoom_;
   AxesPainter axes_;
+  ScalePainter scale_;
 };
 
 GlMapView *views[MBVQ_MAX_WINDOWS] = {};
@@ -139,15 +143,13 @@ class GlSoundingsView final : public QOpenGLWidget {
 
 GlSoundingsView *soundings_view = nullptr;
 
-/* The axes' picture (mbvq_axes.h) over the lower left corner of a view of
-   pixel_width x pixel_height, drawn last in its paintGL(): glDrawPixels
-   with the colours premultiplied, the OpenGL state of the core's drawing
-   saved and restored around it (OpenGL 1.1 only). */
-void draw_axes(AxesPainter *axes, int pixel_width, int pixel_height, double ratio) {
-  const QImage picture = axes->picture(ratio, true);
-  if (picture.isNull())
+/* A picture (its rows bottom up) over a view of pixel_width x pixel_height at
+   a rectangle, drawn last in its paintGL(): glDrawPixels with the colours
+   premultiplied, the OpenGL state of the core's drawing saved and restored
+   around it (OpenGL 1.1 only). */
+void draw_picture(const QImage &picture, QRect at, int pixel_width, int pixel_height) {
+  if (picture.isNull() || at.isEmpty())
     return;
-  const QRect at = axes_rect(QSize(pixel_width, pixel_height), ratio);
   glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_VIEWPORT_BIT | GL_TRANSFORM_BIT |
                GL_PIXEL_MODE_BIT);
   glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
@@ -182,6 +184,19 @@ void draw_axes(AxesPainter *axes, int pixel_width, int pixel_height, double rati
   glPopMatrix();
   glPopClientAttrib();
   glPopAttrib();
+}
+
+/* the axes' picture (mbvq_axes.h) over the lower left corner of a view */
+void draw_axes(AxesPainter *axes, int pixel_width, int pixel_height, double ratio) {
+  draw_picture(axes->picture(ratio, true), axes_rect(QSize(pixel_width, pixel_height), ratio), pixel_width, pixel_height);
+}
+
+/* the colour scale's (mbvq_scale.h) over its corner of a map, beside the axes
+   where they are shown */
+void draw_scale(ScalePainter *scale, bool axes, int pixel_width, int pixel_height, double ratio) {
+  const QSize pixels(pixel_width, pixel_height);
+  const QImage picture = scale->picture(pixels, ratio, true);
+  draw_picture(picture, scale_rect(pixels, picture.size(), ratio, scale->place(), axes), pixel_width, pixel_height);
 }
 
 GlSoundingsView::GlSoundingsView(QWidget *parent) : QOpenGLWidget(parent) {
@@ -257,7 +272,7 @@ void GlProfileView::paintGL() {
   painting_ = false;
 }
 
-GlMapView::GlMapView(size_t instance, QWidget *parent) : QOpenGLWidget(parent), instance_(instance) {
+GlMapView::GlMapView(size_t instance, QWidget *parent) : QOpenGLWidget(parent), instance_(instance), zoom_(instance) {
   setFocusPolicy(Qt::StrongFocus);
   views[instance_] = this;
 }
@@ -307,11 +322,15 @@ void GlMapView::paintGL() {
   mbvq_c_plot(instance_, rez);
   painting_ = false;
   draw_axes(&axes_, pixel_width(), pixel_height(), devicePixelRatioF());
+  draw_scale(&scale_, axes_.shown(), pixel_width(), pixel_height(), devicePixelRatioF());
   if (!queue_.empty())
     update();
 }
 
 bool GlMapView::event(QEvent *qevent) {
+  /* its place under the pointer is found on the CPU: no pick scope */
+  if (zoom_.event(qevent, devicePixelRatioF(), isValid()))
+    return true;
   struct mbv_input_event event;
   if (translate_event(qevent, devicePixelRatioF(), &event)) {
     deliver(event);
@@ -335,7 +354,7 @@ void GlMapView::deliver(const struct mbv_input_event &event) {
   }
   pick_fbo_->bind();
   glViewport(0, 0, width, height);
-  mbview_input(instance_, &event);
+  mbvq_c_input(instance_, &event);
   pick_fbo_->release();
   /* release() can leave framebuffer 0 bound */
   context()->functions()->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
@@ -394,6 +413,11 @@ AxesPainter *view_axes(QWidget *view) {
   if (auto *soundings = dynamic_cast<GlSoundingsView *>(view))
     return soundings->axes();
   return nullptr;
+}
+
+ScalePainter *view_scale(QWidget *view) {
+  auto *map = dynamic_cast<GlMapView *>(view);
+  return map != nullptr ? map->scale() : nullptr;
 }
 
 }  // namespace gl_backend

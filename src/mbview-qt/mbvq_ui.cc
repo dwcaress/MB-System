@@ -41,6 +41,7 @@
 #include "mbvq_bridge.h"
 #include "mbvq_choice.h"
 #include "mbvq_dialogs.h"
+#include "mbvq_input.h"
 #include "mbvq_lists.h"
 #include "mbvq_window.h"
 
@@ -281,6 +282,18 @@ AxesPainter *view_axes(QWidget *view) {
   return null_backend::view_axes(view);
 }
 
+ScalePainter *view_scale(QWidget *view) {
+#ifdef MBVQ_HAVE_GL
+  if (current_backend == Backend::LegacyGL)
+    return gl_backend::view_scale(view);
+#endif
+#ifdef MBVQ_HAVE_RHI
+  if (current_backend == Backend::Rhi)
+    return rhi_backend::view_scale(view);
+#endif
+  return null_backend::view_scale(view);
+}
+
 void cap_profile_view(QWidget *view) {
 #ifdef MBVQ_HAVE_RHI
   if (current_backend == Backend::Rhi)
@@ -452,7 +465,7 @@ void mbvq_qt_values_changed(size_t instance, int values) {
 }
 
 void mbvq_qt_schedule_work(size_t instance, int delay_ms) {
-  QTimer::singleShot(delay_ms, qApp, [instance] { mbvq_c_work(instance); });
+  QTimer::singleShot(delay_ms, qApp, [instance] { mbvq_c_work(instance, mbvq::MapZoom::turning()); });
 }
 
 }  // extern "C"

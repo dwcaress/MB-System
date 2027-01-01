@@ -143,10 +143,11 @@
  *   900; else 10 for the headless modes, 60 with a window, 900 for the
  *   benches), for the runs under Metal's validation layers.
  *   The modes with a window (--display, --quit and both benches) take
- *   --axes: the views show their axes or north arrow (mbvq_axes.h), as the
- *   programs show them; without it none, the library's default. --display
- *   then compares a view's picture with the offscreen renderer's, which
- *   draws no axes, outside the axes' corner.
+ *   --axes: the views show their axes or north arrow (mbvq_axes.h), and the
+ *   maps their colour scale (mbvq_scale.h), as the programs show them;
+ *   without it none, the library's default. --display then compares a view's
+ *   picture with the offscreen renderer's, which draws no axes, outside the
+ *   axes' corner.
  *   Both benches report the time of the renderer's create() under QRhi.
  *   --display prints it for the map, profile and soundings views after
  *   their first frame (the soundings in their dock) and for the soundings
@@ -183,6 +184,7 @@
 #include <QSlider>
 #include <QStatusBar>
 #include <QTimer>
+#include <QWheelEvent>
 #include <QWindow>
 #include <algorithm>
 #include <array>
@@ -242,6 +244,7 @@ extern "C" {
 #include "mbvq_rhi_glu.h"
 #include "mbvq_rhi_model.h"
 #include "mbview_qt_rhi_glu_fixtures.h"
+#include "mbvq_settings.h"
 #include "mbvq_soundings.h"
 #include "mbvq_window.h"
 
@@ -4876,7 +4879,8 @@ void model_map_6c() {
 /* The batch kept while the mouse only moves the camera (MapFrame::keep) */
 
 /* where two batches differ in what a renderer reads of them, number by
-   number; empty where they do not */
+   number, but for the last digits of the markers' radii, which a kept batch
+   scales; empty where they do not */
 std::string batch_difference(const struct mbv_draw_batch &a, const struct mbv_draw_batch &b) {
   if (a.failed || b.failed)
     return "a batch without memory";
@@ -4902,9 +4906,10 @@ std::string batch_difference(const struct mbv_draw_batch &a, const struct mbv_dr
       return "marker " + std::to_string(i);
   for (int s = 0; s < a.num_shapes; s++) {
     const struct mbv_draw_shape &p = a.shapes[s], &q = b.shapes[s];
-    if (p.list != q.list || p.kind != q.kind || p.outer != q.outer || p.inner != q.inner || p.slices != q.slices ||
-        p.ring_slices != q.ring_slices || p.stacks != q.stacks ||
-        !std::equal(p.ring_color, p.ring_color + 3, q.ring_color))
+    const double digits = 1.0e-13 * q.outer;
+    if (p.list != q.list || p.kind != q.kind || !(std::fabs(p.outer - q.outer) <= digits) ||
+        !(std::fabs(p.inner - q.inner) <= digits) || p.slices != q.slices || p.ring_slices != q.ring_slices ||
+        p.stacks != q.stacks || !std::equal(p.ring_color, p.ring_color + 3, q.ring_color))
       return "shape " + std::to_string(s);
   }
   return "";
@@ -5003,6 +5008,13 @@ void show_layers(size_t instance, bool markers) {
     mbvq_c_view(instance, item, markers);
 }
 
+/* the renderer's search for the 3D view bounds, counted */
+int bounds_searches = 0;
+void counted_viewbounds(size_t instance, int viewbounds[4]) {
+  bounds_searches++;
+  mbvq_pick_cpu_viewbounds(instance, viewbounds);
+}
+
 /* Two maps of one grid with the same layers get the same mouse events: the
    frames of one are told of the motions that only move the camera, as a
    view's are, those of the other fill every time. After every event both
@@ -5013,7 +5025,7 @@ void show_layers(size_t instance, bool markers) {
    (every 25 motions) in each drag. */
 void model_camera_motions() {
   const struct mbv_render_ops recording = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                           record_drawing, mbvq_pick_cpu_terrain, mbvq_pick_cpu_viewbounds};
+                                           record_drawing, mbvq_pick_cpu_terrain, counted_viewbounds};
   Grid grid;
   size_t a = MBV_NO_WINDOW, b = MBV_NO_WINDOW;
   const bool opened = open_grid(grid, nullptr, &a) && open_grid(grid, nullptr, &b) && add_layers(a);
@@ -5096,14 +5108,16 @@ void model_camera_motions() {
   /* a drag of 30 motions (5 where more than the camera changes), right and
      down, with the right button up in the second half, compared after every
      event; the frames of the first map in it:
-     kept where only the camera moved and the markers keep their sizes (as
-     the other map's fill shows), filled otherwise */
+     kept where only the camera moved, also where the markers get another
+     size (as the other map's fill shows), filled otherwise */
   int kept = 0, resized = 0, moved_pick = 0, longer_pick = 0;
+  int searched[2] = {0, 0}; /* in 3D at full resolution, without and with pick marks */
   bool counted = true, told = true;
   const auto drag = [&](const Case &c, const std::string &where) {
     mbvq_c_set_mouse_mode(a, c.mode);
     mbvq_c_set_mouse_mode(b, c.mode);
     fill_both();
+    const int searches = bounds_searches;
     bool same = compare(where + ", before");
     send(MBV_INPUT_PRESS, c.button, 300, 200);
     same = compare(where + ", press") && same;
@@ -5116,16 +5130,18 @@ void model_camera_motions() {
       same = compare(where + ", motion " + std::to_string(m)) && same;
       const bool asked = fills->fills() > asked_before;
       const bool sizes = shape_radii(fills->batch()) != radii;
-      const bool keep = c.camera && asked && !sizes;
+      const bool keep = c.camera && asked;
       counted = counted && keeps.kept() - kept_before == (keep ? 1 : 0) &&
                 (keeps.fills() > filled_before) == (asked && !keep);
       kept += keep;
-      resized += c.camera && asked && sizes;
+      resized += keep && sizes;
       moved_pick += keep && keeps.pick_draws() > pick_before;
       longer_pick += keep && keeps.batch().num_vertices != vertices_before;
     }
     send(MBV_INPUT_RELEASE, c.button, 450, 320);
     fill_both();
+    if (c.camera && data_of(a)->display_mode == MBV_DISPLAY_3D && ka.rez == MBVQ_REZ_FULL)
+      searched[data_of(a)->pick_type != MBV_PICK_NONE] += bounds_searches - searches;
     return compare(where + ", after") && same;
   };
 
@@ -5179,9 +5195,12 @@ void model_camera_motions() {
             "with and without markers and pick marks" + (first.empty() ? "" : " (first difference: " + first + ")"));
   check(told && counted && kept > 0 && resized > 0 && moved_pick > 0 && longer_pick > 0,
         "kept batch: every such motion keeps the batch (" + std::to_string(kept) +
-            " frames), except where the core gives the markers another size (" + std::to_string(resized) +
-            " fills); the pick marks are drawn again in it (" + std::to_string(moved_pick) + " frames, " +
+            " frames), also where the core gives the markers another size (" + std::to_string(resized) +
+            "); the pick marks are drawn again in it (" + std::to_string(moved_pick) + " frames, " +
             std::to_string(longer_pick) + " with another number of vertices)");
+  check(searched[0] == 0 && searched[1] > 0,
+        "kept batch: in 3D at full resolution the part of the grid in view is searched for only to size pick marks (" +
+            std::to_string(searched[1]) + " searches with them, " + std::to_string(searched[0]) + " without)");
 
   /* The same with the fills at the resolution asked for (the 12 ms fallback,
      here at 0 ms), in 3D, where the view bounds are then those of the zoomed
@@ -5214,7 +5233,7 @@ void model_camera_motions() {
     check(low && counted && kept > kept_before && resized > resized_before,
           "kept batch: filled at the resolution asked for, it stays the same as filled in every frame (" +
               std::to_string(kept - kept_before) + " frames kept, " + std::to_string(resized - resized_before) +
-              " fills for other marker sizes)" + (first.empty() ? "" : " (first difference: " + first + ")"));
+              " of them with other marker sizes)" + (first.empty() ? "" : " (first difference: " + first + ")"));
   }
 
   /* every other drag, in 3D with everything shown, in one map with the two
@@ -12374,7 +12393,9 @@ void splat_native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
    sounding; (4b) a map's profile whose batch grows: the frame fails,
    holding no batch buffers, and the next one draws the profile; (5) the
    axes' corner texture at a new size: the frame is drawn
-   without it, that size not tried again, another size drawn. (1), (2), (3)
+   without it, that size not tried again, another size drawn; with the
+   colour scale's picture in the other corner too, only the one that fails
+   is left out. (1), (2), (3)
    and (5) also with fail_native_small: the objects kept, the renderers and
    their QRhi deleted after them without a crash. On Metal the pictures of
    (2), (4), (4b) and (5) are compared. */
@@ -12640,6 +12661,47 @@ void native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
                            flag(without_corner == plain) + ")"
                      : std::string()));
     /* the QRhi goes while the kept objects are registered with it */
+    renderer.destroy_rhi();
+  }
+  {
+    const auto picture = [](int width, int height, Qt::GlobalColor color) {
+      QImage made(width, height, QImage::Format_RGBA8888_Premultiplied);
+      made.fill(color);
+      return made;
+    };
+    const auto shows = [metal](const QImage &image, int x, int y, const QColor &color) {
+      return !metal || QColor(image.pixel(x, y)) == color;
+    };
+    QImage both, one;
+    mbvq::OffscreenRenderer renderer(api);
+    mbvq::RenderOptions options;
+    renderer.set_corner(picture(32, 24, Qt::red), QRect(10, 110, 32, 24), 0);
+    renderer.set_corner(picture(20, 60, Qt::blue), QRect(170, 10, 20, 60), 1);
+    bool ok = renderer.render_map(first, 200, 150, options, metal ? &both : nullptr);
+    /* the resources held, which a frame counts before its corners are set */
+    const auto held = [&]() {
+      options.fail_native = false;
+      ok = renderer.render_map(first, 200, 150, options, nullptr) && ok;
+      return renderer.stats().fixed_resources;
+    };
+    const bool two = renderer.corner_drawn(0) && renderer.corner_drawn(1) && shows(both, 20, 120, Qt::red) &&
+                     shows(both, 180, 12, Qt::blue) && shows(both, 180, 68, Qt::blue);
+    const int resources = held();
+    renderer.set_corner(picture(24, 70, Qt::blue), QRect(166, 10, 24, 70), 1);
+    options.fail_native = true;
+    ok = renderer.render_map(first, 200, 150, options, metal ? &one : nullptr) && ok;
+    const bool axes_only = renderer.corner_drawn(0) && !renderer.corner_drawn(1) && shows(one, 20, 120, Qt::red) &&
+                           !(metal && shows(one, 180, 40, Qt::blue));
+    const int given_back = resources - held();
+    renderer.set_corner(picture(20, 80, Qt::blue), QRect(170, 10, 20, 80), 1);
+    ok = renderer.render_map(first, 200, 150, options, metal ? &both : nullptr) && ok;
+    const bool again = renderer.corner_drawn(0) && renderer.corner_drawn(1) && shows(both, 180, 85, Qt::blue) &&
+                       held() == resources;
+    check(ok && two && axes_only && given_back == 3 && again,
+          label + "the axes' and the colour scale's pictures in one frame (" + flag(two) +
+              "); the scale's at a new size without its native texture: only the axes drawn (" + flag(axes_only) + "), " +
+              std::to_string(given_back) + " of " + std::to_string(resources) +
+              " fixed resources given back; both again with another size (" + flag(again) + ")");
     renderer.destroy_rhi();
   }
   close_instance(second);
@@ -16971,9 +17033,10 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
     }
   }
 
-  /* The kept batch in a window: a pan and a zoom with real mouse events over
-     the routes and contours above. Each motion brings one frame that keeps
-     the batch; the frame after the release fills. */
+  /* The kept batch in a window: a pan and a zoom with real mouse events, and
+     a turn of the mouse wheel, over the routes and contours above. Each
+     motion and each notch brings one frame that keeps the batch; the frame
+     after the release, or after the wheel came to rest, fills. */
   {
     const auto send = [&](QEvent::Type type, const QPointF &at, Qt::MouseButton button, Qt::MouseButtons buttons) {
       QMouseEvent event(type, at, view->mapToGlobal(at), button, buttons, Qt::NoModifier);
@@ -17005,6 +17068,22 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
                 std::to_string(during.kept - before.kept) + " of 8 motions kept it, " +
                 std::to_string(during.fills - before.fills) + " fills, the pick marks drawn again in " +
                 std::to_string(during.pick_draws - before.pick_draws);
+    }
+    {
+      const mbvq::RenderStats before = mbvq::view_stats(view);
+      for (int m = 1; m <= 8; m++) {
+        const int held = mbvq::view_stats(view).kept;
+        QWheelEvent notch(centre, view->mapToGlobal(centre), QPoint(), QPoint(0, m <= 4 ? 120 : -120), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(view, &notch);
+        kept = wait([&] { return mbvq::view_stats(view).kept > held; }) && kept;
+      }
+      const mbvq::RenderStats during = mbvq::view_stats(view);
+      const int turning = mbvq::view_state(view).buttons;
+      filled = wait([&] { return mbvq::view_stats(view).fills > during.fills; }) && filled;
+      kept = kept && during.kept - before.kept == 8 && turning == 8 && mbvq::view_state(view).buttons == 0;
+      counts += ", the wheel " + std::to_string(during.kept - before.kept) + " of 8 notches, " +
+                std::to_string(during.fills - before.fills) + " fills";
     }
     check(kept && filled, "kept batch: with real mouse events over a route and contours the batch is kept while only "
                           "the camera moves (" + counts + "), and filled after the release");
@@ -20441,6 +20520,9 @@ int main(int argc, char **argv) {
   initial_api = mbvq::rhi_api();
   mbvq::set_backend(backend, api);
   mbvq::set_axes_default(axes);
+  mbvq::MapSettings settings;
+  settings.scale_shown = axes;
+  mbvq::set_map_settings(settings);
   if (std::strcmp(mode, "--check-device") == 0)
     return test_check_device(argv);
   /* the program's own arguments stay away from Qt, whose X11 platform would

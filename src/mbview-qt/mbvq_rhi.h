@@ -587,13 +587,13 @@ class OffscreenRenderer {
      render_profile() or render_soundings() */
   int last_frames() const;
   /* a picture drawn over the frames of the render_*() calls after it, at
-     rect of the frame, as a view draws its axes there (premultiplied RGBA8,
-     of the rectangle's size; a null picture, as before the first call, draws
-     none); corner_drawn(): whether the last frame drew it (not where its
-     resources could not be made: the frame draws on without it, as a view's
-     does) */
-  void set_corner(const QImage &picture, const QRect &rect);
-  bool corner_drawn() const;
+     rect of the frame, as a view draws its axes (corner 0) and a map its
+     colour scale (corner 1) there (premultiplied RGBA8, of the rectangle's
+     size; a null picture, as before the first call, draws none);
+     corner_drawn(): whether the last frame drew it (not where its resources
+     could not be made: the frame draws on without it, as a view's does) */
+  void set_corner(const QImage &picture, const QRect &rect, int corner = 0);
+  bool corner_drawn(int corner = 0) const;
 
   const RenderStats &stats() const;
   /* drop the renderer and its GPU resources: the next frame makes them again
@@ -613,7 +613,8 @@ struct ViewState {
   bool rhi_view = false;      /* a view of the QRhi backend */
   bool failure_shown = false; /* its label says it cannot be drawn */
   bool drawn = false;         /* it has drawn a frame, so input reaches the core (map, soundings) */
-  int buttons = 0;            /* mouse buttons down in the view (map or 3D soundings): bit 0 left, 1 middle, 2 right */
+  int buttons = 0;            /* mouse buttons down in the view (map or 3D soundings): bit 0 left, 1 middle, 2 right;
+                                 bit 3 the wheel turns (map) */
   /* the 3D soundings view's camera press: the middle or right button down
      and the left up (the GPU-time fallback may draw fewer soundings) */
   bool camera_press = false;
