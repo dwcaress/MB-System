@@ -1738,6 +1738,21 @@ where the data format and system can distinguish this.
 
 \---------------------------------------------------------
 .br
+int \fBmb_amplitudetype\fP(
+ 		int \fIverbose\fP,
+ 		void \fI*mbio_ptr\fP,
+ 		void \fI*store_ptr\fP,
+ 		int \fI*amp_type\fP,
+ 		int \fI*error\fP);
+
+The function \fBmb_amplitudetype\fP returns a code
+(\fBMB_AMPLITUDE_LOGARITHMIC\fP or \fBMB_AMPLITUDE_LINEAR\fP)
+indicating whether the beam amplitudes of the current data record
+are in dB or linear. It is available for GSF data (format 121), whose
+files hold either kind, and fails for other formats.
+
+\---------------------------------------------------------
+.br
 int \fBmb_get_all\fP(
  		int \fIverbose\fP,
  		void \fI*mbio_ptr\fP,

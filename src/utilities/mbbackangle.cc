@@ -1425,6 +1425,10 @@ int main(int argc, char **argv) {
 		read_data = true;
 	}
 
+	/* lowest and highest source level and gain of the sonar where the values are linear and still hold both */
+	double power_range[2] = {INFINITY, -INFINITY};
+	double gain_range[2] = {INFINITY, -INFINITY};
+
 	/* loop over all files to be read */
 	while (read_data) {
 
@@ -1548,17 +1552,20 @@ int main(int argc, char **argv) {
 				ss_corr_type = MBP_SSCORR_DIVISION;
 			/* format 89 sidescan is linear from snippets and dB from calibrated snippets:
 			   ask the format (mb_sidescantype()) */
-			else if (format == MBF_MBLDEOIH || format == MBF_RESON7K3)
+			else if (format == MBF_MBLDEOIH || format == MBF_RESON7K3 || format == MBF_GSFGENMB)
 				ss_corr_type = MBP_SSCORR_UNKNOWN;
 			else
 				ss_corr_type = MBP_SSCORR_SUBTRACTION;
 	    	if (format == MBF_3DWISSLR || format == MBF_3DWISSLP || format == MBF_RESON7K3)
 				amp_corr_type = MBP_AMPCORR_DIVISION;
+			/* format 121 amplitudes are in dB or linear: ask the format (mb_amplitudetype()) */
+			else if (format == MBF_GSFGENMB)
+				amp_corr_type = MBP_AMPCORR_UNKNOWN;
 		  	else
 				amp_corr_type = MBP_AMPCORR_SUBTRACTION;
-			if (average_linear && ((amplitude_on && amp_corr_type == MBP_AMPCORR_DIVISION) ||
-			                       (sidescan_on && ss_corr_type == MBP_SSCORR_DIVISION)))
-				fprintf(stderr, "\nWarning: %s holds linear values; they are averaged as they are, not as intensities\n", swathfile);
+			/* linear values in dB (--response): the linear values of format 121 are magnitudes (as in
+			   mbcopy --amplitude-to-db) */
+			const double linear_to_db = format == MBF_GSFGENMB ? 20.0 : 10.0;
 
 			/* allocate memory for data arrays */
 			if (error == MB_ERROR_NO_ERROR)
@@ -1614,12 +1621,9 @@ int main(int argc, char **argv) {
 				status &=
 				    mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&depthacrosstrack, &error);
 			if (error == MB_ERROR_NO_ERROR)
-				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&slopes, &error);
+				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double), (void **)&slopes, &error);
 			if (error == MB_ERROR_NO_ERROR)
 				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double), (void **)&slopeacrosstrack,
-				                           &error);
-			if (error == MB_ERROR_NO_ERROR)
-				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double), (void **)&bathalongtrack,
 				                           &error);
 
 			/* if error initializing memory then quit */
@@ -1692,6 +1696,7 @@ int main(int argc, char **argv) {
 					}
 					snprintf(bs_pattern_file, sizeof(bs_pattern_file), "%s", bs_process.mbp_bspattern_file);
 				}
+				static_cast<struct mb_io_struct *>(mbio_ptr)->backscatter_to_db = bs_level_on || bs_pattern_on;
 				bs_ctd_on = bs_level_on && bs_process.mbp_bslevel_absorption == MBP_BSLEVEL_ON;
 				if (bs_ctd_on && (bs_ctd_file[0] == '\0' || strcmp(bs_process.mbp_bslevel_absorptionfile, bs_ctd_file) != 0)) {
 					mb_pr_ctd_free(verbose, &bs_ctd, &bs_error);
@@ -1800,7 +1805,8 @@ int main(int argc, char **argv) {
 					fprintf(atfp, "## Slope correction:      %d\n", amp_corr_slope);
 					fprintf(atfp, "## Data type:             beam amplitude\n");
 					if (average_linear && amp_corr_type != MBP_AMPCORR_DIVISION)
-						fprintf(atfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
+						fprintf(atfp, "## Averaging:             linear%s (10 log10 of the mean of 10^(value/10))\n",
+						        amp_corr_type == MBP_AMPCORR_UNKNOWN ? " for values in dB" : "");
 				}
 
 				if (sidescan_on && !response_only) {
@@ -1818,7 +1824,8 @@ int main(int argc, char **argv) {
 					fprintf(stfp, "## Slope Correction:      %d\n", ss_corr_slope);
 					fprintf(stfp, "## Data type:             sidescan\n");
 					if (average_linear && ss_corr_type != MBP_SSCORR_DIVISION)
-						fprintf(stfp, "## Averaging:             linear (10 log10 of the mean of 10^(value/10))\n");
+						fprintf(stfp, "## Averaging:             linear%s (10 log10 of the mean of 10^(value/10))\n",
+						        ss_corr_type == MBP_SSCORR_UNKNOWN ? " for values in dB" : "");
 				}
 			}
 
@@ -2056,6 +2063,34 @@ int main(int argc, char **argv) {
 						}
 					}
 
+					/* the same for the amplitude correction type */
+					if (amp_corr_type == MBP_AMPCORR_UNKNOWN && kind == MB_DATA_DATA) {
+						bool ping_has_amp = false;
+						for (int i = 0; i < beams_amp && !ping_has_amp; i++)
+							ping_has_amp = mb_beam_ok(beamflag[i]) && amp[i] != 0.0;
+						if (ping_has_amp) {
+							int amp_type = MB_AMPLITUDE_LOGARITHMIC;
+							int type_error = MB_ERROR_NO_ERROR;
+							mb_amplitudetype(verbose, mbio_ptr, nullptr, &amp_type, &type_error);
+							amp_corr_type = amp_type == MB_AMPLITUDE_LINEAR ? MBP_AMPCORR_DIVISION : MBP_AMPCORR_SUBTRACTION;
+						}
+					}
+
+					/* the settings of the sonar in linear values (R2Sonic GSF files) */
+					if (format == MBF_GSFGENMB && kind == MB_DATA_DATA &&
+					    (amp_corr_type == MBP_AMPCORR_DIVISION || ss_corr_type == MBP_SSCORR_DIVISION)) {
+						double power, pulse, gain;
+						int gains_kind;
+						int gains_error = MB_ERROR_NO_ERROR;
+						if (mb_gains(verbose, mbio_ptr, static_cast<struct mb_io_struct *>(mbio_ptr)->store_data, &gains_kind, &power,
+						             &pulse, &gain, &gains_error) == MB_SUCCESS) {
+							power_range[0] = std::min(power_range[0], power);
+							power_range[1] = std::max(power_range[1], power);
+							gain_range[0] = std::min(gain_range[0], gain);
+							gain_range[1] = std::max(gain_range[1], gain);
+						}
+					}
+
 					/* increment record counter */
 					nrec++;
 					navg++;
@@ -2154,7 +2189,7 @@ int main(int argc, char **argv) {
 									if (j >= 0 && j < nangles) {
 										if (response_on) {
 											const double value = amp_corr_type == MBP_AMPCORR_DIVISION
-											                         ? (amp[i] > 0.0 ? 10.0 * log10(amp[i]) : NAN)
+											                         ? (amp[i] > 0.0 ? linear_to_db * log10(amp[i]) : NAN)
 											                         : amp[i];
 											mbba_response_add(&response_amp, j, value);
 											mbba_response_add(&response_amp_tot, j, value);
@@ -2260,7 +2295,7 @@ int main(int argc, char **argv) {
 									if (j >= 0 && j < nangles) {
 										if (response_on) {
 											const double value = ss_corr_type == MBP_SSCORR_DIVISION
-											                         ? (ss[i] > 0.0 ? 10.0 * log10(ss[i]) : NAN)
+											                         ? (ss[i] > 0.0 ? linear_to_db * log10(ss[i]) : NAN)
 											                         : ss[i];
 											mbba_response_add(&response_ss, j, value);
 											mbba_response_add(&response_ss_tot, j, value);
@@ -2315,6 +2350,12 @@ int main(int argc, char **argv) {
 					ss_corr_type = MBP_SSCORR_SUBTRACTION;
 				error = MB_ERROR_NO_ERROR;
 			}
+
+			if (amp_corr_type == MBP_AMPCORR_UNKNOWN)
+				amp_corr_type = MBP_AMPCORR_SUBTRACTION;
+			if (average_linear && ((amplitude_on && amp_corr_type == MBP_AMPCORR_DIVISION) ||
+			                       (sidescan_on && ss_corr_type == MBP_SSCORR_DIVISION)))
+				fprintf(stderr, "\nWarning: %s holds linear values; they are averaged as they are, not as intensities\n", swathfile);
 
 			/* close the swath sonar file */
 			status = mb_close(verbose, &mbio_ptr, &error);
@@ -2474,6 +2515,13 @@ int main(int argc, char **argv) {
 	}
 	if (read_datalist)
 		mb_datalist_close(verbose, &datalist, &error);
+
+	if (power_range[1] > power_range[0] || gain_range[1] > gain_range[0])
+		fprintf(stderr,
+		        "\nNote: settings of the sonar change in these data (source level %g to %g dB, gain %g to %g), and the\n"
+		        "linear values hold them: lines, or parts of them, can look brighter or darker than others in a mosaic.\n"
+		        "To take the settings out, use mbset -PBSLEVELMODE:1 before mbbackangle and mbprocess (see mbprocess(1)).\n",
+		        power_range[0], power_range[1], gain_range[0], gain_range[1]);
 
 	/* write out total tables */
 	time_d_totavg /= ntotavg;

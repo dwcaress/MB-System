@@ -478,6 +478,16 @@ fprintf(stderr, "dataID->recordID: %d  Read GSF_RECORD_ATTITUDE\n", dataID->reco
 		gsfCopyRecords(&(store->records), records);
 		store->dataID = *dataID;
 		store->kind = data->kind;
+
+		/* linear values of R2Sonic pings in dB, when the program asks for it; a ping that
+		    holds dB already is left as it is */
+		if (mb_io_ptr->backscatter_to_db && store->kind == MB_DATA_DATA
+		    && (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2020_SPECIFIC
+		        || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2022_SPECIFIC
+		        || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_R2SONIC_2024_SPECIFIC)) {
+			int db_error = MB_ERROR_NO_ERROR;
+			mbsys_gsf_amplitude_to_db(verbose, store_ptr, &db_error);
+		}
 	}
 
 	/* the other arrays of the record belong to the GSF library */
@@ -689,9 +699,11 @@ int mbr_register_gsfgenmb(int verbose, void *mbio_ptr, int *error) {
 	mb_io_ptr->mb_io_write_ping = &mbr_wt_gsfgenmb;
 	mb_io_ptr->mb_io_sonartype = &mbsys_gsf_sonartype;
 	mb_io_ptr->mb_io_sidescantype = &mbsys_gsf_sidescantype;
+	mb_io_ptr->mb_io_amplitudetype = &mbsys_gsf_amplitudetype;
 	mb_io_ptr->mb_io_dimensions = &mbsys_gsf_dimensions;
 	mb_io_ptr->mb_io_sonartype = &mbsys_gsf_sonartype;
 	mb_io_ptr->mb_io_sidescantype = &mbsys_gsf_sidescantype;
+	mb_io_ptr->mb_io_amplitudetype = &mbsys_gsf_amplitudetype;
 	mb_io_ptr->mb_io_extract = &mbsys_gsf_extract;
 	mb_io_ptr->mb_io_insert = &mbsys_gsf_insert;
 	mb_io_ptr->mb_io_extract_nav = &mbsys_gsf_extract_nav;

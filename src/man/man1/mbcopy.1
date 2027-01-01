@@ -93,8 +93,8 @@ already), converted before, reduced by \fBmbprocess\fP, or mean calibrated
 amplitudes. The option needs GSF input and output and cannot be combined
 with merging (\fB\-M\fP). Unless \fB\-N\fP is given, a comment saying so
 is written into the output file.
-Convert R2Sonic files before \fBmbprocess\fP reduces their backscatter
-(BSLEVELMODE in \fBmbprocess\fP(1)).
+\fBmbprocess\fP needs no converted file: it converts linear R2Sonic values
+itself when it reduces the backscatter (BSLEVELMODE in \fBmbprocess\fP(1)).
 .TP
 .B \-\-begin\-time=yr/mo/da/hr/mn/sc \-Byr/mo/da/hr/mn/sc
 This option sets the starting time for data allowed in the input data.

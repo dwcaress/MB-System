@@ -584,6 +584,7 @@ int mb_segynumber(int verbose, void *mbio_ptr, unsigned int *line, unsigned int 
 int mb_beamwidths(int verbose, void *mbio_ptr, double *beamwidth_xtrack, double *beamwidth_ltrack, int *error);
 int mb_sonartype(int verbose, void *mbio_ptr, void *store_ptr, int *sonartype, int *error);
 int mb_sidescantype(int verbose, void *mbio_ptr, void *store_ptr, int *ss_type, int *error);
+int mb_amplitudetype(int verbose, void *mbio_ptr, void *store_ptr, int *amp_type, int *error);
 int mb_preprocess(int verbose, void *mbio_ptr, void *store_ptr, void *platform_ptr, void *preprocess_pars_ptr, int *error);
 int mb_preprocess_generic(int verbose, void *mbio_ptr, void *store_ptr, void *platform_ptr, void *preprocess_pars_ptr, int *error);
 int mb_extract_platform(int verbose, void *mbio_ptr, void *store_ptr, int *kind, void **platform_ptr, int *error);
