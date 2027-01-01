@@ -4692,8 +4692,17 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
       && (mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, alloc_size, (void **)&coarsevoxels, &mbev_error)) ==
       MB_SUCCESS)
     memset(coarsevoxels, 0, alloc_size);
+
+  /* each list has an index: the place of each of the 10 x 10 x 10 voxels of the
+   * coarse voxel in the list, counted from 1, or 0 if it is not in the list */
+  alloc_size = cn_columns * cn_rows * cnz * sizeof(short *);
+  short **coarseindex = NULL;
+  if (mbev_status == MB_SUCCESS
+      && (mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, alloc_size, (void **)&coarseindex, &mbev_error)) ==
+      MB_SUCCESS)
+    memset(coarseindex, 0, alloc_size);
   const int voxel_size = (mbev_nsoundingthreshold + 5);
-  const int nvoxels_alloc_chunk = n_columns * n_rows * 2 / 10; /* figure occupied voxels likely to number about twice a horizontal slice */
+  const int nvoxels_alloc_chunk = 10 * 10 * 2; /* figure occupied voxels likely to number about twice a horizontal slice of a coarse voxel */
   // fprintf(stderr,"Array pointers after: %p %p %p\n",ncoarsevoxels,ncoarsevoxels_alloc,coarsevoxels);
 
   /* loop over all soundings setting occupied voxels as needed */
@@ -4733,17 +4742,9 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
               int nvoxels_alloc = ncoarsevoxels_alloc[ll];
               voxels = coarsevoxels[ll];
 
-              bool found = false;
-              int ivoxeluse = 0;
-              if (nvoxels > 0 && voxels != NULL) {
-                for (int ivoxel = 0; ivoxel < nvoxels && !found; ivoxel++) {
-                  voxel = &voxels[ivoxel * voxel_size];
-                  if (iii == voxel[0] && jjj == voxel[1] && kkk == voxel[2]) {
-                    found = true;
-                    ivoxeluse = ivoxel;
-                  }
-                }
-              }
+              const int iindex = iii % 10 + 10 * (jjj % 10) + 100 * (kkk % 10);
+              int ivoxeluse = coarseindex[ll] != NULL ? coarseindex[ll][iindex] - 1 : -1;
+              const bool found = ivoxeluse >= 0;
 
               /* if needed allocate more space for a new voxel to the list */
               if (!found && nvoxels_alloc <= nvoxels) {
@@ -4758,6 +4759,15 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
                   memset(&voxels[ncoarsevoxels_alloc[ll] * voxel_size], 0, alloc_size);
                   ncoarsevoxels_alloc[ll] = nvoxels_alloc;
                 }
+
+                /* a new list needs its index */
+                if (mbev_status == MB_SUCCESS && coarseindex[ll] == NULL) {
+                  alloc_size = 10 * 10 * 10 * sizeof(short);
+                  mbev_status = mb_mallocd(mbev_verbose, __FILE__, __LINE__, alloc_size, (void **)&coarseindex[ll],
+                                           &mbev_error);
+                  if (mbev_status == MB_SUCCESS)
+                    memset(coarseindex[ll], 0, alloc_size);
+                }
               }
 
               /* if needed add a new voxel to the list */
@@ -4771,6 +4781,7 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
                 voxel[4] = 0;
                 nvoxels++;
                 ncoarsevoxels[ll] = nvoxels;
+                coarseindex[ll][iindex] = (short)nvoxels;
               }
 
               /* add sounding to voxel list */
@@ -4872,13 +4883,18 @@ void mbeditviz_mb3dsoundings_flagsparsevoxels(int sizemultiplier, int nsoundingt
   }
 
   /* deallocate arrays */
-  if (coarsevoxels != NULL) {
-    for (int ll = 0; ll < cn_columns * cn_rows * cnz; ll++)
-      mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarsevoxels[ll], &mbev_error);
+  if (coarsevoxels != NULL && coarseindex != NULL) {
+    for (int ll = 0; ll < cn_columns * cn_rows * cnz; ll++) {
+      if (coarsevoxels[ll] != NULL)
+        mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarsevoxels[ll], &mbev_error);
+      if (coarseindex[ll] != NULL)
+        mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarseindex[ll], &mbev_error);
+    }
   }
   mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&ncoarsevoxels, &mbev_error);
   mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&ncoarsevoxels_alloc, &mbev_error);
   mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarsevoxels, &mbev_error);
+  mbev_status = mb_freed(mbev_verbose, __FILE__, __LINE__, (void **)&coarseindex, &mbev_error);
 
   /* turn message of */
   (*hideMessage)();
