@@ -5,7 +5,8 @@
 GSF asks for amplitudes in dB, but R2Sonic files written by Qimera and the Reson
 8101 files of NOAA hold the linear values of the sonar. mbbackangle finds out
 which kind a file holds and writes the correction type into its parameter file:
-mbprocess subtracts the table from values in dB and divides linear values by it.
+mbprocess subtracts the table from values in dB and divides linear values by it,
+and warns when table and values are of different kinds.
 The real files are cut-outs of NOAA data (public domain): four pings of a Reson
 8101 (linear), one or two pings of the EM302 and EM304 of the Okeanos Explorer
 (dB). The snippets are tested with the file of r2sonic_gsf_synthetic
@@ -66,6 +67,10 @@ class GsfBackscatterTypeTest(unittest.TestCase):
   def run_program(self, program, *args):
     return subprocess.check_output([os.path.join(self.utilities, program)] + list(args), cwd=self.tmpdir.name,
                                    stderr=subprocess.DEVNULL).decode()
+
+  def messages(self, program, *args):
+    return subprocess.run([os.path.join(self.utilities, program)] + list(args), cwd=self.tmpdir.name, check=True,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE).stderr.decode()
 
   def copy(self, name):
     shutil.copy(os.path.join(TESTDATA, name), os.path.join(self.tmpdir.name, 'line.mb121'))
@@ -139,6 +144,36 @@ class GsfBackscatterTypeTest(unittest.TestCase):
     # the same file after its amplitudes and snippets are converted to dB
     self.run_program('mbcopy', '-F121/121', '-I', 'linear.mb121', '-O', 'db.mb121', '--amplitude-to-db')
     self.assertEqual(self.correction_types('db.mb121'), (0, 0))
+
+  def testTableOfOtherKind(self):
+    subprocess.check_call([self.writer, os.path.join(self.tmpdir.name, 'linear.mb121')])
+    self.assertEqual(self.correction_types('linear.mb121'), (1, 1))
+    self.assertNotIn('run mbbackangle again', self.messages('mbprocess', '-F121', '-I', 'linear.mb121', '-P'))
+    # the types of tables made for dB
+    self.run_program('mbset', '-F121', '-I', 'linear.mb121', '-PAMPCORRTYPE:0', '-PSSCORRTYPE:0')
+    messages = self.messages('mbprocess', '-F121', '-I', 'linear.mb121', '-P')
+    self.assertEqual(2, messages.count('Warning: 9 of 9 pings of'), messages)
+    self.assertIn('hold linear amplitudes, but their correction table is for dB amplitudes (AMPCORRTYPE 0)', messages)
+    self.assertIn('hold linear sidescan values, but their correction table is for dB values (SSCORRTYPE 0)', messages)
+    # tables made of the linear values, before the level reduction was switched on
+    self.run_program('mbset', '-F121', '-I', 'linear.mb121', '-PAMPCORRTYPE:1', '-PSSCORRTYPE:1', '-PBSLEVELMODE:1')
+    messages = self.messages('mbprocess', '-F121', '-I', 'linear.mb121', '-P')
+    self.assertEqual(2, messages.count('Warning: 9 of 9 pings of'), messages)
+    self.assertIn('hold dB amplitudes, but their correction table is for linear amplitudes (AMPCORRTYPE 1)', messages)
+    self.assertIn('hold dB sidescan values, but their correction table is for linear values (SSCORRTYPE 1)', messages)
+    self.assertEqual(self.correction_types('linear.mb121'), (0, 0))
+    self.assertNotIn('run mbbackangle again', self.messages('mbprocess', '-F121', '-I', 'linear.mb121', '-P'))
+
+  def testChangedSettings(self):
+    # the file has another source level and gain for each of its three frequencies
+    subprocess.check_call([self.writer, os.path.join(self.tmpdir.name, 'all.mb121')])
+    self.run_program('mbcopy', '-F121/121', '-I', 'all.mb121', '-O', 'one.mb121', '--frequency-range=50/150')
+    note = 'settings of the sonar change in these data (source level 191 to 197 dB, gain 2 to 6)'
+    table = ('-F121', '-A1', '-N61/60', '-R30', '-I')
+    self.assertIn(note, self.messages('mbbackangle', *table, 'all.mb121'))
+    self.assertNotIn('settings of the sonar change', self.messages('mbbackangle', *table, 'one.mb121'))
+    self.run_program('mbset', '-F121', '-I', 'all.mb121', '-PBSLEVELMODE:1')
+    self.assertNotIn('settings of the sonar change', self.messages('mbbackangle', *table, 'all.mb121'))
 
   def testResponse(self):
     # the angular response is in dB for both files: 20 log10 of the linear values

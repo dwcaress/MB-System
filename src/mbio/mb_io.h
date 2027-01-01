@@ -728,6 +728,11 @@ struct mb_io_struct {
   int *regarray_type;
   size_t *regarray_size;
 
+  /* set by programs that need the backscatter in dB with the gains of the sonar (level
+        reduction, beam pattern) after opening a file: linear beam amplitudes and snippets
+        are converted as they are read, by the formats that know these gains (GSF) */
+  bool backscatter_to_db;
+
   /* variables for alternative navigation that will be used to replace the
         embedded navigation during reading (if specified) */
   bool alternative_navigation;

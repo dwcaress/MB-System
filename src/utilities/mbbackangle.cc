@@ -1425,6 +1425,10 @@ int main(int argc, char **argv) {
 		read_data = true;
 	}
 
+	/* lowest and highest source level and gain of the sonar where the values are linear and still hold both */
+	double power_range[2] = {INFINITY, -INFINITY};
+	double gain_range[2] = {INFINITY, -INFINITY};
+
 	/* loop over all files to be read */
 	while (read_data) {
 
@@ -1692,6 +1696,7 @@ int main(int argc, char **argv) {
 					}
 					snprintf(bs_pattern_file, sizeof(bs_pattern_file), "%s", bs_process.mbp_bspattern_file);
 				}
+				static_cast<struct mb_io_struct *>(mbio_ptr)->backscatter_to_db = bs_level_on || bs_pattern_on;
 				bs_ctd_on = bs_level_on && bs_process.mbp_bslevel_absorption == MBP_BSLEVEL_ON;
 				if (bs_ctd_on && (bs_ctd_file[0] == '\0' || strcmp(bs_process.mbp_bslevel_absorptionfile, bs_ctd_file) != 0)) {
 					mb_pr_ctd_free(verbose, &bs_ctd, &bs_error);
@@ -2068,6 +2073,21 @@ int main(int argc, char **argv) {
 							int type_error = MB_ERROR_NO_ERROR;
 							mb_amplitudetype(verbose, mbio_ptr, nullptr, &amp_type, &type_error);
 							amp_corr_type = amp_type == MB_AMPLITUDE_LINEAR ? MBP_AMPCORR_DIVISION : MBP_AMPCORR_SUBTRACTION;
+						}
+					}
+
+					/* the settings of the sonar in linear values (R2Sonic GSF files) */
+					if (format == MBF_GSFGENMB && kind == MB_DATA_DATA &&
+					    (amp_corr_type == MBP_AMPCORR_DIVISION || ss_corr_type == MBP_SSCORR_DIVISION)) {
+						double power, pulse, gain;
+						int gains_kind;
+						int gains_error = MB_ERROR_NO_ERROR;
+						if (mb_gains(verbose, mbio_ptr, static_cast<struct mb_io_struct *>(mbio_ptr)->store_data, &gains_kind, &power,
+						             &pulse, &gain, &gains_error) == MB_SUCCESS) {
+							power_range[0] = std::min(power_range[0], power);
+							power_range[1] = std::max(power_range[1], power);
+							gain_range[0] = std::min(gain_range[0], gain);
+							gain_range[1] = std::max(gain_range[1], gain);
 						}
 					}
 
@@ -2495,6 +2515,13 @@ int main(int argc, char **argv) {
 	}
 	if (read_datalist)
 		mb_datalist_close(verbose, &datalist, &error);
+
+	if (power_range[1] > power_range[0] || gain_range[1] > gain_range[0])
+		fprintf(stderr,
+		        "\nNote: settings of the sonar change in these data (source level %g to %g dB, gain %g to %g), and the\n"
+		        "linear values hold them: lines, or parts of them, can look brighter or darker than others in a mosaic.\n"
+		        "To take the settings out, use mbset -PBSLEVELMODE:1 before mbbackangle and mbprocess (see mbprocess(1)).\n",
+		        power_range[0], power_range[1], gain_range[0], gain_range[1]);
 
 	/* write out total tables */
 	time_d_totavg /= ntotavg;

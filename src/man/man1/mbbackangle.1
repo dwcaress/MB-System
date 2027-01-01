@@ -95,6 +95,12 @@ a warning is given when they differ from the reduction's seafloor
 (BSLEVELSLOPE), since values are then reduced and corrected at
 different angles.
 
+The linear values of R2Sonic GSF files (format 121) hold the source level
+and the gain of the sonar. \fBmbbackangle\fP says so where these were
+changed in the data: lines, or parts of them, then look brighter or darker
+than others in a mosaic, and the angular correction cannot take that out.
+BSLEVELMODE 1 does.
+
 Likewise, if the parameter file asks \fBmbprocess\fP to recalculate the
 sidescan (SSRECALCMODE 1), \fBmbbackangle\fP recalculates it in the same
 way, with the same pixel size, swath width and interpolation, before it

@@ -682,22 +682,25 @@ The \fBmbprocess\fP commands found in parameter files are:
         format 56 files keep neither the reduced sidescan
         nor the record of what was applied. R2Sonic
         GSF files (format 121): the beam amplitudes
-        are reduced with the gain the sonar logged
-        (time varying gain of at most 90 dB plus the
-        source level), once converted to dB
-        (mbcopy --amplitude-to-db); amplitudes still
-        in linear magnitudes are left as they are.
+        and the snippets (sidescan) are reduced with
+        the gain the sonar logged (time varying gain
+        of at most 90 dB plus the source level). Use
+        it where the power, gain or spreading of the
+        sonar were changed during the survey: lines,
+        or parts of them, look brighter or darker than
+        others in a mosaic without it. Linear values,
+        as Qimera writes them, are converted to dB
+        (20 log10) as they are read, and the processed
+        file holds dB.
         The levels have no receiver sensitivity and so
         an arbitrary offset. Give the receive and
         transmit beamwidths of each frequency with
         BSLEVELBEAMWIDTH, and the absorption with
         BSLEVELABSORPTIONFILE where the sonar logged
         none (0 dB/km, as for one frequency of
-        MultiMode). The snippets (sidescan) converted
-        by mbcopy --amplitude-to-db are reduced in the
-        same way; snippets of flagged beams and
+        MultiMode). Snippets of flagged beams and
         snippet samples outside the footprint of
-        their beam, which are not reduced, are then
+        their beam, which are not reduced, are
         stored as no value. Each ping records the
         reduction in MB-System's own flags
         (application flags 0x4000 and 0x8000 of the

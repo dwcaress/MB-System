@@ -176,6 +176,9 @@ static int mbbackpattern_pass(int verbose, int pass, const char *read_file, int 
 				return (MB_FAILURE);
 			}
 
+			/* the levels and the table are in dB */
+			static_cast<struct mb_io_struct *>(mbio_ptr)->backscatter_to_db = true;
+
 			/* backscatter level reduction requested in the file's parameter file */
 			struct mb_process_struct process;
 			int par_error = MB_ERROR_NO_ERROR;
