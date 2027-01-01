@@ -91,38 +91,65 @@ static bool mbsys_gsf_amplitude_linear(const gsfSwathBathyPing *mb_ping) {
 	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8101_SPECIFIC;
 }
 /*--------------------------------------------------------------------*/
+/* true if the ping carries the sensor specific subrecord of a Reson 8100 series sonar */
+static bool mbsys_gsf_is_reson8100(const gsfSwathBathyPing *mb_ping) {
+	return mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8101_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8111_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8124_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8125_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8150_SPECIFIC
+	    || mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8160_SPECIFIC;
+}
+/*--------------------------------------------------------------------*/
+/* true if the snippets of the ping are longer than the footprints of the beams, so that
+    mbsys_gsf_snippet_place() has to choose the samples of each beam */
+static bool mbsys_gsf_long_snippets(const gsfSwathBathyPing *mb_ping) {
+	return mbsys_gsf_is_r2sonic(mb_ping) || mbsys_gsf_is_reson8100(mb_ping);
+}
+/*--------------------------------------------------------------------*/
 #define MBSYS_GSF_R2SONIC_BEAMWIDTH 0.5              /* acrosstrack beamwidth (degrees) if none is logged */
 #define MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY 400.0e3 /* frequency (Hz) of the logged beamwidth */
-/* Place sample j of the snippet of beam i of an R2Sonic ping, whose sounding lies at
+#define MBSYS_GSF_RESON8100_BEAMWIDTH 1.5            /* acrosstrack beamwidth (degrees) if none is logged */
+/* Place sample j of the snippet of beam i of an R2Sonic or Reson 8100 ping, whose sounding lies at
     across_track (m), on a flat seafloor at the depth of the beam: returns true, and the acrosstrack distance (m) from the
     sounding, if the sample lies in the footprint of the beam, false if it does not
     (water column before the echo near nadir, seafloor of other beams). The bottom
-    detection sample always lies in the footprint. The snippets have their own sample
-    rate, several times lower than the rate of the bottom detection, and are stored
-    in order of time on both sides. The sonar logs the nominal acrosstrack beamwidth
-    at 400 kHz whatever the frequency of the ping. The geometry comes from the travel
+    detection sample always lies in the footprint. The snippets are stored in order of
+    time on both sides. Those of R2Sonic sonars have their own sample rate, several times
+    lower than the rate of the bottom detection, and the sonar logs the nominal acrosstrack
+    beamwidth at 400 kHz whatever the frequency of the ping. The geometry comes from the travel
     time and acrosstrack distance, as the depth can hold a draft and tide the ping
     does not log, and mbprocess changes the draft before it inserts the sidescan. An
     acrosstrack distance measured from a point some meters beside the sonar changes
     the choice only for samples at the edges of the footprints. */
-static bool mbsys_gsf_r2sonic_snippet_place(const gsfSwathBathyPing *mb_ping, int i, int j, double across_track,
-                                            double *offset) {
-	const t_gsfR2SonicSpecific *r2s = &(mb_ping->sensor_data.gsfR2SonicSpecific);
+static bool mbsys_gsf_snippet_place(const gsfSwathBathyPing *mb_ping, int i, int j, double across_track, double *offset) {
 	const int dj = j - (int)mb_ping->brb_inten->time_series[i].detect_sample;
 	*offset = 0.0;
 	if (dj == 0)
 		return true;
 
-	double sample_rate = mb_ping->brb_inten->sensor_imagery.gsfR2SonicImagerySpecific.rx_sample_rate;
-	if (!(sample_rate > 0.0))
-		sample_rate = r2s->rx_sample_rate;
-	double beamwidth = r2s->tx_beamwidth_horiz > 0.0 ? r2s->tx_beamwidth_horiz : MBSYS_GSF_R2SONIC_BEAMWIDTH;
-	if (r2s->frequency > 0.0)
-		beamwidth *= MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY / r2s->frequency;
+	double sample_rate, beamwidth, c;
+	if (mbsys_gsf_is_reson8100(mb_ping)) {
+		const t_gsfReson8100Specific *reson = &(mb_ping->sensor_data.gsfReson8100Specific);
+		sample_rate = reson->sample_rate;
+		beamwidth = reson->athwart_bw > 0.0 ? reson->athwart_bw : MBSYS_GSF_RESON8100_BEAMWIDTH;
+		c = reson->surface_velocity;
+	}
+	else {
+		const t_gsfR2SonicSpecific *r2s = &(mb_ping->sensor_data.gsfR2SonicSpecific);
+		sample_rate = mb_ping->brb_inten->sensor_imagery.gsfR2SonicImagerySpecific.rx_sample_rate;
+		if (!(sample_rate > 0.0))
+			sample_rate = r2s->rx_sample_rate;
+		beamwidth = r2s->tx_beamwidth_horiz > 0.0 ? r2s->tx_beamwidth_horiz : MBSYS_GSF_R2SONIC_BEAMWIDTH;
+		if (r2s->frequency > 0.0)
+			beamwidth *= MBSYS_GSF_R2SONIC_BEAMWIDTH_FREQUENCY / r2s->frequency;
+		c = r2s->sound_speed;
+	}
+	if (!(c > 0.0))
+		c = 1500.0;
 
 	if (!(sample_rate > 0.0) || mb_ping->travel_time == NULL)
 		return false;
-	const double c = r2s->sound_speed > 0.0 ? r2s->sound_speed : 1500.0;
 	const double range = 0.5 * c * mb_ping->travel_time[i];
 	const double across = fabs(across_track);
 	if (!(range > across))
@@ -658,21 +685,13 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 	  double vertical, range, beam_foot, sint;
 		if (mb_ping->brb_inten != NULL) {
 			/* get sample rate and raw sidescan sample size */
-			if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8101_SPECIFIC ||
-			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8111_SPECIFIC ||
-			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8124_SPECIFIC ||
-			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8125_SPECIFIC ||
-			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8150_SPECIFIC ||
-			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8160_SPECIFIC) {
-				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfReson8100Specific.sample_rate);
-			}
-			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3000_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM1002_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM300_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM120_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3002_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3000D_SPECIFIC ||
-			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3002D_SPECIFIC) {
+			if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3000_SPECIFIC ||
+			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM1002_SPECIFIC ||
+			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM300_SPECIFIC ||
+			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM120_SPECIFIC ||
+			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3002_SPECIFIC ||
+			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3000D_SPECIFIC ||
+			    mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3002D_SPECIFIC) {
 				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfEM3Specific.sample_rate);
 			}
 			else if ((mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM122_SPECIFIC ||
@@ -700,16 +719,16 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			}
 			*nss = 0;
 			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
-			const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
+			const bool long_snippets = mbsys_gsf_long_snippets(mb_ping);
 			const double draft = mb_ping->depth_corrector != GSF_NULL_DEPTH_CORRECTOR ? mb_ping->depth_corrector : 0.0;
 			for (int i = 0; i < *nbath; i++) {
-				/* get pixel sample size, negative if the samples run to port (R2Sonic:
-				    mbsys_gsf_r2sonic_snippet_place()) */
+				/* get pixel sample size, negative if the samples run to port (long snippets:
+				    mbsys_gsf_snippet_place()) */
 	      		gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
 				vertical = fabs(mb_ping->depth[i] - draft);
 				range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
 				ss_spacing_use = 0.0;
-				if (!r2sonic && ss_spacing > 0.0 && range > 0.0) {
+				if (!long_snippets && ss_spacing > 0.0 && range > 0.0) {
 					beam_foot = range * sin(DTR * mb_io_ptr->beamwidth_xtrack) * range / vertical;
 					sint = fabs(bathacrosstrack[i]) / range;
 					if (sint < snippet->sample_count * ss_spacing / beam_foot)
@@ -721,13 +740,13 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 				for (int j = 0; j < snippet->sample_count; j++) {
 					double ss_offset = 0.0;
 					bool ss_placed = true;
-					if (r2sonic)
-						ss_placed = mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset);
+					if (long_snippets)
+						ss_placed = mbsys_gsf_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset);
 					else
 						ss_offset = ss_spacing_use * (j - snippet->detect_sample);
           if (!mb_beam_ok(beamflag[i]) || !ss_placed)
 					  ss[*nss] = MB_SIDESCAN_NULL;
-          else if (snippet->samples[j] == 0 && (ss_db || r2sonic))
+          else if (snippet->samples[j] == 0 && (ss_db || long_snippets))
 					  ss[*nss] = MB_SIDESCAN_NULL;
           else if (!ss_db)
 					  ss[*nss] = snippet->samples[j];
@@ -956,14 +975,14 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
     	/* null values of flagged beams leave the stored sample as it is (the
     	    beam may be unflagged again); a null value of a good beam (sidescan
     	    cut, or a beam unflagged after its snippet was read) is stored as 0,
-    	    no value, as the sample cannot be known. R2Sonic samples outside the
-    	    footprint of their beam, which are read as null, are left as they are too,
-    	    unless the new bathymetry moves them into it: they were not corrected or
-    	    cut with the others.
+    	    no value, as the sample cannot be known. Samples outside the footprint of
+    	    their beam (R2Sonic and Reson 8100 sonars), which are read as null, are left
+    	    as they are too, unless the new bathymetry moves them into it: they were not
+    	    corrected or cut with the others.
     	    Values outside the range of the samples are clipped to it */
     	if (nss > 0 && mb_ping->brb_inten != NULL) {
 			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
-			const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
+			const bool long_snippets = mbsys_gsf_long_snippets(mb_ping);
 			const double sample_max = mbsys_gsf_snippet_max(mb_ping->brb_inten);
 			int k = 0;
 			for (int i = 0; i < nbath; i++) {
@@ -973,9 +992,9 @@ int mbsys_gsf_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind, int
 						if (!isfinite(ss[k]) || ss[k] <= 0.5 * MB_SIDESCAN_NULL) {
 							double ss_offset;
 							if (mb_beam_ok(beamflag[i])
-							    && (!r2sonic
-							        || mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset)
-							        || mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset)))
+							    && (!long_snippets
+							        || mbsys_gsf_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset)
+							        || mbsys_gsf_snippet_place(mb_ping, i, j, bathacrosstrack[i], &ss_offset)))
 								snippet->samples[j] = 0;
 						}
 						else {
@@ -1955,7 +1974,7 @@ int mbsys_gsf_insert_radiometry(int verbose, void *mbio_ptr, void *store_ptr, in
 					gsfTimeSeriesIntensity *snippet = &(brb->time_series[i]);
 					for (int j = 0; j < snippet->sample_count; j++) {
 						double ss_offset;
-						if (!beam_ok || !mbsys_gsf_r2sonic_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset))
+						if (!beam_ok || !mbsys_gsf_snippet_place(mb_ping, i, j, mb_ping->across_track[i], &ss_offset))
 							snippet->samples[j] = 0;
 					}
 				}
