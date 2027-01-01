@@ -129,10 +129,10 @@ class SoundingsWidget final : public QWidget {
   void end_lasso();
   /* An edit's step: begun with its label before its events go to the core,
      ended after them. The end compares the flags with those at the end of
-     the step before (flags_), where the core's colour mark rose since then
-     or scan is set, so every edit is found, the program's own (sparse
-     voxels) too; edits made between steps join the next one. New soundings
-     start a new history. */
+     the step before (flags_), where the core says that they may have changed
+     since then, or all where scan is set, so every edit is found, the
+     program's own (sparse voxels) too; edits made between steps join the
+     next one. New soundings start a new history. */
   void begin_step(const char *label);
   void end_step(bool scan = false);
   /* set a step's flags back (forward false) or again, through the core */
@@ -176,7 +176,6 @@ class SoundingsWidget final : public QWidget {
   QAction *undo_action_ = nullptr;
   QAction *redo_action_ = nullptr;
   std::vector<char> flags_;
-  std::vector<char> flags_now_;
   uint64_t flags_color_ = 0;
   uint64_t flags_mask_ = 0;
   bool flags_ok_ = false;

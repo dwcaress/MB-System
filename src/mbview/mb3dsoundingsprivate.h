@@ -273,6 +273,10 @@ void mb3dsoundings_setmousemode(int mode);
 int mb3dsoundings_setdata(int verbose, struct mb3dsoundings_struct *soundingdata, int *error);
 void mb3dsoundings_reset_keepbias(void);
 void mb3dsoundings_dismissed(void);
+/* an edit changed the flag of sounding i; the edit is done, which raises the
+   colour mark */
+void mb3dsoundings_edited(int i);
+void mb3dsoundings_edits_done(void);
 int mb3dsoundings_updatestatus(void);
 int mb3dsoundings_reset(void);
 int mb3dsoundings_reset_glx(void);

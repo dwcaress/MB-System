@@ -103,15 +103,15 @@
  *   could not be made is not tried again until a frame tries to splat at
  *   another size (only the last refused size is remembered), the soundings
  *   are dropped (new soundings, a failed frame, Dismiss) or the renderer or
- *   its pipelines are made again; the profile lines from index
- *   lists over the soundings' positions (per chunk one buffer, its black
- *   pairs, then its red ones, whose size stays while the pairs only change
- *   colour),
- *   or, wider than one physical pixel, as quads instanced over the same
- *   positions with a colour per pair. The soundings' buffers are chunks that
- *   are always written whole (SoundingsPlan), with their splat bindings per
- *   pair of position and colour sets. The positions and colours are
- *   static buffers with storage use where the backend can splat (chunk_use;
+ *   its pipelines are made again; the profile lines from index lists over
+ *   the soundings' positions (per chunk one buffer with room for all its
+ *   pairs, the black ones, then the red ones), or, wider than one physical
+ *   pixel, as quads instanced over the same positions with a colour per pair
+ *   (a chunk without pairs has neither buffer and draws none). The
+ *   soundings' buffers are chunks that are always written whole, after an
+ *   edit those with other data than before (SoundingsPlan), with their splat
+ *   bindings per pair of position and colour sets. The positions and colours
+ *   are static buffers with storage use where the backend can splat (chunk_use;
  *   Qt refuses dynamic buffers with that use, and immutable ones are for data
  *   that never change): on Metal Qt keeps such a buffer once, not once per
  *   frame slot, and copies an upload into it at the buffer's next bind; a
@@ -760,9 +760,6 @@ class SoundingsRenderer final : public BatchRenderer {
      mark rose while its stream's upload ran, so prepare_soundings() left it
      for a frame after that upload */
   bool behind(const SoundingsInput &input) const;
-  /* the pairs of the lists, made local to their chunks: indices from each
-     chunk's first sounding, the black and the red pairs of each chunk */
-  void split_lists();
   bool write(QRhiResourceUpdateBatch *updates, const SoundingsPlan::Upload &upload);
   /* waiting: the chunk's flag where the buffer's uploads wait for its next
      bind (storage use on Metal), else null; new_object (if not null): as
@@ -770,18 +767,16 @@ class SoundingsRenderer final : public BatchRenderer {
   bool write_buffer(QRhiResourceUpdateBatch *updates, std::unique_ptr<QRhiBuffer> *buffer, const void *data,
                     size_t bytes, QRhiBuffer::Type type, QRhiBuffer::UsageFlags usage, bool *waiting,
                     bool *new_object = nullptr);
-  /* chunk c's index lists into its one buffer (fit: exactly bytes, none
-     for 0), written whole; bytes must be 4 x chunk_list_entries() now and
-     fit 32 bits, else the write fails before anything is made or copied.
-     On Qt 6.10 and later from an array of their own moved into the batch,
-     which Qt keeps there above 1 KB instead of a copy of its own (an array
-     of up to 1 KB it copies into the batch's own storage); below, or with
-     RenderOptions::lists_staging, a chunk with both parts from
-     lists_staging_ and one with one part from where it lies
-     (chunk_list_piece), which Qt copies. new_object: fit()'s flag, set
-     before the buffer is made; write() reads it only after a write that
+  /* the profile lines of a chunk (kLists or kPairColours) into their one
+     buffer (fit: exactly the upload's bytes, none for 0), written whole from
+     the kinds of its pairs: on Qt 6.10 and later made in an array of their
+     own that is moved into the batch, which Qt keeps there above 1 KB
+     instead of a copy of its own (an array of up to 1 KB it copies into the
+     batch's own storage); below, or with RenderOptions::lists_staging, in
+     lines_staging_, which Qt copies. new_object: fit()'s flag, set before
+     the buffer is made; write() reads it only after a write that
      succeeded */
-  bool write_lists(QRhiResourceUpdateBatch *updates, ChunkGpu *chunk, int c, size_t bytes, bool *new_object);
+  bool write_lines(QRhiResourceUpdateBatch *updates, const SoundingsPlan::Upload &upload, bool *new_object);
   void record_soundings(QRhiCommandBuffer *cb, QSize pixels, const DrawItem &item, int depth);
   void record_lines(QRhiCommandBuffer *cb, QSize pixels, const DrawItem &item, int depth);
   /* the splat objects of create() (make_view_pipelines): the pipelines,
@@ -819,35 +814,27 @@ class SoundingsRenderer final : public BatchRenderer {
   SoundingsPlan plan_;
   std::vector<ChunkGpu> chunks_;
   /* the core's data as last read, which the uploads take: positions,
-     colours, the pairs of the profile lines (made local to their chunks,
-     with each chunk's range in the two lists) and the colours per pair */
+     colours, and the pairs of the profile lines, a kind per pair (empty
+     while none are shown), with each chunk's black and red ones */
   std::vector<float> positions_;
   std::vector<unsigned char> colours_;
-  std::vector<uint32_t> black_;
-  std::vector<uint32_t> red_;
-  std::vector<size_t> black_range_;
-  std::vector<size_t> red_range_;
-  std::vector<unsigned char> pair_colours_;
-  /* one chunk's index lists, black then red, for the write of a chunk with
-     both parts below Qt 6.10 or with RenderOptions::lists_staging; grown
-     only, empty otherwise */
-  std::vector<uint32_t> lists_staging_;
+  std::vector<unsigned char> pairs_;
+  std::vector<PairCounts> pair_counts_;
+  /* one chunk's index list or colours per pair, for its write below Qt 6.10
+     or with RenderOptions::lists_staging; grown only, empty otherwise */
+  std::vector<uint32_t> lines_staging_;
   /* what was read, and of which marks: the count of the allocation, the
-     marks the positions and colours were read at, the marks, count and mode
-     the lists were made for; versions of the lists and of what the GPU holds
-     of them */
+     marks the positions and colours were read at, the mark and mode the
+     pairs were read at */
   bool allocated_ = false;
   uint64_t mask_ = 0;
   bool positions_read_ = false;
   uint64_t position_mark_ = 0;
   bool colours_read_ = false;
   uint64_t colour_mark_ = 0;
-  bool lists_made_ = false;
-  uint64_t lists_colour_ = 0;
-  int lists_mode_ = -1;
-  uint64_t lists_version_ = 0;
-  uint64_t lists_uploaded_ = 0;
-  uint64_t pair_colours_uploaded_ = 0;
+  bool pairs_read_ = false;
+  uint64_t pairs_mark_ = 0;
+  int pairs_mode_ = -1;
   bool wide_ = false;
   /* the GPU-time fallback over the levels of detail (started at a camera
      press's first frame), the press of the last frame, the level of detail

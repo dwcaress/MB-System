@@ -7754,7 +7754,7 @@ size_t sdg_ping_row(int npings, int files, int ping) {
    ping (iprofile 0, as mbeditviz numbers a ping without a dual profile).
    Two consecutive soundings across a file boundary then differ in their
    file alone, which only the "same file" part of the rule of the profile
-   lines tells apart (mb3dsoundings_plot, mbvq_c_soundings_profile_pairs).
+   lines tells apart (mb3dsoundings_plot, mbvq_c_soundings_pairs).
    At the first boundary both soundings are good, at the second the first
    sounding of the third file is flagged: without that part the first
    would give a black pair in the Good and All modes, the second a red one
@@ -7917,8 +7917,8 @@ std::vector<BatchPair> batch_pairs(const struct mbv_draw_batch &batch, const std
   return pairs;
 }
 
-/* the pairs of the two lists of mbvq_c_soundings_profile_pairs merged in the
-   order of the array, as a LINES command of the profile lines has them */
+/* the pairs of the two lists of read_pairs() merged in the order of the
+   array, as a LINES command of the profile lines has them */
 std::vector<BatchPair> list_pairs(const std::vector<uint32_t> &black, const std::vector<uint32_t> &red) {
   std::vector<BatchPair> pairs;
   size_t b = 0, r = 0;
@@ -7938,6 +7938,33 @@ bool same_pairs(const std::vector<BatchPair> &a, const std::vector<BatchPair> &b
   for (size_t k = 0; k < a.size(); k++)
     if (a[k].first != b[k].first || a[k].red != b[k].red || !a[k].found || !b[k].found)
       return false;
+  return true;
+}
+
+/* The soundings' data as a renderer reads them first, whole, into arrays of
+   a test: the display positions, the colours, and the pairs of the profile
+   lines as two lists, two entries (i and i + 1) for each black and for each
+   red pair. False if the core does not have count soundings. */
+bool read_positions(int count, std::vector<float> *xyz) {
+  std::vector<unsigned char> changed;
+  return rhi::SoundingsFrame().positions(count, std::max(1, count), xyz, &changed) == count;
+}
+
+bool read_colours(int count, std::vector<unsigned char> *rgba) {
+  std::vector<unsigned char> changed;
+  return rhi::SoundingsFrame().colours(count, std::max(1, count), 0, rgba, &changed) == count;
+}
+
+bool read_pairs(int count, std::vector<uint32_t> *black, std::vector<uint32_t> *red) {
+  std::vector<unsigned char> kinds, changed;
+  black->clear();
+  red->clear();
+  if (rhi::SoundingsFrame().pairs(count, std::max(1, count), 0, &kinds, &changed) < 0)
+    return false;
+  for (size_t i = 0; i < kinds.size(); i++)
+    if (kinds[i] != MBVQ_SDG_PAIR_NONE)
+      for (const size_t k : {i, i + 1})
+        (kinds[i] == MBVQ_SDG_PAIR_BLACK ? black : red)->push_back(static_cast<uint32_t>(k));
   return true;
 }
 
@@ -8063,99 +8090,167 @@ std::string drawing_against(const struct mbv_draw_batch &batch, const struct mbv
 }
 
 /* the soundings plan on its own (no QRhi): layout, the first upload in
-   chunk order within the budget, the prefix, double buffering, streams
-   written whole, busy streams, the pair across chunks */
+   chunk order within the budget, the prefix and the pair across chunks;
+   then the chunks whose data changed, written whole into the drawn set
+   where they fit the budget, else over frames into the second set, which
+   gets all that it lacks; busy streams; and the profile lines, whose two
+   streams (index lists, colours per pair) each get what their own buffers
+   lack */
 void model_soundings_plan() {
+  const int P = rhi::SoundingsPlan::kPositions, C = rhi::SoundingsPlan::kColours, L = rhi::SoundingsPlan::kLists,
+            PC = rhi::SoundingsPlan::kPairColours;
   rhi::SoundingsPlan plan;
+  /* the frames until no upload runs: their writes, a letter for the stream
+     (P, C, L, and Q for the colours per pair) and the chunk, primed where the
+     second set of buffers is written, "|" at the end of a frame; whether each
+     kept to the budget, but for a write that is alone in its frame; and the
+     soundings drawn after each */
+  struct Frames {
+    std::string writes;
+    bool within = true;
+    std::vector<int> shown;
+  };
+  const auto frames = [&plan] {
+    Frames run;
+    for (int f = 0; f < 10 && plan.waiting(); f++) {
+      size_t bytes = 0;
+      int filled = 0;
+      for (const rhi::SoundingsPlan::Upload &upload : plan.frame()) {
+        run.writes += "PCLQ"[upload.stream] + std::to_string(upload.chunk) + (upload.set == 1 ? "' " : " ");
+        bytes += upload.bytes;
+        filled += upload.bytes > 0 ? 1 : 0;
+      }
+      run.writes += "| ";
+      run.within = run.within && (bytes <= plan.budget() || filled == 1);
+      run.shown.push_back(plan.soundings_drawn());
+    }
+    return run;
+  };
+  /* a stream read again, the chunks with other data (null: all), and the
+     frames of its upload */
+  const auto upload = [&](int stream, const std::vector<unsigned char> *changed) {
+    plan.change(stream, changed);
+    plan.start(stream);
+    return frames();
+  };
+
   plan.reset(10, 4, 1000);
+  const bool no_lines = plan.bytes(L, 0) == 0 && plan.bytes(PC, 0) == 0;
+  plan.set_joined(0, true);
+  plan.set_joined(2, true);
   check(plan.chunks() == 3 && plan.points(0) == 4 && plan.points(2) == 2 && plan.positions(0) == 5 &&
             plan.positions(1) == 5 && plan.positions(2) == 2 && plan.pairs(0) == 4 && plan.pairs(1) == 4 &&
-            plan.pairs(2) == 1 && plan.bytes(rhi::SoundingsPlan::kPositions, 0) == 60 &&
-            plan.bytes(rhi::SoundingsPlan::kColours, 2) == 8 && plan.bytes(rhi::SoundingsPlan::kPairColours, 2) == 4,
+            plan.pairs(2) == 1 && plan.bytes(P, 0) == 60 && plan.bytes(C, 2) == 8 && no_lines &&
+            plan.bytes(L, 0) == 32 && plan.bytes(L, 1) == 0 && plan.bytes(L, 2) == 8 && plan.bytes(PC, 0) == 16 &&
+            plan.bytes(PC, 1) == 0 && plan.bytes(PC, 2) == 4,
         "6d: the soundings in chunks: 10 soundings in chunks of 4 hold 4, 4, 2 points, 5, 5, 2 positions (one into "
-        "the next chunk) and 4, 4, 1 pairs");
+        "the next chunk) and 4, 4, 1 pairs; the profile lines of a chunk with a pair to draw take the room of all its "
+        "pairs, those of a chunk without one none");
 
   /* the first upload: chunk by chunk, positions and colours of a chunk
      before the next, within the budget (76 bytes of chunk 0 in 80) */
   plan.reset(10, 4, 80);
-  plan.start(rhi::SoundingsPlan::kPositions);
-  plan.start(rhi::SoundingsPlan::kColours);
-  const bool second_set = plan.double_buffered(rhi::SoundingsPlan::kPositions) &&
-                          !plan.double_buffered(rhi::SoundingsPlan::kColours);
-  std::vector<int> shown;
-  std::string order;
-  bool whole_frames = true;
-  for (int f = 0; f < 6 && plan.waiting(); f++) {
-    size_t bytes = 0;
-    const std::vector<rhi::SoundingsPlan::Upload> uploads = plan.frame();
-    for (const rhi::SoundingsPlan::Upload &upload : uploads) {
-      order += (upload.stream == rhi::SoundingsPlan::kPositions ? "P" : "C") + std::to_string(upload.chunk) + " ";
-      bytes += upload.bytes;
-      whole_frames = whole_frames && upload.set == 0;
-    }
-    order += "| ";
-    whole_frames = whole_frames && (bytes <= 80 || uploads.size() == 1);
-    shown.push_back(plan.soundings_drawn());
-  }
-  check(second_set && whole_frames && order == "P0 C0 | P1 C1 | P2 C2 | " && shown == std::vector<int>({4, 8, 10}) &&
-            plan.last_pair_out(0) == false,
-        "6d: the first upload writes chunk by chunk within the budget (" + order + "), drawing its prefix " +
-            list(shown) + "; positions above the budget get a second set, colours below it do not");
+  plan.change(P);
+  plan.start(P);
+  const Frames first = upload(C, nullptr);
+  check(first.writes == "P0 C0 | P1 C1 | P2 C2 | " && first.within && first.shown == std::vector<int>({4, 8, 10}) &&
+            !plan.last_pair_out(0) && plan.swaps() == 0,
+        "6d: the first upload writes chunk by chunk within the budget (" + first.writes + "), drawing its prefix " +
+            list(first.shown));
 
   /* the prefix leaves out the pair that reaches into a chunk not drawn */
   plan.reset(10, 4, 76);
-  plan.start(rhi::SoundingsPlan::kPositions);
-  plan.start(rhi::SoundingsPlan::kColours);
+  for (const int stream : {P, C}) {
+    plan.change(stream);
+    plan.start(stream);
+  }
   plan.frame();
   const bool out0 = plan.drawn(0) && !plan.drawn(1) && plan.last_pair_out(0);
   plan.frame();
   plan.frame();
-  check(out0 && !plan.last_pair_out(0) && !plan.last_pair_out(2),
+  check(out0 && !plan.last_pair_out(0) && !plan.last_pair_out(2) && !plan.waiting(),
         "6d: during the first upload a drawn chunk's pair into the next chunk is left out until that chunk is drawn");
 
-  /* later: positions above the budget go into the second set over frames,
-     while the first set is drawn; a start while busy changes nothing; then
-     the sets swap */
-  const int front = plan.front(rhi::SoundingsPlan::kPositions);
-  plan.start(rhi::SoundingsPlan::kPositions);
-  std::vector<rhi::SoundingsPlan::Upload> uploads = plan.frame();
+  /* later: all positions changed, more than the budget: into the second set
+     over frames, while the first set is drawn; a start while busy changes
+     nothing; then the sets swap */
+  const int front = plan.front(P);
+  const int writes = plan.writes(P);
+  plan.change(P);
+  plan.start(P);
+  const std::vector<rhi::SoundingsPlan::Upload> uploads = plan.frame();
   const bool back = uploads.size() == 1 && uploads[0].set == 1 - front && plan.soundings_drawn() == 10 &&
-                    plan.front(rhi::SoundingsPlan::kPositions) == front && plan.busy(rhi::SoundingsPlan::kPositions);
-  const int writes = plan.writes(rhi::SoundingsPlan::kPositions);
-  plan.start(rhi::SoundingsPlan::kPositions);
-  uploads = plan.frame();
-  const bool continued = uploads.size() == 1 && uploads[0].chunk == 1 && plan.swaps() == 0;
-  uploads = plan.frame();
-  check(back && continued && uploads.size() == 1 && uploads[0].chunk == 2 && plan.swaps() == 1 &&
-            plan.front(rhi::SoundingsPlan::kPositions) == 1 - front && !plan.busy(rhi::SoundingsPlan::kPositions) &&
-            plan.writes(rhi::SoundingsPlan::kPositions) == writes + 2 && plan.soundings_drawn() == 10,
+                    plan.front(P) == front && plan.busy(P) && plan.swaps() == 0;
+  plan.start(P);
+  const Frames rest = frames();
+  check(back && rest.writes == "P1' | P2' | " && rest.within && rest.shown == std::vector<int>({10, 10}) &&
+            plan.swaps() == 1 && plan.front(P) == 1 - front && !plan.busy(P) && plan.writes(P) == writes + 3,
         "6d: positions above the budget are written into the second set over frames while the first is drawn; a "
         "start while the upload runs does not restart it; then the sets swap");
 
-  /* colours below the budget, after the first upload: whole in one frame */
-  plan.start(rhi::SoundingsPlan::kColours);
-  uploads = plan.frame();
-  check(uploads.size() == 3 && uploads[0].set == plan.front(rhi::SoundingsPlan::kColours) && !plan.waiting(),
-        "6d: a stream below the budget is written whole within one frame, into the drawn set");
+  /* the colours of all chunks, below the budget: whole in one frame */
+  const Frames whole = upload(C, nullptr);
+  check(whole.writes == "C0 C1 C2 | " && plan.swaps() == 1,
+        "6d: a stream below the budget is written whole within one frame, into the drawn set (" + whole.writes + ")");
 
-  /* the index lists: chunk by chunk, whatever their size (an empty chunk
-     costs nothing) */
-  plan.set_list_bytes({40, 200, 0});
-  plan.start(rhi::SoundingsPlan::kLists);
-  uploads = plan.frame();
-  const bool first_lists = uploads.size() == 1 && uploads[0].chunk == 0 && !plan.held(rhi::SoundingsPlan::kLists, 1);
-  uploads = plan.frame();
-  check(first_lists && uploads.size() == 2 && uploads[0].bytes == 200 && uploads[1].bytes == 0 && !plan.waiting() &&
-            plan.held(rhi::SoundingsPlan::kLists, 2) && plan.lines(rhi::SoundingsPlan::kLists, 1),
-        "6d: the index lists go chunk by chunk, a chunk above the budget alone in its frame (an empty one beside it)");
+  /* an edit: only the chunks whose data are others than before, whole into
+     the drawn set; a read that found nothing else starts no upload */
+  const std::vector<unsigned char> middle = {0, 1, 0}, ends = {1, 0, 1}, none = {0, 0, 0};
+  const Frames edit = upload(C, &middle);
+  const Frames unchanged = upload(C, &none);
+  check(edit.writes == "C1 | " && unchanged.writes.empty() && plan.frame().empty() && plan.swaps() == 1,
+        "edits: a change of one chunk writes that chunk into the drawn set (" + edit.writes +
+            "), a read that found no change writes nothing");
+
+  /* The two sets apart: chunk 1's positions go into the drawn (second) set
+     alone; then those of chunks 0 and 2 change, together above the budget
+     (84 bytes of 76): the other set gets chunk 1 too, which it lacks since;
+     a further change of chunks 0 and 2 then writes only those */
+  const Frames into_drawn = upload(P, &middle);
+  const int swaps = plan.swaps();
+  const Frames all_lacking = upload(P, &ends);
+  const Frames two_lacking = upload(P, &ends);
+  check(into_drawn.writes == "P1' | " && swaps == 1 && all_lacking.writes == "P0 | P1 | P2 | " &&
+            two_lacking.writes == "P0' | P2' | " && all_lacking.within && two_lacking.within && plan.swaps() == 3 &&
+            two_lacking.shown == std::vector<int>({10, 10}),
+        "edits: a second set of buffers gets all that it lacks before it is drawn, also a chunk that was written into "
+        "the other set alone since (" + into_drawn.writes + "then " + all_lacking.writes + "), and no more (" +
+            two_lacking.writes + ")");
+
+  /* the index lists: chunk by chunk, whatever their size (a chunk without
+     lines costs nothing) */
+  plan.reset(10, 4, 30);
+  plan.set_joined(0, true);
+  plan.set_joined(2, true);
+  plan.change(PC);
+  const Frames lists = upload(L, nullptr);
+  check(lists.writes == "L0 L1 | L2 | " && lists.within && plan.held(L, 1) && plan.held(L, 2) && !plan.held(PC, 0),
+        "6d: the index lists go chunk by chunk, a chunk above the budget alone in its frame (an empty one beside "
+        "it: " + lists.writes + ")");
+
+  /* the lines wide (the colours per pair), an edit in chunk 1, which gets
+     its first pair, and the lines thin again: each stream gets what its
+     buffers lack, once */
+  plan.start(PC);
+  const Frames wide = frames();
+  plan.set_joined(1, true);
+  plan.change(L, &middle);
+  const Frames wide_edit = upload(PC, &middle);
+  plan.start(L);
+  const Frames thin = frames();
+  plan.start(PC);
+  plan.start(L);
+  check(wide.writes == "Q0 Q1 Q2 | " && wide_edit.writes == "Q1 | " && thin.writes == "L1 | " && !plan.waiting() &&
+            plan.bytes(L, 1) == 32,
+        "edits: the index lists and the colours per pair each get what their own buffers lack across a change of the "
+        "line width (wide " + wide.writes + "an edit " + wide_edit.writes + "thin again " + thin.writes + ")");
 }
 
 /* the frame driver of the 3D soundings view on the core: the decorations,
    the pairs of the profile lines against the LINES command of a fill with
    the profile mode set (fill_reference; the frame's own fill records the
    drawing with the mode hidden from the core, 7b) in the three profile
-   modes, the lists made local to chunks and the colours per pair, the
-   camera in every frame, and nothing read without soundings */
+   modes, the camera in every frame, and nothing read without soundings */
 void model_soundings_frame() {
   make_sdg(30, 40, 7);
   check(open_sdg(), "6d: the soundings handed over (a soundings window with a QRhi view)");
@@ -8174,7 +8269,7 @@ void model_soundings_frame() {
     fill_reference(&reference.b);
     std::vector<float> xyz;
     std::vector<uint32_t> black, red;
-    const bool read = frame.positions(input.count, &xyz) && frame.pairs(input.count, &black, &red);
+    const bool read = read_positions(input.count, &xyz) && read_pairs(input.count, &black, &red);
     const std::vector<BatchPair> from_batch = batch_pairs(reference.b, xyz);
     const std::vector<BatchPair> from_lists = list_pairs(black, red);
     /* the decorations: the reference's commands, the profile lines a slot without vertices */
@@ -8197,69 +8292,6 @@ void model_soundings_frame() {
   check(modes, "6d: the pairs of the profile lines (black+red: " + counts +
                    "in the None, Good and All modes) equal the LINES command of a fill with the mode set, pairs and "
                    "colours, with the mode read from mbvq_c_soundings_state(); the decorations leave out its vertices");
-
-  /* the lists made local to chunks of 7 and of 11 soundings, and the colours
-     per pair (every 7th sounding is flagged: with chunks of 7 every pair
-     across chunks is red, with chunks of 11 black ones cross too) */
-  {
-    rhi::SoundingsInput input;
-    frame.begin(false, 400, 300, &input);
-    bool local = true, coloured = true, inner = true;
-    int across[2] = {0, 0};
-    for (const int size : {7, 11}) {
-      std::vector<uint32_t> black, red;
-      frame.pairs(input.count, &black, &red);
-      const std::vector<uint32_t> black_global = black, red_global = red;
-      rhi::SoundingsPlan plan;
-      plan.reset(input.count, size);
-      std::vector<size_t> black_range, red_range;
-      rhi::split_pairs(plan, &black, &black_range);
-      rhi::split_pairs(plan, &red, &red_range);
-      std::vector<unsigned char> colours;
-      rhi::pair_colours(plan, black, black_range, red, red_range, &colours);
-      local = local && black_range.size() == static_cast<size_t>(plan.chunks()) + 1 &&
-              black_range.back() == black.size();
-      for (int c = 0; c < plan.chunks() && local; c++)
-        for (const auto &[list, global, range] :
-             {std::tie(black, black_global, black_range), std::tie(red, red_global, red_range)})
-          for (size_t k = range[static_cast<size_t>(c)]; k < range[static_cast<size_t>(c) + 1]; k++)
-            local = local && list[k] + static_cast<uint32_t>(plan.first(c)) == global[k] &&
-                    list[k] <= static_cast<uint32_t>(plan.points(c)) &&
-                    (k % 2 == 1 || global[k] / static_cast<uint32_t>(size) == static_cast<uint32_t>(c));
-      /* each pair (i, i + 1): black, red or none, as the lists say */
-      coloured = coloured && colours.size() == 4 * static_cast<size_t>(input.count - 1);
-      std::vector<int> kind(static_cast<size_t>(std::max(0, input.count - 1)), 0);
-      for (size_t k = 0; k + 1 < black_global.size(); k += 2)
-        kind[black_global[k]] = 1;
-      for (size_t k = 0; k + 1 < red_global.size(); k += 2)
-        kind[red_global[k]] = 2;
-      for (size_t i = 0; i < kind.size() && coloured; i++) {
-        const unsigned char *rgba = &colours[4 * i];
-        coloured = kind[i] == 0   ? rgba[3] == 0
-                   : kind[i] == 1 ? rgba[0] == 0 && rgba[3] == 255
-                                  : rgba[0] == 255 && rgba[1] == 0 && rgba[3] == 255;
-      }
-      /* a chunk's pair into the next chunk is the last of its list, left out
-         by the inner count, black and red */
-      for (int c = 0; c + 1 < plan.chunks(); c++) {
-        const int last = kind[static_cast<size_t>(plan.first(c) + plan.points(c) - 1)];
-        const auto leaves_out = [&](const std::vector<uint32_t> &list, const std::vector<size_t> &range, int colour) {
-          const size_t n = rhi::pair_entries(range, c);
-          const size_t in = rhi::inner_pair_entries(plan, list, range, c);
-          across[colour - 1] += last == colour;
-          return in == (last == colour ? n - 2 : n);
-        };
-        const bool black_ok = leaves_out(black, black_range, 1);
-        const bool red_ok = leaves_out(red, red_range, 2);
-        inner = inner && black_ok && red_ok;
-      }
-    }
-    check(local && coloured && inner && across[0] > 0 && across[1] > 0,
-          "6d: the lists made local to chunks of 7 and of 11 soundings keep every pair in its chunk's positions; the "
-          "colours per pair equal the two lists (black, red, none); a pair across chunks (" +
-              std::to_string(across[0]) + " black, " + std::to_string(across[1]) +
-              " red) is the one the inner count leaves out");
-  }
 
   /* mb3dsoundings_reset() leaves left and right swapped and raises every
      mark: the next frame fills, which sets them (mb3dsoundings_plot), with or
@@ -8312,16 +8344,16 @@ void model_soundings_frame() {
   mb3dsoundings_end(0, &error);
 }
 
-/* 7e1: a chunk's index lists in one buffer, its black pairs, then its red
-   ones: how many entries it holds (chunk_list_entries), the copy into the
-   buffer's array (chunk_lists) and where a chunk of one part already lies
-   in one piece, which the staging path writes without a copy
-   (chunk_list_piece). On the pairs of the All mode made local to chunks of
-   7 and of 11 (as model_soundings_frame), and on lists made by hand: a
-   chunk without pairs, one with only red and one with only black pairs,
-   chunks outside the ranges, ranges of unequal size and empty lists. An
-   out filled with a sentinel shows what is written; a piece's entries are
-   read only through the pointer expected. */
+/* 7e1: the profile lines of a chunk from the kinds of its pairs
+   (mbvq_c_soundings_pairs): how many are black and how many red
+   (count_pairs), the index list, which holds the black pairs, then the red
+   ones, then zeros up to the room for all pairs (pair_list), and the
+   colours per pair (pair_colours). On the pairs of the All mode, compared
+   with the rule of the lines applied to the soundings here, in chunks of 7
+   and of 11 (every 7th sounding is flagged: with chunks of 7 every pair
+   across chunks is red, with chunks of 11 black ones cross too), and on
+   kinds made by hand: no pair, none of a colour, one colour alone, both. A
+   sentinel behind each output shows that nothing else is written. */
 void model_chunk_lists() {
   make_sdg(30, 40, 7);
   const bool opened = open_sdg();
@@ -8329,147 +8361,494 @@ void model_chunk_lists() {
   sdg_view(MBS_VIEW_COLOR_FLAG, true, MBS_VIEW_PROFILES_ALL, true);
   const int count = static_cast<int>(sdg_storage.size());
   const uint32_t kSentinel = 0xa5a5a5a5u;
-  /* chunk c of lists made local against the three functions: its entries
-     (none where held is false: outside the ranges, ranges of unequal size),
-     out as the black part, then the red part, the sentinel behind them, and
-     the piece: the part where it lies for a chunk of one part (its entries
-     equal to out's), none for a chunk of both parts or none */
-  const auto chunk_right = [&](const std::vector<uint32_t> &black, const std::vector<size_t> &black_range,
-                               const std::vector<uint32_t> &red, const std::vector<size_t> &red_range, int c,
-                               bool held, std::vector<uint32_t> *out, int *pieces) {
-    const size_t nb = held ? rhi::pair_entries(black_range, c) : 0;
-    const size_t nr = held ? rhi::pair_entries(red_range, c) : 0;
-    const size_t n = rhi::chunk_list_entries(black_range, red_range, c);
-    out->assign(nb + nr + 2, kSentinel);
-    rhi::chunk_lists(black, black_range, red, red_range, c, out->data());
-    bool right = n == nb + nr && (*out)[nb + nr] == kSentinel && (*out)[nb + nr + 1] == kSentinel;
-    for (size_t k = 0; right && k < nb; k++)
-      right = (*out)[k] == black[black_range[static_cast<size_t>(c)] + k];
-    for (size_t k = 0; right && k < nr; k++)
-      right = (*out)[nb + k] == red[red_range[static_cast<size_t>(c)] + k];
-    const uint32_t *piece = rhi::chunk_list_piece(black, black_range, red, red_range, c);
-    const uint32_t *expected = (nb > 0) == (nr > 0) ? nullptr
-                               : nb > 0             ? black.data() + black_range[static_cast<size_t>(c)]
-                                                    : red.data() + red_range[static_cast<size_t>(c)];
-    right = right && piece == expected;
-    if (right && piece != nullptr) {
-      (*pieces)++;
-      right = std::equal(out->begin(), out->begin() + static_cast<std::ptrdiff_t>(nb + nr), piece);
+  /* the lines of n pairs, each entry and each colour as its kind says */
+  const auto lines_right = [&](const std::vector<unsigned char> &kinds) {
+    const size_t n = kinds.size();
+    std::vector<uint32_t> entries[2];
+    std::vector<unsigned char> colours;
+    for (size_t i = 0; i < n; i++) {
+      const bool red = kinds[i] == MBVQ_SDG_PAIR_RED, black = kinds[i] == MBVQ_SDG_PAIR_BLACK;
+      for (const size_t k : {i, i + 1})
+        if (red || black)
+          entries[red ? 1 : 0].push_back(static_cast<uint32_t>(k));
+      for (const int value : {red ? 255 : 0, 0, 0, red || black ? 255 : 0})
+        colours.push_back(static_cast<unsigned char>(value));
     }
-    return right;
+    const rhi::PairCounts counts = rhi::count_pairs(kinds.data(), static_cast<int>(n));
+    std::vector<uint32_t> list = entries[0];
+    list.insert(list.end(), entries[1].begin(), entries[1].end());
+    list.resize(2 * n, 0);
+    list.push_back(kSentinel);
+    std::vector<uint32_t> list_out(2 * n + 1, kSentinel);
+    rhi::pair_list(kinds.data(), static_cast<int>(n), counts, list_out.data());
+    colours.push_back(0xa5);
+    std::vector<unsigned char> colours_out(4 * n + 1, 0xa5);
+    rhi::pair_colours(kinds.data(), static_cast<int>(n), colours_out.data());
+    return 2 * static_cast<size_t>(counts.black) == entries[0].size() &&
+           2 * static_cast<size_t>(counts.red) == entries[1].size() && list_out == list && colours_out == colours;
   };
 
-  /* the pairs of the All mode made local to chunks of 7 and of 11: every
-     chunk right, every pair back once in its colour, a pair into the next
-     chunk the last of its colour's part, which the inner count leaves out
-     (and none left out without one) */
   bool real = opened;
-  int pairs[2] = {0, 0}, across[2] = {0, 0}, pieces = 0;
+  int pairs[3] = {0, 0, 0}, across[3] = {0, 0, 0};
   std::vector<int> chunks;
-  rhi::SoundingsFrame frame;
   for (const int size : {7, 11}) {
-    std::vector<uint32_t> black, red;
-    real = real && frame.pairs(count, &black, &red) && !black.empty() && !red.empty();
-    const std::vector<uint32_t> global[2] = {black, red};
     rhi::SoundingsPlan plan;
     plan.reset(count, size);
-    std::vector<size_t> black_range, red_range;
-    rhi::split_pairs(plan, &black, &black_range);
-    rhi::split_pairs(plan, &red, &red_range);
-    std::vector<int> back[2] = {std::vector<int>(static_cast<size_t>(count), 0),
-                                std::vector<int>(static_cast<size_t>(count), 0)};
-    for (int c = 0; c < plan.chunks() && real; c++) {
-      std::vector<uint32_t> out;
-      real = chunk_right(black, black_range, red, red_range, c, true, &out, &pieces);
-      const size_t part_entries[2] = {rhi::pair_entries(black_range, c), rhi::pair_entries(red_range, c)};
-      const size_t inner[2] = {rhi::inner_pair_entries(plan, black, black_range, c),
-                               rhi::inner_pair_entries(plan, red, red_range, c)};
-      const uint32_t points = static_cast<uint32_t>(plan.points(c));
-      size_t from = 0;
-      for (int part = 0; part < 2 && real; part++) {
-        const size_t end = from + part_entries[part];
-        for (size_t k = from; k + 1 < end; k += 2) {
-          const size_t first = static_cast<size_t>(out[k]) + static_cast<size_t>(plan.first(c));
-          if (first < back[part].size())
-            back[part][first]++;
-          if (out[k + 1] >= points) {
-            across[part]++;
-            real = real && k + 2 == end && inner[part] + 2 == part_entries[part];
-          }
-        }
-        if (part_entries[part] >= 2 && out[end - 1] < points)
-          real = real && inner[part] == part_entries[part];
-        from = end;
+    std::vector<unsigned char> kinds, changed;
+    real = real && rhi::SoundingsFrame().pairs(count, size, 0, &kinds, &changed) == count &&
+           kinds.size() == static_cast<size_t>(count) && changed.size() == static_cast<size_t>(plan.chunks());
+    std::fill(pairs, pairs + 3, 0);
+    for (int i = 0; i < count && real; i++) {
+      int kind = MBVQ_SDG_PAIR_NONE;
+      if (i + 1 < count) {
+        const struct mb3dsoundings_sounding_struct &a = sdg_storage[static_cast<size_t>(i)];
+        const struct mb3dsoundings_sounding_struct &b = sdg_storage[static_cast<size_t>(i) + 1];
+        if (a.ifile == b.ifile && a.iping == b.iping && a.iprofile == b.iprofile)
+          kind = mb_beam_ok(a.beamflag) && mb_beam_ok(b.beamflag) ? MBVQ_SDG_PAIR_BLACK : MBVQ_SDG_PAIR_RED;
       }
+      real = kinds[static_cast<size_t>(i)] == kind;
+      pairs[kind]++;
+      across[kind] += i % size == size - 1 ? 1 : 0;
     }
+    for (int c = 0; c < plan.chunks() && real; c++)
+      real = lines_right(std::vector<unsigned char>(kinds.begin() + plan.first(c),
+                                                    kinds.begin() + plan.first(c) + plan.pairs(c)));
     chunks.push_back(plan.chunks());
-    for (int part = 0; part < 2; part++) {
-      int expected = 0, returned = 0;
-      for (size_t k = 0; k + 1 < global[part].size(); k += 2) {
-        real = real && global[part][k] < back[part].size() && back[part][global[part][k]] == 1;
-        expected++;
-      }
-      for (const int times : back[part])
-        returned += times;
-      real = real && returned == expected && (pairs[part] == 0 || pairs[part] == expected);
-      pairs[part] = expected;
-    }
   }
 
-  /* by hand, four chunks: 0 with black and red pairs, 1 without pairs, 2
-     with only red pairs, 3 with only black ones; chunks -1, 4 and 5 outside
-     the ranges; ranges of unequal size (either one shorter); empty lists of
-     two chunks: no entries, out unchanged and no piece where none are held */
   bool hand = true;
-  int cases = 0, hand_pieces = 0;
-  {
-    const std::vector<uint32_t> black = {0, 1, 2, 3, 1, 2, 4, 5};
-    const std::vector<size_t> black_range = {0, 4, 4, 4, 8};
-    const std::vector<uint32_t> red = {3, 4, 0, 1, 5, 6};
-    const std::vector<size_t> red_range = {0, 2, 2, 6, 6};
-    const std::vector<uint32_t> expected[4] = {{0, 1, 2, 3, 3, 4}, {}, {0, 1, 5, 6}, {1, 2, 4, 5}};
-    for (int c = 0; c < 4; c++) {
-      std::vector<uint32_t> out;
-      hand = hand && chunk_right(black, black_range, red, red_range, c, true, &out, &hand_pieces) &&
-             out.size() == expected[c].size() + 2 && std::equal(expected[c].begin(), expected[c].end(), out.begin());
-      cases++;
-    }
-    for (const int c : {-1, 4, 5}) {
-      std::vector<uint32_t> out;
-      hand = hand && chunk_right(black, black_range, red, red_range, c, false, &out, &hand_pieces);
-      cases++;
-    }
-    const std::vector<size_t> shorter = {0, 2, 2, 6};
-    for (int c = -1; c <= 4; c++) {
-      std::vector<uint32_t> out;
-      hand = hand && chunk_right(black, black_range, red, shorter, c, false, &out, &hand_pieces) &&
-             chunk_right(black, shorter, red, red_range, c, false, &out, &hand_pieces);
-      cases += 2;
-    }
-  }
-  {
-    const std::vector<uint32_t> none;
-    const std::vector<size_t> zero = {0, 0, 0};
-    for (int c = 0; c < 2; c++) {
-      std::vector<uint32_t> out;
-      hand = hand && chunk_right(none, zero, none, zero, c, true, &out, &hand_pieces);
-      cases++;
-    }
-  }
-  check(real && across[0] > 0 && across[1] > 0 && hand && hand_pieces == 2,
-        "7e1: a chunk's index lists in one buffer: on the " + std::to_string(pairs[0]) + " black and " +
-            std::to_string(pairs[1]) + " red pairs of the All mode made local to chunks of 7 and of 11 " +
-            list(chunks) + ", each chunk holds its black and red entries (chunk_list_entries), "
-            "copied black part first, then the red part, nothing behind them (chunk_lists); every pair comes back "
-            "once in its colour; a pair across chunks (" + std::to_string(across[0]) + " black, " +
-            std::to_string(across[1]) + " red) is the last of its colour's part, which the inner count leaves out; "
-            "no piece for a chunk of both parts or none (" + std::to_string(pieces) + " pieces); by hand (" +
-            std::to_string(cases) + " cases) a chunk without pairs, one with only red and one with only black "
-            "pairs (" + std::to_string(hand_pieces) + " pieces, each where its part lies and equal to the copy), "
-            "chunks outside the ranges, ranges of unequal size and empty lists: no entries, nothing written, no "
-            "piece");
+  const std::vector<std::vector<unsigned char>> cases = {{}, {0, 0, 0}, {1, 1}, {2, 2, 2}, {2, 1, 0, 1, 2, 0}};
+  for (const std::vector<unsigned char> &kinds : cases)
+    hand = hand && lines_right(kinds);
+  check(real && pairs[MBVQ_SDG_PAIR_BLACK] > 0 && pairs[MBVQ_SDG_PAIR_RED] > 0 && across[MBVQ_SDG_PAIR_BLACK] > 0 &&
+            across[MBVQ_SDG_PAIR_RED] > 0 && hand,
+        "7e1: the profile lines of a chunk from the kinds of its pairs: the " +
+            std::to_string(pairs[MBVQ_SDG_PAIR_BLACK]) + " black and " + std::to_string(pairs[MBVQ_SDG_PAIR_RED]) +
+            " red pairs of the All mode are those of the rule applied to the soundings; in chunks of 7 and of 11 " +
+            list(chunks) + " each chunk's index list holds its black pairs, then its red ones, then zeros up to the "
+            "room for all its pairs, and its colours per pair are black, red or none as the kinds say (" +
+            std::to_string(across[MBVQ_SDG_PAIR_BLACK]) + " black and " + std::to_string(across[MBVQ_SDG_PAIR_RED]) +
+            " red pairs reach into the next chunk); and so by hand for " + std::to_string(cases.size()) +
+            " chunks: without a pair, with none of a colour, with one colour alone and with both");
   int error = MB_ERROR_NO_ERROR;
   mb3dsoundings_end(0, &error);
+}
+
+/* A reader of the soundings (SoundingsFrame) that keeps the colours and the
+   pairs of the profile lines, as the renderer does, reads after an edit only
+   the parts of the array around the soundings touched, and then holds what a
+   whole read gives. 39,840 soundings (160 pings of 249 beams) in chunks of
+   20,000, read in parts of 8192, 8192 and the rest of a chunk; the core knows
+   of every 256 soundings in a row whether an edit touched them
+   (mb3dsoundings_getversion), and a pair belongs to its sounding and the
+   next, also where a part or a chunk ends within a ping. Every kind of edit,
+   of the core and of the Qt window, in the view of the flag colours; edits
+   that follow one another or another change before the next read; then the
+   other colour modes and view switches. All is read after a change that is
+   no edit, and after an edit in the two colour modes that stretch over the
+   soundings shown. The chunks named as changed are those that hold another
+   value than before. */
+void model_soundings_edits() {
+  const int beams = 249, chunk = 20000, block = 256, part = 8192, W = 1200, H = 900;
+  make_sdg(160, beams, 23);
+  const bool opened = open_sdg();
+  const int count = static_cast<int>(sdg_storage.size());
+  int error = MB_ERROR_NO_ERROR;
+  mbvq_c_soundings_resize(W, H);
+  sdg_camera(90.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+  sdg_view(MBS_VIEW_COLOR_FLAG, true, MBS_VIEW_PROFILES_ALL, false);
+  const rhi::SoundingsFrame frame;
+  const auto colour_mark = [&] {
+    uint64_t position = 0, colour = 0, mask = 0;
+    mb3dsoundings_getmarks(0, &position, &colour, &mask, &error);
+    return colour;
+  };
+  /* what the reader holds, and the colour mark it was read at */
+  std::vector<unsigned char> rgba, kinds;
+  uint64_t mark = colour_mark();
+  {
+    std::vector<unsigned char> changed;
+    frame.colours(count, chunk, 0, &rgba, &changed);
+    frame.pairs(count, chunk, 0, &kinds, &changed);
+  }
+
+  enum Reads { kTouched, kAll, kNone };
+  std::vector<int> index;
+  std::vector<char> from, to;
+  std::string wrong, reads_text;
+  int steps = 0, single = 0;
+  /* a change of the program's, the reads after it against whole reads, the
+     number of soundings they read (those of the parts that hold a block of
+     256 with a sounding touched, all or none) and the chunks they name */
+  const auto step = [&](const char *name, Reads reads, const std::function<void()> &change) {
+    std::vector<char> flags(static_cast<size_t>(count));
+    mbvq_c_soundings_flags(0, count, flags.data());
+    change();
+    index.clear();
+    from.clear();
+    to.clear();
+    std::vector<char> touched(static_cast<size_t>((count - 1) / block) + 1, 0);
+    for (int i = 0; i < count; i++)
+      if (sdg_storage[static_cast<size_t>(i)].beamflag != flags[static_cast<size_t>(i)]) {
+        touched[static_cast<size_t>(i / block)] = 1;
+        index.push_back(i);
+        from.push_back(flags[static_cast<size_t>(i)]);
+        to.push_back(sdg_storage[static_cast<size_t>(i)].beamflag);
+      }
+    /* the colours, then the pairs, whose parts reach one sounding further */
+    std::vector<unsigned char> *const held[2] = {&rgba, &kinds};
+    bool right = reads != kTouched || !index.empty();
+    std::string text;
+    for (int k = 0; k < 2; k++) {
+      int expected = 0;
+      for (int first = 0; first < count;) {
+        const int n = std::min({part, chunk - first % chunk, count - first});
+        bool any = reads == kAll;
+        for (int b = first / block; reads == kTouched && b <= std::min(first + n - 1 + k, count - 1) / block; b++)
+          any = any || touched[static_cast<size_t>(b)] != 0;
+        expected += any ? n : 0;
+        first += n;
+      }
+      const std::vector<unsigned char> before = *held[k];
+      std::vector<unsigned char> whole, changed, unused;
+      const int read = k == 0 ? frame.colours(count, chunk, mark, held[k], &changed)
+                              : frame.pairs(count, chunk, mark, held[k], &changed);
+      const int all = k == 0 ? frame.colours(count, count, 0, &whole, &unused)
+                             : frame.pairs(count, count, 0, &whole, &unused);
+      const size_t chunk_bytes = whole.size() / static_cast<size_t>(count) * chunk;
+      int chunks_changed = 0;
+      for (size_t c = 0; right && c < changed.size(); c++) {
+        const size_t begin = c * chunk_bytes, bytes = std::min(chunk_bytes, whole.size() - begin);
+        const bool differs = std::memcmp(&before[begin], &whole[begin], bytes) != 0;
+        right = (changed[c] != 0) == differs;
+        chunks_changed += differs ? 1 : 0;
+      }
+      single += chunks_changed == 1 ? 1 : 0;
+      right = right && all == count && changed.size() == 2 && *held[k] == whole && read == expected;
+      text += (k == 0 ? " " : "/") + std::to_string(read);
+    }
+    mark = colour_mark();
+    steps++;
+    if (!right)
+      wrong += std::string(wrong.empty() ? "" : ", ") + name;
+    if (steps <= 3)
+      reads_text += std::string(steps > 1 ? ", " : "") + name + text;
+  };
+
+  /* the edits at the places of good soundings of ping 80, beam 120, and of
+     ping 20, beam 60, away from a flagged one */
+  const size_t here = 80 * beams + 120, there = 20 * beams + 60;
+  mb3dsoundings_screen_positions(0, &error);
+  const int x = sdg_storage[here].winx, y = sdg_storage[here].winy;
+  const int far_x = sdg_storage[there].winx, far_y = sdg_storage[there].winy;
+  const auto edit_at = [&](int mode, int at_x, int at_y) {
+    mb3dsoundings.edit_mode = mode;
+    if (mode == MBS_EDIT_ERASE || mode == MBS_EDIT_RESTORE)
+      mb3dsoundings_eraserestore(at_x, at_y);
+    else
+      mb3dsoundings_pick(at_x, at_y);
+  };
+  const auto all_changed = [&] { mb3dsoundings_colors_changed(0, &error); };
+  step("Erase", kTouched, [&] { edit_at(MBS_EDIT_ERASE, x, y); });
+  step("Restore", kTouched, [&] { edit_at(MBS_EDIT_RESTORE, x, y); });
+  step("Toggle", kTouched, [&] { edit_at(MBS_EDIT_TOGGLE, x, y); });
+  step("Pick", kTouched, [&] { edit_at(MBS_EDIT_PICK, far_x, far_y); });
+  step("Bad Ping", kTouched, [&] { mb3dsoundings_bad_ping(); });
+  step("Good Ping", kTouched, [&] { mb3dsoundings_good_ping(); });
+  step("Left Ping", kTouched, [&] { mb3dsoundings_left_ping(); });
+  step("Right Ping", kTouched, [&] { mb3dsoundings_right_ping(); });
+  step("Zero Ping", kTouched, [&] { mb3dsoundings_zero_ping(); });
+  step("Grab", kTouched, [&] {
+    mb3dsoundings.edit_mode = MBS_EDIT_GRAB;
+    mb3dsoundings_grab(x - 40, y - 40, MBS_EDIT_GRAB_START);
+    mb3dsoundings_grab(x + 40, y + 40, MBS_EDIT_GRAB_MOVE);
+    mb3dsoundings_grab(x + 40, y + 40, MBS_EDIT_GRAB_END);
+  });
+  step("Lasso", kTouched, [&] {
+    /* rows from the top there */
+    const int lx[4] = {far_x - 60, far_x + 60, far_x + 60, far_x - 60};
+    const int top = H - 1 - far_y, ly[4] = {top - 60, top - 60, top + 60, top + 60};
+    mbvq_c_soundings_lasso(lx, ly, 4);
+  });
+  /* the flags of the step before set back, as the window's undo and redo do */
+  const auto take_back = [&] {
+    mbvq_c_soundings_setflags(index.data(), to.data(), from.data(), static_cast<int>(index.size()));
+  };
+  step("Undo", kTouched, take_back);
+  step("Redo", kTouched, take_back);
+  /* the first sounding of a part and that of a chunk, each with the sounding
+     before it in one ping, so that a pair of the part or chunk before
+     changes */
+  const auto flip = [&](int i) {
+    const char flag = sdg_storage[static_cast<size_t>(i)].beamflag;
+    const char other = mb_beam_ok(flag) ? static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL)
+                                        : static_cast<char>(MB_FLAG_NONE);
+    mbvq_c_soundings_setflags(&i, &flag, &other, 1);
+  };
+  for (const int i : {part, chunk}) {
+    step("a part's first sounding", kTouched, [&] { flip(i); });
+    step("a part's first sounding back", kTouched, [&] { flip(i); });
+  }
+  step("Flag View", kTouched, [&] { mb3dsoundings_flag_view(); });
+  step("Unflag View", kTouched, [&] { mb3dsoundings_unflag_view(); });
+  const int edits = steps;
+  step("two edits before a read", kTouched, [&] {
+    edit_at(MBS_EDIT_ERASE, x, y);
+    edit_at(MBS_EDIT_PICK, far_x, far_y);
+  });
+  step("an edit after a change of all colours", kAll, [&] {
+    all_changed();
+    edit_at(MBS_EDIT_RESTORE, x, y);
+  });
+  step("a change of all colours after an edit", kAll, [&] {
+    edit_at(MBS_EDIT_ERASE, x, y);
+    all_changed();
+  });
+  step("an edit after both", kTouched, [&] { edit_at(MBS_EDIT_RESTORE, x, y); });
+  step("flagged soundings hidden", kAll, [&] { mb3dsoundings_setviewtoggle(MBS_VIEWTOGGLE_FLAGGED, false); });
+  step("an edit with them hidden", kTouched, [&] { edit_at(MBS_EDIT_ERASE, x, y); });
+  step("the topography colours", kAll, [&] { mb3dsoundings_setcolor(MBS_VIEW_COLOR_TOPO); });
+  step("an edit in them", kTouched, [&] { edit_at(MBS_EDIT_RESTORE, x, y); });
+  step("the depth colours", kAll, [&] { mb3dsoundings_setcolor(MBS_VIEW_COLOR_SOUNDING); });
+  step("an edit in them, which can change the range", kAll, [&] { edit_at(MBS_EDIT_ERASE, x, y); });
+  step("the amplitude colours", kAll, [&] { mb3dsoundings_setcolor(MBS_VIEW_COLOR_AMP); });
+  step("an edit in them, which can change the range of the amplitudes", kAll,
+       [&] { edit_at(MBS_EDIT_RESTORE, x, y); });
+  step("the flag colours again", kAll, [&] { mb3dsoundings_setcolor(MBS_VIEW_COLOR_FLAG); });
+  step("an edit in them again", kTouched, [&] { edit_at(MBS_EDIT_ERASE, x, y); });
+  step("another exaggeration", kNone, [&] {
+    mb3dsoundings.exaggeration = 2.0f;
+    mb3dsoundings_scalez(0, &error);
+  });
+  step("the soundings handed over again", kAll, [&] {
+    open_sdg();
+    mb3dsoundings.view_color = MBS_VIEW_COLOR_FLAG;
+    mb3dsoundings.view_profiles = MBS_VIEW_PROFILES_ALL;
+  });
+  check(opened && wrong.empty() && steps == edits + 16 && single > 0,
+        "edits: after each of " + std::to_string(edits) + " edits of every kind a reader that keeps the colours and "
+        "the profile pairs of 39,840 soundings reads the parts around those touched (soundings read: " + reads_text +
+            ", ...) and holds what a whole read gives, the chunks with another value named, also after two edits at "
+            "once and in the topography colours; all is read after another change, before or after an edit, and after "
+            "an edit in the depth and amplitude colours (" + std::to_string(steps) + " steps, wrong: " +
+            (wrong.empty() ? std::string("none") : wrong) + ")");
+
+  /* no profile lines: nothing to read, the chunks that had some named once;
+     the lines again: all read */
+  {
+    std::vector<unsigned char> changed[4];
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_NONE);
+    std::vector<unsigned char> none = kinds;
+    const int read_none = frame.pairs(count, chunk, mark, &none, &changed[0]);
+    const bool empty = none.empty();
+    const int read_again = frame.pairs(count, chunk, mark, &none, &changed[1]);
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_ALL);
+    const int read_all = frame.pairs(count, chunk, mark, &none, &changed[2]);
+    const std::vector<unsigned char> both = {1, 1}, neither = {0, 0};
+    /* the positions: always all, the chunks named after another exaggeration */
+    std::vector<float> xyz, all_xyz(3 * static_cast<size_t>(count));
+    frame.positions(count, chunk, &xyz, &changed[3]);
+    const int same = frame.positions(count, chunk, &xyz, &changed[3]);
+    const bool same_named = changed[3] == neither;
+    mb3dsoundings.exaggeration = 3.0f;
+    mb3dsoundings_scalez(0, &error);
+    const int moved = frame.positions(count, chunk, &xyz, &changed[3]);
+    int n = 0;
+    mb3dsoundings_positions(0, count, all_xyz.data(), &n, &error);
+    check(read_none == 0 && empty && changed[0] == both && read_again == 0 && changed[1] == neither &&
+              read_all == count && none == kinds && changed[2] == both && same == count && same_named &&
+              moved == count && changed[3] == both && n == count && xyz == all_xyz,
+          "edits: without profile lines no pair is read (" + std::to_string(read_none) + "), the chunks that had some "
+          "named once; with them again all are (" + std::to_string(read_all) + "); the positions are always read "
+          "whole (" + std::to_string(moved) + "), the chunks with other ones named");
+  }
+
+  /* the same whole reads by one thread and by several */
+  {
+    std::vector<unsigned char> colours[2], pairs[2], unused;
+    std::vector<float> xyz[2];
+    int threads[2] = {0, 0};
+    for (int k = 0; k < 2; k++) {
+      mbvq_qt_fix_cores(k == 0 ? 1 : 8);
+      frame.positions(count, chunk, &xyz[k], &unused);
+      frame.colours(count, chunk, 0, &colours[k], &unused);
+      frame.pairs(count, chunk, 0, &pairs[k], &unused);
+      threads[k] = mbvq_qt_fix_cores(0);
+    }
+    check(threads[0] == 1 && threads[1] == 4 && xyz[0] == xyz[1] && colours[0] == colours[1] && pairs[0] == pairs[1] &&
+              xyz[0].size() == 3 * static_cast<size_t>(count) && pairs[0].size() == static_cast<size_t>(count),
+          "edits: the soundings read by " + std::to_string(threads[1]) + " threads (8 cores) are those read by " +
+              std::to_string(threads[0]));
+  }
+
+  /* another count than the core's, and no soundings: nothing is read */
+  {
+    std::vector<unsigned char> bytes, changed;
+    std::vector<float> xyz;
+    const bool other = frame.positions(count + 1, chunk, &xyz, &changed) == -1 &&
+                       frame.colours(count - 1, chunk, 0, &bytes, &changed) == -1 &&
+                       frame.pairs(count - 1, chunk, 0, &bytes, &changed) == -1;
+    mbvq_c_soundings_dismiss();
+    sdg_data.num_soundings = 0;
+    sdg_data.soundings = nullptr;
+    const bool gone = frame.positions(count, chunk, &xyz, &changed) == -1 &&
+                      frame.colours(count, chunk, 0, &bytes, &changed) == -1 &&
+                      frame.pairs(count, chunk, 0, &bytes, &changed) == -1;
+    check(other && gone && xyz.empty() && bytes.empty(),
+          "edits: a reader asked for another number of soundings than the core has, or after Dismiss, reads nothing");
+  }
+  mb3dsoundings_end(0, &error);
+}
+
+/* the edits the program was told of, in their order (model_soundings_erase) */
+struct ToldEdit {
+  int iping;
+  int ibeam;
+  char flag;
+  bool operator==(const ToldEdit &other) const {
+    return iping == other.iping && ibeam == other.ibeam && flag == other.flag;
+  }
+};
+std::vector<ToldEdit> told_edits;
+void tell_edit(int ifile, int iping, int ibeam, char beamflag, int flush) {
+  (void)ifile;
+  if (flush != MB3DSDG_EDIT_FLUSHPREVIOUS)
+    told_edits.push_back({iping, ibeam, beamflag});
+}
+
+/* The eraser passes over every 64 soundings in a row that lie out of its
+   reach on the screen (mb3dsoundings_eraserestore), which a search over every
+   sounding here does not: 40,089 soundings with every kind of flag, seen from
+   above, aslant and near by with another exaggeration, erased and restored in
+   turn at places 14 and 15 pixels beside the outermost soundings of such a
+   row (the reach is 15) and at places all over the view and beyond it. The
+   same flags, the same calls to the program in their order, the same counts
+   and the same last sounding; the same screen positions by one thread and by
+   several; and a sounding the program put behind those it handed over is
+   found, too. */
+void model_soundings_erase() {
+  const int row = 64, W = 1200, H = 900;
+  int error = MB_ERROR_NO_ERROR;
+  std::vector<int> screen[2];
+  int threads[2] = {0, 0}, places = 0, wrong = 0;
+  int edits[2] = {0, 0};
+  bool opened = true, behind = true;
+  for (int run = 0; run < 2; run++) {
+    make_sdg(161, 249, 5);
+    for (size_t k = 0; k < sdg_storage.size(); k++) {
+      struct mb3dsoundings_sounding_struct &s = sdg_storage[k];
+      if (k % 13 == 0)
+        s.beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MULTIPICK);
+      else if (k % 29 == 0)
+        s.beamflag = static_cast<char>(MB_FLAG_NULL);
+      else if (k % 17 == 0)
+        s.beamflagorg = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_FILTER);
+    }
+    opened = open_sdg() && opened;
+    mb3dsoundings_set_edit_notify(0, &tell_edit, &error);
+    mbvq_c_soundings_resize(W, H);
+    sdg_view(MBS_VIEW_COLOR_FLAG, true, MBS_VIEW_PROFILES_NONE, false);
+    const int count = static_cast<int>(sdg_storage.size());
+    std::mt19937 generator(2026);
+    mbvq_qt_fix_cores(run == 0 ? 1 : 8);
+    for (int view = 0; view < 3; view++) {
+      if (view == 0)
+        sdg_camera(90.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+      else if (view == 1)
+        sdg_camera(35.0f, 125.0f, 1.3f, 0.05f, -0.05f);
+      else {
+        sdg_camera(20.0f, 40.0f, 6.0f, 0.3f, 0.1f);
+        mb3dsoundings.exaggeration = 2.5f;
+        mb3dsoundings_scalez(0, &error);
+      }
+      mb3dsoundings_screen_positions(0, &error);
+      for (const auto &s : sdg_storage) {
+        screen[run].push_back(s.winx);
+        screen[run].push_back(s.winy);
+      }
+
+      std::vector<std::pair<int, int>> at;
+      for (int k = 0; k < 24; k++) {
+        const int first = static_cast<int>(generator() % static_cast<unsigned>((count - 1) / row + 1)) * row;
+        const auto begin = sdg_storage.begin() + first, end = sdg_storage.begin() + std::min(first + row, count);
+        const auto x = std::minmax_element(begin, end, [](const auto &a, const auto &b) { return a.winx < b.winx; });
+        const auto y = std::minmax_element(begin, end, [](const auto &a, const auto &b) { return a.winy < b.winy; });
+        for (const int off : {14, 15}) {
+          at.emplace_back(x.first->winx - off, x.first->winy);
+          at.emplace_back(x.second->winx + off, x.second->winy);
+          at.emplace_back(y.first->winx, y.first->winy - off);
+          at.emplace_back(y.second->winx, y.second->winy + off);
+        }
+      }
+      for (int k = 0; k < 100; k++)
+        at.emplace_back(static_cast<int>(generator() % (W + 60)) - 30, static_cast<int>(generator() % (H + 60)) - 30);
+
+      for (size_t k = 0; k < at.size(); k++) {
+        const bool erase = k % 2 == 0;
+        std::vector<char> flags;
+        std::vector<ToldEdit> told;
+        int last = -1;
+        for (int i = 0; i < count; i++) {
+          const struct mb3dsoundings_sounding_struct &s = sdg_storage[static_cast<size_t>(i)];
+          char flag = s.beamflag;
+          const double dx = at[k].first - s.winx, dy = at[k].second - s.winy;
+          if (std::sqrt(dx * dx + dy * dy) < MBS_ERASE_THRESHOLD) {
+            if (erase && mb_beam_ok(flag))
+              flag = flag != s.beamflagorg ? s.beamflagorg : static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+            else if (!erase && !mb_beam_ok(flag) && !mb_beam_check_flag_null(flag) &&
+                     !mb_beam_check_flag_multipick(flag))
+              flag = static_cast<char>(MB_FLAG_NONE);
+            if (flag != s.beamflag) {
+              told.push_back({s.iping, s.ibeam, flag});
+              last = i;
+            }
+          }
+          flags.push_back(flag);
+        }
+        const int n = static_cast<int>(told.size());
+        const int good = sdg_data.num_soundings_unflagged + (erase ? -n : n);
+        const int bad = sdg_data.num_soundings_flagged + (erase ? n : -n);
+        told_edits.clear();
+        mb3dsoundings.edit_mode = erase ? MBS_EDIT_ERASE : MBS_EDIT_RESTORE;
+        mb3dsoundings.last_sounding_defined = false;
+        mb3dsoundings_eraserestore(at[k].first, at[k].second);
+        std::vector<char> now(static_cast<size_t>(count));
+        mbvq_c_soundings_flags(0, count, now.data());
+        const bool right = now == flags && told_edits == told && sdg_data.num_soundings_unflagged == good &&
+                           sdg_data.num_soundings_flagged == bad &&
+                           mb3dsoundings.last_sounding_defined == (n > 0) &&
+                           (n == 0 || mb3dsoundings.last_sounding_edited == last);
+        wrong += right ? 0 : 1;
+        edits[erase ? 0 : 1] += n;
+        places++;
+      }
+    }
+    threads[run] = mbvq_qt_fix_cores(0);
+
+    /* the last soundings behind those handed over */
+    sdg_data.num_soundings = count - 4 * row;
+    opened = open_sdg() && opened;
+    mb3dsoundings_screen_positions(0, &error);
+    struct mb3dsoundings_sounding_struct &last = sdg_storage.back();
+    last.winx = 3 * W;
+    last.winy = 3 * H;
+    last.beamflag = static_cast<char>(MB_FLAG_NONE);
+    sdg_data.num_soundings = count;
+    mb3dsoundings.edit_mode = MBS_EDIT_ERASE;
+    mb3dsoundings_eraserestore(3 * W, 3 * H);
+    behind = behind && !mb_beam_ok(last.beamflag) && mb3dsoundings.last_sounding_edited == count - 1;
+    mb3dsoundings_end(0, &error);
+  }
+  check(behind, "edits: the eraser finds a sounding behind those the program handed over");
+  check(opened && wrong == 0 && places == 2 * 3 * (24 * 8 + 100) && edits[0] > 1000 && edits[1] > 1000,
+        "edits: the eraser changes what a search over every sounding finds at " + std::to_string(places) +
+            " places, seen from three sides (" + std::to_string(edits[0]) + " soundings erased, " +
+            std::to_string(edits[1]) + " restored): flags, calls to the program, counts and last sounding, " +
+            std::to_string(wrong) + " places wrong");
+  check(threads[0] == 1 && threads[1] == 4 && screen[0].size() == 2 * 3 * sdg_storage.size() &&
+            screen[0] == screen[1],
+        "edits: the screen positions of 40,089 soundings by " + std::to_string(threads[1]) +
+            " threads (8 cores) are those by " + std::to_string(threads[0]) + ", from three sides");
 }
 
 /* the profile view's frame on a map whose profile has no points: it sizes
@@ -8758,7 +9137,7 @@ void model_soundings_decorations() {
       filled ? drawing_against(frame.batch(), frame.decorations(), reference.b, MBS_VIEW_PROFILES_UNFLAGGED)
              : "the fill was refused";
   const bool without_pairs =
-      why.empty() && commands == 0 && frame.pairs(input.count, &black, &red) && black.empty() && red.empty();
+      why.empty() && commands == 0 && read_pairs(input.count, &black, &red) && black.empty() && red.empty();
   if (!why.empty() && difference.empty())
     difference = "Good mode without a pair: " + why;
   check(opened && drawings == 96 && equal == drawings && with_lines == 64 && behind == 2 && patterned == 2 &&
@@ -8820,10 +9199,9 @@ void model_soundings_fill_size() {
    (make_sdg_three_files), whose two file boundaries join soundings that
    differ in their file alone, the first both good, the second with one
    flagged (counted first, so that the check cannot pass for want of
-   them): in the Good and All modes no pair of the lists
-   (mbvq_c_soundings_profile_pairs) joins two files, and the pairs equal
-   the LINES command of a fill with the mode set (fill_reference), pairs
-   and colours */
+   them): in the Good and All modes no pair (mbvq_c_soundings_pairs) joins
+   two files, and the pairs equal the LINES command of a fill with the mode
+   set (fill_reference), pairs and colours */
 void model_profile_files() {
   make_sdg_three_files(4, 25, 7);
   const bool opened = open_sdg();
@@ -8841,7 +9219,7 @@ void model_profile_files() {
     fill_reference(&reference.b);
     std::vector<float> xyz;
     std::vector<uint32_t> black, red;
-    const bool read = frame.positions(input.count, &xyz) && frame.pairs(input.count, &black, &red);
+    const bool read = read_positions(input.count, &xyz) && read_pairs(input.count, &black, &red);
     int across = 0;
     for (const std::vector<uint32_t> *list : {&black, &red})
       for (size_t k = 0; k + 1 < list->size(); k += 2)
@@ -8994,17 +9372,41 @@ void null_soundings() {
   check(reads(P) == 2 && reads(C) == 1 && reads(L) == 1 && writes(P) == 8 && writes(C) == 4 && writes(L) == 4,
         "6d Null: a position mark reads and writes the positions only");
 
-  /* a flag edit: the colour mark, colours and the lists */
+  /* a colour mark: the colours and the pairs of the profile lines are read,
+     and written where they changed (one flag of chunk 0) */
+  const auto counted = [&](int stream) { return static_cast<int>(renderer.stats().sounding_read_counts[stream]); };
   sdg_storage[12].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
   mb3dsoundings_colors_changed(0, &error);
   renderer.render_soundings(200, 150, options, nullptr);
-  check(reads(P) == 2 && reads(C) == 2 && reads(L) == 2 && writes(P) == 8 && writes(C) == 8 && writes(L) == 8,
-        "6d Null: a colour mark (a flag edit) reads and writes the colours and makes the profile lists again");
+  check(reads(P) == 2 && reads(C) == 2 && reads(L) == 2 && counted(C) == 2000 && counted(L) == 2000 &&
+            writes(P) == 8 && writes(C) == 5 && writes(L) == 5,
+        "6d Null: a colour mark reads the colours and the profile pairs again and writes those of the chunk that "
+        "changed");
 
-  /* another profile mode raises no mark: the lists alone */
+  /* an edit, which says what it touched (sounding 130, in chunk 0): the
+     colours and the pairs of that chunk alone are read; an edit without a
+     change of them (the same flag again) writes nothing */
+  sdg_storage[130].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+  mb3dsoundings_edited(130);
+  mb3dsoundings_edits_done();
+  renderer.render_soundings(200, 150, options, nullptr);
+  const std::vector<int> edit_read = {counted(C) - 2000, counted(L) - 2000};
+  const std::vector<int> edit_written = {writes(C) - 5, writes(L) - 5};
+  mb3dsoundings_edited(130);
+  mb3dsoundings_edits_done();
+  renderer.render_soundings(200, 150, options, nullptr);
+  check(reads(P) == 2 && reads(C) == 4 && reads(L) == 4 && edit_read == std::vector<int>({300, 300}) &&
+            edit_written == std::vector<int>({1, 1}) && counted(C) == 2600 && counted(L) == 2600 && writes(P) == 8 &&
+            writes(C) == 6 && writes(L) == 6,
+        "edits Null: a frame after an edit reads the colours and the profile pairs of the chunk around it " +
+            list(edit_read) + " of 1000 and writes that chunk " + list(edit_written) +
+            "; read again without another value nothing is written");
+
+  /* another profile mode raises no mark: the lists alone, in every chunk
+     (each has red pairs, which the Good mode does not show) */
   mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
   renderer.render_soundings(200, 150, options, nullptr);
-  check(reads(P) == 2 && reads(C) == 2 && reads(L) == 3 && writes(L) == 12,
+  check(reads(P) == 2 && reads(C) == 4 && reads(L) == 5 && counted(L) == 3600 && writes(C) == 6 && writes(L) == 10,
         "6d Null: another profile mode makes the lists again, nothing else");
 
   /* new soundings of another count: everything again */
@@ -9012,8 +9414,8 @@ void null_soundings() {
   open_sdg();
   renderer.render_soundings(200, 150, options, nullptr);
   s = renderer.stats();
-  check(s.sounding_allocations == 2 && s.soundings == 500 && s.sounding_chunks == 2 && reads(P) == 3 && reads(C) == 3 &&
-            reads(L) == 4 && s.soundings_shown == 500,
+  check(s.sounding_allocations == 2 && s.soundings == 500 && s.sounding_chunks == 2 && reads(P) == 3 && reads(C) == 5 &&
+            reads(L) == 6 && s.soundings_shown == 500,
         "6d Null: another array (the mask) reallocates and reads everything again");
 
   /* Dismiss: count 0, the mask rose; nothing is read, the copies go */
@@ -9022,7 +9424,7 @@ void null_soundings() {
   sdg_data.soundings = nullptr;
   renderer.render_soundings(200, 150, options, nullptr);
   s = renderer.stats();
-  check(reads(P) == 3 && reads(C) == 3 && reads(L) == 4 && s.soundings == 0 && s.soundings_drawn == 0 &&
+  check(reads(P) == 3 && reads(C) == 5 && reads(L) == 6 && s.soundings == 0 && s.soundings_drawn == 0 &&
             s.sounding_held_bytes == 0,
         "6d Null: after Dismiss nothing is read or drawn, and the soundings' buffers go");
 
@@ -9047,8 +9449,7 @@ void null_soundings() {
     split.pixel_ratio = ratio;
     /* the core's pairs (i, i + 1), black and red */
     std::vector<uint32_t> black, red;
-    rhi::SoundingsFrame reader;
-    reader.pairs(1000, &black, &red);
+    read_pairs(1000, &black, &red);
     /* what chunk c draws: the entries (indices) of its pairs, or its pairs
        (instances), without the pair that reaches into the next chunk (out) */
     const auto chunk_lines = [&](int c, bool out) {
@@ -9162,13 +9563,15 @@ void null_soundings() {
     const std::string positions_text = std::to_string(reads(P) - positions_before) + " reads and " +
                                        std::to_string(renderer.stats().sounding_swaps - swaps_before) + " swaps in " +
                                        std::to_string(position_frames) + " frames";
-    /* the lists: a flag edit while the lists of the one before are written */
+    /* the lists: a flag edit while the lists of the one before, which was in
+       every chunk, are written */
     const int lists_before = reads(L);
-    sdg_storage[100].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+    for (const size_t k : {100, 352, 600, 852})
+      sdg_storage[k].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
     mb3dsoundings_colors_changed(0, &error);
     renderer.render_soundings(200, 150, split, nullptr, 1);
     const bool lists_running = renderer.stats().soundings_waiting;
-    sdg_storage[600].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+    sdg_storage[610].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
     mb3dsoundings_colors_changed(0, &error);
     renderer.render_soundings(200, 150, split, nullptr, 50);
     const int list_frames = renderer.last_frames();
@@ -9178,7 +9581,7 @@ void null_soundings() {
           "6d Null: in the frames a view draws, a mark that rose during its stream's split upload is read after it: "
           "positions " + positions_text + " (2 and 2 for two marks), lists made " +
               std::to_string(reads(L) - lists_before) + " times in " + std::to_string(list_frames) +
-              " frames for two flag edits");
+              " frames for two edits, the first in every chunk");
   }
 
   /* points as quads (forced, as on Direct3D) */
@@ -9214,22 +9617,20 @@ void null_failures() {
   sdg_camera(90.0f, 0.0f, 1.0f, 0.0f, 0.0f);
   sdg_view(MBS_VIEW_COLOR_FLAG, true, MBS_VIEW_PROFILES_ALL, true);
 
-  /* A soundings frame whose buffers cannot be made (fail_buffers, after a
-     flag edit in the Good mode, which takes the sounding's black pairs out
-     of its chunk's index lists, so that they need a buffer of another size;
-     in the All mode a flag edit keeps every chunk's buffer, 7e1) fails at
-     once and holds no GPU bytes, neither the soundings' nor the batch's;
-     the next frame reads every stream once and draws every sounding. The
-     All mode again after it. */
+  /* A soundings frame whose buffers cannot be made (fail_buffers, with the
+     Good mode after the None mode, for which every chunk's index list needs
+     its buffer; an edit needs none, 7e1) fails at once and holds no GPU
+     bytes, neither the soundings' nor the batch's; the next frame reads
+     every stream once and draws every sounding. The All mode again after
+     it. */
   {
     mbvq::OffscreenRenderer renderer(mbvq::OffscreenRenderer::Api::Null);
     mbvq::RenderOptions options;
     options.soundings_chunk = 300;
-    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_NONE);
     const bool drawn = renderer.render_soundings(200, 150, options, nullptr);
     const mbvq::RenderStats before = renderer.stats();
-    sdg_storage[12].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
-    mb3dsoundings_colors_changed(0, &error);
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
     options.fail_buffers = true;
     const bool failed_frame = renderer.render_soundings(200, 150, options, nullptr);
     const mbvq::RenderStats failed = renderer.stats();
@@ -9245,8 +9646,8 @@ void null_failures() {
               failed.batch_resources == 0 && failed.resources == failed.fixed_resources && failed.soundings_shown == 0 &&
               again && !after.failed && reads[0] == 1 && reads[1] == 1 && reads[2] == 1 &&
               after.soundings_shown == 1000 && after.soundings_drawn == 1000 && after.sounding_held_bytes > 0,
-          "6d Null: a soundings frame whose buffers cannot be made (a flag edit in the Good mode: index lists of "
-          "another size) fails at once (" + std::to_string(failed_frames) +
+          "6d Null: a soundings frame whose buffers cannot be made (those of the index lists, with the Good mode "
+          "after the None mode) fails at once (" + std::to_string(failed_frames) +
               " frame) and holds no GPU bytes (" + std::to_string(failed.sounding_held_bytes) + " of the soundings, " +
               std::to_string(failed.batch_held_bytes) + " of the batch, against " +
               std::to_string(before.sounding_held_bytes) + " and " + std::to_string(before.batch_held_bytes) +
@@ -9484,30 +9885,30 @@ void null_profile_mode() {
   mb3dsoundings_end(0, &error);
 }
 
-/* 7e1: whether the renderer moves each chunk's array of index lists into
+/* 7e1: whether the renderer moves each chunk's array of profile lines into
    Qt's update batch (Qt 6.10 and later; the test program's Qt is the
-   library's) or writes a chunk with black and red pairs through its
-   staging copy, as with RenderOptions::lists_staging */
+   library's) or writes it through its staging copy, as with
+   RenderOptions::lists_staging */
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
 constexpr bool kListsMoved = true;
 #else
 constexpr bool kListsMoved = false;
 #endif
 
-/* 7e1 with a Null QRhi: each chunk's index lists in one buffer, its black
-   pairs, then its red ones, whose size stays while the pairs only change
-   colour (the All mode). null_soundings' fixture (1000 soundings from above
-   in 4 chunks of 300, every profile, ratio 1; every chunk with black and
-   red pairs), one frame per call after the first: frames that erase and
-   restore soundings write the lists again and make no buffer (7e1-b1), also
-   where no buffer could be made (7e1-b2); the None mode lets the buffers
-   go, the All mode makes them again (7e1-b3). A second renderer writes its
-   lists through the staging copy (RenderOptions::lists_staging, as with Qt
-   older than 6.10) beside the first in every frame, then also in the Good
-   mode (7e1-b4). The Good mode's buffers follow its pairs: an erase makes
-   its chunk's buffer again, a switch to the All mode and back every
-   chunk's (7e1-c). An erase flags good soundings with good neighbours in
-   their pings, a restore sets a flagged one with good neighbours good. */
+/* 7e1 with a Null QRhi: each chunk's index lists in one buffer with room for
+   all its pairs, the black ones, then the red ones. null_soundings' fixture
+   (1000 soundings from above in 4 chunks of 300, every profile, ratio 1;
+   every chunk with black and red pairs; lists of 2400 bytes in chunks 0 to 2
+   and 792 in chunk 3), one frame per call after the first: frames that erase
+   and restore soundings write the lists of their chunks again and make no
+   buffer (7e1-b1), also where no buffer could be made (7e1-b2); the None
+   mode lets the buffers go, the All mode makes them again (7e1-b3). A second
+   renderer writes its lists through the staging copy
+   (RenderOptions::lists_staging, as with Qt older than 6.10) beside the
+   first in every frame, then also in the Good mode (7e1-b4). The Good mode
+   needs no other buffers: neither an erase nor a switch to the All mode and
+   back makes one (7e1-c). An erase flags good soundings with good neighbours
+   in their pings, a restore sets a flagged one with good neighbours good. */
 void null_erase_lists() {
   int error = MB_ERROR_NO_ERROR;
   const int P = rhi::SoundingsPlan::kPositions, C = rhi::SoundingsPlan::kColours, L = rhi::SoundingsPlan::kLists,
@@ -9538,8 +9939,7 @@ void null_erase_lists() {
   /* the core's black entries now (an edit frame's precondition) */
   const auto black_entries = [] {
     std::vector<uint32_t> black, red;
-    rhi::SoundingsFrame reader;
-    return reader.pairs(1000, &black, &red) ? static_cast<int>(black.size()) : -1;
+    return read_pairs(1000, &black, &red) ? static_cast<int>(black.size()) : -1;
   };
   /* the profile indices of a fill with the mode set */
   const auto fill_indices = [&] {
@@ -9548,12 +9948,12 @@ void null_erase_lists() {
   };
   /* a frame of both renderers (7e1-b4: the second with lists_staging): the
      same profile indices, buffers made, GPU bytes and soundings' resources,
-     the second's frame not failed, its list writes all staged in an
-     All-mode frame (every chunk has black and red pairs: four) and none in
-     another; the first renderer's none on Qt 6.10 and later */
+     the second's frame not failed, the lists of so many chunks written, all
+     staged where they have a pair; the first renderer's none on Qt 6.10 and
+     later */
   int both_frames = 0, both_alike = 0;
   std::string unlike;
-  const auto both = [&](mbvq::RenderOptions frame_options, int max_frames, bool all_mode) {
+  const auto both = [&](mbvq::RenderOptions frame_options, int max_frames, int chunks, bool pairs = true) {
     const mbvq::RenderStats before = staging.stats();
     const bool drawn = renderer.render_soundings(200, 150, frame_options, nullptr, max_frames);
     frame_options.lists_staging = true;
@@ -9563,9 +9963,8 @@ void null_erase_lists() {
     const int writes = b.sounding_writes[L] - before.sounding_writes[L];
     const int staged = b.sounding_staged - before.sounding_staged;
     const bool alike = staged_drawn && !b.failed && b.profile_indices == a.profile_indices && made_alike(a, b) &&
-                       b.sounding_held_bytes == a.sounding_held_bytes && own(b) == own(a) &&
-                       staged == (all_mode ? writes : 0) && (!all_mode || writes == 4) &&
-                       a.sounding_staged == (kListsMoved ? 0 : b.sounding_staged);
+                       b.sounding_held_bytes == a.sounding_held_bytes && own(b) == own(a) && writes == chunks &&
+                       staged == (pairs ? writes : 0) && a.sounding_staged == (kListsMoved ? 0 : b.sounding_staged);
     both_frames++;
     both_alike += alike ? 1 : 0;
     if (!alike && unlike.size() < 100)
@@ -9576,11 +9975,11 @@ void null_erase_lists() {
 
   /* 7e1-b1: the first frames, then frames that erase (five in chunk 1, then
      one sounding in every chunk) and restore (one in chunk 1) */
-  const bool first_drawn = both(options, 16, true);
+  const bool first_drawn = both(options, 16, 4);
   const mbvq::RenderStats first = renderer.stats();
   bool b1 = opened && first_drawn && !first.failed && first.sounding_made[P] == 4 && first.sounding_made[C] == 4 &&
             first.sounding_made[L] == 4 && first.sounding_made[PC] == 0 && first.sounding_writes[L] == 4 &&
-            first.sounding_staged == (kListsMoved ? 0 : first.sounding_writes[L]);
+            first.sounding_bytes[L] == 7992 && first.sounding_staged == (kListsMoved ? 0 : first.sounding_writes[L]);
   struct Edit {
     std::vector<int> soundings;
     bool erase;
@@ -9594,12 +9993,16 @@ void null_erase_lists() {
     edit(e.soundings, e.erase);
     const int black_after = black_entries();
     const int expected = fill_indices();
-    const bool drawn = both(options, 1, true);
+    /* one sounding in every chunk, or the edit in chunk 1 */
+    const int chunks = static_cast<int>(e.soundings.size());
+    const bool drawn = both(options, 1, chunks);
     const mbvq::RenderStats s = renderer.stats();
-    const int change = (e.erase ? -4 : 4) * static_cast<int>(e.soundings.size());
+    const int change = (e.erase ? -4 : 4) * chunks;
     b1 = b1 && drawn && !s.failed && black_after - black == change &&
-         s.sounding_reads[L] == before.sounding_reads[L] + 1 && s.sounding_writes[L] == before.sounding_writes[L] + 4 &&
-         s.sounding_bytes[L] == before.sounding_bytes[L] + 7680 && made_alike(s, first) &&
+         s.sounding_reads[L] == before.sounding_reads[L] + 1 &&
+         s.sounding_writes[L] == before.sounding_writes[L] + chunks &&
+         s.sounding_writes[C] == before.sounding_writes[C] + chunks &&
+         s.sounding_bytes[L] == before.sounding_bytes[L] + (chunks == 4 ? 7992 : 2400) && made_alike(s, first) &&
          s.sounding_held_bytes == first.sounding_held_bytes && own(s) == own(first) && s.profile_indices == expected;
     blacks += " " + std::to_string(black_after);
     steps += std::string(steps.empty() ? "" : ", ") + std::to_string(s.sounding_reads[L] - before.sounding_reads[L]) +
@@ -9613,8 +10016,8 @@ void null_erase_lists() {
                 std::to_string(first.sounding_staged) + " list writes staged" +
                 (kListsMoved ? ": the arrays are moved into Qt's batch" : ": Qt older than 6.10") +
                 "); 7 frames that erase soundings in the All mode (5 in chunk 1, then one in every chunk) and restore "
-                "one (the core's black entries " + blacks + ") each read the lists once and write them whole "
-                "(reads/writes/bytes per frame " + steps + ") without making a buffer (" + made(edited) +
+                "one (the core's black entries " + blacks + ") each read the pairs once and write the lists of the "
+                "chunks edited (reads/writes/bytes per frame " + steps + ") without making a buffer (" + made(edited) +
                 " made), the GPU bytes (" + std::to_string(edited.sounding_held_bytes) +
                 ") and the soundings' resources (" + std::to_string(own(edited)) + ") as after the first frames ("
                 + std::to_string(first.sounding_held_bytes) + ", " + std::to_string(own(first)) +
@@ -9629,7 +10032,7 @@ void null_erase_lists() {
   };
 
   /* 7e1-b2: one more erase in every chunk where no buffer can be made: the
-     frame needs none (with a buffer per list it fails, null_failures) */
+     frame needs none (one that needs a buffer fails, null_failures) */
   {
     const mbvq::RenderStats before = renderer.stats();
     edit({37, 562, 662, 962}, true);
@@ -9637,15 +10040,15 @@ void null_erase_lists() {
     const int expected = fill_indices();
     mbvq::RenderOptions failing = options;
     failing.fail_buffers = true;
-    const bool drawn = both(failing, 1, true);
+    const bool drawn = both(failing, 1, 4);
     const mbvq::RenderStats s = renderer.stats();
     check(drawn && !s.failed && black_after - black == -16 && s.soundings_drawn == 1000 &&
               s.sounding_reads[L] == before.sounding_reads[L] + 1 &&
               s.sounding_writes[L] == before.sounding_writes[L] + 4 &&
-              s.sounding_bytes[L] == before.sounding_bytes[L] + 7680 &&
+              s.sounding_bytes[L] == before.sounding_bytes[L] + 7992 &&
               s.profile_indices == before.profile_indices && s.profile_indices == expected,
           "7e1 Null: a frame that erases a sounding in every chunk where no buffer can be made (fail_buffers) does "
-          "not fail (failed " + std::to_string(s.failed) + "): it reads the lists once and writes them whole "
+          "not fail (failed " + std::to_string(s.failed) + "): it reads the pairs once and writes every chunk's list "
           "(reads/writes/bytes " + list_step(before, s) + ") and nothing is made in it, the batch's buffers "
           "included; it draws " + std::to_string(s.soundings_drawn) + " soundings and " +
               std::to_string(s.profile_indices) +
@@ -9655,47 +10058,47 @@ void null_erase_lists() {
     black = black_after;
   }
 
-  /* 7e1-b3: All to None lets the list buffers go; an erase in the None mode
-     writes lists of 0 bytes (fit() reports new objects for them, not
-     counted); None to All makes the buffers again */
+  /* 7e1-b3: All to None lets the list buffers go (lists of 0 bytes); an
+     erase in the None mode writes none; None to All makes the buffers
+     again */
   {
     const mbvq::RenderStats all = renderer.stats();
     mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_NONE);
-    bool drawn = both(options, 1, false);
+    bool drawn = both(options, 1, 4, false);
     const mbvq::RenderStats none = renderer.stats();
     edit({137}, true);
-    drawn = both(options, 1, false) && drawn;
+    drawn = both(options, 1, 0) && drawn;
     const mbvq::RenderStats erased = renderer.stats();
     mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_ALL);
-    drawn = both(options, 1, true) && drawn;
+    drawn = both(options, 1, 4) && drawn;
     const mbvq::RenderStats again = renderer.stats();
     bool remade = again.sounding_made[L] == erased.sounding_made[L] + 4;
     for (const int stream : {P, C, PC})
       remade = remade && again.sounding_made[stream] == erased.sounding_made[stream];
     check(drawn && !none.failed && !erased.failed && !again.failed && made_alike(none, all) &&
-              own(none) == own(all) - 4 && none.sounding_held_bytes + 7680 == all.sounding_held_bytes &&
+              own(none) == own(all) - 4 && none.sounding_held_bytes + 7992 == all.sounding_held_bytes &&
               made_alike(erased, none) && erased.sounding_reads[L] == none.sounding_reads[L] + 1 &&
-              erased.sounding_writes[L] == none.sounding_writes[L] + 4 &&
+              erased.sounding_writes[L] == none.sounding_writes[L] &&
               erased.sounding_bytes[L] == none.sounding_bytes[L] && remade && own(again) == own(erased) + 4 &&
-              again.sounding_held_bytes == erased.sounding_held_bytes + 7680,
+              again.sounding_held_bytes == erased.sounding_held_bytes + 7992,
           "7e1 Null: All to None lets each chunk's list buffer go (made " + made(none) + " against " + made(all) +
               "; the soundings' resources " + std::to_string(own(all)) + " to " + std::to_string(own(none)) +
               ", GPU bytes " + std::to_string(all.sounding_held_bytes) + " to " +
-              std::to_string(none.sounding_held_bytes) + "; 7d2: 8 resources and 7680 bytes fewer); an erase in the "
-              "None mode writes lists of 0 bytes (reads/writes/bytes " + list_step(none, erased) + ") and makes "
-              "nothing (" + made(erased) + "); None to All makes one "
+              std::to_string(none.sounding_held_bytes) + "); an erase in the None mode writes no list "
+              "(reads/writes/bytes " + list_step(none, erased) + ") and makes nothing (" + made(erased) +
+              "); None to All makes one "
               "per chunk again (" + made(again) + ", resources " + std::to_string(own(again)) + ", GPU bytes " +
               std::to_string(again.sounding_held_bytes) + ")");
   }
 
-  /* 7e1-b4: both renderers in the Good mode (every chunk with black pairs
-     only), a frame and an erase frame (410, chunk 1), after every frame of
+  /* 7e1-b4: both renderers in the Good mode (every chunk loses its red
+     pairs), a frame and an erase frame (410, chunk 1), after every frame of
      7e1-b1 to 7e1-b3 */
   {
     mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
-    bool drawn = both(options, 1, false);
+    bool drawn = both(options, 1, 4);
     edit({410}, true);
-    drawn = both(options, 1, false) && drawn;
+    drawn = both(options, 1, 1) && drawn;
     const mbvq::RenderStats a = renderer.stats();
     const mbvq::RenderStats b = staging.stats();
     check(drawn && both_frames > 0 && both_alike == both_frames,
@@ -9703,17 +10106,16 @@ void null_erase_lists() {
           "with Qt older than 6.10) beside the first: " + std::to_string(both_alike) + " of " +
               std::to_string(both_frames) + " frames alike (the profile indices, buffers made " + made(b) +
               " against " + made(a) + ", GPU bytes, the soundings' resources; its fail_buffers frame not failed), "
-              "its list writes staged in the All-mode frames only (" + std::to_string(b.sounding_staged) + " of " +
-              std::to_string(b.sounding_writes[L]) + "; none of 0 bytes in the None mode, none of the black-only "
-              "chunks in the Good mode, written where they lie), the first renderer's " +
+              "its list writes staged (" + std::to_string(b.sounding_staged) + " of " +
+              std::to_string(b.sounding_writes[L]) + ", those of 0 bytes in the None mode not), the first renderer's " +
               std::to_string(a.sounding_staged) + (kListsMoved ? " (Qt 6.10 and later)" : " (Qt older than 6.10)") +
               unlike);
   }
 
   /* 7e1-c: the Good mode from the first frame, on fresh soundings and a
-     fresh renderer: an erase in chunk 2 (612) makes that chunk's buffer
-     again (4 entries fewer); a switch to the All mode makes every chunk's
-     buffer again, and so does the switch back */
+     fresh renderer: an erase in chunk 2 (612) writes that chunk's list, a
+     switch to the All mode and the switch back every chunk's, and none
+     makes a buffer */
   {
     make_sdg(40, 25, 7);
     const bool reopened = open_sdg();
@@ -9735,19 +10137,15 @@ void null_erase_lists() {
     expected[3] = fill_indices();
     drawn = good.render_soundings(200, 150, options, nullptr, 1) && drawn;
     const mbvq::RenderStats g3 = good.stats();
-    const size_t erase_bytes = g1.sounding_bytes[L] - g0.sounding_bytes[L];
     const std::vector<int> indices = {g0.profile_indices, g1.profile_indices, g2.profile_indices, g3.profile_indices};
+    const std::string bytes = list_step(g0, g1) + ", " + list_step(g1, g2) + ", " + list_step(g2, g3);
     check(reopened && first_drawn && drawn && !g0.failed && !g1.failed && !g2.failed && !g3.failed &&
-              g0.sounding_writes[L] == 4 && g1.sounding_made[L] == g0.sounding_made[L] + 1 &&
-              erase_bytes + 16 == g0.sounding_bytes[L] && g2.sounding_made[L] == g1.sounding_made[L] + 4 &&
-              g3.sounding_made[L] == g2.sounding_made[L] + 4 && indices == std::vector<int>(expected, expected + 4),
-          "7e1 Null: in the Good mode from the first frame an erase in chunk 2 makes that chunk's buffer again (" +
-              std::to_string(g1.sounding_made[L] - g0.sounding_made[L]) + " made; the frame writes " +
-              std::to_string(erase_bytes) + " bytes of lists, 16 fewer than the first upload's " +
-              std::to_string(g0.sounding_bytes[L]) + "), a switch to the All mode makes " +
-              std::to_string(g2.sounding_made[L] - g1.sounding_made[L]) + " again (7d2: 4, its red buffers), the "
-              "switch back " + std::to_string(g3.sounding_made[L] - g2.sounding_made[L]) + " (7d2: 0, its black "
-              "buffers keep their size and its red ones are let go of); the profile indices " + list(indices) +
+              g0.sounding_writes[L] == 4 && g0.sounding_made[L] == 4 && bytes == "1/1/2400, 1/4/7992, 1/4/7992" &&
+              made_alike(g1, g0) && made_alike(g2, g0) && made_alike(g3, g0) &&
+              indices == std::vector<int>(expected, expected + 4),
+          "7e1 Null: in the Good mode from the first frame an erase in chunk 2 writes that chunk's list, a switch to "
+          "the All mode and the switch back every chunk's (reads/writes/bytes " + bytes + "), and none makes a "
+          "buffer (" + made(g3) + " against " + made(g0) + "); the profile indices " + list(indices) +
               " those of a fill with the mode set " + list(std::vector<int>(expected, expected + 4)));
   }
   mb3dsoundings_end(0, &error);
@@ -10853,6 +11251,9 @@ int test_model() {
   model_soundings_frame();
   /* 7e1: a chunk's index lists in one buffer, black then red */
   model_chunk_lists();
+  /* what is read again after each kind of edit */
+  model_soundings_edits();
+  model_soundings_erase();
   model_profile_frame();
   /* 7a: the soundings bench's files (also of unequal sizes) and tile order */
   model_split_files(120, 3);
@@ -12137,17 +12538,18 @@ void null_splat_resources() {
               " dispatches); without it the clear takes " + std::to_string(c.splat_group_max) + " groups");
   }
 
-  /* Let go of by a failed frame (fail_buffers after a switch to the Good
-     mode, in which every chunk's index lists lose their red pairs and need
-     a buffer of another size; in the All mode a flag edit keeps every
-     chunk's buffer, 7e1), made again by the next splat frame and by the
-     renderer made again after release() (whose release the statistics
+  /* Let go of by a failed frame (fail_buffers with the Good mode after a
+     frame of the None mode, for which every chunk's index list needs its
+     buffer; an edit needs none, 7e1), made again by the next splat frame and
+     by the renderer made again after release() (whose release the statistics
      cannot show: the Metal mode measures it on the device); then the
      soundings end as the program ends them (Dismiss, count 0, the mask
      risen, as null_soundings): the next frame holds none, and no soundings'
      buffer. (null_splat_failures sets the All mode again through its
      fixture.) */
   {
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_NONE);
+    const bool without = renderer.render_soundings(300, 200, on, nullptr);
     mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
     mbvq::RenderOptions failing = on;
     failing.fail_buffers = true;
@@ -12163,10 +12565,10 @@ void null_splat_resources() {
     sdg_data.soundings = nullptr;
     const bool ended = renderer.render_soundings(300, 200, on, nullptr);
     const mbvq::RenderStats e = renderer.stats();
-    check(!failed_frame && f.failed && !f.splat && f.splat_held_bytes == 0 && f.resources == f.fixed_resources &&
-              next && n.splat && n.splat_creates == f.splat_creates + 2 && n.splat_held_bytes == 480000 && remade &&
-              m.splat && m.splat_held_bytes == 480000 && ended && !e.splat && e.soundings == 0 &&
-              e.splat_held_bytes == 0 && e.resources == e.fixed_resources + e.batch_resources,
+    check(without && !failed_frame && f.failed && !f.splat && f.splat_held_bytes == 0 &&
+              f.resources == f.fixed_resources && next && n.splat && n.splat_creates == f.splat_creates + 2 &&
+              n.splat_held_bytes == 480000 && remade && m.splat && m.splat_held_bytes == 480000 && ended && !e.splat &&
+              e.soundings == 0 && e.splat_held_bytes == 0 && e.resources == e.fixed_resources + e.batch_resources,
           "7d2 Null: a failed frame lets go of the per-pixel buffers (failed " + std::to_string(f.failed) + ", " +
               std::to_string(f.splat_held_bytes) + held_text + ", " + std::to_string(f.resources) + " resources, " +
               std::to_string(f.fixed_resources) + " fixed), the next frame splats and makes them again (" +
@@ -12388,7 +12790,7 @@ void splat_native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
    of 200 vertices, 50 and 100 draws drawn strip by strip, more than the
    ring's first 64 slots): the frame fails, the ring not made again while
    the switch is on, and the next frame draws every draw; (4) the 3D
-   soundings' index lists of another size (a flag edit in the Good mode):
+   soundings' index lists (the Good mode chosen after the None mode):
    the frame fails, holding no GPU bytes, and the next one draws every
    sounding; (4b) a map's profile whose batch grows: the frame fails,
    holding no batch buffers, and the next one draws the profile; (5) the
@@ -12508,19 +12910,18 @@ void native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
     }
   }
 
-  /* (4): the 3D soundings' index lists of another size */
+  /* (4): the 3D soundings' index lists */
   {
     make_sdg(40, 25, 7);
     const bool handed = open_sdg();
     sdg_camera(90.0f, 0.0f, 1.0f, 0.0f, 0.0f);
     sdg_view(MBS_VIEW_COLOR_FLAG, true, MBS_VIEW_PROFILES_ALL, true);
-    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_NONE);
     mbvq::OffscreenRenderer renderer(api);
     mbvq::RenderOptions options;
     options.soundings_chunk = 300;
     bool ok = renderer.render_soundings(200, 150, options, nullptr);
-    sdg_storage[12].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
-    mb3dsoundings_colors_changed(0, &error);
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
     options.fail_native = true;
     const bool refused = !renderer.render_soundings(200, 150, options, nullptr);
     const mbvq::RenderStats failed = renderer.stats();
@@ -12537,8 +12938,7 @@ void native_failures(mbvq::OffscreenRenderer::Api api, const char *name) {
     check(handed && ok && refused && failed.failed && failed.sounding_held_bytes == 0 &&
               failed.batch_held_bytes == 0 && failed.native_failures >= 1 && failed.native_kept == 0 &&
               !after.failed && after.soundings_drawn == 1000 && (!metal || image == expected_soundings),
-          label + "the 3D soundings' index lists of another size reported without their native buffers fail the "
-                  "frame (refused " +
+          label + "the 3D soundings' index lists reported without their native buffers fail the frame (refused " +
               flag(refused) + ", " + std::to_string(failed.native_failures) + " native failures, " +
               std::to_string(failed.sounding_held_bytes) + " sounding and " +
               std::to_string(failed.batch_held_bytes) + " batch bytes held); the next frame draws " +
@@ -13982,9 +14382,8 @@ void metal_soundings() {
     const bool drawn = renderer.render_soundings(W, H, mbvq::RenderOptions(), &image);
     std::vector<float> xyz;
     std::vector<unsigned char> rgba;
-    rhi::SoundingsFrame reader;
-    reader.positions(static_cast<int>(sdg_storage.size()), &xyz);
-    reader.colours(static_cast<int>(sdg_storage.size()), &rgba);
+    read_positions(static_cast<int>(sdg_storage.size()), &xyz);
+    read_colours(static_cast<int>(sdg_storage.size()), &rgba);
     colours_ok = colours_ok && drawn;
     for (size_t i = 1; i < sdg_storage.size(); i++) {
       const std::array<double, 2> w = sdg_window(xyz, i, W, H);
@@ -14058,9 +14457,8 @@ void metal_soundings() {
     mb3dsoundings_screen_positions(0, &error);
     std::vector<float> xyz;
     std::vector<unsigned char> rgba;
-    rhi::SoundingsFrame reader;
-    reader.positions(static_cast<int>(sdg_storage.size()), &xyz);
-    reader.colours(static_cast<int>(sdg_storage.size()), &rgba);
+    read_positions(static_cast<int>(sdg_storage.size()), &xyz);
+    read_colours(static_cast<int>(sdg_storage.size()), &rgba);
     int inside = 0, total = 0;
     double worst = 0.0;
     for (size_t i = 1; i < sdg_storage.size(); i++) {
@@ -14157,9 +14555,8 @@ void metal_soundings() {
     const mbvq::RenderStats s = renderer.stats();
     std::vector<float> xyz;
     std::vector<uint32_t> black, red;
-    rhi::SoundingsFrame reader;
-    reader.positions(static_cast<int>(sdg_storage.size()), &xyz);
-    reader.pairs(static_cast<int>(sdg_storage.size()), &black, &red);
+    read_positions(static_cast<int>(sdg_storage.size()), &xyz);
+    read_pairs(static_cast<int>(sdg_storage.size()), &black, &red);
     std::vector<int> kind(sdg_storage.size(), 0);
     for (size_t k = 0; k + 1 < black.size(); k += 2)
       kind[black[k]] = 1;
@@ -14279,11 +14676,11 @@ void metal_soundings() {
                                std::to_string(st.soundings_rebuilt)));
   }
 
-  /* 7d1: the colours and the profile lines written on one frame slot, with a
-     colour mark in every frame and the data unchanged, so that every buffer
-     keeps its size and is written again, not made again: the colours
-     (storage chunks), and the index lists at ratio 1 (thin lines) or the
-     colours per pair at ratio 2 (wide), both dynamic */
+  /* 7d1: the colours and the profile lines written on one frame slot, with
+     the flag of one sounding changed in every frame; every buffer keeps its
+     size and is written again, not made again: the colours (storage chunks),
+     and the index lists at ratio 1 (thin lines) or the colours per pair at
+     ratio 2 (wide), both dynamic */
   for (const double ratio : {1.0, 2.0}) {
     make_sdg(200, 250, 23);
     open_sdg();
@@ -14299,6 +14696,8 @@ void metal_soundings() {
     for (int f = 0; f < 120 && drawn; f++) {
       {
         const FramePool pool;
+        sdg_storage[12].beamflag =
+            f % 2 == 0 ? static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL) : static_cast<char>(MB_FLAG_NONE);
         mb3dsoundings_colors_changed(0, &error);
         drawn = colour_renderer.render_soundings(W, H, colour_options, nullptr, 1);
         on_slot[colour_renderer.stats().frame_slot == 0 ? 0 : 1]++;
@@ -14427,14 +14826,14 @@ void metal_soundings() {
      (chunk_storage 0) everything twice. 1000 soundings in 4 chunks of 300,
      below the budget (one set per stream), a renderer for each profile mode
      and no change mark between frames: 12 x (1000 + 3) + 4 x 1000 = 16,036
-     bytes of positions and colours; the thin lines' lists 7,680 and the wide
-     lines' colours per pair 3,996 */
+     bytes of positions and colours; the thin lines' lists 8 x 999 = 7,992 and
+     the wide lines' colours per pair 4 x 999 = 3,996 */
   {
     make_sdg(40, 25, 7);
     open_sdg();
     sdg_camera(25.0f, 35.0f, 1.0f, 0.0f, 0.0f);
     const int modes[3] = {MBS_VIEW_PROFILES_NONE, MBS_VIEW_PROFILES_ALL, MBS_VIEW_PROFILES_ALL};
-    const size_t expected[3][2] = {{16036, 32072}, {31396, 47432}, {24028, 40064}};
+    const size_t expected[3][2] = {{16036, 32072}, {32020, 48056}, {24028, 40064}};
     std::vector<int> held;
     bool ok = true;
     for (int m = 0; m < 3; m++) {
@@ -14453,7 +14852,7 @@ void metal_soundings() {
     }
     check(ok, "7d1 Metal: the soundings' GPU bytes with the storage chunks and with the chunks dynamic, without "
               "profile lines, thin and wide: " +
-                  list(held) + " (expected 16036, 32072; 31396, 47432; 24028, 40064)");
+                  list(held) + " (expected 16036, 32072; 32020, 48056; 24028, 40064)");
   }
 
   /* The frames a view draws for a drag's last motion, which came while the
@@ -14503,10 +14902,14 @@ void metal_soundings() {
   /* 7d1: double-buffered colours, their second set bound without a draw in
      the frame of each write before the swap: 1000 soundings in chunks of
      250 and a budget of 3,500 bytes (positions 12,036 and colours 4,000
-     bytes, both double-buffered, no profile lines); after the first upload a
-     colour mark writes the colours into the second set, three chunks of
-     1,000 bytes in one frame, bound without a draw, and the fourth in the
-     next, which swaps; the last picture as a renderer made now draws it */
+     bytes, both double-buffered, no profile lines); after the first upload
+     an edit in every chunk writes the colours into the second set, three
+     chunks of 1,000 bytes in one frame, bound without a draw, and the fourth
+     in the next, which swaps; the last picture as a renderer made now draws
+     it. Then, with a budget of 2,500 bytes, edits in chunks 0 to 2 (3,000
+     bytes) twice: the other set lacks chunk 3 too the first time and only the
+     three the second; and one in chunk 1 alone, into the drawn set: each
+     picture as a renderer made now draws it */
   {
     make_sdg(40, 25, 7);
     open_sdg();
@@ -14518,8 +14921,12 @@ void metal_soundings() {
     mbvq::OffscreenRenderer coloured(mbvq::OffscreenRenderer::Api::Metal);
     const bool first = coloured.render_soundings(W, H, split, nullptr, 50);
     const mbvq::RenderStats before = coloured.stats();
-    sdg_storage[12].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
-    mb3dsoundings_colors_changed(0, &error);
+    const auto flag = [&](const std::vector<size_t> &soundings) {
+      for (const size_t k : soundings)
+        sdg_storage[k].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+      mb3dsoundings_colors_changed(0, &error);
+    };
+    flag({12, 262, 512, 762});
     QImage last, now;
     const bool drawn = coloured.render_soundings(W, H, split, &last, 50);
     const mbvq::RenderStats after = coloured.stats();
@@ -14537,6 +14944,67 @@ void metal_soundings() {
               std::to_string(applied) + " of them bound without a draw before the swap (" + std::to_string(swaps) +
               " swap), " + std::to_string(after.soundings_rebuilt) + " buffers made again; " +
               std::to_string(differ) + " px from a renderer made now");
+
+    /* a renderer with the smaller budget, on whose two sets the edits leave
+       different chunks behind */
+    split.upload_budget = 2500;
+    mbvq::OffscreenRenderer sets(mbvq::OffscreenRenderer::Api::Metal);
+    bool right = sets.render_soundings(W, H, split, nullptr, 50);
+    std::vector<int> set_writes, set_swaps, set_differ;
+    for (const std::vector<size_t> &soundings : std::vector<std::vector<size_t>>{
+             {20, 270, 520, 771}, {30, 281, 530}, {40, 290, 540}, {300}}) {
+      const mbvq::RenderStats from = sets.stats();
+      flag(soundings);
+      right = sets.render_soundings(W, H, split, &last, 50) && right;
+      const mbvq::RenderStats to = sets.stats();
+      mbvq::OffscreenRenderer remade(mbvq::OffscreenRenderer::Api::Metal);
+      right = remade.render_soundings(W, H, split, &now, 50) && right;
+      set_writes.push_back(to.sounding_writes[rhi::SoundingsPlan::kColours] -
+                           from.sounding_writes[rhi::SoundingsPlan::kColours]);
+      set_swaps.push_back(to.sounding_swaps - from.sounding_swaps);
+      set_differ.push_back(differing(last, now));
+    }
+    check(right && set_writes == std::vector<int>({4, 4, 3, 1}) && set_swaps == std::vector<int>({1, 1, 1, 0}) &&
+              set_differ == std::vector<int>({0, 0, 0, 0}),
+          "edits Metal: edits in every chunk, twice in three chunks (above a budget of 2,500 bytes) and in one: "
+          "colour chunks written " + list(set_writes) + ", swaps " + list(set_swaps) + "; " + list(set_differ) +
+              " px from a renderer made after each");
+
+    /* the profile lines thin and wide in turn (the index lists at ratio 1, the
+       colours per pair at ratio 2), with edits before some of the pictures:
+       each of the two gets, when it is drawn, what changed meanwhile */
+    mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_ALL);
+    mbvq::RenderOptions turns;
+    turns.soundings_chunk = 250;
+    mbvq::OffscreenRenderer lines(mbvq::OffscreenRenderer::Api::Metal);
+    right = true;
+    std::vector<int> list_writes, colour_writes, turn_differ;
+    const std::vector<std::pair<int, std::vector<int>>> pictures = {
+        {1, {}}, {2, {}}, {1, {60}}, {2, {}}, {2, {320}}, {1, {}}, {1, {570, 820}}, {2, {}}, {1, {}}};
+    for (const auto &picture : pictures) {
+      for (const int k : picture.second) {
+        sdg_storage[static_cast<size_t>(k)].beamflag = static_cast<char>(MB_FLAG_FLAG | MB_FLAG_MANUAL);
+        mb3dsoundings_edited(k);
+      }
+      if (!picture.second.empty())
+        mb3dsoundings_edits_done();
+      turns.pixel_ratio = picture.first;
+      const mbvq::RenderStats from = lines.stats();
+      right = lines.render_soundings(W, H, turns, &last) && right;
+      const mbvq::RenderStats to = lines.stats();
+      mbvq::OffscreenRenderer remade(mbvq::OffscreenRenderer::Api::Metal);
+      right = remade.render_soundings(W, H, turns, &now) && right;
+      const auto wrote = [&](int stream) { return to.sounding_writes[stream] - from.sounding_writes[stream]; };
+      list_writes.push_back(wrote(rhi::SoundingsPlan::kLists));
+      colour_writes.push_back(wrote(rhi::SoundingsPlan::kPairColours));
+      turn_differ.push_back(differing(last, now));
+    }
+    check(right && list_writes == std::vector<int>({4, 0, 1, 0, 0, 1, 2, 0, 0}) &&
+              colour_writes == std::vector<int>({0, 4, 0, 1, 1, 0, 0, 2, 0}) &&
+              turn_differ == std::vector<int>(pictures.size(), 0),
+          "edits Metal: the profile lines thin and wide in turn, with edits between: chunks of index lists written " +
+              list(list_writes) + ", of colours per pair " + list(colour_writes) + "; " + list(turn_differ) +
+              " px from a renderer made for each picture");
   }
   mb3dsoundings_end(0, &error);
 
@@ -14686,16 +15154,16 @@ bool lod_sparse_set() {
   return open_sdg();
 }
 
-/* 7e1 on Metal: each chunk's index lists in one buffer, its black pairs,
-   then its red ones from byte 4 x black_count, in pixels. The sparse set
-   (lod_sparse_set) in chunks of 23 (23, 23, 23 and 11 soundings; the pair
-   across the first boundary, 22 to 23, is red, those across the second and
-   third, 45 to 46 and 68 to 69, black), every profile, seen from above at
-   azimuth 0 as metal_soundings' profile lines, one frame per call. 7e1-d1:
-   frames that erase (one per chunk, then one in every chunk where no
-   buffer can be made) and restore soundings make no buffer and draw every
-   pair as the core's pairs say, one pixel thick; the last picture as a
-   renderer made now draws it. 7e1-d2: the first upload split over frames,
+/* 7e1 on Metal: each chunk's index lists in one buffer with room for all its
+   pairs, the black ones, then the red ones from byte 4 x black_count, in
+   pixels. The sparse set (lod_sparse_set) in chunks of 23 (23, 23, 23 and 11
+   soundings; the pair across the first boundary, 22 to 23, is red, those
+   across the second and third, 45 to 46 and 68 to 69, black), every profile,
+   seen from above at azimuth 0 as metal_soundings' profile lines, one frame
+   per call. 7e1-d1: frames that erase (one per chunk, then one in every
+   chunk where no buffer can be made) and restore soundings make no buffer
+   and draw every pair as the core's pairs say, one pixel thick; the last
+   picture as a renderer made now draws it. 7e1-d2: the first upload split over frames,
    one chunk's streams per frame, draws the pairs of the chunks written but
    the last pair of the last one where it reaches into a chunk not drawn
    yet. 7e1-d3: ratio 2 (wide lines) and back, the Good and the None modes.
@@ -14703,7 +15171,7 @@ bool lod_sparse_set() {
    erase and two consecutive frames, one per frame slot, each picture a
    renderer's made after the erase.
    7e1-e: a second renderer draws every frame of 7e1-d1 and 7e1-d3 with its
-   lists written through the staging copy (RenderOptions::lists_staging, as
+   lines written through the staging copy (RenderOptions::lists_staging, as
    with Qt older than 6.10), each picture the first's. An erase flags good
    soundings with good neighbours in their pings, a restore sets a flagged
    one with good neighbours good. */
@@ -14744,8 +15212,7 @@ void metal_erase_lists() {
                                std::vector<int> *kinds, std::string *wrong) {
     std::vector<float> xyz;
     std::vector<uint32_t> black, red;
-    rhi::SoundingsFrame reader;
-    if (image.isNull() || !reader.positions(n, &xyz) || !reader.pairs(n, &black, &red))
+    if (image.isNull() || !read_positions(n, &xyz) || !read_pairs(n, &black, &red))
       return false;
     *pairs = static_cast<int>((black.size() + red.size()) / 2);
     std::vector<int> kind(static_cast<size_t>(n), 0);
@@ -14786,12 +15253,12 @@ void metal_erase_lists() {
   const auto every = [](size_t) { return true; };
   /* a frame of both renderers (7e1-e: the second with lists_staging) at
      ratio 1 or 2, one per call: the second's picture and buffers made the
-     first's, its frame not failed, its list writes all staged in a frame of
-     the All mode at ratio 1 (every chunk has black and red pairs there:
-     four), none in another; the first renderer's none on Qt 6.10 and later */
+     first's, its frame not failed, the lines of so many chunks written (the
+     lists at ratio 1, the colours per pair at ratio 2), all staged where the
+     chunks have a pair; the first renderer's none on Qt 6.10 and later */
   int both_frames = 0, both_alike = 0;
   std::string unlike;
-  const auto both = [&](mbvq::RenderOptions frame_options, bool staged_frame, QImage *image) {
+  const auto both = [&](mbvq::RenderOptions frame_options, int chunks, QImage *image, bool lines = true) {
     const int ratio = static_cast<int>(frame_options.pixel_ratio);
     const mbvq::RenderStats before = staging.stats();
     const bool drawn = renderer.render_soundings(W * ratio, H * ratio, frame_options, image, 1);
@@ -14800,12 +15267,12 @@ void metal_erase_lists() {
     const bool second_drawn = staging.render_soundings(W * ratio, H * ratio, frame_options, &second, 1);
     const mbvq::RenderStats a = renderer.stats();
     const mbvq::RenderStats b = staging.stats();
-    const int writes = b.sounding_writes[L] - before.sounding_writes[L];
+    const int writes = b.sounding_writes[L] - before.sounding_writes[L] + b.sounding_writes[PC] -
+                       before.sounding_writes[PC];
     const int staged = b.sounding_staged - before.sounding_staged;
     const int differ = differing(*image, second);
-    const bool alike = drawn && second_drawn && !b.failed && differ == 0 && made_alike(a, b) &&
-                       staged == (staged_frame ? writes : 0) && (!staged_frame || writes == 4) &&
-                       a.sounding_staged == (kListsMoved ? 0 : b.sounding_staged);
+    const bool alike = drawn && second_drawn && !b.failed && differ == 0 && made_alike(a, b) && writes == chunks &&
+                       staged == (lines ? writes : 0) && a.sounding_staged == (kListsMoved ? 0 : b.sounding_staged);
     both_frames++;
     both_alike += alike ? 1 : 0;
     if (!alike && unlike.size() < 120)
@@ -14839,7 +15306,7 @@ void metal_erase_lists() {
   int pairs = 0;
   std::string wrong;
   std::vector<int> kinds;
-  const bool first_drawn = both(options, true, &image);
+  const bool first_drawn = both(options, 4, &image);
   const mbvq::RenderStats first = renderer.stats();
   bool d1 = opened && first_drawn && !first.failed && first.soundings_shown == n && !first.soundings_waiting &&
             first.sounding_made[P] == 4 && first.sounding_made[C] == 4 && first.sounding_made[L] == 4 &&
@@ -14862,7 +15329,8 @@ void metal_erase_lists() {
     edit(e.soundings, e.erase);
     mbvq::RenderOptions frame_options = options;
     frame_options.fail_buffers = e.fail;
-    const bool drawn = both(frame_options, true, &image);
+    /* each sounding in a chunk of its own */
+    const bool drawn = both(frame_options, static_cast<int>(e.soundings.size()), &image);
     const mbvq::RenderStats s = renderer.stats();
     if (e.fail)
       fail_frame = drawn && !s.failed;
@@ -14899,7 +15367,7 @@ void metal_erase_lists() {
 
   /* 7e1-d2: the same set's first upload split over frames, a budget of 600
      bytes: one chunk's positions, colours and lists per frame (288 + 92 +
-     168 = 548 bytes for chunks 0 to 2, 248 for chunk 3); after frame k the
+     184 = 564 bytes for chunks 0 to 2, 256 for chunk 3); after frame k the
      pairs of chunks 0 to k - 1, but the last one of chunk k - 1 where it
      reaches into chunk k, and none of the chunks after; the core's pairs
      across the boundaries in the last frame as in 7e1-d1 */
@@ -14940,42 +15408,40 @@ void metal_erase_lists() {
   /* 7e1-d3, on 7e1-d1's renderers: a frame at ratio 2 (wide lines: the
      colours per pair made, the list buffers kept), an erase there (55,
      chunk 2) and its frame, ratio 1 again (55's pairs red, no list buffer
-     made), the Good mode (every chunk has red pairs: each chunk's buffer
-     made again) and the None mode (the list buffers let go of) */
+     made), the Good mode (every chunk has red pairs: each chunk's list
+     written, no buffer made) and the None mode (the list buffers let go
+     of) */
   {
     const mbvq::RenderStats before = renderer.stats();
     mbvq::RenderOptions twice = options;
     twice.pixel_ratio = 2.0;
     QImage wide_image;
-    bool drawn = both(twice, false, &wide_image);
+    bool drawn = both(twice, 4, &wide_image);
     const mbvq::RenderStats wide = renderer.stats();
     edit({55}, true);
-    drawn = both(twice, false, &wide_image) && drawn;
+    drawn = both(twice, 1, &wide_image) && drawn;
     const mbvq::RenderStats wide_erased = renderer.stats();
     std::string d3_wrong;
     std::vector<int> kind;
     int thin_pairs = 0, good_pairs = 0, none_pairs = 0;
-    drawn = both(options, true, &image) && drawn;
+    drawn = both(options, 1, &image) && drawn;
     const mbvq::RenderStats thin = renderer.stats();
     const bool thin_right = pairs_right(image, every, &thin_pairs, &kind, &d3_wrong) &&
                             kind.size() == static_cast<size_t>(n) && kind[54] == 2 && kind[55] == 2;
     mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_UNFLAGGED);
-    drawn = both(options, false, &image) && drawn;
+    drawn = both(options, 4, &image) && drawn;
     const mbvq::RenderStats good = renderer.stats();
     const bool good_right = pairs_right(image, every, &good_pairs, nullptr, &d3_wrong);
     mb3dsoundings_setprofiles(MBS_VIEW_PROFILES_NONE);
-    drawn = both(options, false, &image) && drawn;
+    drawn = both(options, 4, &image, false) && drawn;
     const mbvq::RenderStats none = renderer.stats();
     const bool none_right = pairs_right(image, every, &none_pairs, nullptr, &d3_wrong) && none_pairs == 0;
-    bool good_made = good.sounding_made[L] == thin.sounding_made[L] + 4;
-    for (const int stream : {P, C, PC})
-      good_made = good_made && good.sounding_made[stream] == thin.sounding_made[stream];
     check(drawn && !wide.failed && !wide_erased.failed && !thin.failed && !good.failed && !none.failed &&
               wide.profile_wide && wide.sounding_made[PC] == before.sounding_made[PC] + 4 &&
               wide.sounding_made[L] == before.sounding_made[L] && own(wide) == own(before) + 4 &&
               made_alike(wide_erased, wide) && !thin.profile_wide && thin_right &&
               thin.profile_indices == 2 * thin_pairs && thin.sounding_made[L] == before.sounding_made[L] &&
-              good_right && good_made && good.profile_indices == 2 * good_pairs && none_right &&
+              good_right && made_alike(good, thin) && good.profile_indices == 2 * good_pairs && none_right &&
               made_alike(none, good) && own(none) == own(good) - 4,
           "7e1 Metal: at ratio 2 the lines are wide (" + std::string(wide.profile_wide ? "yes" : "no") +
               ": the colours per pair made, " + std::to_string(wide.sounding_made[PC] - before.sounding_made[PC]) +
@@ -14984,7 +15450,7 @@ void metal_erase_lists() {
               "nothing (" + made(wide_erased) + "); at ratio 1 again 55's pairs are red and every pair as the "
               "core's pairs say (" + std::to_string(thin_pairs) + " pairs, " + std::to_string(thin.profile_indices) +
               " indices; lists made " + std::to_string(thin.sounding_made[L]) + "); the Good mode draws the black "
-              "pairs alone (" + std::to_string(good_pairs) + ") and makes every chunk's buffer again (lists made " +
+              "pairs alone (" + std::to_string(good_pairs) + ") from the same buffers (lists made " +
               std::to_string(good.sounding_made[L]) + "); the None mode draws no pair (" +
               std::to_string(none_pairs) + "), lets the buffers go (resources " + std::to_string(own(good)) + " to " +
               std::to_string(own(none)) + ") and makes nothing (" + made(none) + ")" +
@@ -14994,8 +15460,8 @@ void metal_erase_lists() {
   /* 7e1-d4: lists above 1 KB, whose moved arrays Qt keeps as its large data
      (an array of up to 1 KB it copies into the batch's own storage), on
      both frame slots. null_soundings' set (1000 soundings from above in
-     chunks of 300, every profile, ratio 1; lists of 2304 bytes in chunks 0
-     to 2, 768 in chunk 3; beams about 9 px, pings about 7 px apart): after
+     chunks of 300, every profile, ratio 1; lists of 2400 bytes in chunks 0
+     to 2, 792 in chunk 3; beams about 9 px, pings about 7 px apart): after
      the first frames an erase in every chunk and two consecutive frames,
      the first writing the lists (both slots' waiting writes hold the same
      array), the second writing none and applying its slot's at the bind;
@@ -15013,8 +15479,7 @@ void metal_erase_lists() {
     const bool kept_drawn = kept.render_soundings(W, H, large, &unerased_image, 50);
     const mbvq::RenderStats start = kept.stats();
     std::vector<float> xyz;
-    rhi::SoundingsFrame reader;
-    const bool positions_read = reader.positions(1000, &xyz);
+    const bool positions_read = read_positions(1000, &xyz);
     const std::vector<int> erased = {12, 537, 612, 912};
     /* the pixels of a colour across the middle of each erased sounding's
        pairs (k - 1, k) and (k, k + 1), x-major lines, as pairs_right counts
@@ -15050,17 +15515,17 @@ void metal_erase_lists() {
     const bool after_drawn = after.render_soundings(W, H, large, &now, 50);
     const int differ[2] = {differing(pictures[0], now), differing(pictures[1], now)};
     check(reopened && kept_drawn && !start.failed && start.soundings_shown == 1000 && !start.soundings_waiting &&
-              start.sounding_writes[L] == 4 && start.sounding_bytes[L] == 7680 && drawn_a && drawn_b && !a.failed &&
+              start.sounding_writes[L] == 4 && start.sounding_bytes[L] == 7992 && drawn_a && drawn_b && !a.failed &&
               !b.failed && a.sounding_writes[L] == start.sounding_writes[L] + 4 &&
-              a.sounding_bytes[L] == start.sounding_bytes[L] + 7680 &&
+              a.sounding_bytes[L] == start.sounding_bytes[L] + 7992 &&
               b.sounding_writes[L] == a.sounding_writes[L] && a.frame_slot != b.frame_slot &&
               made_alike(a, start) && made_alike(b, start) &&
               b.sounding_staged == (kListsMoved ? 0 : b.sounding_writes[L]) && black_before && red_after &&
               after_drawn && differ[0] == 0 && differ[1] == 0,
           "7e1 Metal: lists above 1 KB, whose moved arrays Qt keeps as its large data (" +
               std::string(kListsMoved ? "Qt 6.10 and later" : "Qt older than 6.10: staged instead") + ", " +
-              std::to_string(b.sounding_staged) + " staged; 1000 soundings in chunks of 300, lists of 2304 bytes "
-              "in chunks 0 to 2 and 768 in chunk 3, " + std::to_string(start.sounding_bytes[L]) + " bytes in " +
+              std::to_string(b.sounding_staged) + " staged; 1000 soundings in chunks of 300, lists of 2400 bytes "
+              "in chunks 0 to 2 and 792 in chunk 3, " + std::to_string(start.sounding_bytes[L]) + " bytes in " +
               std::to_string(start.sounding_writes[L]) + " writes first): after an erase in every chunk (12, 537, "
               "612, 912) two consecutive frames on the frame slots " + std::to_string(a.frame_slot) + " and " +
               std::to_string(b.frame_slot) + " (lists written " +
@@ -15079,13 +15544,13 @@ void metal_erase_lists() {
     const mbvq::RenderStats a = renderer.stats();
     const mbvq::RenderStats b = staging.stats();
     check(both_frames > 0 && both_alike == both_frames,
-          "7e1 Metal: a second renderer that writes its index lists through the staging copy (lists_staging, as "
+          "7e1 Metal: a second renderer that writes its profile lines through the staging copy (lists_staging, as "
           "with Qt older than 6.10) draws every frame of the first: " + std::to_string(both_alike) + " of " +
               std::to_string(both_frames) + " frames alike (the same picture, 0 px, and buffers made " + made(b) +
-              " against " + made(a) + "; the fail_buffers frame included), its list writes staged in the frames of "
-              "the All mode at ratio 1 only (" + std::to_string(b.sounding_staged) + " of " +
-              std::to_string(b.sounding_writes[L]) + "; none at ratio 2, none of the black-only chunks in the Good "
-              "mode, none of 0 bytes in the None mode), the first renderer's " +
+              " against " + made(a) + "; the fail_buffers frame included), its writes staged (" +
+              std::to_string(b.sounding_staged) + " of " +
+              std::to_string(b.sounding_writes[L] + b.sounding_writes[PC]) + " of the index lists and the colours per "
+              "pair, those of 0 bytes in the None mode not), the first renderer's " +
               std::to_string(a.sounding_staged) + (kListsMoved ? " (Qt 6.10 and later)" : " (Qt older than 6.10)") +
               unlike);
   }
@@ -15126,8 +15591,7 @@ void metal_lod() {
   std::vector<float> xyz;
   std::vector<unsigned char> rgba;
   const auto read_soundings = [&]() {
-    rhi::SoundingsFrame reader;
-    return reader.positions(n, &xyz) && reader.colours(n, &rgba) && xyz.size() >= 3u * n && rgba.size() >= 4u * n;
+    return read_positions(n, &xyz) && read_colours(n, &rgba) && xyz.size() >= 3u * n && rgba.size() >= 4u * n;
   };
   int error = MB_ERROR_NO_ERROR;
   const bool opened = lod_sparse_set();
@@ -15217,8 +15681,7 @@ void metal_lod() {
         const bool drawn = renderer.render_soundings(W * ratio, H * ratio, options, &image);
         const mbvq::RenderStats s = renderer.stats();
         std::vector<uint32_t> black, red;
-        rhi::SoundingsFrame reader;
-        const bool read = drawn && reader.positions(n, &xyz) && reader.pairs(n, &black, &red);
+        const bool read = drawn && read_positions(n, &xyz) && read_pairs(n, &black, &red);
         const bool right = read && s.soundings_lod == level && s.soundings_drawn == drawn_at[level] &&
                            s.profile_wide == (ratio == 2) &&
                            (ratio == 1 ? s.profile_indices > 0 && s.profile_instances == 0
@@ -15661,9 +16124,8 @@ void metal_splat() {
   std::vector<float> xyz;
   std::vector<unsigned char> rgba;
   const auto read_soundings = [&]() {
-    rhi::SoundingsFrame reader;
     const int n = static_cast<int>(sdg_storage.size());
-    return reader.positions(n, &xyz) && reader.colours(n, &rgba) && xyz.size() >= 3u * n && rgba.size() >= 4u * n;
+    return read_positions(n, &xyz) && read_colours(n, &rgba) && xyz.size() >= 3u * n && rgba.size() >= 4u * n;
   };
   const auto options = [](double ratio, double control, Splat splat) {
     mbvq::RenderOptions o;
@@ -17495,7 +17957,7 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
              (sdg_storage[middle].beamflag != MB_FLAG_NONE || sdg_storage[middle + 1].beamflag != MB_FLAG_NONE ||
               sdg_storage[middle - 1].beamflag != MB_FLAG_NONE))
         middle++;
-      /* a red pair as the core makes it (mbvq_c_soundings_profile_pairs: of
+      /* a red pair as the core makes it (mbvq_c_soundings_pairs: of
          one file, ping and profile, not both good), here a flagged sounding
          and a good one after it */
       const auto red_pair = [&](size_t k) {
@@ -18238,10 +18700,9 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
           /* the soundings drawn that share their pixel with another */
           mb3dsoundings_screen_positions(0, &error);
           std::vector<unsigned char> rgba;
-          rhi::SoundingsFrame reader;
           const int n = static_cast<int>(sdg_storage.size());
           std::map<std::pair<int, int>, int> on_pixel;
-          if (reader.colours(n, &rgba))
+          if (read_colours(n, &rgba))
             for (int i = 0; i < n; i++)
               if (rgba[4 * static_cast<size_t>(i) + 3] != 0)
                 on_pixel[{sdg_storage[static_cast<size_t>(i)].winx, sdg_storage[static_cast<size_t>(i)].winy}]++;

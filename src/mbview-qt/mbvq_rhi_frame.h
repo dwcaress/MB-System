@@ -335,8 +335,8 @@ struct SoundingsInput {
    where the drawing records them, and the renderer draws them. The
    positions, colours and profile pairs of the soundings are read only when
    the renderer asks for them, after their change marks rose (the pairs also
-   after a change of the profile mode, which raises no mark): each read is
-   O(count). */
+   after a change of the profile mode, which raises no mark): after an edit
+   the soundings around those it touched, else all of them. */
 class SoundingsFrame {
  public:
   SoundingsFrame();
@@ -364,14 +364,25 @@ class SoundingsFrame {
      for another frame. */
   bool begin(bool continued, int width, int height, SoundingsInput *input);
 
-  /* The data of the soundings as the drawing uses them, for the renderer:
-     the display positions (3 floats per sounding), the colours (RGBA8, alpha
-     0 for a sounding that is not drawn), and the pairs of the profile lines
-     (mbvq_c_soundings_profile_pairs). Each reads every sounding. False if
-     the core no longer has count soundings. */
-  bool positions(int count, std::vector<float> *xyz) const;
-  bool colours(int count, std::vector<unsigned char> *rgba) const;
-  bool pairs(int count, std::vector<uint32_t> *black, std::vector<uint32_t> *red) const;
+  /* The data of the soundings as the drawing uses them, read into arrays the
+     renderer keeps: the display positions (3 floats per sounding), the
+     colours (RGBA8, alpha 0 for a sounding that is not drawn), and the pairs
+     of the profile lines (mbvq_c_soundings_pairs, a byte per sounding; an
+     empty array while none are shown).
+     An array of another size is read whole. Else since is the colour mark at
+     which it was last read: the soundings are read in parts, and those parts
+     again of which the core says that a colour changed after it
+     (mb3dsoundings_getversion): after an edit the few it touched, after any
+     other change, and with since 0, all. The positions are always read
+     whole. A long read is shared out over threads.
+     changed gets, for each chunk of chunk soundings, whether a value is
+     another than the array held. Returns the number of soundings read, or -1
+     if the core no longer has count soundings. */
+  int positions(int count, int chunk, std::vector<float> *xyz, std::vector<unsigned char> *changed) const;
+  int colours(int count, int chunk, uint64_t since, std::vector<unsigned char> *rgba,
+              std::vector<unsigned char> *changed) const;
+  int pairs(int count, int chunk, uint64_t since, std::vector<unsigned char> *kinds,
+            std::vector<unsigned char> *changed) const;
   /* For a hidden view: if the program released its soundings (the core has
      none, as after Dismiss), the batch's arrays and the decorations go (the
      next frame fills again), and true. */

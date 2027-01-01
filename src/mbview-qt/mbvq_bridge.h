@@ -293,7 +293,7 @@ void mbvq_c_soundings_resize(int width, int height);
 void mbvq_c_soundings_plot(void);
 /* The same drawing without the profile lines, into the batch target
    (mbv_draw_set_target), for the QRhi frame, whose renderer draws those
-   lines itself (mbvq_c_soundings_profile_pairs): the profile mode is set to
+   lines itself (mbvq_c_soundings_pairs): the profile mode is set to
    none for the call and back before it returns, so that the drawing records
    no LINES command and does not grow with the soundings. The caller reads
    the mode outside the call and puts the slot of the lines where the
@@ -321,12 +321,16 @@ int mbvq_c_soundings_erase_reach(void);
    to the program; returns the number of soundings flagged */
 int mbvq_c_soundings_lasso(const int *x, const int *y, int npoints);
 /* For the undo of the Qt window (mbvq::SoundingsWidget), which Motif does
-   not have: the flags of the soundings, copied into flags (at most n, none
-   where flags is NULL); returns the number of soundings, 0 without any */
-int mbvq_c_soundings_flags(char *flags, int n);
+   not have: the flags of n soundings from first on, copied into flags (those
+   there are, none where flags is NULL); returns the number of soundings, 0
+   without any */
+int mbvq_c_soundings_flags(int first, int n, char *flags);
 /* the core's marks (mb3dsoundings_getmarks): color rises with every edit,
    mask where the soundings are handed over or released */
 void mbvq_c_soundings_marks(uint64_t *color, uint64_t *mask);
+/* the value color had after the last edit of n soundings from first on, or a
+   later one (mb3dsoundings_getversion) */
+uint64_t mbvq_c_soundings_version(int first, int n);
 /* each sounding index[k] whose flag is still from[k] gets to[k], as an edit:
    the counts, the calls to the program (edit_notify), the colour mark, the
    drawing and the status follow as after a grab; returns the number set */
@@ -485,12 +489,15 @@ int mbvq_c_soundings_camera(double projection[16], double modelview[16]);
 /* The pairs of soundings that the profile lines of the 3D soundings view
    join, by the rule of the drawing (mb3dsoundings_plot): two consecutive
    soundings i and i + 1 of the same file, ping and profile, black where both
-   are unflagged, red where one is flagged while all profiles are shown,
-   none while no profiles are shown. Each pair is two entries, i and i + 1,
-   in the order of the sounding array: black and red take up to
-   2 (count - 1) entries each, or are NULL to count only; n_black and n_red
-   get the entries. Returns the number of soundings (0: none). */
-int mbvq_c_soundings_profile_pairs(unsigned int *black, int *n_black, unsigned int *red, int *n_red);
+   are unflagged, red where one is flagged while all profiles are shown.
+   pairs gets the kind of the pair (i, i + 1) for each of count soundings i
+   from first on, which must exist: none where the drawing joins no line, for
+   the last sounding of all, and everywhere while no profiles are shown.
+   Several threads may read different parts at the same time. */
+#define MBVQ_SDG_PAIR_NONE 0
+#define MBVQ_SDG_PAIR_BLACK 1
+#define MBVQ_SDG_PAIR_RED 2
+void mbvq_c_soundings_pairs(int first, int count, unsigned char *pairs);
 
 /* What the axes overlay (mbvq_axes.h) draws: east, north and up as the
    camera of a view turns them, each a unit vector in eye coordinates (x to

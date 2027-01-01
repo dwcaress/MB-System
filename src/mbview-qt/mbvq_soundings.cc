@@ -116,6 +116,10 @@ const char *const kEditLabels[MBVQ_SDG_EDIT_MODES] = {"Toggle", "Pick", "Erase",
    mbedit-qt: the oldest steps go first, the last one stays */
 constexpr size_t kUndoLimit = 20000000;
 
+/* the undo compares the flags of so many soundings at a time, those that the
+   core says may have changed (SoundingsWidget::end_step) */
+constexpr int kFlagsPart = 4096;
+
 /* the undo step of a key of the core (mb3dsoundings_input), named as in
    mbedit-qt; keys that edit nothing make no step */
 const char *key_step_label(int key) {
@@ -766,7 +770,7 @@ void SoundingsWidget::end_step(bool scan) {
   uint64_t color = 0;
   uint64_t mask = 0;
   mbvq_c_soundings_marks(&color, &mask);
-  const int count = mbvq_c_soundings_flags(nullptr, 0);
+  const int count = mbvq_c_soundings_flags(0, 0, nullptr);
 
   /* other soundings than those of the history (or the first step): a new
      history, from the flags now */
@@ -775,7 +779,7 @@ void SoundingsWidget::end_step(bool scan) {
     redo_.clear();
     undo_total_ = 0;
     flags_.assign(static_cast<size_t>(count), 0);
-    mbvq_c_soundings_flags(flags_.data(), count);
+    mbvq_c_soundings_flags(0, count, flags_.data());
     flags_color_ = color;
     flags_mask_ = mask;
     flags_ok_ = true;
@@ -783,17 +787,23 @@ void SoundingsWidget::end_step(bool scan) {
 
   /* every edit raises the colour mark: without it nothing changed */
   else if (color != flags_color_ || scan) {
-    flags_color_ = color;
-    flags_now_.resize(static_cast<size_t>(count));
-    mbvq_c_soundings_flags(flags_now_.data(), count);
     UndoStep step;
-    for (int i = 0; i < count; i++)
-      if (flags_now_[i] != flags_[i]) {
-        step.index.push_back(i);
-        step.before.push_back(flags_[i]);
-        step.after.push_back(flags_now_[i]);
-      }
-    flags_.swap(flags_now_);
+    char now[kFlagsPart];
+    for (int first = 0, n = 0; first < count; first += n) {
+      n = std::min(kFlagsPart, count - first);
+      if (!scan && mbvq_c_soundings_version(first, n) <= flags_color_)
+        continue;
+      mbvq_c_soundings_flags(first, n, now);
+      char *const held = flags_.data() + first;
+      for (int i = 0; i < n; i++)
+        if (now[i] != held[i]) {
+          step.index.push_back(first + i);
+          step.before.push_back(held[i]);
+          step.after.push_back(now[i]);
+          held[i] = now[i];
+        }
+    }
+    flags_color_ = color;
     if (!step.index.empty()) {
       step.label = label != nullptr ? label : "Edit";
       undo_total_ += step.index.size();
@@ -861,7 +871,6 @@ void SoundingsWidget::clear_undo() {
   redo_.clear();
   undo_total_ = 0;
   std::vector<char>().swap(flags_);
-  std::vector<char>().swap(flags_now_);
   flags_ok_ = false;
   step_label_ = nullptr;
   stroke_ = false;

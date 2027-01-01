@@ -1779,9 +1779,7 @@ void SoundingsRenderer::drop_soundings() {
   allocated_ = false;
   positions_read_ = false;
   colours_read_ = false;
-  lists_made_ = false;
-  lists_uploaded_ = 0;
-  pair_colours_uploaded_ = 0;
+  pairs_read_ = false;
   splat_refused_ = QSize();
   /* the dispatches name the chunks' bindings */
   splat_list_.clear();
@@ -2390,8 +2388,7 @@ bool SoundingsRenderer::behind(const SoundingsInput &input) const {
   if (input.count <= 0 || !allocated_)
     return false;
   return (positions_read_ && input.position != position_mark_) || (colours_read_ && input.colour != colour_mark_) ||
-         (lists_made_ && (input.colour != lists_colour_ || input.profiles != lists_mode_ ||
-                          (wide_ ? pair_colours_uploaded_ : lists_uploaded_) != lists_version_));
+         (pairs_read_ && (input.colour != pairs_mark_ || input.profiles != pairs_mode_));
 }
 
 void SoundingsRenderer::release_soundings() {
@@ -2400,12 +2397,9 @@ void SoundingsRenderer::release_soundings() {
      soundings (grown only) */
   std::vector<float>().swap(positions_);
   std::vector<unsigned char>().swap(colours_);
-  std::vector<uint32_t>().swap(black_);
-  std::vector<uint32_t>().swap(red_);
-  std::vector<size_t>().swap(black_range_);
-  std::vector<size_t>().swap(red_range_);
-  std::vector<unsigned char>().swap(pair_colours_);
-  std::vector<uint32_t>().swap(lists_staging_);
+  std::vector<unsigned char>().swap(pairs_);
+  std::vector<PairCounts>().swap(pair_counts_);
+  std::vector<uint32_t>().swap(lines_staging_);
   stats_.soundings = 0;
   stats_.sounding_chunks = 0;
   stats_.soundings_shown = 0;
@@ -2437,6 +2431,7 @@ bool SoundingsRenderer::prepare_soundings(QRhiResourceUpdateBatch *updates, Soun
     drop_soundings();
     plan_.reset(input.count, options_.soundings_chunk, options_.upload_budget);
     chunks_.resize(static_cast<size_t>(plan_.chunks()));
+    pair_counts_.resize(static_cast<size_t>(plan_.chunks()));
     allocated_ = true;
     mask_ = input.mask;
     stats_.sounding_allocations++;
@@ -2450,52 +2445,62 @@ bool SoundingsRenderer::prepare_soundings(QRhiResourceUpdateBatch *updates, Soun
      buffer that cannot be made does: the soundings and the batch are
      dropped and read again in a later frame (in a view after the core's
      next request), so that no frame asks for another one while behind()
-     stays true. */
+     stays true. A read names the chunks with other data than before, which
+     are then written; the first one after the buffers went, or were never
+     made, writes them all, whatever the host copies still hold. */
+  std::vector<unsigned char> changed;
+  const auto took = [this](int stream, int count) {
+    stats_.sounding_reads[stream]++;
+    stats_.sounding_read_counts[stream] += static_cast<size_t>(count);
+  };
   if ((!positions_read_ || input.position != position_mark_) && !plan_.busy(SoundingsPlan::kPositions)) {
-    if (options_.fail_reads || !frame->positions(input.count, &positions_))
+    const int count = options_.fail_reads ? -1 : frame->positions(input.count, plan_.chunk(), &positions_, &changed);
+    if (count < 0)
       return false;
+    took(SoundingsPlan::kPositions, count);
+    plan_.change(SoundingsPlan::kPositions, positions_read_ ? &changed : nullptr);
+    plan_.start(SoundingsPlan::kPositions);
     positions_read_ = true;
     position_mark_ = input.position;
-    plan_.start(SoundingsPlan::kPositions);
-    stats_.sounding_reads[SoundingsPlan::kPositions]++;
   }
   if ((!colours_read_ || input.colour != colour_mark_) && !plan_.busy(SoundingsPlan::kColours)) {
-    if (options_.fail_reads || !frame->colours(input.count, &colours_))
+    const uint64_t since = colours_read_ ? colour_mark_ : 0;
+    const int count = options_.fail_reads ? -1 : frame->colours(input.count, plan_.chunk(), since, &colours_, &changed);
+    if (count < 0)
       return false;
+    took(SoundingsPlan::kColours, count);
+    plan_.change(SoundingsPlan::kColours, colours_read_ ? &changed : nullptr);
+    plan_.start(SoundingsPlan::kColours);
     colours_read_ = true;
     colour_mark_ = input.colour;
-    plan_.start(SoundingsPlan::kColours);
-    stats_.sounding_reads[SoundingsPlan::kColours]++;
   }
-  /* the pairs of the profile lines: made again after a colour mark (a flag
-     changed), with a new array or count (above), or another profile mode,
-     which raises no mark */
-  if ((!lists_made_ || input.colour != lists_colour_ || input.profiles != lists_mode_) &&
+  /* the pairs of the profile lines: read again after a colour mark (a flag
+     changed), with a new array or count (above), or, all of them, for
+     another profile mode, which raises no mark */
+  if ((!pairs_read_ || input.colour != pairs_mark_ || input.profiles != pairs_mode_) &&
       !plan_.busy(SoundingsPlan::kLists) && !plan_.busy(SoundingsPlan::kPairColours)) {
-    if (options_.fail_reads || !frame->pairs(input.count, &black_, &red_))
+    const uint64_t since = pairs_read_ && input.profiles == pairs_mode_ ? pairs_mark_ : 0;
+    const int count = options_.fail_reads ? -1 : frame->pairs(input.count, plan_.chunk(), since, &pairs_, &changed);
+    if (count < 0)
       return false;
-    split_lists();
-    lists_made_ = true;
-    lists_colour_ = input.colour;
-    lists_mode_ = input.profiles;
-    lists_version_++;
-    stats_.sounding_reads[SoundingsPlan::kLists]++;
-  }
-  /* the lines as they are drawn: the index lists, or a colour per pair */
-  if (!wide_ && lists_uploaded_ != lists_version_ && !plan_.busy(SoundingsPlan::kLists)) {
-    std::vector<size_t> bytes(static_cast<size_t>(plan_.chunks()));
+    took(SoundingsPlan::kLists, count);
     for (int c = 0; c < plan_.chunks(); c++)
-      bytes[static_cast<size_t>(c)] = 4 * (pair_entries(black_range_, c) + pair_entries(red_range_, c));
-    plan_.set_list_bytes(bytes);
-    plan_.start(SoundingsPlan::kLists);
-    lists_uploaded_ = lists_version_;
+      if (!pairs_read_ || changed[static_cast<size_t>(c)] != 0) {
+        PairCounts &counts = pair_counts_[static_cast<size_t>(c)];
+        counts = pairs_.empty() ? PairCounts() : count_pairs(pairs_.data() + plan_.first(c), plan_.pairs(c));
+        plan_.set_joined(c, counts.black + counts.red > 0);
+      }
+    /* for the index lists and for the colours per pair, whichever of the
+       two is drawn now */
+    plan_.change(SoundingsPlan::kLists, pairs_read_ ? &changed : nullptr);
+    plan_.change(SoundingsPlan::kPairColours, pairs_read_ ? &changed : nullptr);
+    pairs_read_ = true;
+    pairs_mark_ = input.colour;
+    pairs_mode_ = input.profiles;
   }
-  if (wide_ && pair_colours_uploaded_ != lists_version_ && !plan_.busy(SoundingsPlan::kPairColours)) {
-    /* none (alpha 0) for a pair the lists do not have */
-    pair_colours(plan_, black_, black_range_, red_, red_range_, &pair_colours_);
-    plan_.start(SoundingsPlan::kPairColours);
-    pair_colours_uploaded_ = lists_version_;
-  }
+  /* the lines as they are drawn: what their buffers lack (all, after
+     another width) */
+  plan_.start(wide_ ? SoundingsPlan::kPairColours : SoundingsPlan::kLists);
   stats_.prepare_ms = milliseconds(start, Clock::now());
 
   /* this frame's writes, within the budget */
@@ -2503,11 +2508,6 @@ bool SoundingsRenderer::prepare_soundings(QRhiResourceUpdateBatch *updates, Soun
     if (!write(updates, upload))
       return false;
   return true;
-}
-
-void SoundingsRenderer::split_lists() {
-  split_pairs(plan_, &black_, &black_range_);
-  split_pairs(plan_, &red_, &red_range_);
 }
 
 bool SoundingsRenderer::write_buffer(QRhiResourceUpdateBatch *updates, std::unique_ptr<QRhiBuffer> *buffer,
@@ -2542,47 +2542,49 @@ bool SoundingsRenderer::write_buffer(QRhiResourceUpdateBatch *updates, std::uniq
   return true;
 }
 
-bool SoundingsRenderer::write_lists(QRhiResourceUpdateBatch *updates, ChunkGpu *chunk, int c, size_t bytes,
+bool SoundingsRenderer::write_lines(QRhiResourceUpdateBatch *updates, const SoundingsPlan::Upload &upload,
                                     bool *new_object) {
-  /* a buffer of exactly the chunk's black and red entries: while the pairs
-     only change colour it keeps its size and is written again. bytes (the
-     plan's, set when the lists job started) must be 4 x those entries now,
-     as the copies below write and Qt reads them, and fit 32 bits: else the
-     write (and so the frame) fails before anything is made or copied */
-  if (bytes > 0xffffffffu || bytes != 4 * chunk_list_entries(black_range_, red_range_, c) ||
-      !fit(&chunk->lists, static_cast<quint32>(bytes), list_type_, QRhiBuffer::IndexBuffer, new_object))
+  /* a buffer with room for all pairs of the chunk: made again only when the
+     chunk gets its first pair or loses its last */
+  const bool lists = upload.stream == SoundingsPlan::kLists;
+  const size_t c = static_cast<size_t>(upload.chunk);
+  std::unique_ptr<QRhiBuffer> &buffer = lists ? chunks_[c].lists : chunks_[c].pair_colours;
+  if (upload.bytes > 0xffffffffu || !fit(&buffer, static_cast<quint32>(upload.bytes), list_type_,
+                                         lists ? QRhiBuffer::IndexBuffer : QRhiBuffer::VertexBuffer, new_object))
     return false;
-  if (bytes == 0)
+  if (upload.bytes == 0)
     return true;
+  const auto make = [&](void *out) {
+    const unsigned char *kinds = pairs_.data() + plan_.first(upload.chunk);
+    if (lists)
+      pair_list(kinds, plan_.pairs(upload.chunk), pair_counts_[c], out);
+    else
+      pair_colours(kinds, plan_.pairs(upload.chunk), out);
+  };
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
   if (!options_.lists_staging) {
-    /* the black then the red entries in an array of their own, moved into
-       the batch: Qt keeps an array above 1 KB there instead of a copy of
-       its own, and copies one of up to 1 KB into the batch's own storage */
-    QByteArray data(static_cast<qsizetype>(bytes), Qt::Uninitialized);
-    chunk_lists(black_, black_range_, red_, red_range_, c, data.data());
-    if (chunk->lists->type() == QRhiBuffer::Dynamic)
-      updates->updateDynamicBuffer(chunk->lists.get(), 0, std::move(data));
+    /* in an array of their own, moved into the batch: Qt keeps an array
+       above 1 KB there instead of a copy of its own, and copies one of up to
+       1 KB into the batch's own storage */
+    QByteArray data(static_cast<qsizetype>(upload.bytes), Qt::Uninitialized);
+    make(data.data());
+    if (buffer->type() == QRhiBuffer::Dynamic)
+      updates->updateDynamicBuffer(buffer.get(), 0, std::move(data));
     else
-      updates->uploadStaticBuffer(chunk->lists.get(), 0, std::move(data));
+      updates->uploadStaticBuffer(buffer.get(), 0, std::move(data));
     return true;
   }
 #endif
-  /* a chunk with one part from where it lies, one with both through the
-     staging copy (grown only: Qt reads exactly bytes of it); Qt copies
-     either into the batch */
-  const uint32_t *src = chunk_list_piece(black_, black_range_, red_, red_range_, c);
-  if (src == nullptr) {
-    if (lists_staging_.size() < bytes / 4)
-      lists_staging_.resize(bytes / 4);
-    chunk_lists(black_, black_range_, red_, red_range_, c, lists_staging_.data());
-    src = lists_staging_.data();
-    stats_.sounding_staged++;
-  }
-  if (chunk->lists->type() == QRhiBuffer::Dynamic)
-    updates->updateDynamicBuffer(chunk->lists.get(), 0, static_cast<quint32>(bytes), src);
+  /* through the staging copy (grown only: Qt reads exactly the upload's
+     bytes of it), which Qt copies into the batch */
+  if (lines_staging_.size() < upload.bytes / 4)
+    lines_staging_.resize(upload.bytes / 4);
+  make(lines_staging_.data());
+  if (buffer->type() == QRhiBuffer::Dynamic)
+    updates->updateDynamicBuffer(buffer.get(), 0, static_cast<quint32>(upload.bytes), lines_staging_.data());
   else
-    updates->uploadStaticBuffer(chunk->lists.get(), src);
+    updates->uploadStaticBuffer(buffer.get(), lines_staging_.data());
+  stats_.sounding_staged++;
   return true;
 }
 
@@ -2614,18 +2616,22 @@ bool SoundingsRenderer::write(QRhiResourceUpdateBatch *updates, const SoundingsP
     if (ok && splat_available_ && new_object)
       ok = make_splat_sets(&chunk, -1, upload.set);
     break;
-  case SoundingsPlan::kLists:
-    /* the black and the red pairs of the chunk in its one buffer, with the
-       entries drawn while the next chunk's soundings are not */
-    chunk.black_count = static_cast<quint32>(pair_entries(black_range_, c));
-    chunk.red_count = static_cast<quint32>(pair_entries(red_range_, c));
-    chunk.black_inner = static_cast<quint32>(inner_pair_entries(plan_, black_, black_range_, c));
-    chunk.red_inner = static_cast<quint32>(inner_pair_entries(plan_, red_, red_range_, c));
-    ok = write_lists(updates, &chunk, c, upload.bytes, &new_object);
+  case SoundingsPlan::kLists: {
+    /* the entries of the black and of the red pairs in the buffer, and those
+       drawn while the next chunk's soundings are not: without the pair that
+       reaches there, the last of its colour */
+    const PairCounts &counts = pair_counts_[static_cast<size_t>(c)];
+    const size_t n = static_cast<size_t>(plan_.pairs(c));
+    const int last = upload.bytes > 0 && plan_.pairs(c) == plan_.points(c) ? pairs_[first + n - 1] : MBVQ_SDG_PAIR_NONE;
+    chunk.black_count = 2 * static_cast<quint32>(counts.black);
+    chunk.red_count = 2 * static_cast<quint32>(counts.red);
+    chunk.black_inner = chunk.black_count - (last == MBVQ_SDG_PAIR_BLACK ? 2 : 0);
+    chunk.red_inner = chunk.red_count - (last == MBVQ_SDG_PAIR_RED ? 2 : 0);
+    ok = write_lines(updates, upload, &new_object);
     break;
+  }
   case SoundingsPlan::kPairColours:
-    ok = write_buffer(updates, &chunk.pair_colours, pair_colours_.data() + 4 * first, upload.bytes, list_type_,
-                      QRhiBuffer::VertexBuffer, nullptr, &new_object);
+    ok = write_lines(updates, upload, &new_object);
     break;
   default:
     break;
@@ -2654,7 +2660,7 @@ void SoundingsRenderer::record_soundings(QRhiCommandBuffer *cb, QSize pixels, co
      drawn wins a tie as in OpenGL. At the level that draws every k-th
      sounding (k = 2, 4, 8 or 16) those whose index in the array is a
      multiple of k: in each chunk from its first such sounding (the phase,
-     (k - first % k) % k soundings in, 0 for the views' chunks of 2^21), with
+     (k - first % k) % k soundings in, 0 for the views' chunks of 2^19), with
      the pipeline whose bindings step k soundings; or, at up to
      kSplatLargest physical px (the splat mode On: 1 and 2) where the backend
      can, the splats of compute(), drawn by the resolve at this place in the
