@@ -1617,12 +1617,9 @@ int main(int argc, char **argv) {
 				status &=
 				    mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&depthacrosstrack, &error);
 			if (error == MB_ERROR_NO_ERROR)
-				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&slopes, &error);
+				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double), (void **)&slopes, &error);
 			if (error == MB_ERROR_NO_ERROR)
 				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double), (void **)&slopeacrosstrack,
-				                           &error);
-			if (error == MB_ERROR_NO_ERROR)
-				status &= mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double), (void **)&bathalongtrack,
 				                           &error);
 
 			/* if error initializing memory then quit */
