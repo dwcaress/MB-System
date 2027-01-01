@@ -139,6 +139,25 @@ static bool mbsys_gsf_r2sonic_snippet_place(const gsfSwathBathyPing *mb_ping, in
 }
 
 /*--------------------------------------------------------------------*/
+/* Direction across the track in which the samples of the snippet of beam i run: 1 to
+    starboard, -1 to port. GSF orders the samples by increasing range and the beams from
+    port to starboard. So the samples run to port where the travel times decrease from the
+    beam before to the next one (on the port side, and on slopes that rise steeply to
+    starboard), which is how Kongsberg sonars choose the direction, and away from the ship
+    if the travel times are not known. */
+static int mbsys_gsf_snippet_direction(const gsfSwathBathyPing *mb_ping, int i) {
+	const double *ttime = mb_ping->travel_time;
+	if (ttime == NULL || !(ttime[i] > 0.0))
+		return mb_ping->across_track[i] < 0.0 ? -1 : 1;
+	int before = i - 1;
+	while (before >= 0 && !(ttime[before] > 0.0))
+		before--;
+	int next = i + 1;
+	while (next < mb_ping->number_beams && !(ttime[next] > 0.0))
+		next++;
+	return (before < 0 || ttime[before] > ttime[i]) && (next >= mb_ping->number_beams || ttime[i] > ttime[next]) ? -1 : 1;
+}
+/*--------------------------------------------------------------------*/
 /* Number of beams with soundings: the beam arrays of a GSF ping are optional subrecords,
     and a ping without depths or without their acrosstrack distances has none. */
 static int mbsys_gsf_beams(const gsfSwathBathyPing *mb_ping) {
@@ -636,7 +655,7 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 		/* read multibeam sidescan if available */
 	  double ss_spacing = 0.0; /* 0: sample rate unknown, samples placed at the sounding */
 	  double ss_spacing_use = 0.0;
-	  double vertical, range, beam_foot, sint, angle;
+	  double vertical, range, beam_foot, sint;
 		if (mb_ping->brb_inten != NULL) {
 			/* get sample rate and raw sidescan sample size */
 			if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_RESON_8101_SPECIFIC ||
@@ -656,6 +675,14 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			         mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM3002D_SPECIFIC) {
 				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfEM3Specific.sample_rate);
 			}
+			else if ((mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM122_SPECIFIC ||
+			          mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM302_SPECIFIC ||
+			          mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM710_SPECIFIC ||
+			          mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_EM2040_SPECIFIC) &&
+			         mb_ping->brb_inten->sensor_imagery.gsfEM4ImagerySpecific.sampling_frequency > 0.0) {
+				/* the rate of the snippets, which can be lower than that of the ping */
+				ss_spacing = 750.0 / mb_ping->brb_inten->sensor_imagery.gsfEM4ImagerySpecific.sampling_frequency;
+			}
 			else if (mb_ping->sensor_id == GSF_SWATH_BATHY_SUBRECORD_GEOSWATH_PLUS_SPECIFIC) {
 				ss_spacing = 750.0 / ((double)mb_ping->sensor_data.gsfGeoSwathPlusSpecific.sample_rate);
 			}
@@ -674,19 +701,22 @@ int mbsys_gsf_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, i
 			*nss = 0;
 			const bool ss_db = mbsys_gsf_snippet_db(mb_ping->brb_inten);
 			const bool r2sonic = mbsys_gsf_is_r2sonic(mb_ping);
+			const double draft = mb_ping->depth_corrector != GSF_NULL_DEPTH_CORRECTOR ? mb_ping->depth_corrector : 0.0;
 			for (int i = 0; i < *nbath; i++) {
-				/* get pixel sample size (R2Sonic: mbsys_gsf_r2sonic_snippet_place()) */
+				/* get pixel sample size, negative if the samples run to port (R2Sonic:
+				    mbsys_gsf_r2sonic_snippet_place()) */
 	      		gsfTimeSeriesIntensity *snippet = &(mb_ping->brb_inten->time_series[i]);
-				if (!r2sonic && ss_spacing > 0.0 && mb_ping->beam_angle != NULL) {
-					vertical = mb_ping->depth[i] - mb_ping->depth_corrector;
-					range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
-					angle = 90.0 - fabs(mb_ping->beam_angle[i]);
-					beam_foot = range * sin(DTR * mb_io_ptr->beamwidth_xtrack) / cos(DTR * angle);
-					sint = fabs(sin(DTR * angle));
+				vertical = fabs(mb_ping->depth[i] - draft);
+				range = sqrt(vertical * vertical + bathacrosstrack[i] * bathacrosstrack[i]);
+				ss_spacing_use = 0.0;
+				if (!r2sonic && ss_spacing > 0.0 && range > 0.0) {
+					beam_foot = range * sin(DTR * mb_io_ptr->beamwidth_xtrack) * range / vertical;
+					sint = fabs(bathacrosstrack[i]) / range;
 					if (sint < snippet->sample_count * ss_spacing / beam_foot)
 						ss_spacing_use = beam_foot / snippet->sample_count;
 					else
 						ss_spacing_use = ss_spacing / sint;
+					ss_spacing_use *= mbsys_gsf_snippet_direction(mb_ping, i);
 				}
 				for (int j = 0; j < snippet->sample_count; j++) {
 					double ss_offset = 0.0;
