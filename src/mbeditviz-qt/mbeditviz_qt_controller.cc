@@ -81,6 +81,7 @@ SwathController::SwathController(QObject *parent) : QObject(parent) {
   mbvq::start(mbev_verbose);
   mb3dsoundings_set_dismiss_notify(mbev_verbose, mbeditviz_mb3dsoundings_dismiss, &mbev_error);
   mb3dsoundings_set_edit_notify(mbev_verbose, mbeditviz_mb3dsoundings_edit, &mbev_error);
+  mbev_collect_edits = true;
 
   /* keep the file list up to date, as the Motif work function (every second) */
   auto *timer = new QTimer(this);

@@ -79,9 +79,10 @@ add_test(NAME mbeditviz_qt_footprint_test
 set_tests_properties(mbeditviz_qt_footprint_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
 # the positions of the soundings in the grid, and the grid with footprints, from
-# one thread and from several, with the pings of a real file 40 times over, and
-# what the sparse voxel filter flags; with a datalist instead of --repeat also
-# with other swath data (not run by ctest)
+# one thread and from several, with the pings of a real file 40 times over, then
+# the grid after edits of soundings, one by one and together, and what the sparse
+# voxel filter flags; with a datalist instead of --repeat also with other swath
+# data (not run by ctest)
 add_executable(mbeditviz_qt_threads_test mbeditviz_qt_threads_test.cc)
 set_target_properties(mbeditviz_qt_threads_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbeditviz_qt_threads_test PRIVATE mbeditviz-qt-ui)

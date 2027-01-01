@@ -166,7 +166,7 @@ struct Sounding {
 void edit(const Sounding &sounding, bool flagged) {
   mbeditviz_mb3dsoundings_edit(0, sounding.ping, sounding.beam,
                                static_cast<char>(flagged ? MB_FLAG_FLAG | MB_FLAG_MANUAL : MB_FLAG_NONE),
-                               MB3DSDG_EDIT_NOFLUSH);
+                               MB3DSDG_EDIT_FLUSH);
 }
 
 /* the part of a footprint inside its 1/e distance, and the smallest part of it in

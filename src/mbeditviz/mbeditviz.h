@@ -92,6 +92,8 @@
 #define MBEV_ALLOCK_NUM 1024
 #define MBEV_NODATA -10000000.0
 #define MBEV_NUM_ESF_OPEN_MAX 25
+/* the most soundings of an edit that are collected to grid them together */
+#define MBEV_EDITS_NUM 262144
 
 typedef enum {
      MBEV_GRID_ALGORITHM_SIMPLEMEAN = 0,
@@ -257,6 +259,9 @@ MBVIEW_EXTERNAL double mbev_bounds[4];
 MBVIEW_EXTERNAL struct mbev_file_struct *mbev_files;
 MBVIEW_EXTERNAL struct mbev_grid_struct mbev_grid;
 MBVIEW_EXTERNAL size_t mbev_instance;
+
+/* true to grid all soundings of an edit in the 3D soundings window together */
+MBVIEW_EXTERNAL bool mbev_collect_edits;
 
 /* gridding parameters */
 MBVIEW_EXTERNAL double mbev_grid_bounds[4];

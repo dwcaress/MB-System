@@ -2863,8 +2863,30 @@ struct mbev_gridding_struct {
   int num_parts;
 };
 
+/* what a thread notes while it recalculates the cells that soundings change */
+struct mbev_recalc_struct {
+  double min; /* the range of the depths and of the standard deviations */
+  double max;
+  double smin;
+  double smax;
+  bool *changed; /* marks the cells, NULL if the map gets each at once */
+};
+
 static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbev_ping_struct *ping, int ibeam, bool beam_ok,
-                                       bool apply_now, int column_first, int column_last);
+                                       struct mbev_recalc_struct *recalc, int column_first, int column_last);
+
+/* adds the columns that a sounding changes to those of others */
+static void mbeditviz_beam_columns(const struct mbev_file_struct *file, const struct mbev_ping_struct *ping, int ibeam,
+                                   struct mbev_columns_struct *columns) {
+  int i, j;
+  if (mbeditviz_beam_cell(ping, ibeam, &i, &j)) {
+    struct mbev_footprint_struct foot;
+    const int dix = mbeditviz_beam_footprint(file, ping, ibeam, &foot) ? foot.dix : 0;
+    columns->first = MIN(columns->first, MAX(i - dix, 0));
+    columns->last = MAX(columns->last, MIN(i + dix, mbev_grid.n_columns - 1));
+    columns->dix = MAX(columns->dix, dix);
+  }
+}
 
 /* finds the columns that the soundings of the pings of one part change */
 static void mbeditviz_find_columns(void *context, int part, int thread) {
@@ -2875,14 +2897,8 @@ static void mbeditviz_find_columns(void *context, int part, int thread) {
     const struct mbev_ping_struct *ping = &(gridding->file->pings[iping]);
     struct mbev_columns_struct columns = {mbev_grid.n_columns, -1, 0};
     for (int ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
-      int i, j;
-      if (mb_beam_ok(ping->beamflag[ibeam]) && mbeditviz_beam_cell(ping, ibeam, &i, &j)) {
-        struct mbev_footprint_struct foot;
-        const int dix = mbeditviz_beam_footprint(gridding->file, ping, ibeam, &foot) ? foot.dix : 0;
-        columns.first = MIN(columns.first, MAX(i - dix, 0));
-        columns.last = MAX(columns.last, MIN(i + dix, mbev_grid.n_columns - 1));
-        columns.dix = MAX(columns.dix, dix);
-      }
+      if (mb_beam_ok(ping->beamflag[ibeam]))
+        mbeditviz_beam_columns(gridding->file, ping, ibeam, &columns);
     }
     gridding->pings[iping] = columns;
   }
@@ -2904,7 +2920,7 @@ static void mbeditviz_grid_columns(void *context, int part, int thread) {
       const double x_last = mbev_grid.boundsutm[0] + (last + columns->dix + 2) * mbev_grid.dx;
       for (int ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
         if (mb_beam_ok(ping->beamflag[ibeam]) && ping->bathx[ibeam] >= x_first && ping->bathx[ibeam] <= x_last)
-          mbeditviz_grid_beam_columns(gridding->file, ping, ibeam, true, false, first, last);
+          mbeditviz_grid_beam_columns(gridding->file, ping, ibeam, true, NULL, first, last);
       }
     }
   }
@@ -3048,12 +3064,42 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
                         bool beam_ok,
                         bool apply_now
                         ) {
-  return mbeditviz_grid_beam_columns(file, ping, ibeam, beam_ok, apply_now, 0, mbev_grid.n_columns - 1);
+  struct mbev_recalc_struct recalc = {mbev_grid.min, mbev_grid.max, mbev_grid.smin, mbev_grid.smax, NULL};
+  mbeditviz_grid_beam_columns(file, ping, ibeam, beam_ok, apply_now ? &recalc : NULL, 0, mbev_grid.n_columns - 1);
+  mbev_grid.min = recalc.min;
+  mbev_grid.max = recalc.max;
+  mbev_grid.smin = recalc.smin;
+  mbev_grid.smax = recalc.smax;
+  return (mbev_status);
 }
 
-/* the same for some columns of the grid only */
+/* recalculates a cell from its sums and weights */
+static void mbeditviz_recalc_cell(int i, int j, struct mbev_recalc_struct *recalc) {
+  const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
+  if (mbev_grid.wgt[kk] > 0.0) {
+    mbev_grid.val[kk] = mbev_grid.sum[kk] / mbev_grid.wgt[kk];
+    mbev_grid.sgm[kk] = sqrt(fabs(mbev_grid.sgm[kk] / mbev_grid.wgt[kk] - mbev_grid.val[kk] * mbev_grid.val[kk]));
+    recalc->min = MIN(recalc->min, mbev_grid.val[kk]);
+    recalc->max = MAX(recalc->max, mbev_grid.val[kk]);
+    recalc->smin = MIN(recalc->smin, mbev_grid.sgm[kk]);
+    recalc->smax = MAX(recalc->smax, mbev_grid.sgm[kk]);
+  }
+  else {
+    mbev_grid.val[kk] = mbev_grid.nodatavalue;
+    mbev_grid.sgm[kk] = mbev_grid.nodatavalue;
+  }
+
+  /* update grid in mbview display, now or with the other cells */
+  if (recalc->changed == NULL)
+    mbview_updateprimarygridcell(mbev_verbose, 0, i, j, mbev_grid.val[kk], &mbev_error);
+  else
+    recalc->changed[kk] = true;
+}
+
+/* grids a sounding into some columns of the grid only, and recalculates the cells
+   it changes unless recalc is NULL */
 static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbev_ping_struct *ping, int ibeam, bool beam_ok,
-                                       bool apply_now, int column_first, int column_last) {
+                                       struct mbev_recalc_struct *recalc, int column_first, int column_last) {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
     fprintf(stderr, "dbg2  Input arguments:\n");
@@ -3061,7 +3107,7 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
     fprintf(stderr, "dbg2       ping:       %p\n", ping);
     fprintf(stderr, "dbg2       ibeam:      %d\n", ibeam);
     fprintf(stderr, "dbg2       beam_ok:    %d\n", beam_ok);
-    fprintf(stderr, "dbg2       apply_now:  %d\n", apply_now);
+    fprintf(stderr, "dbg2       apply_now:  %d\n", recalc != NULL);
     fprintf(stderr, "dbg2       columns:    %d %d\n", column_first, column_last);
   }
 
@@ -3071,8 +3117,8 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
     struct mbev_footprint_struct foot;
     const bool footprint = mbeditviz_beam_footprint(file, ping, ibeam, &foot);
 
-    /* shoal bias gridding mode */
-    if (mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS) {
+    /* shoal bias gridding mode, in the columns asked for */
+    if (mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS && i >= column_first && i <= column_last) {
       /* get location in grid arrays */
       const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
 
@@ -3094,24 +3140,8 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
       }
 
       /* recalculate grid cell if desired */
-      if (apply_now) {
-        /* recalculate grid cell */
-        if (mbev_grid.wgt[kk] > 0.0) {
-          mbev_grid.val[kk] = mbev_grid.sum[kk] / mbev_grid.wgt[kk];
-          mbev_grid.sgm[kk] = sqrt(fabs(mbev_grid.sgm[kk] / mbev_grid.wgt[kk] - mbev_grid.val[kk] * mbev_grid.val[kk]));
-          mbev_grid.min = MIN(mbev_grid.min, mbev_grid.val[kk]);
-          mbev_grid.max = MAX(mbev_grid.max, mbev_grid.val[kk]);
-          mbev_grid.smin = MIN(mbev_grid.smin, mbev_grid.sgm[kk]);
-          mbev_grid.smax = MAX(mbev_grid.smax, mbev_grid.sgm[kk]);
-        }
-        else {
-          mbev_grid.val[kk] = mbev_grid.nodatavalue;
-          mbev_grid.sgm[kk] = mbev_grid.nodatavalue;
-        }
-
-        /* update grid in mbview display */
-        mbview_updateprimarygridcell(mbev_verbose, 0, i, j, mbev_grid.val[kk], &mbev_error);
-      }
+      if (recalc != NULL)
+        mbeditviz_recalc_cell(i, j, recalc);
     }
 
     /* simple gridding mode, in the columns asked for */
@@ -3144,24 +3174,8 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
       }
 
       /* recalculate grid cell if desired */
-      if (apply_now) {
-        /* recalculate grid cell */
-        if (mbev_grid.wgt[kk] > 0.0) {
-          mbev_grid.val[kk] = mbev_grid.sum[kk] / mbev_grid.wgt[kk];
-          mbev_grid.sgm[kk] = sqrt(fabs(mbev_grid.sgm[kk] / mbev_grid.wgt[kk] - mbev_grid.val[kk] * mbev_grid.val[kk]));
-          mbev_grid.min = MIN(mbev_grid.min, mbev_grid.val[kk]);
-          mbev_grid.max = MAX(mbev_grid.max, mbev_grid.val[kk]);
-          mbev_grid.smin = MIN(mbev_grid.smin, mbev_grid.sgm[kk]);
-          mbev_grid.smax = MAX(mbev_grid.smax, mbev_grid.sgm[kk]);
-        }
-        else {
-          mbev_grid.val[kk] = mbev_grid.nodatavalue;
-          mbev_grid.sgm[kk] = mbev_grid.nodatavalue;
-        }
-
-        /* update grid in mbview display */
-        mbview_updateprimarygridcell(mbev_verbose, 0, i, j, mbev_grid.val[kk], &mbev_error);
-      }
+      if (recalc != NULL)
+        mbeditviz_recalc_cell(i, j, recalc);
     }
 
     /* else footprint gridding algorithm */
@@ -3205,25 +3219,8 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
             }
 
             /* recalculate grid cell if desired */
-            if (apply_now) {
-              /* recalculate grid cell */
-              if (mbev_grid.wgt[kk] > 0.0) {
-                mbev_grid.val[kk] = mbev_grid.sum[kk] / mbev_grid.wgt[kk];
-                mbev_grid.sgm[kk] =
-                    sqrt(fabs(mbev_grid.sgm[kk] / mbev_grid.wgt[kk] - mbev_grid.val[kk] * mbev_grid.val[kk]));
-                mbev_grid.min = MIN(mbev_grid.min, mbev_grid.val[kk]);
-                mbev_grid.max = MAX(mbev_grid.max, mbev_grid.val[kk]);
-                mbev_grid.smin = MIN(mbev_grid.smin, mbev_grid.sgm[kk]);
-                mbev_grid.smax = MAX(mbev_grid.smax, mbev_grid.sgm[kk]);
-              }
-              else {
-                mbev_grid.val[kk] = mbev_grid.nodatavalue;
-                mbev_grid.sgm[kk] = mbev_grid.nodatavalue;
-              }
-
-              /* update grid in mbview display */
-              mbview_updateprimarygridcell(mbev_verbose, 0, ii, jj, mbev_grid.val[kk], &mbev_error);
-            }
+            if (recalc != NULL)
+              mbeditviz_recalc_cell(ii, jj, recalc);
           }
         }
       }
@@ -3239,6 +3236,147 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
   }
 
   return (mbev_status);
+}
+
+/*--------------------------------------------------------------------*/
+/* If mbev_collect_edits is set the soundings of an edit in the 3D soundings window
+   are collected and then gridded together. They are shared out over threads as
+   those of a file are: each part is some columns of the grid, into which all of
+   them are gridded in their order, so that the grid is the same as if they were
+   gridded one by one. The map gets the changed cells once, at the end of the edit.
+   250 soundings are worth a thread. */
+#define MBEV_EDITS_GROUP 64
+#define MBEV_EDITS_SOUNDINGS 250
+struct mbev_edit_struct {
+  int ifile;
+  int iping;
+  int ibeam;
+  bool beam_ok;
+};
+struct mbev_edits_struct {
+  int num;
+  struct mbev_edit_struct edits[MBEV_EDITS_NUM];
+  struct mbev_columns_struct groups[MBEV_EDITS_NUM / MBEV_EDITS_GROUP]; /* the columns that each 64 of them change */
+  struct mbev_columns_struct columns;                                   /* the columns that all of them change */
+  int num_parts;
+  struct mbev_recalc_struct recalcs[MBV_UI_THREADS_MAX * MBEV_GRID_PARTS_PER_THREAD]; /* the notes of each part */
+  int first; /* the columns with cells that the map still has to get */
+  int last;
+  bool changed[]; /* these cells */
+};
+static struct mbev_edits_struct *mbev_edits = NULL;
+
+/* finds the columns that the soundings of one group change */
+static void mbeditviz_find_edit_columns(void *context, int part, int thread) {
+  (void)thread;
+  struct mbev_edits_struct *edits = (struct mbev_edits_struct *)context;
+  const int iedit_end = MIN((part + 1) * MBEV_EDITS_GROUP, edits->num);
+  struct mbev_columns_struct columns = {mbev_grid.n_columns, -1, 0};
+  for (int iedit = part * MBEV_EDITS_GROUP; iedit < iedit_end; iedit++) {
+    const struct mbev_edit_struct *edit = &(edits->edits[iedit]);
+    const struct mbev_file_struct *file = &mbev_files[edit->ifile];
+    mbeditviz_beam_columns(file, &(file->pings[edit->iping]), edit->ibeam, &columns);
+  }
+  edits->groups[part] = columns;
+}
+
+/* grids the collected soundings into the columns of one part */
+static void mbeditviz_grid_edit_columns(void *context, int part, int thread) {
+  (void)thread;
+  struct mbev_edits_struct *edits = (struct mbev_edits_struct *)context;
+  const long long num_columns = edits->columns.last - edits->columns.first + 1;
+  const int first = edits->columns.first + (int)(num_columns * part / edits->num_parts);
+  const int last = edits->columns.first + (int)(num_columns * (part + 1) / edits->num_parts) - 1;
+  struct mbev_recalc_struct recalc = {mbev_grid.min, mbev_grid.max, mbev_grid.smin, mbev_grid.smax, edits->changed};
+  for (int igroup = 0; igroup * MBEV_EDITS_GROUP < edits->num; igroup++) {
+    const struct mbev_columns_struct *columns = &(edits->groups[igroup]);
+    if (columns->last >= first && columns->first <= last) {
+      /* a sounding is less than two columns from its cell */
+      const double x_first = mbev_grid.boundsutm[0] + (first - columns->dix - 2) * mbev_grid.dx;
+      const double x_last = mbev_grid.boundsutm[0] + (last + columns->dix + 2) * mbev_grid.dx;
+      const int iedit_end = MIN((igroup + 1) * MBEV_EDITS_GROUP, edits->num);
+      for (int iedit = igroup * MBEV_EDITS_GROUP; iedit < iedit_end; iedit++) {
+        const struct mbev_edit_struct *edit = &(edits->edits[iedit]);
+        struct mbev_file_struct *file = &mbev_files[edit->ifile];
+        struct mbev_ping_struct *ping = &(file->pings[edit->iping]);
+        if (ping->bathx[edit->ibeam] >= x_first && ping->bathx[edit->ibeam] <= x_last)
+          mbeditviz_grid_beam_columns(file, ping, edit->ibeam, edit->beam_ok, &recalc, first, last);
+      }
+    }
+  }
+  edits->recalcs[part] = recalc;
+}
+
+/* grids the collected soundings */
+static void mbeditviz_grid_edits(struct mbev_edits_struct *edits) {
+  const int threads = mbev_verbose < 2 ? mbv_ui_threads((size_t)edits->num, MBEV_EDITS_SOUNDINGS) : 1;
+  const int num_groups = (edits->num + MBEV_EDITS_GROUP - 1) / MBEV_EDITS_GROUP;
+  mbv_ui_run_parts(threads, num_groups, mbeditviz_find_edit_columns, edits);
+  edits->columns.first = mbev_grid.n_columns;
+  edits->columns.last = -1;
+  for (int igroup = 0; igroup < num_groups; igroup++) {
+    edits->columns.first = MIN(edits->columns.first, edits->groups[igroup].first);
+    edits->columns.last = MAX(edits->columns.last, edits->groups[igroup].last);
+  }
+  const int num_columns = edits->columns.last - edits->columns.first + 1;
+  if (num_columns > 0) {
+    edits->num_parts = threads > 1 ? MIN(threads * MBEV_GRID_PARTS_PER_THREAD, num_columns) : 1;
+    mbv_ui_run_parts(threads, edits->num_parts, mbeditviz_grid_edit_columns, edits);
+    for (int part = 0; part < edits->num_parts; part++) {
+      mbev_grid.min = MIN(mbev_grid.min, edits->recalcs[part].min);
+      mbev_grid.max = MAX(mbev_grid.max, edits->recalcs[part].max);
+      mbev_grid.smin = MIN(mbev_grid.smin, edits->recalcs[part].smin);
+      mbev_grid.smax = MAX(mbev_grid.smax, edits->recalcs[part].smax);
+    }
+    edits->first = MIN(edits->first, edits->columns.first);
+    edits->last = MAX(edits->last, edits->columns.last);
+  }
+  edits->num = 0;
+}
+
+/* collects a sounding of an edit, false if there is no memory for it */
+static bool mbeditviz_collect_edit(int ifile, int iping, int ibeam, bool beam_ok) {
+  if (mbev_edits == NULL) {
+    mbev_edits = (struct mbev_edits_struct *)calloc(
+        1, sizeof(struct mbev_edits_struct) + (size_t)mbev_grid.n_columns * (size_t)mbev_grid.n_rows * sizeof(bool));
+    if (mbev_edits == NULL)
+      return false;
+    mbev_edits->first = mbev_grid.n_columns;
+    mbev_edits->last = -1;
+  }
+  const struct mbev_edit_struct edit = {ifile, iping, ibeam, beam_ok};
+  mbev_edits->edits[mbev_edits->num] = edit;
+  mbev_edits->num++;
+  if (mbev_edits->num == MBEV_EDITS_NUM)
+    mbeditviz_grid_edits(mbev_edits);
+  return true;
+}
+
+/* grids the soundings left at the end of an edit and updates the map: first the
+   depths of the changed cells, then their slopes and those of the cells beside
+   them, which are worked out from these depths */
+static void mbeditviz_apply_edits(struct mbev_edits_struct *edits) {
+  if (edits->num > 0)
+    mbeditviz_grid_edits(edits);
+  const size_t n_rows = (size_t)mbev_grid.n_rows;
+  for (int i = edits->first; i <= edits->last; i++)
+    for (int j = 0; j < mbev_grid.n_rows; j++) {
+      const size_t kk = (size_t)i * n_rows + (size_t)j;
+      if (edits->changed[kk])
+        mbview_updateprimarygridcell(mbev_verbose, 0, i, j, mbev_grid.val[kk], &mbev_error);
+    }
+  for (int i = MAX(edits->first - 1, 0); i <= MIN(edits->last + 1, mbev_grid.n_columns - 1); i++)
+    for (int j = 0; j < mbev_grid.n_rows; j++) {
+      const size_t kk = (size_t)i * n_rows + (size_t)j;
+      if (edits->changed[kk] || (i > 0 && edits->changed[kk - n_rows]) ||
+          (i < mbev_grid.n_columns - 1 && edits->changed[kk + n_rows]) || (j > 0 && edits->changed[kk - 1]) ||
+          (j < mbev_grid.n_rows - 1 && edits->changed[kk + 1]))
+        mbview_updateprimarygridcell(mbev_verbose, 0, i, j, mbev_grid.val[kk], &mbev_error);
+    }
+  if (edits->last >= edits->first)
+    memset(&(edits->changed[(size_t)edits->first * n_rows]), 0, (size_t)(edits->last - edits->first + 1) * n_rows * sizeof(bool));
+  edits->first = mbev_grid.n_columns;
+  edits->last = -1;
 }
 
 /*--------------------------------------------------------------------*/
@@ -3618,6 +3756,8 @@ int mbeditviz_destroy_grid() {
     mbev_grid.wgt = NULL;
     mbev_grid.val = NULL;
     mbev_grid.sgm = NULL;
+    free(mbev_edits);
+    mbev_edits = NULL;
 
     /* release projection */
     mb_proj_free(mbev_verbose, &(mbev_grid.pjptr), &mbev_error);
@@ -4335,8 +4475,9 @@ void mbeditviz_mb3dsoundings_edit(int ifile, int iping, int ibeam, char beamflag
 
     /* check for real flag state change */
     if (mb_beam_ok(ping->beamflag[ibeam]) != mb_beam_ok(beamflag)) {
-      /* apply change to grid */
-      mbeditviz_grid_beam(file, ping, ibeam, mb_beam_ok(beamflag), true);
+      /* apply change to grid, now or with the other soundings of the edit */
+      if (!mbev_collect_edits || !mbeditviz_collect_edit(ifile, iping, ibeam, mb_beam_ok(beamflag)))
+        mbeditviz_grid_beam(file, ping, ibeam, mb_beam_ok(beamflag), true);
     }
 
     /* output edits if desired */
@@ -4393,6 +4534,8 @@ void mbeditviz_mb3dsoundings_edit(int ifile, int iping, int ibeam, char beamflag
 
   /* redisplay grid if flush specified */
   if (flush != MB3DSDG_EDIT_NOFLUSH) {
+    if (mbev_edits != NULL)
+      mbeditviz_apply_edits(mbev_edits);
     mbview_plothigh(0);
   }
 
