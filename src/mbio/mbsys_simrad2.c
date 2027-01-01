@@ -4943,6 +4943,10 @@ int mbsys_simrad2_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 
 	struct mbsys_simrad2_ping_struct *ping = NULL;
 
+	/* the center sample (the detection) of a beam is counted from 1 by the
+	   EM3002, but from 0 by the older sonars */
+	const int first_sample = store->sonar == MBSYS_SIMRAD2_EM3002 ? 1 : 0;
+
 	/* construct sidescan data for first sonar head (all data) */
 	if (store->kind == MB_DATA_DATA) {
 		/* get pointer to raw data structure */
@@ -5119,7 +5123,7 @@ int mbsys_simrad2_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 									xtrackss = xtrack + ss_spacing_use * (k - ping->png_center_sample[i]);
 								}
 							}
-							xtrackss = xtrack + ss_spacing_use * (k - ping->png_center_sample[i]);
+							xtrackss = xtrack + ss_spacing_use * (k - (ping->png_center_sample[i] - first_sample));
 							const int kk = MBSYS_SIMRAD2_MAXPIXELS / 2 + (int)(xtrackss / (*pixel_size));
 							if (kk > 0 && kk < MBSYS_SIMRAD2_MAXPIXELS) {
 								ss[kk] += reflscale * ((double)beam_ss[k]);
@@ -5373,7 +5377,7 @@ int mbsys_simrad2_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 								}
 							}
 							// TODO(schwehr): BUG.  This xtrackss overwrites all the previous ones.
-							xtrackss = xtrack + ss_spacing_use * (k - ping->png_center_sample[i]);
+							xtrackss = xtrack + ss_spacing_use * (k - (ping->png_center_sample[i] - first_sample));
 							const int kk = MBSYS_SIMRAD2_MAXPIXELS / 2 + (int)(xtrackss / (*pixel_size));
 							if (kk > 0 && kk < MBSYS_SIMRAD2_MAXPIXELS) {
 								ss[kk] += reflscale * ((double)beam_ss[k]);
