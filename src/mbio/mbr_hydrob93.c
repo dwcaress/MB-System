@@ -324,7 +324,7 @@ int mbr_wt_hydrob93(int verbose, void *mbio_ptr, void *store_ptr, int *error) {
 
 		/* put data into buffer */
 		const int ilongitude = (int)(1000000 * store->longitude);
-		const int ilatitude = (int)(1000000 * store->longitude);
+		const int ilatitude = (int)(1000000 * store->latitude);
 		const int idepth = (int)(10 * store->bath);
 		short itype;
 		if (mb_beam_ok(store->flag))

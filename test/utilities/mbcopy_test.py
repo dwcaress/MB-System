@@ -100,6 +100,11 @@ class MbcopyTest(unittest.TestCase):
     """Ping, beam and values (depth, acrosstrack and alongtrack distance, flag) of all beams, one line for each."""
     return self.runProgram(directory, 'mblist', '-F%d' % mb_format, '-I' + file, '-MA', '-U3', '-ON#' + values)[0]
 
+  def positions(self, directory, file, mb_format):
+    """Longitude and latitude of all pings."""
+    lines = self.runProgram(directory, 'mblist', '-F%d' % mb_format, '-I' + file, '-U3', '-OXY')[0]
+    return [tuple(float(value) for value in line.split()) for line in lines]
+
   def testMergeFileReplacesAllSoundings(self):
     # --merge-file puts the bathymetry of a processed file into the raw file: every sounding
     # of the output must be the one of the processed file, the rest that of the raw file.
@@ -205,6 +210,29 @@ class MbcopyTest(unittest.TestCase):
             info = self.runProgram(tmp, 'mbinfo', '-F%d' % oformat, '-Icopy', '-C')[0]
             # the comments of the input and those of the copy itself
             self.assertEqual(comments + 1, sum('Control Parameters:' in row for row in info))
+
+  def testCopiesKeepPositions(self):
+    # Positions that are written and read again. Formats 81 and 82 lost the longitude on reading, format 164
+    # had the longitude in place of the latitude, and format 160 positions 100 times too large.
+    # The input is a real line, each copy is copied once more within its format.
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata/mb71/TN136HS.309.snipped.mb71')
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(source, os.path.join(tmp, 'line'))
+      expected = self.positions(tmp, 'line', 71)
+      self.assertEqual(2, len(expected))
+      self.assertAlmostEqual(-124.5016, expected[0][0], places=4)
+      self.assertAlmostEqual(40.8385, expected[0][1], places=4)
+      for mb_format in (81, 82, 160, 164):
+        self.runProgram(tmp, 'mbcopy', '-F71/%d' % mb_format, '-Iline', '-Ocopy%d' % mb_format, '-N')
+        self.runProgram(tmp, 'mbcopy', '-F%d' % mb_format, '-Icopy%d' % mb_format, '-Oagain%d' % mb_format,
+                        '-N')
+        for name in ('copy', 'again'):
+          with self.subTest(file=name, format=mb_format):
+            copied = self.positions(tmp, '%s%d' % (name, mb_format), mb_format)
+            self.assertEqual(len(expected), len(copied))
+            for position, original in zip(copied, expected):
+              self.assertAlmostEqual(original[0], position[0], delta=1.0e-5)
+              self.assertAlmostEqual(original[1], position[1], delta=1.0e-5)
 
   # TODO(schwehr): Add tests of actual usage.
 
