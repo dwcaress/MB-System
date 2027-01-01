@@ -136,6 +136,7 @@ struct mbev_ping_struct {
 	int beams_bath;
 	char *beamflag;
 	char *beamflagorg;
+	char *beamflagsaved; /* as last written to the edit save file */
 	int *beamcolor;
 	double *bath;
   double *amp;

@@ -903,6 +903,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             mbev_error = MB_ERROR_MEMORY_FAIL;
           if ((ping->beamflagorg = (char *)malloc(ping->beams_bath)) == NULL)
             mbev_error = MB_ERROR_MEMORY_FAIL;
+          if ((ping->beamflagsaved = (char *)malloc(ping->beams_bath)) == NULL)
+            mbev_error = MB_ERROR_MEMORY_FAIL;
           if ((ping->beamcolor = (int *)malloc(sizeof(int) * ping->beams_bath)) == NULL)
             mbev_error = MB_ERROR_MEMORY_FAIL;
           if ((ping->bath = (double *)malloc(sizeof(double) * (ping->beams_bath))) == NULL)
@@ -933,6 +935,10 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
             if (ping->beamflagorg != NULL) {
               free(ping->beamflagorg);
               ping->beamflagorg = NULL;
+            }
+            if (ping->beamflagsaved != NULL) {
+              free(ping->beamflagsaved);
+              ping->beamflagsaved = NULL;
             }
             if (ping->beamcolor != NULL) {
               free(ping->beamcolor);
@@ -1259,6 +1265,12 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
           file->esf_open = false;
           mbev_num_esf_open--;
         }
+      }
+
+      /* the flags as loaded, with the saved edits, need no saving */
+      for (iping = 0; iping < file->num_pings; iping++) {
+        ping = &(file->pings[iping]);
+        memcpy(ping->beamflagsaved, ping->beamflagorg, ping->beams_bath);
       }
     }
 
@@ -2105,6 +2117,10 @@ int mbeditviz_unload_file(int ifile, bool assertUnlock) {
         if (ping->beamflagorg != NULL) {
           free(ping->beamflagorg);
           ping->beamflagorg = NULL;
+        }
+        if (ping->beamflagsaved != NULL) {
+          free(ping->beamflagsaved);
+          ping->beamflagsaved = NULL;
         }
         if (ping->beamcolor != NULL) {
           free(ping->beamcolor);
@@ -3513,20 +3529,22 @@ int mbeditviz_destroy_grid() {
   int action;
   int ifile, iping, ibeam;
 
-  /* loop over all files and output edits as necessary */
+  /* loop over all files and output the edits that are not saved yet */
   for (ifile = 0; ifile < mbev_num_files; ifile++) {
     file = &mbev_files[ifile];
     if (mbev_verbose > 0)
       fprintf(stderr, "ifile:%d load_status:%d esf_open:%d esf_changed:%d\n",
               ifile, file->load_status, file->esf_open, file->esf_changed);
     if (file->load_status) {
+      bool saved = (mbev_mode_output == MBEV_OUTPUT_MODE_EDIT);
+
       /* Browse Only mode is read-only: save edits only in edit mode (as the
        * live edit path does); an esf left open from an earlier edit mode
        * session is still closed below */
       for (iping = 0; iping < file->num_pings && mbev_mode_output == MBEV_OUTPUT_MODE_EDIT; iping++) {
         ping = &(file->pings[iping]);
         for (ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
-          if (ping->beamflag[ibeam] != ping->beamflagorg[ibeam]) {
+          if (ping->beamflag[ibeam] != ping->beamflagsaved[ibeam]) {
             if (!file->esf_open) {
               // if too many esf files are open, close as many as needed
               if (mbev_num_esf_open >= MBEV_NUM_ESF_OPEN_MAX) {
@@ -3572,13 +3590,15 @@ int mbeditviz_destroy_grid() {
                 fprintf(stderr, "mb_esf_save: ifile:%d time_d:%.6f iping:%d multiplicity:%d ibeam:%d %d action:%d\n",
                         ifile, ping->time_d, iping, ping->multiplicity, ibeam,
                         ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR, action);
-              mb_esf_save(mbev_verbose, &(file->esf), ping->time_d,
-                          ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR, action, &mbev_error);
+              if (mb_esf_save(mbev_verbose, &(file->esf), ping->time_d,
+                              ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR, action, &mbev_error) != MB_SUCCESS)
+                saved = false;
             }
             else {
               fprintf(stderr, "Error: Unable to save edit to edit save file: ifile:%d time_d:%.6f iping:%d multiplicity:%d ibeam:%d %d action:%d\n",
                         ifile, ping->time_d, iping, ping->multiplicity, ibeam,
                         ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR, action);
+              saved = false;
             }
           }
         }
@@ -3590,12 +3610,21 @@ int mbeditviz_destroy_grid() {
 
       /* close the esf file */
       if (file->esf_open) {
+        if (fflush(file->esf.esffp) != 0)
+          saved = false;
         mb_esf_close(mbev_verbose, &(file->esf), &mbev_error);
         file->esf_open = false;
         mbev_num_esf_open--;
 
         /* update mbprocess parameter file */
         mb_pr_writepar(mbev_verbose, file->path, &(file->process), &mbev_error);
+      }
+
+      /* keep the saved flags: the next time everything that differs from them is
+       * output, also a beam changed back to the flag it was loaded with */
+      for (iping = 0; saved && iping < file->num_pings; iping++) {
+        ping = &(file->pings[iping]);
+        memcpy(ping->beamflagsaved, ping->beamflag, ping->beams_bath);
       }
     }
   }
