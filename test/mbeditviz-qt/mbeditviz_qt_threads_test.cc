@@ -296,15 +296,18 @@ std::vector<uint64_t> edit_grid(const std::vector<Sounding> &soundings, int core
 }
 
 /* the same edits of a grid one by one, as in the Motif mbeditviz, and together with
-   several threads */
+   several threads. With shoal bias the soundings are always together, in the Motif
+   mbeditviz with one thread */
 void check_edits(const std::vector<Sounding> &soundings, gridalgorithm_t algorithm) {
+  const bool shoal_bias = algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS;
   mbev_grid_algorithm = algorithm;
   size_t stale = 0;
   mbev_collect_edits = false;
-  const std::vector<uint64_t> one_by_one = edit_grid(soundings, 1000, &stale);
-  check(stale == 0 && mbvq_qt_fix_cores(0) == 0,
-        std::to_string(one_by_one.size()) + " edits of " + std::to_string(soundings.size()) + " soundings one by one, with " +
-            (algorithm == MBEV_GRID_ALGORITHM_FOOTPRINT ? "footprints" : "the simple mean"));
+  const std::vector<uint64_t> one_by_one = edit_grid(soundings, shoal_bias ? 1 : 1000, &stale);
+  check(stale == 0 && mbvq_qt_fix_cores(0) == (shoal_bias ? 1 : 0),
+        std::to_string(one_by_one.size()) + " edits of " + std::to_string(soundings.size()) + " soundings " +
+            (shoal_bias ? "with one thread, with shoal bias" : "one by one, with ") +
+            (shoal_bias ? "" : algorithm == MBEV_GRID_ALGORITHM_FOOTPRINT ? "footprints" : "the simple mean"));
   mbev_collect_edits = true;
   for (const int cores : {1, 2, 4, 8, 12, 1000}) {
     const auto start = std::chrono::steady_clock::now();
@@ -494,6 +497,7 @@ int main(int argc, char **argv) {
   /* edits of its soundings, then of a new grid with smaller cells */
   const std::vector<Sounding> soundings = good_soundings();
   check_edits(soundings, MBEV_GRID_ALGORITHM_SIMPLEMEAN);
+  check_edits(soundings, MBEV_GRID_ALGORITHM_SHOALBIAS);
   check_edits(soundings, MBEV_GRID_ALGORITHM_FOOTPRINT);
   const double cellsize = mbev_grid_cellsize;
   const int columns = mbev_grid.n_columns;

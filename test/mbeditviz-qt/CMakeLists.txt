@@ -79,9 +79,9 @@ add_test(NAME mbeditviz_qt_footprint_test
                  "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb56/nbp1403-filtered-em120.mb56" 56 2.0 1.0)
 set_tests_properties(mbeditviz_qt_footprint_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
-# the depth and the standard deviation of each cell of the grid with the simple mean,
-# compared with the soundings of three copies of a real file, for a new grid and after
-# edits, and a grid with too many cells
+# the depth and the standard deviation of each cell of the grid with the simple mean
+# and with shoal bias, compared with the soundings of three copies of a real file, for
+# new grids and after edits, and a grid with too many cells
 add_executable(mbeditviz_qt_cells_test mbeditviz_qt_cells_test.cc)
 set_target_properties(mbeditviz_qt_cells_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(mbeditviz_qt_cells_test PRIVATE mbeditviz-qt-ui)

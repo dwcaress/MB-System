@@ -23,19 +23,19 @@
  *--------------------------------------------------------------------*/
 /*
  * The depth and the standard deviation of each cell of the grid of mbeditviz-qt, with
- * the simple mean, compared with the good soundings in the cell (null backend, no
- * drawing):
+ * the simple mean and with shoal bias, compared with the good soundings in the cell
+ * (null backend, no drawing):
  *   mbeditviz_qt_cells_test FILE FORMAT
  *                        for ctest: with three copies of FILE and its .inf file,
  *                        made in a temporary directory
  * One copy is made a little deeper and one a little shoaler, as if the seafloor had
- * been surveyed three times. A new grid has to be right, and so has the grid after
- * edits: with the shoalest soundings of the cells flagged, with some flagged and others
- * unflagged together, with no good sounding left in a cell, and with all unflagged
- * again. The edits are made as in the Motif mbeditviz and as in mbeditviz-qt. The map
- * has to show the depths of the grid. At last a grid with too many cells has to be
- * refused, which must leave nothing of it in memory, and the next grid has to be right
- * again.
+ * been surveyed three times, so that the next shoalest sounding of a cell is often in
+ * another file. A new grid has to be right, and so has the grid after edits: with the
+ * shoalest soundings of the cells flagged, with some flagged and others unflagged
+ * together, with no good sounding left in a cell, and with all unflagged again. The
+ * edits are made as in the Motif mbeditviz and as in mbeditviz-qt. The map has to show
+ * the depths of the grid. At last a grid with too many cells has to be refused, which
+ * must leave nothing of it in memory, and the next grid has to be right again.
  */
 
 #include <QApplication>
@@ -126,7 +126,7 @@ double depth_of(const Cell &cell, double *deviation) {
   for (const Sounding &sounding : cell)
     variance += (sounding.topo - mean) * (sounding.topo - mean) / static_cast<double>(cell.size());
   *deviation = std::sqrt(variance);
-  return mean;
+  return mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS ? cell.front().topo : mean;
 }
 
 /* compares the grid with the soundings, and the map with the grid: its depths, and for
@@ -259,8 +259,8 @@ int main(int argc, char **argv) {
 
   struct mbeditviz_qt_grid grid;
   mbeditviz_qt_grid_get(&grid);
-  for (const int algorithm : {MBEV_GRID_ALGORITHM_SIMPLEMEAN}) {
-    const std::string name = "simple mean, ";
+  for (const int algorithm : {MBEV_GRID_ALGORITHM_SIMPLEMEAN, MBEV_GRID_ALGORITHM_SHOALBIAS}) {
+    const std::string name = algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS ? "shoal bias, " : "simple mean, ";
     grid.algorithm = algorithm;
     const bool made = new_grid(grid);
     check(made, name + "a grid of " + std::to_string(mbev_grid.n_columns) + " by " + std::to_string(mbev_grid.n_rows) + " cells");
@@ -285,7 +285,7 @@ int main(int argc, char **argv) {
             " cells is refused and leaves nothing in memory");
   grid.cellsize = cellsize;
   check(new_grid(grid), "the next grid is made");
-  check_cells("new grid after the refused one", true);
+  check_cells("shoal bias, new grid after the refused one", true);
 
   window.close();
   spin(100);

@@ -2976,10 +2976,12 @@ static bool mbeditviz_grid_file_threads(struct mbev_file_struct *file) {
 }
 
 /*--------------------------------------------------------------------*/
-/* works out the depth and the standard deviation of a cell from its sums and its weight */
+/* works out the depth and the standard deviation of a cell from its sums and its
+   weight; with shoal bias it has its depth already, that of its shoalest sounding */
 static void mbeditviz_calc_cell(size_t kk) {
   const double mean = mbev_grid.sum[kk] / mbev_grid.wgt[kk];
-  mbev_grid.val[kk] = mean;
+  if (mbev_grid.algorithm != MBEV_GRID_ALGORITHM_SHOALBIAS)
+    mbev_grid.val[kk] = mean;
   mbev_grid.sgm[kk] = sqrt(fabs(mbev_grid.sumsq[kk] / mbev_grid.wgt[kk] - mean * mean));
 }
 
@@ -3142,8 +3144,8 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
     struct mbev_footprint_struct foot;
     const bool footprint = mbeditviz_beam_footprint(file, ping, ibeam, &foot);
 
-    /* shoal bias gridding mode, in the columns asked for */
-    if (mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS && i >= column_first && i <= column_last) {
+    /* simple and shoal bias gridding modes, in the columns asked for */
+    if (!footprint && i >= column_first && i <= column_last) {
       /* get location in grid arrays */
       const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
 
@@ -3157,31 +3159,12 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
                 ping->bathalongtrack[ibeam]);
       }
 
-      /* add to weights and sums */
-      if (beam_ok && (-ping->bathcorr[ibeam]) >  mbev_grid.sum[kk]) {
-        mbev_grid.wgt[kk] = 1.0;
-        mbev_grid.sum[kk] = (-ping->bathcorr[ibeam]);
-        mbev_grid.sumsq[kk] = ping->bathcorr[ibeam] * ping->bathcorr[ibeam];
-      }
-
-      /* recalculate grid cell if desired */
-      if (recalc != NULL)
-        mbeditviz_recalc_cell(i, j, recalc);
-    }
-
-    /* simple gridding mode, in the columns asked for */
-    else if (!footprint && i >= column_first && i <= column_last) {
-      /* get location in grid arrays */
-      const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
-
-      if (isnan(ping->bathcorr[ibeam])) {
-        fprintf(stderr, "\nFunction mbeditviz_grid_beam(): Encountered NaN value in swath data from file: %s\n",
-                file->path);
-        fprintf(stderr, "     Ping time: %4.4d/%2.2d/%2.2d %2.2d:%2.2d:%2.2d.%6.6d\n", ping->time_i[0], ping->time_i[1],
-                ping->time_i[2], ping->time_i[3], ping->time_i[4], ping->time_i[5], ping->time_i[6]);
-        fprintf(stderr, "     Beam bathymetry: beam:%d flag:%d bath:<%f %f> acrosstrack:%f alongtrack:%f\n", ibeam,
-                ping->beamflag[ibeam], ping->bath[ibeam], ping->bathcorr[ibeam], ping->bathacrosstrack[ibeam],
-                ping->bathalongtrack[ibeam]);
+      /* with shoal bias the cell has the depth of its shoalest sounding; if an edit flags
+         that one, mbeditviz_find_shoalest() finds the next at the end of the edit */
+      if (mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS && beam_ok) {
+        const float topo = -ping->bathcorr[ibeam];
+        if (mbev_grid.wgt[kk] <= 0.0 || topo > mbev_grid.val[kk])
+          mbev_grid.val[kk] = topo;
       }
 
       /* add to weights and sums */
@@ -3264,11 +3247,11 @@ static int mbeditviz_grid_beam_columns(struct mbev_file_struct *file, struct mbe
 }
 
 /*--------------------------------------------------------------------*/
-/* If mbev_collect_edits is set the soundings of an edit in the 3D soundings window
-   are collected and then gridded together. They are shared out over threads as
-   those of a file are: each part is some columns of the grid, into which all of
-   them are gridded in their order, so that the grid is the same as if they were
-   gridded one by one. The map gets the changed cells once, at the end of the edit.
+/* If mbev_collect_edits is set, and always with shoal bias, the soundings of an edit
+   in the 3D soundings window are collected and then gridded together. They are shared
+   out over threads as those of a file are: each part is some columns of the grid, into
+   which all of them are gridded in their order, so that the grid is the same as if they
+   were gridded one by one. The map gets the changed cells once, at the end of the edit.
    250 soundings are worth a thread. */
 #define MBEV_EDITS_GROUP 64
 #define MBEV_EDITS_SOUNDINGS 250
@@ -3285,7 +3268,8 @@ struct mbev_edits_struct {
   struct mbev_columns_struct columns;                                   /* the columns that all of them change */
   int num_parts;
   struct mbev_recalc_struct recalcs[MBV_UI_THREADS_MAX * MBEV_GRID_PARTS_PER_THREAD]; /* the notes of each part */
-  int first; /* the columns with cells that the map still has to get */
+  bool flagged; /* some of them are flagged */
+  int first;    /* the columns with cells that the map still has to get */
   int last;
   bool changed[]; /* these cells */
 };
@@ -3371,10 +3355,71 @@ static bool mbeditviz_collect_edit(int ifile, int iping, int ibeam, bool beam_ok
   }
   const struct mbev_edit_struct edit = {ifile, iping, ibeam, beam_ok};
   mbev_edits->edits[mbev_edits->num] = edit;
+  mbev_edits->flagged = mbev_edits->flagged || !beam_ok;
   mbev_edits->num++;
   if (mbev_edits->num == MBEV_EDITS_NUM)
     mbeditviz_grid_edits(mbev_edits);
   return true;
+}
+
+/* true if a good sounding of a ping is in one of the changed cells; with apply it
+   looks at all of them instead and gives the cells the depths of those that are shoaler */
+static bool mbeditviz_search_ping(const struct mbev_edits_struct *edits, const struct mbev_ping_struct *ping, bool apply) {
+  /* a sounding is less than two columns from its cell */
+  const double x_first = mbev_grid.boundsutm[0] + (edits->first - 2) * mbev_grid.dx;
+  const double x_last = mbev_grid.boundsutm[0] + (edits->last + 2) * mbev_grid.dx;
+  for (int ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
+    int i, j;
+    if (mb_beam_ok(ping->beamflag[ibeam]) && ping->bathx[ibeam] >= x_first && ping->bathx[ibeam] <= x_last &&
+        mbeditviz_beam_cell(ping, ibeam, &i, &j)) {
+      const size_t kk = (size_t)i * (size_t)mbev_grid.n_rows + (size_t)j;
+      const float topo = -ping->bathcorr[ibeam];
+      if (edits->changed[kk] && !apply)
+        return true;
+      if (edits->changed[kk] && topo > mbev_grid.val[kk])
+        mbev_grid.val[kk] = topo;
+    }
+  }
+  return false;
+}
+
+/* finds the first and the last ping of a file with soundings in the changed cells */
+static void mbeditviz_search_file(void *context, int ifile, int thread) {
+  (void)thread;
+  const struct mbev_edits_struct *edits = (const struct mbev_edits_struct *)context;
+  struct mbev_file_struct *file = &mbev_files[ifile];
+  int first = 0;
+  int last = file->load_status ? file->num_pings - 1 : -1;
+  while (first <= last && !mbeditviz_search_ping(edits, &(file->pings[first]), false))
+    first++;
+  while (last > first && !mbeditviz_search_ping(edits, &(file->pings[last]), false))
+    last--;
+  file->changed_first = first;
+  file->changed_last = last;
+}
+
+/* With shoal bias the sums of a cell do not give its depth. After an edit that flags
+   soundings the changed cells get their depths from all soundings that are good now:
+   threads find the first and the last ping of each file with soundings in these
+   cells, then one thread goes through the pings in between. 200000 soundings (about
+   0.2 ms of work) are worth a thread. */
+#define MBEV_SEARCH_SOUNDINGS 200000
+static void mbeditviz_find_shoalest(struct mbev_edits_struct *edits) {
+  const size_t cell_first = (size_t)edits->first * (size_t)mbev_grid.n_rows;
+  const size_t cell_end = (size_t)(edits->last + 1) * (size_t)mbev_grid.n_rows;
+  for (size_t kk = cell_first; kk < cell_end; kk++)
+    if (edits->changed[kk])
+      mbev_grid.val[kk] = mbev_grid.nodatavalue;
+  mbv_ui_run_parts(mbv_ui_threads((size_t)mbev_num_soundings_loaded, MBEV_SEARCH_SOUNDINGS), mbev_num_files,
+                   mbeditviz_search_file, edits);
+  for (int ifile = 0; ifile < mbev_num_files; ifile++) {
+    const struct mbev_file_struct *file = &mbev_files[ifile];
+    for (int iping = file->changed_first; iping <= file->changed_last; iping++)
+      mbeditviz_search_ping(edits, &(file->pings[iping]), true);
+  }
+  for (size_t kk = cell_first; kk < cell_end; kk++)
+    if (edits->changed[kk] && mbev_grid.val[kk] != mbev_grid.nodatavalue)
+      mbev_grid.min = MIN(mbev_grid.min, mbev_grid.val[kk]);
 }
 
 /* grids the soundings left at the end of an edit and updates the map: first the
@@ -3383,6 +3428,9 @@ static bool mbeditviz_collect_edit(int ifile, int iping, int ibeam, bool beam_ok
 static void mbeditviz_apply_edits(struct mbev_edits_struct *edits) {
   if (edits->num > 0)
     mbeditviz_grid_edits(edits);
+  if (edits->flagged && mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS)
+    mbeditviz_find_shoalest(edits);
+  edits->flagged = false;
   const size_t n_rows = (size_t)mbev_grid.n_rows;
   for (int i = edits->first; i <= edits->last; i++)
     for (int j = 0; j < mbev_grid.n_rows; j++) {
@@ -3579,6 +3627,8 @@ int mbeditviz_make_grid_simple() {
 
   /* make grid */
   if (mbev_status == MB_SUCCESS) {
+    mbev_grid.algorithm = MBEV_GRID_ALGORITHM_SIMPLEMEAN;
+
     /* loop over loaded files */
     filecount = 0;
     for (int ifile = 0; ifile < mbev_num_files; ifile++) {
@@ -4472,8 +4522,10 @@ void mbeditviz_mb3dsoundings_edit(int ifile, int iping, int ibeam, char beamflag
 
     /* check for real flag state change */
     if (mb_beam_ok(ping->beamflag[ibeam]) != mb_beam_ok(beamflag)) {
-      /* apply change to grid, now or with the other soundings of the edit */
-      if (!mbev_collect_edits || !mbeditviz_collect_edit(ifile, iping, ibeam, mb_beam_ok(beamflag)))
+      /* apply change to grid, now or with the other soundings of the edit; with shoal bias
+         always with them, because the next shoalest sounding of a cell is found at the end */
+      const bool collect = mbev_collect_edits || mbev_grid.algorithm == MBEV_GRID_ALGORITHM_SHOALBIAS;
+      if (!collect || !mbeditviz_collect_edit(ifile, iping, ibeam, mb_beam_ok(beamflag)))
         mbeditviz_grid_beam(file, ping, ibeam, mb_beam_ok(beamflag), true);
     }
 

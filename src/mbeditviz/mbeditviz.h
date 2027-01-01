@@ -167,6 +167,10 @@ struct mbev_file_struct {
 	double beamwidth_ltrack;
 	int topo_type;
 
+	/* the first and the last ping with soundings in the cells that an edit changes */
+	int changed_first;
+	int changed_last;
+
 	int n_async_heading;
 	int n_async_heading_alloc;
 	double *async_heading_time_d;
@@ -265,7 +269,8 @@ MBVIEW_EXTERNAL struct mbev_file_struct *mbev_files;
 MBVIEW_EXTERNAL struct mbev_grid_struct mbev_grid;
 MBVIEW_EXTERNAL size_t mbev_instance;
 
-/* true to grid all soundings of an edit in the 3D soundings window together */
+/* true to grid all soundings of an edit in the 3D soundings window together (with
+   shoal bias this is always done) */
 MBVIEW_EXTERNAL bool mbev_collect_edits;
 
 /* gridding parameters */
