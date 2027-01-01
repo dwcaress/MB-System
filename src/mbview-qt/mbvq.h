@@ -59,11 +59,11 @@ class SoundingsWidget;
    decided on. The check is optional: a host that skips it draws
    as asked, and one that calls it without the argument copy of
    take_renderer_option() ends with status 14 where a restart would be due.
-   Of the tests, only mbview_qt_choice_test calls it, with its hooks. The
-   choice and the check without mbview-qt's state are a static library of
-   their own, mbrenderer (mbvq_choice.h), which mbview-qt links and which
-   mbwcdview uses too; mbview-qt keeps the backend and the API of its
-   views. */
+   Of the tests, mbview_qt_choice_test calls it, with its hooks, and so does
+   the window test of mbnavadjust-qt (--display=check). The choice and the
+   check without mbview-qt's state are a static library of their own,
+   mbrenderer (mbvq_choice.h), which mbview-qt links and which mbwcdview
+   uses too; mbview-qt keeps the backend and the API of its views. */
 enum class Backend {
   LegacyGL, /* the mbview OpenGL drawing code in a 2.1 compatibility context */
   Null,     /* draws nothing, for tests without a display */

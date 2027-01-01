@@ -47,7 +47,9 @@
 #include <QString>
 
 #include "NavAdjustWindow.h"
+#include "mb_define.h"
 #include "mb_icons_qt.h"
+#include "mb_status.h"
 #include "mbnaq_controller.h"
 #include "mbnaq_core.h"
 #include "mbnaq_plots.h"
@@ -288,6 +290,11 @@ int main(int argc, char **argv) {
   /* --renderer first, before getopt_long permutes argv: a valid one leaves
      argv, a bad one stays for getopt_long to reject (mbvq.h) */
   const mbvq::RendererOption renderer = mbvq::take_renderer_option(&argc, argv);
+
+  /* long project steps run on a thread of their own while the map stays
+     usable, and the list of allocated memory in mb_mem.c is not thread safe */
+  int mbio_error = MB_ERROR_NO_ERROR;
+  mb_mem_list_disable(0, &mbio_error);
 
   static struct option options[] = {{"verbose", no_argument, nullptr, 'V'},
                                     {"help", no_argument, nullptr, 'H'},

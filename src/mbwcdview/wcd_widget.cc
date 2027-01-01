@@ -41,6 +41,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -90,6 +91,24 @@ QDoubleSpinBox *spin_box(double lo, double hi, double step, int decimals) {
 }
 
 }  // namespace
+
+/*--------------------------------------------------------------------*/
+void fit_digits(QAbstractSpinBox *box, const QStringList &ends) {
+  const QFontMetricsF metrics(box->fontMetrics());
+  QChar widest = QLatin1Char('0');
+  for (char digit = '1'; digit <= '9'; digit++)
+    if (metrics.horizontalAdvance(QLatin1Char(digit)) > metrics.horizontalAdvance(widest))
+      widest = QLatin1Char(digit);
+  double asked = 0.0, needed = 0.0;
+  for (QString text : ends) {
+    asked = std::max(asked, metrics.horizontalAdvance(text));
+    for (QChar &c : text)
+      if (c.isDigit())
+        c = widest;
+    needed = std::max(needed, metrics.horizontalAdvance(text));
+  }
+  box->setMinimumWidth(box->sizeHint().width() + (int)std::ceil(std::max(0.0, needed - asked)));
+}
 
 /*--------------------------------------------------------------------*/
 void OneStepWheelSlider::wheelEvent(QWheelEvent *event) {
@@ -864,8 +883,10 @@ void WaterColumnWidget::finishOpen(const QString &path, Line line, bool ok, cons
   rmax_->setValue(range_end);
   range_slider_->setRange(0, (int)std::lround(10.0 * range_end));
   range_slider_->setValues(0, (int)std::lround(10.0 * range_end));
-  for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_, rmin_, rmax_})
+  for (QDoubleSpinBox *box : {amin_, amax_, dmin_, dmax_, xmax_, rmin_, rmax_}) {
     box->blockSignals(false);
+    fit_digits(box, {box->textFromValue(box->minimum()), box->textFromValue(box->maximum())});
+  }
   const bool has_svp = line_.svp(0.0) != nullptr;
   raytrace_->blockSignals(true);
   raytrace_->setEnabled(has_svp);

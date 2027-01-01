@@ -19,7 +19,8 @@
 #--------------------------------------------------------------------
 """mbwcdview (C++/Qt6) without a window: usage, --dump and --export on a synthetic
 *.kmall/*.kmwcd pair, *.wcd file, Reson 7k *.s7k file and R2Sonic *.wc file. Run only when built with
--DbuildQt6Tools=ON."""
+-DbuildQt6Tools=ON. On Linux an image needs a display too: where there is none, the test starts an X server of its own
+(Xvfb, see ../xvfb_helper.py), and skips what writes an image where Xvfb is not installed."""
 
 import math
 import os
@@ -32,6 +33,7 @@ import unittest
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import synth_all as A  # noqa: E402
 import synth_kmall as S  # noqa: E402
 import synth_simrad_raw as SB  # noqa: E402
@@ -39,6 +41,7 @@ import synth_s7k as R  # noqa: E402
 import synth_segy as G  # noqa: E402
 import synth_jsf as J  # noqa: E402
 import synth_r2sonic as R2  # noqa: E402
+from xvfb_helper import XvfbTestCase  # noqa: E402
 
 
 def read_png(path):
@@ -139,6 +142,10 @@ def local_metres(lon, lat, lon0, lat0):
   return (lon - lon0) * 111194.9 * math.cos(math.radians(lat0)), (lat - lat0) * 111194.9
 
 
+class OwnDisplay(XvfbTestCase):
+  """The X server that MbwcdviewTest starts on Linux without a display (no cases of its own)."""
+
+
 class MbwcdviewTest(unittest.TestCase):
 
   @classmethod
@@ -146,10 +153,23 @@ class MbwcdviewTest(unittest.TestCase):
     cls.program = os.environ["MBWCDVIEW"]
     cls.tmp = tempfile.TemporaryDirectory()
     cls.kmall, cls.kmwcd = S.write_line(cls.tmp.name)
+    cls.display = True
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+      try:
+        OwnDisplay.setUpClass()
+        os.environ["DISPLAY"] = OwnDisplay.display
+      except unittest.SkipTest:
+        cls.display = False
 
   @classmethod
   def tearDownClass(cls):
+    OwnDisplay.tearDownClass()
     cls.tmp.cleanup()
+
+  def needs_display(self):
+    """Called before what writes an image: the rest of the case is skipped without a display."""
+    if not self.display:
+      self.skipTest("an image needs a display, and Xvfb is not installed")
 
   def test_usage(self):
     result = subprocess.run([self.program, "-H"], capture_output=True, text=True, timeout=60)
@@ -187,6 +207,7 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertAlmostEqual(float(ratio.group(1)), 1.0, delta=0.001)
 
   def test_export(self):
+    self.needs_display()
     image = os.path.join(self.tmp.name, "ping.png")
     subprocess.run([self.program, "-I", self.kmall, "--ping=1", "--bottom", "--wc-bottom", "--export=" + image,
                     "--size=800x600"], check=True)
@@ -208,6 +229,7 @@ class MbwcdviewTest(unittest.TestCase):
   def test_export_draws_swath(self):
     # the swath is drawn on the graphics card (QRhi or OpenGL): the image area of the
     # plot holds many colours of the colour map, where axes and labels have none
+    self.needs_display()
     image = os.path.join(self.tmp.name, "swath.png")
     subprocess.run([self.program, "-I", self.kmall, "--ping=1", "--export=" + image, "--size=400x300"], check=True)
     width, height, bpp, rows = read_png(image)
@@ -496,12 +518,6 @@ class MbwcdviewTest(unittest.TestCase):
                             text=True)
     self.assertNotEqual(result.returncode, 0)
 
-    # the curtain image with the bottom
-    image = os.path.join(directory, "curtain.png")
-    subprocess.run([self.program, "-I", ek60, "--channel=1", "--bottom", "--export-curtain=" + image,
-                    "--size=500x300"], check=True)
-    self.assertTrue(os.path.getsize(image) > 0)
-
     # the curtain as 3D points (all pings by default): cells at the ping positions, depths below
     # the surface; the bottom: one point per ping at the depth of the *.bot file
     prefix = os.path.join(directory, "ek60")
@@ -530,6 +546,13 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertEqual(len(lons), SB.NPINGS)
     h, vlrs, las_points, rest = read_las(prefix + "_curtain.las")
     self.assertEqual((h["count"], rest), (len(points), 0))
+
+    # the curtain image with the bottom
+    self.needs_display()
+    image = os.path.join(directory, "curtain.png")
+    subprocess.run([self.program, "-I", ek60, "--channel=1", "--bottom", "--export-curtain=" + image,
+                    "--size=500x300"], check=True)
+    self.assertTrue(os.path.getsize(image) > 0)
 
     # what single beam data cannot do, and --channel elsewhere
     for args, text in (([ek60, "--export=" + image], "no swath view"),
@@ -768,6 +791,7 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertNotIn("gain step", subprocess.run([self.program, "--dump", "-I", ps3], capture_output=True, text=True,
                                                  check=True).stderr)
 
+    self.needs_display()
     image = os.path.join(directory, "curtain.png")
     subprocess.run([self.program, "-I", ibm, "--bottom", "--export-curtain=" + image, "--size=500x300"], check=True)
     self.assertTrue(os.path.getsize(image) > 0)
@@ -834,6 +858,7 @@ class MbwcdviewTest(unittest.TestCase):
     self.assertIn("values amplitude (dB re 1 sample unit)", out)
 
   def test_curtain_options(self):
+    self.needs_display()
     image = os.path.join(self.tmp.name, "curtain.png")
     subprocess.run([self.program, "-I", self.kmall, "--beams=2/13", "--combine=max", "--palette=haxby",
                     "--exaggeration=2", "--export-curtain=" + image, "--size=800x400"], check=True)
@@ -848,6 +873,7 @@ class MbwcdviewTest(unittest.TestCase):
 
   def test_export_palette(self):
     # the swath in another palette: Grayscale has no colours, only greys
+    self.needs_display()
     image = os.path.join(self.tmp.name, "gray.png")
     subprocess.run([self.program, "-I", self.kmall, "--ping=1", "--palette=grayscale", "--export=" + image,
                     "--size=400x300"], check=True)
@@ -929,6 +955,7 @@ class MbwcdviewTest(unittest.TestCase):
     return colours
 
   def test_export_s7k(self):
+    self.needs_display()
     s7k = R.write(self.tmp.name)
     image = os.path.join(self.tmp.name, "s7k.png")
     subprocess.run([self.program, "-I", s7k, "--ping=0", "--bottom", "--wc-bottom", "--export=" + image,
@@ -941,6 +968,7 @@ class MbwcdviewTest(unittest.TestCase):
   def test_export_one_to_one(self):
     # the wedge view of --export is drawn at 1:1: the drawn wedge has the same width to height in a wide and
     # a tall image (each axis stretched to the image area, it would follow the image's shape)
+    self.needs_display()
     s7k = R.write(self.tmp.name)
     shapes = []
     for size in ((900, 400), (400, 900)):
@@ -1050,6 +1078,7 @@ class MbwcdviewTest(unittest.TestCase):
     window = re.search(r"longest slant range ([0-9.]+) m, depth window from ([0-9.]+) m", out)
     self.assertIsNotNone(window, out)
     self.assertAlmostEqual(float(window.group(2)), 3000.0 - 0.1 * float(window.group(1)), delta=0.11)
+    self.needs_display()
     image = os.path.join(directory, "unmatched.png")
     subprocess.run([self.program, "-I", kmwcd, "--ping=1", "--export=" + image, "--size=400x300"], check=True)
     self.assertGreater(len(self.plot_colours(image)), 20)

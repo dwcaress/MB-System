@@ -44,6 +44,7 @@
 #include "wcd_palette.h"
 #include "wcd_scene.h"
 
+class QAbstractSpinBox;
 class QAction;
 class QCheckBox;
 class QComboBox;
@@ -95,6 +96,10 @@ class RangeSlider : public QWidget {
   int minimum_ = 0, maximum_ = 1, lower_ = 0, upper_ = 1;
   int handle_ = -1;  // 0 lower, 1 upper, -1 none
 };
+
+/* Room in a number box for every number of its range, given the texts of the range's ends. The box itself asks for the
+   width of these texts, but digits differ in width in many fonts: 2142.4 is wider than 6121.1 and would be cut off. */
+void fit_digits(QAbstractSpinBox *box, const QStringList &ends);
 
 /* slider that moves exactly one step per mouse wheel notch */
 class OneStepWheelSlider : public QSlider {

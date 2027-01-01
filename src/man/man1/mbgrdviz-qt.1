@@ -130,8 +130,10 @@ the legacy OpenGL drawing is not built, and where the OpenGL context that
 drawing needs cannot be made. Where the program cannot be started again, a
 second line gives the cause, and the exit status is 14 too.
 .IP
-With \fBQT_WIDGETS_RHI\fP set, Qt composes every window with its own choice
-of graphics API, and a view whose API differs cannot draw.
+With \fBQT_WIDGETS_RHI\fP or \fBQT_WIDGETS_HIGHDPI_DOWNSCALE\fP set, Qt composes
+every window with its own choice of graphics API (\fBQT_WIDGETS_RHI_BACKEND\fP,
+else Direct3D 11 on Windows, Metal on macOS, OpenGL elsewhere), and a view
+whose API differs cannot draw.
 .IP
 The legacy OpenGL drawing is built in two cases: with
 \fB\-DbuildQt6LegacyGL=ON\fP (the default except on macOS), and when QRhi is

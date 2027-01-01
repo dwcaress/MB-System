@@ -162,13 +162,19 @@ bool enabled(MbgrdvizWindow &window, const char *text) {
   return a != nullptr && a->isEnabled();
 }
 
-/* a file without its "## Run by user ... at <date>" line */
+/* a header line that differs between two runs or two versions of the program:
+   "## MB-System Version ..." or "## Run by user ... at <date>" */
+bool names_run(const std::string &line) {
+  return line.rfind("## MB-System Version", 0) == 0 || line.rfind("## Run by user", 0) == 0;
+}
+
+/* a file without those lines */
 std::string body(const std::string &path) {
   std::ifstream in(path);
   std::ostringstream out;
   std::string line;
   while (std::getline(in, line))
-    if (line.rfind("## Run by user", 0) != 0)
+    if (!names_run(line))
       out << line << '\n';
   return out.str();
 }
@@ -605,17 +611,17 @@ int main(int argc, char **argv) {
         check(written == 12, "all 12 route exports written (" + std::to_string(written) + ")");
 
         /* the RISI script without heading, as the Motif mbgrdviz saved it from
-           the picked route: equal apart from the date and the number of route
-           points (a route read from a file is densified again). The route file
-           stores longitude and latitude with 6 decimals (0.11 m), so the north
-           and east offsets of the POS lines agree within 0.15 m */
+           the picked route: equal apart from the version, the date and the
+           number of route points (a route read from a file is densified again).
+           The route file stores longitude and latitude with 6 decimals (0.11 m),
+           so the north and east offsets of the POS lines agree within 0.15 m */
         if (argc == 6) {
           const auto lines = [](const std::string &path) {
             std::ifstream in(path);
             std::vector<std::string> out;
             std::string line;
             while (std::getline(in, line))
-              if (line.rfind("## Run by user", 0) != 0 && line.rfind("## ROUTEPOINTS", 0) != 0)
+              if (!names_run(line) && line.rfind("## ROUTEPOINTS", 0) != 0)
                 out.push_back(line);
             return out;
           };

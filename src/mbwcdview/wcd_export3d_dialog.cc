@@ -48,6 +48,8 @@
 #include <QThread>
 #include <QVBoxLayout>
 
+#include "wcd_widget.h"
+
 namespace wcd {
 
 namespace {
@@ -201,8 +203,10 @@ void Export3dDialog::setContext(const Export3dContext &context) {
   context_ = context;
   const int n = context.line != nullptr ? (int)context.line->wc.size() : 0;
   const QString path = context.line != nullptr ? QString::fromStdString(context.line->kmwcd) : QString();
-  for (QSpinBox *box : {first_, last_})
+  for (QSpinBox *box : {first_, last_}) {
     box->setRange(0, std::max(0, n - 1));
+    fit_digits(box, {QString::number(box->maximum())});
+  }
   const bool single_beam = context.line != nullptr && context.line->wc.single_beam;
   if (path != context_path_) {
     /* another line; single beam data: the curtain and the bottom of all pings */

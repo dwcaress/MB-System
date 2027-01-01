@@ -41,6 +41,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -58,6 +59,7 @@
 #include <QWheelEvent>
 #include <QWindow>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -165,6 +167,18 @@ bool has_label(QWidget &w, const QString &text) {
     if (l->text() == text)
       return true;
   return false;
+}
+
+/* whether a number box has room at its least width for every number of its range, whose digits can be wider than those
+   of the range's ends, which the box's own hint is made for; to a pixel, as a font can set some digits closer together */
+bool has_room(const QAbstractSpinBox *box, double minimum, double maximum, int decimals) {
+  const QFontMetricsF metrics(box->fontMetrics());
+  const auto width = [&](double v) { return metrics.horizontalAdvance(QString::number(v, 'f', decimals)); };
+  const double ends = std::max(width(minimum), width(maximum));
+  double widest = ends;
+  for (double v = minimum; v < maximum; v += decimals > 0 ? 0.1 : 1.0)
+    widest = std::max(widest, width(v));
+  return box->minimumWidth() + 1 >= box->sizeHint().width() + widest - ends;
 }
 
 QString meta_text(QWidget &w) {
@@ -587,6 +601,9 @@ int main(int argc, char **argv) {
   CHECK(box(window, "Ray trace (SVP)")->isEnabled() && box(window, "Ray trace (SVP)")->isChecked());
   CHECK(spins[2]->value() == spins[2]->minimum() && spins[3]->value() == spins[3]->maximum());
   CHECK(spins[0]->value() == 0.0 && spins[1]->value() > 0.0);
+  /* depth, amplitude, across-track and slant range */
+  for (const int i : {0, 1, 2, 3, 4, 6, 7})
+    CHECK(has_room(spins[i], spins[i]->minimum(), spins[i]->maximum(), spins[i]->decimals()));
   wait(1100);
   CHECK(status->currentMessage().startsWith("Nav summary"));
 
@@ -984,6 +1001,7 @@ int main(int argc, char **argv) {
       CHECK(d->name()->text().endsWith("/0001_20250101_120000"));
       CHECK(d->valueMin()->value() == spins[2]->value() && d->valueMax()->value() == spins[3]->value());
       CHECK(d->currentPing()->isChecked() && d->lastPing()->maximum() == 3);
+      CHECK(has_room(d->firstPing(), 0, 3, 0) && has_room(d->lastPing(), 0, 3, 0));
       d->name()->setText(dir + "/dialog");
       d->what()->setCurrentIndex(2);
       d->pingRange()->setChecked(true);

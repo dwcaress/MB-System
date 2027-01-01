@@ -24,15 +24,16 @@
 /*
  * The probes of the start-up check (mbvq_choice.h): whether the platform
  * composes its windows with QRhi, and whether a QRhi of an API can be made
- * here as Qt's window code makes it for a QRhiWidget, with Qt's flags, and
- * can draw the program's views (OpenGL needs the feature the program asks
- * for: instancing by default, which every view of mbview-qt needs, or 32 bit
- * indices). Each probe makes no pipeline and no frame and runs on the GUI
- * thread. It deletes its QRhi before it returns, except for one that works
- * with Direct3D 11, which stays open until the first view has its own
- * (release_check_device(), mbvq.h). Qt's own warnings are neither captured
- * nor silenced. The platform is asked RhiBasedRendering only: on macOS asking
- * it for OpenGL makes an OpenGL context.
+ * here as Qt's window code makes it for a QRhiWidget (for Vulkan without the
+ * window, so whether its queue can present there is not asked), with Qt's
+ * flags, and can draw the program's views (OpenGL needs the feature the
+ * program asks for: instancing by default, which every view of mbview-qt
+ * needs, or 32 bit indices). Each probe makes no pipeline and no frame and
+ * runs on the GUI thread. It deletes its QRhi before it returns, except for
+ * one that works with Direct3D 11, which stays open until the first view has
+ * its own (release_check_device(), mbvq.h). Qt's own warnings are neither
+ * captured nor silenced. The platform is asked RhiBasedRendering only: on
+ * macOS asking it for OpenGL makes an OpenGL context.
  */
 
 #include <QCoreApplication>
