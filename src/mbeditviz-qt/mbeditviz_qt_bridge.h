@@ -44,9 +44,20 @@ void mbeditviz_qt_open(const char *path, int format);
 int mbeditviz_qt_format_of(const char *path); /* the MBIO format of a file name, -1 if unknown */
 void mbeditviz_qt_view_all(void);
 void mbeditviz_qt_view_selected(void);
+void mbeditviz_qt_view_files(int *positions, int count); /* 1-based, as Motif list positions */
+/* whether file i (0-based), which is not loaded, is locked by the same user: by
+   another program, or left locked by one that ended unexpectedly; by gets
+   whose lock it is, since its time */
+bool mbeditviz_qt_own_lock(int i, char *by, size_t by_size, char *since, size_t since_size);
+void mbeditviz_qt_remove_lock(int i);
 void mbeditviz_qt_delete_selected(void);
 void mbeditviz_qt_regrid(void);
 void mbeditviz_qt_quit(void);
+/* saves the edits that are not saved yet; files gets those for which this
+   fails, as text, and the result is their number */
+int mbeditviz_qt_save_edits(char *files, size_t size);
+/* gives up the edits that could not be saved */
+void mbeditviz_qt_discard_edits(void);
 void mbeditviz_qt_set_edit_mode(bool edit);
 bool mbeditviz_qt_edit_mode(void);
 /* the file list timer (the Motif work function) */

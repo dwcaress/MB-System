@@ -42,6 +42,7 @@
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 class QAction;
 class QMainWindow;
@@ -94,12 +95,14 @@ class SwathController final : public QObject {
   void viewAll();
   /* load only the selected files, then ask for the grid parameters */
   void viewSelected();
+  /* both ask once about the files that are locked by this user, as a program
+     that ended unexpectedly leaves them, and open them or leave them out */
   void removeSelected();
   /* Options > Generate New Grid: close the map, ask for the grid parameters */
   void updateGrid();
   /* as the Motif Quit: closes the map and the soundings view and unloads the
-     files (writing the edits and removing the locks); true, nothing has to
-     wait */
+     files (writing the edits and removing the locks); false if edits cannot be
+     saved and the user does not want to quit without them */
   bool prepareToClose();
   void about();
   /* the map's window where the library made it (no map placement), nullptr
@@ -141,6 +144,10 @@ class SwathController final : public QObject {
   void closeRequested();
 
  private:
+  /* whether all rows can be loaded; if not, rows keeps those that can */
+  bool askForLocks(QList<int> *rows);
+  void viewRows(const QList<int> &rows);
+
   QList<QMenu *> menus_;
   QWidget *dialog_parent_ = nullptr;
   QAction *open_ = nullptr;
@@ -155,6 +162,10 @@ class SwathController final : public QObject {
   QList<int> selected_;
   /* the row count kept during a rebuild */
   int saved_count_ = 0;
+  /* an error that waits for the end of a drag */
+  QString error_;
+  QTimer error_timer_;
+  bool closing_ = false;
 };
 
 }  // namespace mbevq

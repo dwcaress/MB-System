@@ -29,11 +29,15 @@
 #include <QDialog>
 #include <QFile>
 #include <QMainWindow>
+#include <QMap>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPair>
+#include <QPushButton>
 #include <QTimer>
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "mbeditviz_qt_bridge.h"
 #include "mbeditviz_qt_dialogs.h"
@@ -81,6 +85,9 @@ SwathController::SwathController(QObject *parent) : QObject(parent) {
   mbvq::start(mbev_verbose);
   mb3dsoundings_set_dismiss_notify(mbev_verbose, mbeditviz_mb3dsoundings_dismiss, &mbev_error);
   mb3dsoundings_set_edit_notify(mbev_verbose, mbeditviz_mb3dsoundings_edit, &mbev_error);
+
+  error_timer_.setSingleShot(true);
+  connect(&error_timer_, &QTimer::timeout, this, [this] { showError(error_); });
 
   /* keep the file list up to date, as the Motif work function (every second) */
   auto *timer = new QTimer(this);
@@ -185,18 +192,100 @@ void SwathController::showOpenDialog() {
   open_dialog_->raise();
 }
 
-void SwathController::viewAll() { mbeditviz_qt_view_all(); }
+void SwathController::viewAll() {
+  QList<int> rows;
+  for (int row = 0; row < files_.size(); row++)
+    rows.append(row);
+  if (askForLocks(&rows))
+    mbeditviz_qt_view_all();
+  else
+    viewRows(rows);
+}
 
-void SwathController::viewSelected() { mbeditviz_qt_view_selected(); }
+void SwathController::viewSelected() {
+  QList<int> rows = selected_;
+  if (askForLocks(&rows))
+    mbeditviz_qt_view_selected();
+  else
+    viewRows(rows);
+}
+
+void SwathController::viewRows(const QList<int> &rows) {
+  std::vector<int> positions;
+  for (int row : rows)
+    positions.push_back(row + 1);
+  if (!positions.empty())
+    mbeditviz_qt_view_files(positions.data(), static_cast<int>(positions.size()));
+}
+
+bool SwathController::askForLocks(QList<int> *rows) {
+  /* whose the locks are: how many files, and since when */
+  QMap<QString, QPair<int, QString>> locks;
+  QList<int> locked;
+  for (int row : *rows) {
+    char by[3 * MB_PATH_MAXLINE] = "", since[MB_PATH_MAXLINE] = "";
+    if (!mbeditviz_qt_own_lock(row, by, sizeof(by), since, sizeof(since)))
+      continue;
+    locked.append(row);
+    QPair<int, QString> &lock = locks[QString::fromLocal8Bit(by)];
+    if (lock.first++ == 0)
+      lock.second = QString::fromLocal8Bit(since);
+  }
+  if (locked.isEmpty())
+    return true;
+
+  QString question;
+  if (locked.size() == 1)
+    question = tr("%1 is locked by %2 at %3.\nIf that program is no longer running, the lock was left by a crash. "
+                  "Open the file anyway?")
+                   .arg(QString::fromLocal8Bit(mbev_files[locked.first()].name), locks.firstKey(), locks.first().second);
+  else {
+    question = tr("%1 files are locked:\n").arg(locked.size());
+    for (auto lock = locks.cbegin(); lock != locks.cend(); ++lock)
+      question += tr("%1 by %2 since %3\n").arg(lock->first).arg(lock.key(), lock->second);
+    question += tr("If these programs are no longer running, the locks were left by a crash. Open the files anyway?");
+  }
+  const bool open = QMessageBox::question(dialog_parent_, tr("Locked Files"), question) == QMessageBox::Yes;
+  for (int row : locked) {
+    if (open)
+      mbeditviz_qt_remove_lock(row);
+    else
+      rows->removeOne(row);
+  }
+  return open;
+}
 
 void SwathController::removeSelected() { mbeditviz_qt_delete_selected(); }
 
 void SwathController::updateGrid() { mbeditviz_qt_regrid(); }
 
 bool SwathController::prepareToClose() {
+  /* asked to close again while the question is open */
+  if (closing_)
+    return false;
+  closing_ = true;
+  bool quit = true;
+  char files[MB_PATHPLUS_MAXLINE] = "";
+  while (quit && mbeditviz_qt_save_edits(files, sizeof(files)) > 0) {
+    QMessageBox box(QMessageBox::Warning, tr("Unsaved Edits"),
+                    tr("Unable to save the edits of %1.\nThe disk may be full, or you may not have permission to write "
+                       "there. Quit anyway?")
+                        .arg(QString::fromLocal8Bit(files)),
+                    QMessageBox::Retry | QMessageBox::Cancel, dialog_parent_);
+    const QAbstractButton *discard = box.addButton(tr("Quit"), QMessageBox::DestructiveRole);
+    box.setDefaultButton(QMessageBox::Retry);
+    box.exec();
+    if (box.clickedButton() == discard)
+      mbeditviz_qt_discard_edits();
+    else
+      quit = box.clickedButton() == box.button(QMessageBox::Retry);
+  }
+
   /* as the Motif Quit: unload the files (unlocking them) */
-  mbeditviz_qt_quit();
-  return true;
+  if (quit)
+    mbeditviz_qt_quit();
+  closing_ = false;
+  return quit;
 }
 
 QMainWindow *SwathController::mapWindow() const {
@@ -278,6 +367,13 @@ void SwathController::showMessage(const QString &message, bool on) {
 }
 
 void SwathController::showError(const QString &text) {
+  /* not during a drag, as the box would take the release of the button; what
+     the last step of the drag has to say counts */
+  if (QApplication::mouseButtons() != Qt::NoButton) {
+    error_ = text;
+    error_timer_.start(50);
+    return;
+  }
   QApplication::beep();
   QMessageBox::warning(dialog_parent_, tr("Error"), text);
 }

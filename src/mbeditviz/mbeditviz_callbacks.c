@@ -866,12 +866,42 @@ int do_mbeditviz_message_off() {
 }
 /*--------------------------------------------------------------------*/
 
+static Bool is_button_release(Display *display, XEvent *event, XPointer found) {
+  (void)display;
+  if (event->type == ButtonRelease)
+    *(bool *)found = true;
+  return (False); /* only looked at, it stays in the queue */
+}
+
+/* The dialog takes all input. If it came up while a mouse button is held down, the window under the
+   pointer would not get the release of the button and would go on with what it does, such as
+   erasing soundings. So it waits for the release. */
+static void show_error_dialog(XtPointer client_data, XtIntervalId *id) {
+  (void)client_data;
+  (void)id;
+
+  Display *display = XtDisplay(bulletinBoard_error);
+  Window root, child;
+  int root_x, root_y, x, y;
+  unsigned int buttons = 0;
+  XQueryPointer(display, DefaultRootWindow(display), &root, &child, &root_x, &root_y, &x, &y, &buttons);
+  XEvent event;
+  bool release_waits = false;
+  XCheckIfEvent(display, &event, is_button_release, (XPointer)&release_waits);
+  if (release_waits || (buttons & (Button1Mask | Button2Mask | Button3Mask)) != 0) {
+    XtAppAddTimeOut(app, 50, show_error_dialog, NULL);
+    return;
+  }
+
+  XtManageChild(bulletinBoard_error);
+  XBell(display, 100);
+}
+
 int do_error_dialog(char *s1, char *s2, char *s3) {
   set_label_string(label_error_one, s1);
   set_label_string(label_error_two, s2);
   set_label_string(label_error_three, s3);
-  XtManageChild(bulletinBoard_error);
-  XBell(XtDisplay(bulletinBoard_error), 100);
+  show_error_dialog(NULL, NULL);
   /* fprintf(stderr,"do_error_dialog:\n\t%s\n\t%s\n\t%s\n",s1,s2,s3); */
 
   return (1);

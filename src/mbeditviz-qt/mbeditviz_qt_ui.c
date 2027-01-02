@@ -139,6 +139,43 @@ void mbeditviz_qt_view_selected(void) {
 	free(positions);
 }
 
+void mbeditviz_qt_view_files(int *positions, int count) {
+	do_mbeditviz_viewselected_prepare();
+	do_mbeditviz_viewselected_files(NULL, NULL, NULL, count, positions);
+}
+
+bool mbeditviz_qt_own_lock(int i, char *by, size_t by_size, char *since, size_t since_size) {
+	if (mbev_files[i].load_status)
+		return (false);
+	bool uselockfiles = true;
+	mb_uselockfiles(mbev_verbose, &uselockfiles);
+	if (!uselockfiles)
+		return (false);
+
+	bool locked = false;
+	int purpose = MBP_LOCK_NONE;
+	int error = MB_ERROR_NO_ERROR;
+	mb_path program = "", user = "", cpu = "", date = "";
+	mb_pr_lockinfo(mbev_verbose, mbev_files[i].path, &locked, &purpose, program, user, cpu, date, &error);
+
+	/* the same computer may have another name in another network, but without a
+	   user name the lock may be of someone else */
+	char this_user[256] = "", this_cpu[256] = "", this_date[32] = "";
+	mb_user_host_date(mbev_verbose, this_user, this_cpu, this_date, &error);
+	if (!locked || strcmp(user, this_user) != 0 || (strcmp(user, "Unknown") == 0 && strcmp(cpu, this_cpu) != 0))
+		return (false);
+
+	snprintf(by, by_size, "<%s> running <%s> on cpu <%s>", user, program, cpu);
+	snprintf(since, since_size, "<%s>", date);
+	return (true);
+}
+
+void mbeditviz_qt_remove_lock(int i) {
+	mb_pathplus lockfile;
+	snprintf(lockfile, sizeof(lockfile), "%s.lck", mbev_files[i].path);
+	remove(lockfile);
+}
+
 void mbeditviz_qt_delete_selected(void) {
 	/* as the Motif do_mbeditviz_deleteselected */
 	int *positions = (int *)malloc(sizeof(int) * (size_t)(mbev_num_files > 0 ? mbev_num_files : 1));
@@ -160,6 +197,27 @@ void mbeditviz_qt_delete_selected(void) {
 void mbeditviz_qt_regrid(void) { do_mbeditviz_regrid(NULL, NULL, NULL); }
 
 void mbeditviz_qt_quit(void) { do_mbeditviz_quit(NULL, NULL, NULL); }
+
+int mbeditviz_qt_save_edits(char *files, size_t size) {
+	const int count = mbeditviz_save_edits(false);
+	const char *first = "";
+	for (int i = mbev_num_files - 1; i >= 0; i--) {
+		if (mbev_files[i].load_status && mbev_files[i].esf_failed)
+			first = mbev_files[i].name;
+	}
+	if (count > 1)
+		snprintf(files, size, "%s and %d more", first, count - 1);
+	else
+		snprintf(files, size, "%s", first);
+	return (count);
+}
+
+void mbeditviz_qt_discard_edits(void) {
+	for (int i = 0; i < mbev_num_files; i++) {
+		if (mbev_files[i].esf_failed)
+			mbev_files[i].esf_changed = mbev_files[i].esf_failed = false;
+	}
+}
 
 void mbeditviz_qt_set_edit_mode(bool edit) {
 	mbev_mode_output = edit ? MBEV_OUTPUT_MODE_EDIT : MBEV_OUTPUT_MODE_BROWSE;

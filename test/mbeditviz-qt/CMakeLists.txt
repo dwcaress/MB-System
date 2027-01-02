@@ -27,8 +27,11 @@
 # loads, grids and unloads 40 copies of a real file and erases and restores
 # soundings of an area picked in the map, and with --bounds it checks the port
 # and starboard points of pings with usable beams (mb56), with null beams only
-# (mb172) and without beams (mb192); --data does the same as --copies with a
-# datalist (not run by ctest).
+# (mb172) and without beams (mb192), and with --saves that soundings restored after
+# a new grid are still restored when the file is loaded again, with --crash that a
+# session that ends unexpectedly loses no edits, and with --unsaved what happens when
+# edits cannot be saved; --data does the same as --copies with a datalist (not run by
+# ctest).
 # mbeditviz_qt_test.py checks the usage text and --renderer (60 s per run).
 
 if(APPLE)
@@ -52,6 +55,14 @@ add_test(NAME mbeditviz_qt_bounds_test COMMAND mbeditviz_qt_test --bounds
          "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb172/TN136HS.309.snipped.mb172" 172
          "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb192/TN136HS.309.snipped.mb192" 192)
 set_tests_properties(mbeditviz_qt_bounds_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+add_test(NAME mbeditviz_qt_saves_test COMMAND mbeditviz_qt_test --saves
+         "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb56/nbp1403-filtered-em120.mb56" 56)
+set_tests_properties(mbeditviz_qt_saves_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+foreach(mode crash unsaved)
+  add_test(NAME mbeditviz_qt_${mode}_test COMMAND mbeditviz_qt_test --${mode}
+           "${CMAKE_SOURCE_DIR}/test/utilities/testdata/mb56/nbp1403-filtered-em120.mb56" 56)
+  set_tests_properties(mbeditviz_qt_${mode}_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+endforeach()
 
 # mbeditviz inside another program's window (null backend, offscreen platform;
 # with --data and a datalist also swath data, not run by ctest)

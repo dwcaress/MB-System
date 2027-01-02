@@ -54,6 +54,27 @@
  *                                  usable beam; the files together must have
  *                                  pings with usable beams, with unusable
  *                                  beams only and without beams
+ *   mbeditviz_qt_test --saves FILE FORMAT
+ *                                  Edit mode with a copy of FILE and its .inf
+ *                                  file: soundings are erased, a new grid is made
+ *                                  or the map closed and opened again (both save
+ *                                  the edits, as Quit does), and some of them are
+ *                                  restored; the edit save file must have each
+ *                                  change once, and the file loaded again must
+ *                                  have the flags it had
+ *   mbeditviz_qt_test --crash FILE FORMAT
+ *                                  a second process (--session) edits three
+ *                                  copies of FILE and ends without Quit: the
+ *                                  edit save files must have its edits, the
+ *                                  parameter files must name them, and View
+ *                                  Selected and View All ask once about the
+ *                                  files that are still locked
+ *   mbeditviz_qt_test --unsaved FILE FORMAT
+ *                                  edits that cannot be saved, because a folder
+ *                                  has the name of the edit save file and, not on
+ *                                  Windows, because files cannot grow, as on a
+ *                                  full disk: the message, the question of Quit,
+ *                                  and nothing is lost once they can be saved
  *   mbeditviz_qt_test [--rhi] --parity-qt LIST EDITS N [OFFSET]
  *                                  edit parity, Qt side (the legacy OpenGL
  *                                  backend, where it is built, 77 elsewhere,
@@ -88,6 +109,8 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QMenuBar>
+#include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
@@ -103,6 +126,10 @@
 #include <string>
 #include <thread>
 #include <utility>
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 #include "mbeditviz_qt_bridge.h"
 #include "mbvq_bridge.h"
@@ -121,6 +148,7 @@
 extern "C" {
 #include "mb_define.h"
 #include "mb_status.h"
+#include "mb_process.h"
 #include "mbv_xtypes.h"
 #include "mbview.h"
 #include "mbeditviz.h"
@@ -335,6 +363,17 @@ void check_tracks(int files) {
 
 }  // namespace
 
+/* Apply in the grid parameters window: the loaded files are gridded */
+bool apply_grid(MbeditvizWindow &window) {
+  spin(200);
+  QDialog *grid = visible_dialog(&window, "Grid Parameters");
+  if (grid == nullptr)
+    return false;
+  button(grid, QStringLiteral("Apply"))->click();
+  spin(300);
+  return mbev_grid.status == MBEV_GRID_VIEWED && mbev_num_files_loaded == mbev_num_files;
+}
+
 /* open the datalist, Edit mode, View All, Apply: files loaded and gridded */
 bool parity_open(MbeditvizWindow &window, const char *datalist) {
   char program[] = "mbeditviz-qt";
@@ -345,13 +384,7 @@ bool parity_open(MbeditvizWindow &window, const char *datalist) {
   spin(200);
   window.controller()->setEditMode(true);
   button(&window, kViewAll)->click();
-  spin(200);
-  QDialog *grid = visible_dialog(&window, "Grid Parameters");
-  if (grid == nullptr)
-    return false;
-  button(grid, QStringLiteral("Apply"))->click();
-  spin(300);
-  return mbev_grid.status == MBEV_GRID_VIEWED && mbev_num_files_loaded == mbev_num_files;
+  return apply_grid(window);
 }
 
 struct Edit {
@@ -555,6 +588,421 @@ int swath_bounds(int count, char **arguments) {
   return failures == 0 ? 0 : 1;
 }
 
+/* the flags of all soundings of the loaded files */
+std::vector<int> loaded_flags() {
+  std::vector<int> flags;
+  for (int i = 0; i < mbev_num_files; i++)
+    for (int j = 0; mbev_files[i].load_status && j < mbev_files[i].num_pings; j++)
+      for (int k = 0; k < mbev_files[i].pings[j].beams_bath; k++)
+        flags.push_back(static_cast<unsigned char>(mbev_files[i].pings[j].beamflag[k]));
+  return flags;
+}
+
+/* gives soundings another flag, as the 3D soundings window does */
+void set_flags(const std::vector<Edit> &soundings, int flag) {
+  for (const Edit &e : soundings)
+    mbeditviz_mb3dsoundings_edit(e.ifile, e.iping, e.ibeam, static_cast<char>(flag), MB3DSDG_EDIT_NOFLUSH);
+  mbeditviz_mb3dsoundings_edit(0, 0, 0, MB_FLAG_NULL, MB3DSDG_EDIT_FLUSHPREVIOUS);
+}
+
+/* The edits are saved each time the grid goes: with Generate New Grid, when the
+   map is closed and with Quit. A sounding that gets back the flag it was loaded
+   with after one of them has to be saved again. */
+int saved_edits(const char *file, const char *format) {
+  QTemporaryDir copies;
+  const std::string datalist = mbvq_test::make_copies(copies, file, format, 1);
+  check(!datalist.empty(), "a copy of the swath file and its .inf file");
+  int qt_argc = 1;
+  char name[] = "mbeditviz_qt_test";
+  char *qt_argv[] = {name, nullptr};
+  QApplication app(qt_argc, qt_argv);
+  MbeditvizWindow window;
+  window.show();
+  const bool opened = !datalist.empty() && parity_open(window, datalist.c_str());
+  check(opened, "Edit mode, View All and Apply load and grid the file");
+  if (!opened)
+    return 1;
+
+  /* ends a session and starts the next one: Quit, without closing the window, and View All */
+  const auto next_session = [&window] {
+    const std::vector<int> flags = loaded_flags();
+    mbeditviz_qt_quit();
+    check(mbev_num_files_loaded == 0, "Quit unloads the file");
+    button(&window, kViewAll)->click();
+    const std::vector<int> again = loaded_flags();
+    size_t different = 0;
+    for (size_t i = 0; i < flags.size() && i < again.size(); i++)
+      different += flags[i] != again[i] ? 1 : 0;
+    check(again.size() == flags.size() && different == 0, "loaded again, " + std::to_string(different) + " of " +
+                                                              std::to_string(flags.size()) + " soundings have another flag");
+  };
+
+  /* the first session flags one of four groups of the good soundings, as a filter does */
+  const int by_filter = MB_FLAG_FLAG + MB_FLAG_FILTER, by_hand = MB_FLAG_FLAG + MB_FLAG_MANUAL;
+  std::vector<Edit> group[4];
+  size_t count = 0;
+  for (int j = 0; j < mbev_files[0].num_pings; j++)
+    for (int k = 0; k < mbev_files[0].pings[j].beams_bath; k++)
+      if (mb_beam_ok(mbev_files[0].pings[j].beamflag[k]))
+        group[count++ % 4].push_back({0, j, k, MB_FLAG_NONE});
+  check(group[3].size() > 100, "the file has " + std::to_string(count) + " good soundings");
+  set_flags(group[3], by_filter);
+  next_session();
+  check(apply_grid(window), "Apply grids the file");
+
+  /* the second one erases the other groups and restores this one, and makes a new grid */
+  for (int i = 0; i < 3; i++)
+    set_flags(group[i], by_hand);
+  set_flags(group[3], MB_FLAG_NONE);
+  menu_action(&window, "Options", "Generate New Grid")->trigger();
+  check(apply_grid(window), "Generate New Grid and Apply grid it again");
+  size_t kept = 0;
+  for (const Edit &e : group[3])
+    kept += static_cast<unsigned char>(mbev_files[0].pings[e.iping].beamflagorg[e.ibeam]) == by_filter ? 1 : 0;
+  check(kept == group[3].size(), "the flags from the file, which erasing a restored sounding gives back, are kept");
+
+  /* then it restores the first group and flags the last one again, and closes the map */
+  set_flags(group[0], MB_FLAG_NONE);
+  set_flags(group[3], by_filter);
+  window.controller()->mapWindow()->close();
+  spin(100);
+  check(mbev_grid.status == MBEV_GRID_NONE, "the map is closed");
+  button(&window, kViewAll)->click();
+  check(apply_grid(window), "View All and Apply open it again");
+
+  /* at last it restores the second group; the third one stays erased */
+  set_flags(group[1], MB_FLAG_NONE);
+  next_session();
+
+  struct mb_esf_struct esf;
+  mb_path esffile = "";
+  int error = MB_ERROR_NO_ERROR;
+  const bool read = mb_esf_load(0, name, mbev_files[0].path, true, MBP_ESF_NOWRITE, esffile, &esf, &error) == MB_SUCCESS;
+  const size_t saved = read ? static_cast<size_t>(esf.nedit) : 0;
+  const size_t changes = 2 * (group[0].size() + group[1].size()) + group[2].size() + 3 * group[3].size();
+  if (read)
+    mb_esf_close(0, &esf, &error);
+  check(saved == changes, std::to_string(changes) + " changes of flags, " + std::to_string(saved) + " edits in the edit save file");
+
+  window.close();
+  spin(200);
+  std::printf("%d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+
+/* the message boxes of the program, answered with a click on a button */
+class Boxes final : public QObject {
+ public:
+  Boxes() { startTimer(5); }
+  /* the button; QMessageBox::NoButton: the one that is no standard button */
+  QMessageBox::StandardButton answer = QMessageBox::Ok;
+  /* called before the click */
+  std::function<void()> before;
+  /* the texts since the last call */
+  QStringList take() { return std::exchange(texts_, QStringList()); }
+
+ protected:
+  void timerEvent(QTimerEvent *) override {
+    QMessageBox *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (box == nullptr)
+      return;
+    texts_.append(box->text());
+    if (before)
+      std::exchange(before, nullptr)();
+    for (QAbstractButton *button : box->buttons())
+      if (box->standardButton(button) == answer) {
+        button->click();
+        return;
+      }
+    box->reject();
+  }
+
+ private:
+  QStringList texts_;
+};
+
+/* every step-th good sounding of a loaded file, from the first-th on */
+std::vector<Edit> good_soundings(int ifile, int first, int step) {
+  std::vector<Edit> soundings;
+  int count = 0;
+  for (int j = 0; j < mbev_files[ifile].num_pings; j++)
+    for (int k = 0; k < mbev_files[ifile].pings[j].beams_bath; k++)
+      if (mb_beam_ok(mbev_files[ifile].pings[j].beamflag[k]) && count++ % step == first)
+        soundings.push_back({ifile, j, k, MB_FLAG_NONE});
+  return soundings;
+}
+
+/* the second process of --crash: it erases soundings of the first two files, restores some of them in a later
+   step, writes the flags of all soundings to flags_file and ends without Quit and without closing its files */
+int crash_session(const char *datalist, const char *flags_file) {
+  int qt_argc = 1;
+  char name[] = "mbeditviz_qt_test";
+  char *qt_argv[] = {name, nullptr};
+  QApplication app(qt_argc, qt_argv);
+  MbeditvizWindow window;
+  window.show();
+  if (!parity_open(window, datalist))
+    return 1;
+  for (int i = 0; i < 2; i++) {
+    const std::vector<Edit> some = good_soundings(i, 0, 3), others = good_soundings(i, 1, 30);
+    set_flags(some, MB_FLAG_FLAG + MB_FLAG_MANUAL);
+    set_flags(others, MB_FLAG_FLAG + MB_FLAG_FILTER);
+    set_flags(std::vector<Edit>(some.begin(), some.begin() + some.size() / 2), MB_FLAG_NONE);
+  }
+  std::ofstream out(flags_file);
+  for (int flag : loaded_flags())
+    out << flag << '\n';
+  out.close();
+  std::_Exit(0);
+}
+
+/* whether the parameter file of a swath file names its edit save file, for mbprocess */
+bool names_edits(const char *path) {
+  struct mb_process_struct process;
+  int error = MB_ERROR_NO_ERROR;
+  return mb_pr_readpar(0, const_cast<char *>(path), false, &process, &error) == MB_SUCCESS &&
+         process.mbp_edit_mode == MBP_EDIT_ON &&
+         QFileInfo(QString::fromLocal8Bit(process.mbp_editfile)) ==
+             QFileInfo(QString::fromLocal8Bit(path) + QStringLiteral(".esf"));
+}
+
+int after_crash(const char *file, const char *format) {
+  QTemporaryDir copies;
+  const std::string datalist = mbvq_test::make_copies(copies, file, format, 3);
+  check(!datalist.empty(), "three copies of the swath file and its .inf file");
+  int qt_argc = 1;
+  char name[] = "mbeditviz_qt_test";
+  char *qt_argv[] = {name, nullptr};
+  QApplication app(qt_argc, qt_argv);
+
+  const QString flags_file = copies.filePath(QStringLiteral("flags.txt"));
+  QProcess session;
+  session.setProcessChannelMode(QProcess::ForwardedChannels);
+  session.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--session"), QString::fromLocal8Bit(datalist.c_str()), flags_file});
+  check(session.waitForFinished(40000) && session.exitStatus() == QProcess::NormalExit && session.exitCode() == 0,
+        "a session of another process that ends without Quit");
+  std::vector<int> flags;
+  std::ifstream in(flags_file.toLocal8Bit().constData());
+  for (int flag; in >> flag;)
+    flags.push_back(flag);
+
+  MbeditvizWindow window;
+  window.show();
+  char program[] = "mbeditviz-qt", opt_i[] = "-I";
+  std::string list = datalist;
+  char *args[] = {program, opt_i, list.data(), nullptr};
+  window.controller()->init(3, args);
+  window.controller()->setEditMode(true);
+  bool uselockfiles = false; /* lock files are off on Windows, or with uselockfiles:0 */
+  mb_uselockfiles(0, &uselockfiles);
+  const auto lock = [](int i) { return QString::fromLocal8Bit(mbev_files[i].path) + QStringLiteral(".lck"); };
+  int locked = 0, named = 0;
+  for (int i = 0; i < mbev_num_files; i++) {
+    locked += QFile::exists(lock(i)) ? 1 : 0;
+    named += names_edits(mbev_files[i].path) ? 1 : 0;
+  }
+  check(mbev_num_files == 3 && locked == (uselockfiles ? 3 : 0),
+        std::to_string(locked) + " of its 3 files are still locked");
+  check(named == 2, "the parameter files of the " + std::to_string(named) + " edited ones name the edit save file");
+
+  /* without a yes the locked files stay closed, and nothing more is said about them; without lock files nothing is asked */
+  Boxes boxes;
+  const auto asked = [&boxes](int files) {
+    const QStringList texts = boxes.take();
+    return texts.size() == 1 && texts.first().startsWith(QStringLiteral("%1 files are locked:").arg(files)) &&
+           texts.first().contains(QStringLiteral("running <mbeditviz-qt>"));
+  };
+  if (uselockfiles) {
+    boxes.answer = QMessageBox::No;
+    window.controller()->setSelectedRows({0, 2});
+    button(&window, kViewSelected)->click();
+    check(asked(2) && mbev_num_files_loaded == 0, "View Selected asks once about two locked files; No loads none of them");
+    check(QFile::remove(lock(2)), "the lock of the third file is removed");
+    button(&window, kViewAll)->click();
+    check(asked(2) && mbev_num_files_loaded == 1 && mbev_files[2].load_status,
+          "View All asks once about the other two; No loads the third file only");
+    boxes.answer = QMessageBox::Yes;
+    button(&window, kViewAll)->click();
+    check(asked(2) && mbev_num_files_loaded == 3, "View All asks again; Yes loads all files");
+  }
+  else {
+    button(&window, kViewAll)->click();
+    check(boxes.take().isEmpty() && mbev_num_files_loaded == 3, "View All loads all files and asks nothing");
+  }
+
+  const std::vector<int> again = loaded_flags();
+  size_t different = 0;
+  for (size_t i = 0; i < flags.size() && i < again.size(); i++)
+    different += flags[i] != again[i] ? 1 : 0;
+  check(!flags.empty() && again.size() == flags.size() && different == 0,
+        std::to_string(different) + " of " + std::to_string(flags.size()) +
+            " soundings have another flag than at the end of the session");
+
+  /* a lock of another user stays */
+  if (uselockfiles) {
+    mbeditviz_qt_quit();
+    std::ofstream(lock(1).toLocal8Bit().constData()) << "# locked\nLocking Program: mbedit\nLocking User: someone else\n"
+                                                        "Locking CPU: elsewhere\nLocking Time: then\nLocking Purpose ID: 2\n";
+    button(&window, kViewAll)->click();
+    const QStringList texts = boxes.take();
+    check(texts.size() == 1 && texts.first().startsWith(QStringLiteral("Unable to open input file:")) &&
+              mbev_num_files_loaded == 2 && QFile::exists(lock(1)),
+          "a file locked by another user is refused");
+  }
+
+  window.close();
+  spin(200);
+  std::printf("%d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+
+#ifndef _WIN32
+/* as on a full disk: no file of this process gets larger than size; -1: no limit any more */
+void limit_file_size(qint64 size) {
+  std::signal(SIGXFSZ, SIG_IGN);
+  struct rlimit limit;
+  getrlimit(RLIMIT_FSIZE, &limit);
+  limit.rlim_cur = size < 0 ? limit.rlim_max : static_cast<rlim_t>(size);
+  setrlimit(RLIMIT_FSIZE, &limit);
+}
+#endif
+
+int unsaved_edits(const char *file, const char *format) {
+  QTemporaryDir copies;
+  const std::string datalist = mbvq_test::make_copies(copies, file, format, 2);
+  check(!datalist.empty(), "two copies of the swath file and its .inf file");
+  int qt_argc = 1;
+  char name[] = "mbeditviz_qt_test";
+  char *qt_argv[] = {name, nullptr};
+  QApplication app(qt_argc, qt_argv);
+  MbeditvizWindow window;
+  window.show();
+  const bool opened = !datalist.empty() && parity_open(window, datalist.c_str());
+  check(opened, "Edit mode, View All and Apply load and grid the files");
+  if (!opened)
+    return 1;
+  Boxes boxes;
+  const QString told = QStringLiteral("Unable to save the edits of ");
+  const int by_hand = MB_FLAG_FLAG + MB_FLAG_MANUAL;
+  const auto esf = [](int i) { return QString::fromLocal8Bit(mbev_files[i].path) + QStringLiteral(".esf"); };
+  /* whether the files loaded by a new session have the flags of this one */
+  const auto saved = [&window] {
+    const std::vector<int> flags = loaded_flags();
+    mbeditviz_qt_quit();
+    button(&window, kViewAll)->click();
+    return apply_grid(window) && loaded_flags() == flags;
+  };
+
+  const std::vector<Edit> first = good_soundings(0, 0, 4), second = good_soundings(0, 1, 4), other = good_soundings(1, 0, 4);
+  const QString name0 = QString::fromLocal8Bit(mbev_files[0].name);
+  QStringList texts;
+
+#ifndef _WIN32
+  /* the disk has space for the first edit, but not for the larger parameter file that names the edit save file */
+  const QString par = QString::fromLocal8Bit(mbev_files[0].path) + QStringLiteral(".par");
+  limit_file_size(1200);
+  set_flags({first.front()}, by_hand);
+  texts = boxes.take();
+  limit_file_size(-1);
+  check(texts.size() == 1 && texts.first().simplified().startsWith(told + name0) &&
+            QFileInfo(esf(0)).size() == 1024 + 16 && QFileInfo(par).size() <= 1200,
+        "a message says it when only the parameter file cannot be written");
+  set_flags({first.front()}, MB_FLAG_NONE);
+  check(boxes.take().isEmpty() && names_edits(mbev_files[0].path) && QFileInfo(par).size() > 1200 && saved(),
+        "with space again the next step writes it");
+  mbeditviz_qt_quit();
+  QFile::remove(esf(0));
+  button(&window, kViewAll)->click();
+  check(apply_grid(window), "the files are opened again without edits");
+#endif
+
+  /* folders have the names of the edit save files */
+  QDir().mkdir(esf(0));
+  QDir().mkdir(esf(1));
+  std::vector<Edit> both = first;
+  both.insert(both.end(), other.begin(), other.end());
+  set_flags(both, by_hand);
+  texts = boxes.take();
+  check(texts.size() == 1 && texts.first().simplified().startsWith(told + QStringLiteral("2 files: ") + name0),
+        "a message says that the edits of both files cannot be saved");
+  QDir().rmdir(esf(1));
+  set_flags(second, by_hand);
+  check(boxes.take().isEmpty() && QFileInfo(esf(1)).size() > 1024,
+        "the next step saves those of the second file and does not say it again");
+  boxes.answer = QMessageBox::Cancel;
+  window.close();
+  texts = boxes.take();
+  check(texts.size() == 1 && texts.first().contains(told.trimmed()) && window.isVisible() && mbev_num_files_loaded == 2,
+        "Quit asks; with Cancel the program goes on");
+  QDir().rmdir(esf(0));
+  set_flags(other, MB_FLAG_NONE);
+  check(boxes.take().isEmpty() && saved(), "without the folder the next step, in any file, saves them");
+
+#ifndef _WIN32
+  /* the disk gets full while edits are written: some of them may be in the file. Those that are undone before
+     there is space again must be undone in the file as well */
+  limit_file_size(QFileInfo(esf(0)).size() + 160);
+  set_flags(first, MB_FLAG_NONE);
+  texts = boxes.take();
+  set_flags(first, by_hand);
+  const QStringList more = boxes.take();
+  limit_file_size(-1);
+  check(texts.size() == 1 && more.isEmpty(), "a message says it when the disk is full, and once");
+  set_flags(other, by_hand);
+  check(boxes.take().isEmpty() && saved(), "with space again the next step saves them");
+
+  /* the disk is full before the edit save file is made: only its name is there */
+  mbeditviz_qt_quit();
+  QFile::remove(esf(1));
+  button(&window, kViewAll)->click();
+  check(apply_grid(window), "the files are opened again, the second one without an edit save file");
+  limit_file_size(0);
+  set_flags(other, by_hand);
+  texts = boxes.take();
+  limit_file_size(-1);
+  check(texts.size() == 1 && QFileInfo(esf(1)).size() == 0, "a message says it when the new edit save file stays empty");
+  set_flags(second, MB_FLAG_NONE);
+  std::string header(12, ' ');
+  std::ifstream(esf(1).toLocal8Bit().constData()).read(&header[0], 12);
+  check(header == "ESFVERSION03" && saved(), "with space again the next step writes its header and the edits");
+#endif
+
+  /* Quit without the edits, and after another try */
+  const std::vector<int> before = loaded_flags();
+  for (const QMessageBox::StandardButton answer : {QMessageBox::NoButton, QMessageBox::Retry}) {
+    mbeditviz_qt_regrid();
+    check(apply_grid(window), "Generate New Grid and Apply grid the files again");
+    QFile::rename(esf(0), esf(0) + QStringLiteral(".kept"));
+    QDir().mkdir(esf(0));
+    set_flags(first, MB_FLAG_NONE);
+    const std::vector<int> flags = loaded_flags();
+    texts = boxes.take();
+    check(texts.size() == 1 && texts.first().simplified().startsWith(told + name0) && flags != before,
+          "a message says that the edits of the file cannot be saved");
+    const auto back = [&esf] {
+      QDir().rmdir(esf(0));
+      QFile::rename(esf(0) + QStringLiteral(".kept"), esf(0));
+    };
+    boxes.answer = answer;
+    if (answer == QMessageBox::Retry)
+      boxes.before = back;
+    const bool closed = answer == QMessageBox::Retry ? window.close() : window.controller()->prepareToClose();
+    check(closed && boxes.take().size() == 1 && mbev_num_files_loaded == 0,
+          answer == QMessageBox::Retry ? "Quit asks; Retry saves them" : "Quit asks; Quit gives them up");
+    if (answer != QMessageBox::Retry)
+      back();
+    button(&window, kViewAll)->click();
+    check(loaded_flags() == (answer == QMessageBox::Retry ? flags : before), "the flags of the files loaded again");
+  }
+  check(!window.isVisible(), "the window is closed");
+
+  window.close();
+  spin(200);
+  std::printf("%d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   /* --rhi: the QRhi backend for the modes that draw */
@@ -588,6 +1036,19 @@ int main(int argc, char **argv) {
     start_watchdog(100);
     return swath_bounds(argc - 2, argv + 2);
   }
+  if (argc == 4 && std::strcmp(argv[1], "--saves") == 0) {
+    mbvq::set_backend(mbvq::Backend::Null);
+    start_watchdog(50);
+    return saved_edits(argv[2], argv[3]);
+  }
+  if (argc == 4 && (std::strcmp(argv[1], "--session") == 0 || std::strcmp(argv[1], "--crash") == 0 ||
+                    std::strcmp(argv[1], "--unsaved") == 0)) {
+    mbvq::set_backend(mbvq::Backend::Null);
+    start_watchdog(50);
+    if (std::strcmp(argv[1], "--session") == 0)
+      return crash_session(argv[2], argv[3]);
+    return std::strcmp(argv[1], "--crash") == 0 ? after_crash(argv[2], argv[3]) : unsaved_edits(argv[2], argv[3]);
+  }
   const char *datalist = nullptr;
   bool gl = argc > 1 && std::strcmp(argv[1], "--gl") == 0;
   if (gl) {
@@ -614,8 +1075,9 @@ int main(int argc, char **argv) {
   }
   else if (argc != 1 || gl || rhi) {
     std::fprintf(stderr, "usage: mbeditviz_qt_test [[--gl | --rhi] (--data datalist | --copies file format n)] | "
-                         "--bounds file format [file format ...] | [--rhi] --parity-qt list edits n [offset] | "
-                         "--parity-ref list edits\n");
+                         "--bounds file format [file format ...] | --saves file format | "
+                         "--crash file format | --unsaved file format | "
+                         "[--rhi] --parity-qt list edits n [offset] | --parity-ref list edits\n");
     return 2;
   }
   /* before any backend or QApplication: asks_for_help() is pure */

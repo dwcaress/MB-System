@@ -1938,8 +1938,14 @@ int mb_pr_writepar(int verbose, char *file, struct mb_process_struct *process, i
 		if (process->mbp_kluge010)
 			fprintf(fp, "KLUGE010\n");
 
-		/* close file */
-		fclose(fp);
+		/* close file; if the disk is full, often only this fails */
+		const bool written = (ferror(fp) == 0);
+		if (fclose(fp) != 0 || !written) {
+			*error = MB_ERROR_WRITE_FAIL;
+			status = MB_FAILURE;
+			if (verbose > 0)
+				fprintf(stderr, "\nUnable to Write Parameter File <%s>\n", parfile);
+		}
 	}
 
 	/* set error */
