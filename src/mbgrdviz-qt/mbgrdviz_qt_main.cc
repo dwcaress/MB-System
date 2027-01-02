@@ -173,7 +173,9 @@ int main(int argc, char **argv) {
   mbvq::choose_backend(renderer, true);
   int status = 0;
   {
-    QApplication app(argc, argv);
+    /* on GNOME's desktop under Wayland the windows go through X11 (mbvq.h) */
+    mbvq::QtArguments qt(argc, argv);
+    QApplication app(qt.argc(), qt.argv());
     QApplication::setApplicationName(QStringLiteral("mbgrdviz-qt"));
     mbicons::set_application_icon("mbgrdviz-qt");
 

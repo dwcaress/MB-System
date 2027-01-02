@@ -370,8 +370,9 @@ int main(int argc, char **argv) {
     mbvq::choose_backend(renderer, true);
     int status = EXIT_SUCCESS;
     {
-      int qt_argc = 1;
-      QApplication app(qt_argc, argv);
+      /* on GNOME's desktop under Wayland the windows go through X11 (mbvq.h) */
+      mbvq::QtArguments qt(1, argv);
+      QApplication app(qt.argc(), qt.argv());
       mbicons::set_application_icon("mbnavadjust-qt");
 
       /* before any widget, and before the output capture, which would send

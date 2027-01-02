@@ -1,4 +1,4 @@
-.TH mbwcdview 1 "21 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbwcdview 1 "2 January 2027" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbwcdview\fP \- Display water column data, one swath at a time and as a curtain.
 
@@ -712,6 +712,18 @@ The legacy OpenGL drawing is built in two cases: with
 not built. QRhi needs \fB\-DbuildQt6Rhi=ON\fP (the default), Qt 6.8 or later,
 Qt Shader Tools and Qt's private Gui headers (on Debian and Ubuntu the package
 qt6-base-private-dev).
+.TP
+.B QT_QPA_PLATFORM
+On Linux, how the program opens its windows: \fBxcb\fP with X11, \fBwayland\fP
+with Wayland. Where it is not set, Qt chooses, with one exception: on the GNOME
+desktop under Wayland, the desktop of Ubuntu, the program uses X11, which that
+desktop offers too, and Wayland only where no X server answers. With Wayland
+there, the table of the picked positions cannot be moved by its title while it
+floats, and a window drawn with Vulkan has no title bar (seen with Qt 6.10 and
+GNOME 50). \fBQT_QPA_PLATFORM=wayland\fP uses Wayland all the same. That can
+be faster on a screen scaled to 125 or 150 percent, where an X11 window is
+drawn with more pixels than it fills on the screen. The images written without
+a window are made with Qt's own choice.
 
 .SH EXAMPLES
 To view a Kongsberg survey line, open either of its files:

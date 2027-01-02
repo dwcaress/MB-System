@@ -595,7 +595,9 @@ int main(int argc, char **argv) {
   if (!export_file.empty() || export_curtain.empty())
     wcd::choose_renderer(renderer, export_file.empty());
 
-  QApplication app(argc, argv);
+  /* on GNOME's desktop under Wayland the window goes through X11 (mbvq.h); the images need none */
+  mbvq::QtArguments qt(argc, argv, export_file.empty() && export_curtain.empty());
+  QApplication app(qt.argc(), qt.argv());
   mbicons::set_application_icon("mbwcdview");
 
   /* write the curtain to an image without a window */

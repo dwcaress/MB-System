@@ -113,6 +113,27 @@ RendererOption take_renderer_option(int *argc, char **argv);
    pass true), so a line about the value that gives QRhi with the platform's
    API says that the views are drawn with the first API that works here. */
 void choose_backend(const RendererOption &option, bool check_follows = false);
+/* The arguments for the QApplication of a program with maps or 3D windows:
+   those given (only argv[0] where argc is 1), and on GNOME's desktop under
+   Wayland also -platform "xcb;wayland", so that the windows go through X11
+   (window_platform() of mbvq_choice.h: when, and why). It is an argument and
+   not QT_QPA_PLATFORM, so that the programs this one starts choose for
+   themselves; where that variable is set, it decides. opens_window: false
+   where no window follows, which adds nothing. Made before the QApplication,
+   which keeps the pointers, and so in the same scope or an outer one. */
+class QtArguments {
+ public:
+  QtArguments(int argc, char **argv, bool opens_window = true);
+  QtArguments(const QtArguments &) = delete;
+  QtArguments &operator=(const QtArguments &) = delete;
+  int &argc() { return argc_; }
+  char **argv() { return pointers_.data(); }
+
+ private:
+  std::string option_, platform_; /* the two arguments added, where they are */
+  std::vector<char *> pointers_;  /* argc_ arguments and a nullptr */
+  int argc_ = 0;
+};
 /* what the program does after check_renderer(): open its windows, or end
    this start with *status */
 enum class StartNext { Go, End };

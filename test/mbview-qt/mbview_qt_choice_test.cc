@@ -52,7 +52,10 @@
  *        the library with mbwcdview's texts and its OpenGL probe's feature
  *        (ProgramTexts, ProbeFeature): its lines, P1 too where stderr can be
  *        read through a pipe (POSIX), null not possible, and the failure list
- *        without the probes that work, against mbview-qt's, which names them
+ *        without the probes that work, against mbview-qt's, which names them;
+ *        the windows through X11 on GNOME's desktop under Wayland and nowhere
+ *        else (window_platform), and the arguments for the QApplication
+ *        (QtArguments)
  *   mbview_qt_choice_test --restart   the restart (restart_program), in
  *        processes of their own: this program replaces itself by exec with
  *        --renderer=legacy-gl second, the same process ID and the arguments
@@ -101,6 +104,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -1613,6 +1617,100 @@ void check_feature_texts() {
         "probe, the status as it was");
 }
 
+/* whether a program's windows go through X11 (window_platform): on GNOME's
+   desktop under Wayland only, for Ubuntu's session with one thing changed at a
+   time */
+void check_window_platform() {
+  using Platform = mbvq::Platform;
+  struct Session {
+    const char *what;
+    Platform platform;
+    std::vector<std::pair<std::string, const char *>> changes; /* nullptr: the variable is not set */
+    bool through_x11;
+  };
+  const Session sessions[] = {
+      {"Ubuntu's desktop", Platform::Linux, {}, true},
+      {"GNOME's own session", Platform::Linux, {{"XDG_CURRENT_DESKTOP", "GNOME"}}, true},
+      {"GNOME Classic", Platform::Linux, {{"XDG_CURRENT_DESKTOP", "GNOME-Classic:GNOME"}}, true},
+      {"no XDG_SESSION_TYPE", Platform::Linux, {{"XDG_SESSION_TYPE", nullptr}}, true},
+      {"no WAYLAND_DISPLAY", Platform::Linux, {{"WAYLAND_DISPLAY", nullptr}}, true},
+      {"QT_QPA_PLATFORM empty, which Qt takes as not set", Platform::Linux, {{"QT_QPA_PLATFORM", ""}}, true},
+      {"QT_QPA_PLATFORM=wayland", Platform::Linux, {{"QT_QPA_PLATFORM", "wayland"}}, false},
+      {"QT_QPA_PLATFORM=offscreen", Platform::Linux, {{"QT_QPA_PLATFORM", "offscreen"}}, false},
+      {"no DISPLAY", Platform::Linux, {{"DISPLAY", nullptr}}, false},
+      {"DISPLAY empty", Platform::Linux, {{"DISPLAY", ""}}, false},
+      {"GNOME's X11 session", Platform::Linux, {{"XDG_SESSION_TYPE", "x11"}, {"WAYLAND_DISPLAY", nullptr}}, false},
+      {"a login from another computer",
+       Platform::Linux,
+       {{"XDG_SESSION_TYPE", "tty"}, {"WAYLAND_DISPLAY", nullptr}, {"XDG_CURRENT_DESKTOP", nullptr}},
+       false},
+      {"KDE Plasma", Platform::Linux, {{"XDG_CURRENT_DESKTOP", "KDE"}}, false},
+      {"a desktop with GNOME in a longer name", Platform::Linux, {{"XDG_CURRENT_DESKTOP", "GNOME-Like:X-GNOME"}}, false},
+      {"no XDG_CURRENT_DESKTOP", Platform::Linux, {{"XDG_CURRENT_DESKTOP", nullptr}}, false},
+      {"Ubuntu's variables on an Intel Mac", Platform::IntelMac, {}, false},
+      {"Ubuntu's variables on Apple Silicon", Platform::AppleSilicon, {}, false},
+      {"Ubuntu's variables on Windows", Platform::Windows, {}, false},
+  };
+  for (const Session &session : sessions) {
+    std::map<std::string, const char *> variables = {{"XDG_CURRENT_DESKTOP", "ubuntu:GNOME"},
+                                                     {"XDG_SESSION_TYPE", "wayland"},
+                                                     {"WAYLAND_DISPLAY", "wayland-0"},
+                                                     {"DISPLAY", ":0"}};
+    for (const auto &change : session.changes)
+      variables[change.first] = change.second;
+    const char *platform = mbvq::window_platform(session.platform, [&variables](const char *name) {
+      const auto found = variables.find(name);
+      return found == variables.end() ? nullptr : found->second;
+    });
+    check(session.through_x11 ? platform != nullptr && std::strcmp(platform, "xcb;wayland") == 0 : platform == nullptr,
+          std::string("window_platform(), ") + session.what + ": " +
+              (session.through_x11 ? "X11, else Wayland" : "Qt's own choice"));
+  }
+}
+
+/* the arguments for the QApplication (QtArguments) with the variables of this
+   process, set to Ubuntu's and put back at the end */
+void check_qt_arguments() {
+  const std::pair<const char *, const char *> ubuntu[] = {{"QT_QPA_PLATFORM", nullptr},
+                                                          {"XDG_CURRENT_DESKTOP", "ubuntu:GNOME"},
+                                                          {"XDG_SESSION_TYPE", "wayland"},
+                                                          {"WAYLAND_DISPLAY", "wayland-0"},
+                                                          {"DISPLAY", ":0"}};
+  std::vector<std::pair<const char *, QByteArray>> before;
+  for (const auto &variable : ubuntu) {
+    if (qEnvironmentVariableIsSet(variable.first))
+      before.emplace_back(variable.first, qgetenv(variable.first));
+    if (variable.second != nullptr)
+      qputenv(variable.first, variable.second);
+    else
+      qunsetenv(variable.first);
+  }
+
+  char program[] = "program", option[] = "-option", file[] = "file";
+  char *argv[] = {program, option, file, nullptr};
+  const auto text = [&argv](int argc, bool opens_window) {
+    mbvq::QtArguments qt(argc, argv, opens_window);
+    std::string all;
+    for (int i = 0; i < qt.argc(); i++)
+      all += std::string(i > 0 ? " " : "") + qt.argv()[i];
+    return all + (qt.argv()[qt.argc()] == nullptr ? "" : " and no nullptr");
+  };
+  const mbvq::Platform platform = mbvq::this_platform();
+  const std::string added = platform == mbvq::Platform::Linux ? " -platform xcb;wayland" : "";
+  const std::string here = added.empty() ? "nothing added on this platform" : "the platform after the program's name";
+  check(text(3, true) == "program" + added + " -option file", "QtArguments with all arguments: " + here);
+  check(text(1, true) == "program" + added, "QtArguments with the program's name alone: " + here);
+  check(text(3, false) == "program -option file", "QtArguments without a window: nothing added");
+  check(text(0, true).empty(), "QtArguments without arguments: nothing added");
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  check(text(3, true) == "program -option file", "QtArguments with QT_QPA_PLATFORM set: nothing added");
+
+  for (const auto &variable : ubuntu)
+    qunsetenv(variable.first);
+  for (const auto &variable : before)
+    qputenv(variable.first, variable.second);
+}
+
 int decide() {
   check_decisions();
   check_restart_arguments();
@@ -1625,6 +1723,8 @@ int decide() {
   check_choice_texts();
   check_option_texts();
   check_feature_texts();
+  check_window_platform();
+  check_qt_arguments();
   return result();
 }
 
