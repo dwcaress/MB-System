@@ -417,15 +417,19 @@ or latitude.
 \fBA\fP
 for apparent seafloor crosstrack slope
 (degrees from horizontal with positive
-slopes dipping toward port.) Calculated
-by fitting a line to the the
+slopes dipping toward starboard.) Calculated
+by fitting a line to the
 bathymetry data of each ping.
 .IP
 \fBa\fP
 for apparent seafloor crosstrack slope
 (degrees from horizontal with positive
-slopes dipping toward port.) Calculated
-by interpolation for each beam or pixel.
+slopes dipping toward starboard.) Calculated
+by interpolation for each beam or pixel,
+from the depths of the good beams averaged
+over 11 beams as in \fBmbbackangle\fP and
+\fBmbprocess\fP. The slope is 0 outside
+the outermost good beams.
 .IP
 \fBB\fP
 for amplitude
@@ -458,10 +462,15 @@ for beamflag numeric value (1=null, 0=good, 5=manual, 9=filter, 129=sonar).
 for beamflag character value ('-'=null, 'G'=good, 'M'=manual, 'F'=filter, 'S'=sonar, 'N'=secondary (multi-pick), 'I'=interpolated).
 .IP
 \fBG\fP
-for flat bottom grazing angle (degrees)
+for flat bottom grazing angle (degrees from
+vertical, negative to port and positive to
+starboard). The depth at a pixel comes from the
+good beams of the ping, or from the sonar
+altitude if the ping has none.
 .IP
 \fBg\fP
-for grazing angle using seafloor slope (degrees)
+for grazing angle using seafloor slope (degrees),
+the sum of \fBG\fP and \fBa\fP
 .IP
 \fBH\fP
 for heading (degrees)

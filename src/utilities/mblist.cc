@@ -57,6 +57,7 @@
 #include "mb_define.h"
 #include "mb_format.h"
 #include "mb_io.h"
+#include "mb_process.h"
 #include "mb_status.h"
 
 /* One shell word for system() or popen(): the text quoted, or the text itself
@@ -305,127 +306,34 @@ int set_output(int verbose, int beams_bath, int beams_amp, int pixels_ss, bool u
   return (status);
 }
 /*--------------------------------------------------------------------*/
-int set_bathyslope(int verbose, int nbath, char *beamflag, double *bath, double *bathacrosstrack, int *ndepths, double *depths,
-                   double *depthacrosstrack, int *nslopes, double *slopes, double *slopeacrosstrack, int *error) {
-  if (verbose >= 2) {
-    fprintf(stderr, "\ndbg2  MBlist function <%s> called\n", __func__);
-    fprintf(stderr, "dbg2  Input arguments:\n");
-    fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
-    fprintf(stderr, "dbg2       nbath:           %d\n", nbath);
-    fprintf(stderr, "dbg2       bath:            %p\n", (void *)bath);
-    fprintf(stderr, "dbg2       bathacrosstrack: %p\n", (void *)bathacrosstrack);
-    fprintf(stderr, "dbg2       bath:\n");
-    for (int i = 0; i < nbath; i++)
-      fprintf(stderr, "dbg2         %d %f %f\n", i, bath[i], bathacrosstrack[i]);
-  }
-
-  /* first find all depths */
-  *ndepths = 0;
-  for (int i = 0; i < nbath; i++) {
-    if (mb_beam_ok(beamflag[i])) {
-      depths[*ndepths] = bath[i];
-      depthacrosstrack[*ndepths] = bathacrosstrack[i];
-      (*ndepths)++;
-    }
-  }
-
-  /* now calculate slopes */
-  *nslopes = *ndepths + 1;
-  for (int i = 0; i < *ndepths - 1; i++) {
-    slopes[i + 1] = (depths[i + 1] - depths[i]) / (depthacrosstrack[i + 1] - depthacrosstrack[i]);
-    slopeacrosstrack[i + 1] = 0.5 * (depthacrosstrack[i + 1] + depthacrosstrack[i]);
-  }
-  if (*ndepths > 1) {
-    slopes[0] = 0.0;
-    slopeacrosstrack[0] = depthacrosstrack[0];
-    slopes[*ndepths] = 0.0;
-    slopeacrosstrack[*ndepths] = depthacrosstrack[*ndepths - 1];
-  }
-
-  const int status = MB_SUCCESS;
-
-  if (verbose >= 2) {
-    fprintf(stderr, "\ndbg2  MBlist function <%s> completed\n", __func__);
-    fprintf(stderr, "dbg2  Return values:\n");
-    fprintf(stderr, "dbg2       ndepths:         %d\n", *ndepths);
-    fprintf(stderr, "dbg2       depths:\n");
-    for (int i = 0; i < *ndepths; i++)
-      fprintf(stderr, "dbg2         %d %f %f\n", i, depths[i], depthacrosstrack[i]);
-    fprintf(stderr, "dbg2       nslopes:         %d\n", *nslopes);
-    fprintf(stderr, "dbg2       slopes:\n");
-    for (int i = 0; i < *nslopes; i++)
-      fprintf(stderr, "dbg2         %d %f %f\n", i, slopes[i], slopeacrosstrack[i]);
-    fprintf(stderr, "dbg2       error:           %d\n", *error);
-    fprintf(stderr, "dbg2  Return status:\n");
-    fprintf(stderr, "dbg2       status:          %d\n", status);
-  }
-
-  return (status);
-}
-/*--------------------------------------------------------------------*/
+/* Gets the depth and the slope (degrees) of the seafloor at an acrosstrack distance from the profile of the ping
+   made by mb_pr_set_bathyslope(). Without good soundings the depth comes from the sonar altitude, as in mbbackangle,
+   and the slope is 0. Without an altitude the depth is NaN. */
 int get_bathyslope(int verbose, int ndepths, double *depths, double *depthacrosstrack, int nslopes, double *slopes,
-                   double *slopeacrosstrack, double acrosstrack, double *depth, double *slope, int *error) {
+                   double *slopeacrosstrack, double acrosstrack, double altitude, double sensordepth, double *depth,
+                   double *slope, int *error) {
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBlist function <%s> called\n", __func__);
     fprintf(stderr, "dbg2  Input arguments:\n");
     fprintf(stderr, "dbg2       verbose:         %d\n", verbose);
     fprintf(stderr, "dbg2       ndepths:         %d\n", ndepths);
-    fprintf(stderr, "dbg2       depths:\n");
-    for (int i = 0; i < ndepths; i++)
-      fprintf(stderr, "dbg2         %d %f %f\n", i, depths[i], depthacrosstrack[i]);
     fprintf(stderr, "dbg2       nslopes:         %d\n", nslopes);
-    fprintf(stderr, "dbg2       slopes:\n");
-    for (int i = 0; i < nslopes; i++)
-      fprintf(stderr, "dbg2         %d %f %f\n", i, slopes[i], slopeacrosstrack[i]);
     fprintf(stderr, "dbg2       acrosstrack:     %f\n", acrosstrack);
+    fprintf(stderr, "dbg2       altitude:        %f\n", altitude);
+    fprintf(stderr, "dbg2       sensordepth:     %f\n", sensordepth);
   }
 
-  /* check if acrosstrack is in defined interval */
-  bool found_depth = false;
-  bool found_slope = false;
-  if (ndepths > 1)
-    if (acrosstrack >= depthacrosstrack[0] && acrosstrack <= depthacrosstrack[ndepths - 1]) {
-
-      /* look for depth */
-      int idepth = -1;
-      while (found_depth && idepth < ndepths - 2) {
-        idepth++;
-        if (acrosstrack >= depthacrosstrack[idepth] && acrosstrack <= depthacrosstrack[idepth + 1]) {
-          *depth = depths[idepth] + (acrosstrack - depthacrosstrack[idepth]) /
-                                        (depthacrosstrack[idepth + 1] - depthacrosstrack[idepth]) *
-                                        (depths[idepth + 1] - depths[idepth]);
-          found_depth = true;
-          *error = MB_ERROR_NO_ERROR;
-        }
-      }
-
-      /* look for slope */
-      int islope = -1;
-      while (!found_slope && islope < nslopes - 2) {
-        islope++;
-        if (acrosstrack >= slopeacrosstrack[islope] && acrosstrack <= slopeacrosstrack[islope + 1]) {
-          *slope = slopes[islope] + (acrosstrack - slopeacrosstrack[islope]) /
-                                        (slopeacrosstrack[islope + 1] - slopeacrosstrack[islope]) *
-                                        (slopes[islope + 1] - slopes[islope]);
-          found_slope = true;
-          *error = MB_ERROR_NO_ERROR;
-        }
-      }
-    }
-
-  /* translate slope to degrees */
-  if (found_slope)
-    *slope = RTD * atan(*slope);
-
-  int status = MB_SUCCESS;
-
-  /* check for failure */
-  if (!found_depth || !found_slope) {
-    status = MB_FAILURE;
-    *error = MB_ERROR_OTHER;
-    *depth = 0.0;
+  int status = mb_pr_get_bathyslope(verbose, ndepths, depths, depthacrosstrack, nslopes, slopes, slopeacrosstrack, acrosstrack,
+                                    depth, slope, error);
+  if (status != MB_SUCCESS || !std::isfinite(*depth)) {
+    *depth = altitude > 0.0 ? altitude + sensordepth : std::numeric_limits<double>::quiet_NaN();
     *slope = 0.0;
+    status = MB_SUCCESS;
+    *error = MB_ERROR_NO_ERROR;
   }
+
+  /* translate slope to degrees, two beams at the same distance define no slope */
+  *slope = std::isfinite(*slope) ? RTD * atan(*slope) : 0.0;
 
   if (verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBlist function <%s> completed\n", __func__);
@@ -1551,12 +1459,14 @@ int main(int argc, char **argv) {
   double sx, sy, sxx, sxy;
   int ns;
   double angle, depth, slope;
-  int ndepths;
+  const int nsmooth = 5; /* depths averaged over 11 beams, as in mbbackangle and mbprocess */
+  int ndepths = 0;
   double *depths = nullptr;
   double *depthacrosstrack = nullptr;
-  int nslopes;
+  int nslopes = 0;
   double *slopes = nullptr;
   double *slopeacrosstrack = nullptr;
+  double *depthsmooth = nullptr;
 
   /* course calculation variables */
   double course, course_old;
@@ -3548,6 +3458,8 @@ int main(int argc, char **argv) {
       /* status &= */ mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(double), (void **)&slopeacrosstrack,
                                  &error);
     if (error == MB_ERROR_NO_ERROR)
+      /* status &= */ mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)&depthsmooth, &error);
+    if (error == MB_ERROR_NO_ERROR)
       /* status &= */ mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, 2 * sizeof(int), (void **)&detect, &error);
     if (dump_mode == DUMP_MODE_RADIOMETRY) {
       if (error == MB_ERROR_NO_ERROR)
@@ -3949,8 +3861,8 @@ int main(int argc, char **argv) {
           avgslope = 0.0;
 
         /* get per beam slope */
-        set_bathyslope(verbose, beams_bath, beamflag, bath, bathacrosstrack, &ndepths, depths, depthacrosstrack, &nslopes,
-                       slopes, slopeacrosstrack, &error);
+        mb_pr_set_bathyslope(verbose, nsmooth, beams_bath, beamflag, bath, bathacrosstrack, &ndepths, depths, depthacrosstrack,
+                             &nslopes, slopes, slopeacrosstrack, depthsmooth, &error);
       }
 
       /* reset old values */
@@ -4075,7 +3987,7 @@ if (error == MB_ERROR_NO_ERROR)
                   }
                   else {
                     status = get_bathyslope(verbose, ndepths, depths, depthacrosstrack, nslopes, slopes,
-                                            slopeacrosstrack, bathacrosstrack[k], &depth, &slope, &error);
+                                            slopeacrosstrack, bathacrosstrack[k], altitude, sensordepth, &depth, &slope, &error);
                     printsimplevalue(verbose, output[i], slope, 0, 4, ascii, &invert_next_value,
                                      &signflip_next_value, &error);
                   }
@@ -4200,7 +4112,7 @@ if (error == MB_ERROR_NO_ERROR)
                   }
                   else {
                     status = get_bathyslope(verbose, ndepths, depths, depthacrosstrack, nslopes, slopes,
-                                            slopeacrosstrack, bathacrosstrack[k], &depth, &slope, &error);
+                                            slopeacrosstrack, bathacrosstrack[k], altitude, sensordepth, &depth, &slope, &error);
                     angle = RTD * (atan(bathacrosstrack[k] / (bath[k] - sensordepth))) + slope;
                     printsimplevalue(verbose, output[i], angle, 0, 3, ascii, &invert_next_value,
                                      &signflip_next_value, &error);
@@ -5236,7 +5148,7 @@ if (error == MB_ERROR_NO_ERROR)
                   break;
                 case 'a': /* Per-pixel seafloor crosstrack slope */
                   status = get_bathyslope(verbose, ndepths, depths, depthacrosstrack, nslopes, slopes,
-                                          slopeacrosstrack, ssacrosstrack[k], &depth, &slope, &error);
+                                          slopeacrosstrack, ssacrosstrack[k], altitude, sensordepth, &depth, &slope, &error);
                   printsimplevalue(verbose, output[i], slope, 0, 4, ascii, &invert_next_value,
                                    &signflip_next_value, &error);
                   break;
@@ -5270,17 +5182,23 @@ if (error == MB_ERROR_NO_ERROR)
                   break;
                 case 'G': /* flat bottom grazing angle */
                   status = get_bathyslope(verbose, ndepths, depths, depthacrosstrack, nslopes, slopes,
-                                          slopeacrosstrack, ssacrosstrack[k], &depth, &slope, &error);
+                                          slopeacrosstrack, ssacrosstrack[k], altitude, sensordepth, &depth, &slope, &error);
                   angle = RTD * (atan(ssacrosstrack[k] / (depth - sensordepth)));
-                  printsimplevalue(verbose, output[i], angle, 0, 3, ascii, &invert_next_value,
-                                   &signflip_next_value, &error);
+                  if (std::isnan(angle))
+                    printNaN(verbose, output[i], ascii, &invert_next_value, &signflip_next_value, &error);
+                  else
+                    printsimplevalue(verbose, output[i], angle, 0, 3, ascii, &invert_next_value,
+                                     &signflip_next_value, &error);
                   break;
                 case 'g': /* grazing angle using slope */
                   status = get_bathyslope(verbose, ndepths, depths, depthacrosstrack, nslopes, slopes,
-                                          slopeacrosstrack, ssacrosstrack[k], &depth, &slope, &error);
-                  angle = RTD * (atan(bathacrosstrack[k] / (depth - sensordepth))) + slope;
-                  printsimplevalue(verbose, output[i], angle, 0, 3, ascii, &invert_next_value,
-                                   &signflip_next_value, &error);
+                                          slopeacrosstrack, ssacrosstrack[k], altitude, sensordepth, &depth, &slope, &error);
+                  angle = RTD * (atan(ssacrosstrack[k] / (depth - sensordepth))) + slope;
+                  if (std::isnan(angle))
+                    printNaN(verbose, output[i], ascii, &invert_next_value, &signflip_next_value, &error);
+                  else
+                    printsimplevalue(verbose, output[i], angle, 0, 3, ascii, &invert_next_value,
+                                     &signflip_next_value, &error);
                   break;
                 case 'H': /* heading */
                   printsimplevalue(verbose, output[i], heading, 7, 3, ascii, &invert_next_value,

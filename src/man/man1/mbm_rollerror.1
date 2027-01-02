@@ -22,7 +22,7 @@ The macro first runs \fBmblist\fP on the input file to extract two columns
 of data: the ping time (as unix/epoch seconds) and the apparent seafloor
 crosstrack slope (in degrees, calculated by fitting a line to the
 bathymetry of each ping, with positive values indicating slopes dipping to
-port). It then runs the GMT program \fBfilter1d\fP on this time series using
+starboard). It then runs the GMT program \fBfilter1d\fP on this time series using
 a cosine\-arch (boxcar-like) low\-pass filter of width \fIfilterwidth\fP
 (\fB\-Fc\fP\fIfilterwidth\fP, with the \fB\-E\fP option so that filtered values are
 also produced near the ends of the time series) to obtain a smoothed
