@@ -1,4 +1,4 @@
-.TH mbgrdviz-qt 1 "31 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbgrdviz-qt 1 "2 January 2027" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbgrdviz-qt\fP \- Simple interactive 2D/3D visualization of GMT grids (Qt6 version).
 
@@ -154,6 +154,17 @@ window over its startup window (the window titled MBgrdviz, see
 \fBmbgrdviz\fP(1)), once per run: it suggests quitting and starting the
 program again with \fB\-\-renderer=legacy\-gl\fP where the legacy OpenGL
 drawing is built, and otherwise says that this build has none.
+.TP
+.B QT_QPA_PLATFORM
+On Linux, how the program opens its windows: \fBxcb\fP with X11, \fBwayland\fP
+with Wayland. Where it is not set, Qt chooses, with one exception: on the GNOME
+desktop under Wayland, the desktop of Ubuntu, the program uses X11, which that
+desktop offers too, and Wayland only where no X server answers. With Wayland
+there, dialogs cover the menus of the map, a list window that is chosen again
+stays behind it, and a window drawn with Vulkan has no title bar (seen with Qt
+6.10 and GNOME 50). \fBQT_QPA_PLATFORM=wayland\fP uses Wayland all the same.
+That can be faster on a screen scaled to 125 or 150 percent, where an X11
+window is drawn with more pixels than it fills on the screen.
 
 .SH MOUSE BUTTONS ON LAPTOPS
 Where a trackpad has no middle or right button, the left button (a click or a
@@ -265,9 +276,9 @@ the whole map, as in \fBmbgrdviz\fP.
 \fBmbvelocitytool-qt\fP(1), \fBmbeditviz-qt\fP(1), \fBmbnavedit\fP(1)
 
 .SH BUGS
-Tested on macOS; on Linux (Ubuntu under X11) only in automated tests with
-software rendering, not with a graphics card or under Wayland; not yet run on
-Windows, where QRhi, first with Direct3D 11, is the default.
+Tested on macOS and, in a virtual machine, on Windows 11; on Linux only in
+automated tests with software rendering, on Ubuntu under X11 and on its GNOME
+desktop under Wayland, not with a graphics card or on another Wayland desktop.
 Where the OpenGL context that can be made
 is too old for the legacy OpenGL drawing too (for example with indirect
 OpenGL over a remote X11 connection), the start again with

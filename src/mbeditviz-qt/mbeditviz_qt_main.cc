@@ -43,9 +43,6 @@ int main(int argc, char **argv) {
      options it knows; a bad one stays for it to reject (mbvq.h) */
   const mbvq::RendererOption renderer = mbvq::take_renderer_option(&argc, argv);
 
-  /* the options are for mbeditviz_init(), not for Qt */
-  int qt_argc = 1;
-
   /* the help needs no view: it skips the check */
   const bool help = mbevq::asks_for_help(argc, argv);
 
@@ -56,7 +53,10 @@ int main(int argc, char **argv) {
   mbvq::choose_backend(renderer, !help);
   int status = 0;
   {
-    QApplication app(qt_argc, argv);
+    /* the options are for mbeditviz_init(), not for Qt; on GNOME's desktop
+       under Wayland the windows go through X11 (mbvq.h) */
+    mbvq::QtArguments qt(1, argv);
+    QApplication app(qt.argc(), qt.argv());
     QApplication::setApplicationName(QStringLiteral("mbeditviz-qt"));
     mbicons::set_application_icon("mbeditviz-qt");
 

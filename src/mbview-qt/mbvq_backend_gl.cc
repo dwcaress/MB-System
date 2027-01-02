@@ -143,6 +143,22 @@ class GlSoundingsView final : public QOpenGLWidget {
 
 GlSoundingsView *soundings_view = nullptr;
 
+/* After the core's drawing in a paintGL(): every pixel of the view opaque. The
+   core clears with the alpha 0, which does not show elsewhere, but under
+   Wayland a window whose frame Qt draws is transparent, and the view's
+   background comes out black. Nothing on the other platforms. */
+void make_opaque() {
+  static const bool wayland = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+  if (!wayland)
+    return;
+  glPushAttrib(GL_COLOR_BUFFER_BIT | GL_SCISSOR_BIT);
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+  glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glPopAttrib();
+}
+
 /* A picture (its rows bottom up) over a view of pixel_width x pixel_height at
    a rectangle, drawn last in its paintGL(): glDrawPixels with the colours
    premultiplied, the OpenGL state of the core's drawing saved and restored
@@ -227,6 +243,7 @@ void GlSoundingsView::paintGL() {
   painting_ = true;
   mbvq_c_soundings_plot();
   painting_ = false;
+  make_opaque();
   draw_axes(&axes_, pixel_width(), pixel_height(), devicePixelRatioF());
 }
 
@@ -270,6 +287,7 @@ void GlProfileView::paintGL() {
   painting_ = true;
   mbvq_c_plotprofile(instance_);
   painting_ = false;
+  make_opaque();
 }
 
 GlMapView::GlMapView(size_t instance, QWidget *parent) : QOpenGLWidget(parent), instance_(instance), zoom_(instance) {
@@ -321,6 +339,7 @@ void GlMapView::paintGL() {
   painting_ = true;
   mbvq_c_plot(instance_, rez);
   painting_ = false;
+  make_opaque();
   draw_axes(&axes_, pixel_width(), pixel_height(), devicePixelRatioF());
   draw_scale(&scale_, axes_.shown(), pixel_width(), pixel_height(), devicePixelRatioF());
   if (!queue_.empty())

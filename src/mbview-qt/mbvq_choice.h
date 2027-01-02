@@ -32,8 +32,8 @@
  * mbview-qt's functions of mbvq.h give the facts and the request from its
  * state (mbvq_ui.cc), and start_input(option, verbose) and set_rhi_api()
  * below are mbview-qt's too. The library also holds
- * take_renderer_option() and finish_renderer_check() of mbvq.h and
- * parse_renderer(), rhi_api_possible() and rhi_api_name() of
+ * take_renderer_option(), QtArguments and finish_renderer_check() of mbvq.h
+ * and parse_renderer(), rhi_api_possible() and rhi_api_name() of
  * mbvq_backend.h. The start-up check: the decision, which is pure, so that a
  * test can script any platform's probes; the restart; the probes of the QRhi
  * backend (mbvq_rhi_probe.cc); and the hooks the tests replace the platform
@@ -146,6 +146,18 @@ StartDecision decide_start(const StartInput &input, const ProgramTexts &texts);
    for status 0 and value 1 (also under Rosetta), else an Intel Mac */
 Platform this_platform();
 Platform platform_from_sysctl(int status, int value);
+
+/* The value of Qt's option -platform for the windows of a program with maps
+   and docks (QtArguments of mbvq.h), nullptr for Qt's own choice; variable is
+   getenv(), or a test's. On GNOME's desktop under Wayland, the one of Ubuntu,
+   it is "xcb;wayland": X11, or Wayland where no X server answers. There
+   (Qt 6.10, GNOME 50) a floating dock cannot be moved by its title bar, the
+   3D soundings cannot be docked by dragging them, a docked view can be cut
+   off, a window gets no more clicks after a dock was dragged out of it, and a
+   window drawn with Vulkan has no title bar; through X11 all of this works.
+   Qt's own choice on every other platform and desktop, where QT_QPA_PLATFORM
+   is set, and where DISPLAY names no X server. */
+const char *window_platform(Platform platform, const std::function<const char *(const char *)> &variable);
 
 /* what a program asks the start-up check: the backend and API of its choice
    (in mbview-qt after choose_backend()) and whether its build has the legacy

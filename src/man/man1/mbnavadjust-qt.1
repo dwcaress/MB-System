@@ -1,4 +1,4 @@
-.TH mbnavadjust-qt 1 "31 December 2026" "MB-System 5.0" "MB-System 5.0"
+.TH mbnavadjust-qt 1 "2 January 2027" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBmbnavadjust-qt\fP \- Interactive adjustment of the navigation of swath sonar surveys, using the bathymetry where the surveys overlap.
 
@@ -200,6 +200,16 @@ also shows one message window over its window, once per run: it suggests
 quitting and starting the program again with \fB\-\-renderer=legacy\-gl\fP
 where the legacy OpenGL drawing is built, and otherwise says that this build
 has none.
+.TP
+.B QT_QPA_PLATFORM
+On Linux, how the program opens its windows: \fBxcb\fP with X11, \fBwayland\fP
+with Wayland. Where it is not set, Qt chooses, with one exception: on the GNOME
+desktop under Wayland, the desktop of Ubuntu, the program uses X11, which that
+desktop offers too, and Wayland only where no X server answers. With Wayland
+there, a floating dock, such as the model plot, cannot be moved by its title
+(seen with Qt 6.10 and GNOME 50). \fBQT_QPA_PLATFORM=wayland\fP uses Wayland
+all the same. That can be faster on a screen scaled to 125 or 150 percent,
+where an X11 window is drawn with more pixels than it fills on the screen.
 
 .SH SEE ALSO
 \fBmbnavadjust\fP(1), \fBmbnavadjustmerge\fP(1), \fBmbsystem\fP(1), \fBmbgrid\fP(1), \fBmbgrdviz-qt\fP(1)

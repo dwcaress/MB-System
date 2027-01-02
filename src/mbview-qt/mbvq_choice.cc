@@ -33,7 +33,9 @@
  * restart with the legacy OpenGL drawing or the end of the start with
  * status 14. mbview-qt keeps its backend, its API and the value for the
  * programs it starts (mbvq_ui.cc). No QRhi header: the probes are in
- * mbvq_rhi_probe.cc, and the choice is the same in every build.
+ * mbvq_rhi_probe.cc, and the choice is the same in every build. And the
+ * choice between X11 and Wayland for the windows, on GNOME's desktop
+ * (window_platform(), QtArguments).
  */
 
 #include <QApplication>
@@ -242,6 +244,37 @@ RendererOption take_renderer_option(int *argc, char **argv, const ProgramTexts &
 }
 
 RendererOption take_renderer_option(int *argc, char **argv) { return take_renderer_option(argc, argv, ProgramTexts()); }
+
+const char *window_platform(Platform platform, const std::function<const char *(const char *)> &variable) {
+  const auto value = [&variable](const char *name) {
+    const char *text = variable(name);
+    return std::string(text != nullptr ? text : "");
+  };
+  if (platform != Platform::Linux || !value("QT_QPA_PLATFORM").empty() || value("DISPLAY").empty())
+    return nullptr;
+  /* Qt takes Wayland where either of these says so */
+  if (value("WAYLAND_DISPLAY").empty() && value("XDG_SESSION_TYPE") != "wayland")
+    return nullptr;
+  /* the desktop's names with colons between them: "ubuntu:GNOME" on Ubuntu */
+  if ((":" + value("XDG_CURRENT_DESKTOP") + ":").find(":GNOME:") == std::string::npos)
+    return nullptr;
+  return "xcb;wayland";
+}
+
+QtArguments::QtArguments(int argc, char **argv, bool opens_window) : pointers_(argv, argv + argc) {
+  const char *platform = nullptr;
+  if (opens_window && argc > 0)
+    platform = window_platform(this_platform(), [](const char *name) { return std::getenv(name); });
+  if (platform != nullptr) {
+    option_ = "-platform";
+    platform_ = platform;
+    /* right after the program's name: a -platform given by the user comes
+       later, and Qt takes the last one */
+    pointers_.insert(pointers_.begin() + 1, {option_.data(), platform_.data()});
+  }
+  argc_ = static_cast<int>(pointers_.size());
+  pointers_.push_back(nullptr);
+}
 
 void choose_renderer(const BuildFacts &build, const ProgramTexts &texts, const char *value, Backend *backend,
                      RhiApi *api, std::string *message, const char *source, bool check_follows) {
