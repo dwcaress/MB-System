@@ -86,6 +86,7 @@
 #include <QRhiWidget>
 
 #include "mbvq_choice.h"
+#include "mbvq_rhi_view.h"
 
 namespace wcd {
 /* as in wcd_swath_rhi.h, which needs Qt's private headers */
@@ -1445,7 +1446,8 @@ int main(int argc, char **argv) {
       wcd::set_failure_parent(nullptr);
       CHECK(label != nullptr && !label->isHidden());
 
-      /* no graphics memory for the vertices, then for the indices of the swath: the label again, and the next frame
+      /* no graphics memory for the vertices, then for the indices of the swath, then for the view's own picture, of
+         which Qt tells the view nothing (mbvq_rhi_view.h): the label again, naming the memory, and the next frame
          draws it; only where the platform gives the view a QRhi (not offscreen) */
 #ifdef _WIN32
       /* the Direct3D 11 device that the start-up check leaves open closes with the view's first QRhi */
@@ -1456,14 +1458,22 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
       CHECK(frame.isNull() || !mbvq::rhi_backend::device_kept());
 #endif
-      if (label != nullptr && !frame.isNull()) {
+      auto *base = dynamic_cast<mbvq::RhiViewBase *>(drawing);
+      CHECK(base != nullptr);
+      if (label != nullptr && base != nullptr && !frame.isNull()) {
+        const QString no_memory = "mbwcdview: the swath could not be drawn with QRhi (" + name +
+                                  "); there is not enough graphics memory\n\nClick here to try again.";
         CHECK(label->isHidden());
         for (int n = 1; n <= 2; n++) {
           view->plot().requestMesh();
           wcd::fail_rhi_memory(n);
-          CHECK(drawing->grabFramebuffer() != frame && !label->isHidden());
+          CHECK(drawing->grabFramebuffer() != frame && !label->isHidden() && label->text() == no_memory);
           CHECK(drawing->grabFramebuffer() == frame && label->isHidden());
         }
+        base->fail_next_picture();
+        label->clear();
+        CHECK(drawing->grabFramebuffer().size() == QSize(1, 1) && !label->isHidden() && label->text() == no_memory);
+        CHECK(drawing->grabFramebuffer() == frame && label->isHidden());
         /* the same on the screen, where the message must not keep Qt from drawing the view below it: it comes with
            one ping and goes with the next */
         window.show();
@@ -1473,6 +1483,22 @@ int main(int argc, char **argv) {
           w.setStep(1);
           CHECK(wait_for([&] { return !label->isHidden(); }, 5000));
           w.setStep(2);
+          CHECK(wait_for([&] { return label->isHidden(); }, 5000));
+          base->fail_next_picture();
+          w.setStep(1);
+          CHECK(wait_for([&] { return !label->isHidden(); }, 5000));
+          w.setStep(2);
+          CHECK(wait_for([&] { return label->isHidden(); }, 5000));
+          /* a click on the message draws the view again, too */
+          base->fail_next_picture();
+          w.setStep(1);
+          CHECK(wait_for([&] { return !label->isHidden(); }, 5000));
+          for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            const QPointF at = label->rect().center();
+            QMouseEvent click(type, at, label->mapToGlobal(at), Qt::LeftButton,
+                              type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(label, &click);
+          }
           CHECK(wait_for([&] { return label->isHidden(); }, 5000));
         }
         else

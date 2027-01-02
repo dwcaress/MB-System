@@ -163,8 +163,9 @@ qt6-base-private-dev). Where QRhi cannot draw (for example in a virtual machine
 without Metal), the program starts again with the legacy OpenGL drawing or
 ends, as described above. A view that still cannot draw in a window that
 has a QRhi (with a named graphics API such as \fBopengl\fP on macOS, with
-\fBQT_WIDGETS_RHI\fP set, or after a failure in the shaders that the check
-cannot see) shows a message instead of the drawing; a window that cannot make
+\fBQT_WIDGETS_RHI\fP set, after a failure in the shaders that the check cannot
+see, or without enough graphics memory for it) shows a message instead of the
+drawing, and a click on the message tries again; a window that cannot make
 its QRhi at all (for example with \fB\-\-renderer=metal\fP without Metal, or
 after a failure of the window's own surface that the check cannot see) stays
 empty. In each case one line goes to the stderr stream. Where a window has no

@@ -41,8 +41,8 @@
  *   draws with: what is picked is what is seen. Input reaches the core only
  *   after the view's first frame, as with OpenGL's isValid().
  * - A view that cannot be drawn (no QRhi on this platform or in its window,
- *   a QRhi without instancing, a resource that cannot be made, a frame
- *   without a render target) shows a label saying so and writes one line per
+ *   a QRhi without instancing, a resource that cannot be made, no picture to
+ *   draw into: mbvq_rhi_view.h) shows a label saying so and writes one line per
  *   process to stderr. Where a program checks the platform's API at the
  *   start (check_renderer(), mbvq.h) and none works, the check starts it
  *   again with the legacy OpenGL drawing or ends it; a named API is used
@@ -80,11 +80,8 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QFocusEvent>
-#include <QLabel>
 #include <QMouseEvent>
 #include <QPaintEvent>
-#include <QResizeEvent>
-#include <QRhiWidget>
 #include <QScreen>
 #include <QSet>
 #include <QSurfaceFormat>
@@ -104,6 +101,7 @@
 #include "mbvq_rhi.h"
 #include "mbvq_rhi_frame.h"
 #include "mbvq_rhi_renderer.h"
+#include "mbvq_rhi_view.h"
 #include "mbvq_scale.h"
 
 namespace mbvq {
@@ -167,7 +165,7 @@ const char *widget_api_name(QRhiWidget::Api api) {
    initialize() for the view's current QRhi and dropped when the QRhi
    changes (a dock floated or docked again) or dies; it is only a cache of
    the core's arrays. */
-class RhiView : public QRhiWidget {
+class RhiView : public RhiViewBase {
  public:
   explicit RhiView(QWidget *parent);
   ~RhiView() override;
@@ -187,9 +185,9 @@ class RhiView : public QRhiWidget {
  protected:
   void initialize(QRhiCommandBuffer *cb) override;
   void releaseResources() override;
-  void resizeEvent(QResizeEvent *event) override;
   /* the paint timed for the GPU-time fallback (BatchRenderer::frame_painted) */
   void paintEvent(QPaintEvent *event) override;
+  void picture_failed() override { report_failure(Failure::Memory); }
 
   /* the view's renderer for a QRhi, not made yet */
   virtual std::unique_ptr<rhi::BatchRenderer> make_renderer(QRhi *qrhi) = 0;
@@ -198,11 +196,13 @@ class RhiView : public QRhiWidget {
   /* a new QRhi, or the view's QRhi died: anything tied to the old window goes */
   virtual void new_rhi() {}
 
+  enum class Failure {
+    QRhi,   /* no QRhi, or one that cannot draw the view */
+    Memory, /* not enough graphics memory for it */
+  };
   /* the view cannot be drawn: one line per process on stderr, and a label on
-     this view */
-  void report_failure();
-  /* the view draws again: the label goes */
-  void hide_failure();
+     this view until it is drawn again (hide_message()) */
+  void report_failure(Failure failure);
   /* The QRhi the view drew with last while it lives, null before the first
      frame and after it died: outside initialize() and render(),
      QRhiWidget::rhi() can name a QRhi that died after the view moved to
@@ -236,14 +236,13 @@ class RhiView : public QRhiWidget {
 
   QRhi *rhi_ = nullptr; /* the QRhi of renderer_ */
   QSet<QRhi *> seen_;   /* every QRhi this view met that is still alive */
-  QLabel *failure_ = nullptr;
   int failures_ = 0;
   double gpu_wait_ms_ = -1.0;
   AxesPainter axes_;
   ScalePainter scale_;
 };
 
-RhiView::RhiView(QWidget *parent) : QRhiWidget(parent) {
+RhiView::RhiView(QWidget *parent) : RhiViewBase(parent) {
   setApi(widget_api(rhi_api()));
   /* renderFailed can come many times: this connection is made once, here */
   connect(this, &QRhiWidget::renderFailed, this, &RhiView::render_failed);
@@ -275,7 +274,7 @@ RhiView::~RhiView() {
 ViewState RhiView::state() const {
   ViewState state;
   state.rhi_view = true;
-  state.failure_shown = failure_ != nullptr && !failure_->isHidden();
+  state.failure_shown = message_shown();
   state.failures = failures_;
   state.renderer = renderer_ != nullptr;
   state.texture_size_max = rhi_ != nullptr ? rhi_->resourceLimit(QRhi::TextureSizeMax) : 0;
@@ -313,8 +312,9 @@ void RhiView::initialize(QRhiCommandBuffer *) {
   }
   if (rhi_ == nullptr)
     return;
-  /* the core's size first: picks and the camera use it */
-  size_core(renderTarget()->pixelSize());
+  /* the core's size first: picks and the camera use it; the picture's, not the
+     render target's (mbvq_rhi_view.h) */
+  size_core(colorTexture()->pixelSize());
   /* the pipelines stay over resizes while the render targets stay compatible */
   if (renderer_ != nullptr && !renderer_->compatible(renderTarget()->renderPassDescriptor()))
     renderer_.reset();
@@ -322,19 +322,11 @@ void RhiView::initialize(QRhiCommandBuffer *) {
     std::unique_ptr<rhi::BatchRenderer> renderer = make_renderer(rhi_);
     if (!renderer->create(renderTarget()->renderPassDescriptor(), renderTarget()->sampleCount())) {
       /* tried again at the next initialize() */
-      report_failure();
+      report_failure(Failure::QRhi);
       return;
     }
     renderer_ = std::move(renderer);
   }
-  /* a working QRhi again (after a failure, a dock or a lost device) */
-  hide_failure();
-}
-
-void RhiView::resizeEvent(QResizeEvent *event) {
-  QRhiWidget::resizeEvent(event);
-  if (failure_ != nullptr)
-    failure_->setGeometry(rect());
 }
 
 void RhiView::paintEvent(QPaintEvent *event) {
@@ -347,7 +339,7 @@ void RhiView::paintEvent(QPaintEvent *event) {
      (render() outside a paint) do not. The renderer may be another after
      the paint (a failure, a new QRhi). */
   const double start = rhi::milliseconds(rhi::Clock::now());
-  QRhiWidget::paintEvent(event);
+  RhiViewBase::paintEvent(event);
   const double end = rhi::milliseconds(rhi::Clock::now());
   if (renderer_ != nullptr && renderer_->stats().render_begin_ms >= start)
     renderer_->frame_painted(start, end, screen() != nullptr ? screen()->refreshRate() : 0.0);
@@ -396,40 +388,26 @@ int RhiView::event_buttons(const struct mbv_input_event &event, int buttons) {
    runs. */
 void RhiView::render_failed() {
   renderer_.reset();
-  report_failure();
+  report_failure(Failure::QRhi);
   if (claim_failure_message()) {
     const QString name = QString::fromLatin1(widget_api_name(api()));
     QMetaObject::invokeMethod(qApp, [name] { show_failure_message(name); }, Qt::QueuedConnection);
   }
 }
 
-void RhiView::report_failure() {
+void RhiView::report_failure(Failure failure) {
   failures_++;
   /* MB_RENDERER=legacy-gl is named only where this build has that backend */
-  const QString advice = backend_built(Backend::LegacyGL) ? QStringLiteral("MB_RENDERER=legacy-gl draws them with OpenGL")
-                                                          : QStringLiteral("this build has no legacy OpenGL drawing");
+  const QString advice = failure == Failure::Memory         ? QStringLiteral("there is not enough graphics memory")
+                         : backend_built(Backend::LegacyGL) ? QStringLiteral("MB_RENDERER=legacy-gl draws them with OpenGL")
+                                                            : QStringLiteral("this build has no legacy OpenGL drawing");
   const QString text = QStringLiteral("mbview-qt: the views could not be drawn with QRhi (%1); %2")
                            .arg(QString::fromLatin1(widget_api_name(api())), advice);
   if (failure_lines == 0) {
     std::fprintf(stderr, "%s\n", qPrintable(text));
     failure_lines++;
   }
-  if (failure_ == nullptr) {
-    failure_ = new QLabel(this);
-    failure_->setAlignment(Qt::AlignCenter);
-    failure_->setWordWrap(true);
-    failure_->setAutoFillBackground(true);
-    failure_->setMargin(12);
-  }
-  failure_->setText(text);
-  failure_->setGeometry(rect());
-  failure_->show();
-  failure_->raise();
-}
-
-void RhiView::hide_failure() {
-  if (failure_ != nullptr)
-    failure_->hide();
+  show_message(text, failure == Failure::Memory);
 }
 
 void RhiView::prepare_corners(rhi::BatchRenderer *renderer, QRhiResourceUpdateBatch *updates, QSize pixels) {
@@ -515,7 +493,7 @@ class RhiMapView final : public RhiView {
   bool continued_ = false;     /* the next frame is one this view asked for to continue uploads */
   bool must_fill_ = false;     /* the next frame fills: the one after the last button's release */
   bool camera_ = false;        /* the core handles a motion or a zoom that only moves the camera */
-  bool upload_failed_ = false; /* a buffer could not be made: wait for the core's next request */
+  bool upload_failed_ = false; /* a buffer could not be made: wait for the core's next request or a click */
   bool shown_ = true;          /* not hidden: the renderer's latest levels are kept from other views' evictions */
   int requests_ = 0;           /* frames asked for by ask_frame() */
   bool fail_next_ = false;     /* a test: no buffer of the next frame can be made */
@@ -642,25 +620,22 @@ void RhiMapView::share_buttons() {
 
 void RhiMapView::initialize(QRhiCommandBuffer *cb) {
   RhiView::initialize(cb);
-  /* a working renderer (a new size or a new QRhi): uploads that failed are
-     tried again in the next frame */
+  /* a working renderer (a new size, a new QRhi or a click on the message):
+     uploads that failed are tried again in the next frame */
   if (renderer_ != nullptr)
     upload_failed_ = false;
 }
 
 void RhiMapView::render(QRhiCommandBuffer *cb) {
-  /* After a paint that could not make the render target or its depth-stencil
-     buffer, QRhiWidget calls render() without one: nothing to draw into */
-  if (renderTarget() == nullptr) {
-    report_failure();
+  if (!begin_render())
     return;
-  }
   const rhi::Clock::time_point start = rhi::Clock::now();
   QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
   auto *renderer = static_cast<rhi::MapRenderer *>(renderer_.get());
   /* Nothing to draw without a renderer, nor while uploads that failed wait
-     for the core's next request (a user action or new data): trying again in
-     every frame would loop where the GPU memory ran out. */
+     for the core's next request (a user action or new data) or a click on the
+     message: trying again in every frame would loop where the GPU memory ran
+     out. */
   const QSize pixels = renderTarget()->pixelSize();
   if (renderer == nullptr || (upload_failed_ && !frame_.requested())) {
     /* picks use the core's size, also while nothing is drawn */
@@ -707,13 +682,11 @@ void RhiMapView::render(QRhiCommandBuffer *cb) {
       return;
     }
     upload_failed_ = true;
-    report_failure();
+    report_failure(Failure::Memory);
     return;
   }
-  if (upload_failed_) {
-    upload_failed_ = false;
-    hide_failure();
-  }
+  upload_failed_ = false;
+  hide_message();
 
   /* the axes of this frame's camera and the colour scale, drawn over the map */
   prepare_corners(renderer, updates, pixels);
@@ -854,11 +827,8 @@ void RhiProfileView::initialize(QRhiCommandBuffer *cb) {
 }
 
 void RhiProfileView::render(QRhiCommandBuffer *cb) {
-  /* no render target, as in the map view's render() */
-  if (renderTarget() == nullptr) {
-    report_failure();
+  if (!begin_render())
     return;
-  }
   const rhi::Clock::time_point start = rhi::Clock::now();
   QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
   auto *renderer = static_cast<rhi::ProfileRenderer *>(renderer_.get());
@@ -877,10 +847,10 @@ void RhiProfileView::render(QRhiCommandBuffer *cb) {
        again */
     cb->beginPass(renderTarget(), Qt::white, {1.0f, 0});
     cb->endPass();
-    report_failure();
+    report_failure(Failure::Memory);
     return;
   }
-  hide_failure();
+  hide_message();
   const rhi::Clock::time_point pass = rhi::Clock::now();
   cb->beginPass(renderTarget(), Qt::white, {1.0f, 0}, updates);
   const rhi::Clock::time_point commands = rhi::Clock::now();
@@ -938,7 +908,7 @@ class RhiSoundingsView final : public RhiView {
   bool drawn_ = false;         /* a frame was filled: input may reach the core */
   bool continued_ = false;     /* the next frame is one this view asked for to continue writes */
   /* a buffer could not be made, or the soundings could not be read: wait
-     for the core's next request */
+     for the core's next request or a click on the message */
   bool upload_failed_ = false;
   int buttons_ = 0;            /* mouse buttons down: bit 0 left, 1 middle, 2 right */
   bool camera_press_ = false;  /* the middle or right button down and the left up */
@@ -1020,19 +990,17 @@ void RhiSoundingsView::initialize(QRhiCommandBuffer *cb) {
 }
 
 void RhiSoundingsView::render(QRhiCommandBuffer *cb) {
-  /* no render target, as in the map view's render() */
-  if (renderTarget() == nullptr) {
-    report_failure();
+  if (!begin_render())
     return;
-  }
   const rhi::Clock::time_point start = rhi::Clock::now();
   QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
   auto *renderer = static_cast<rhi::SoundingsRenderer *>(renderer_.get());
   const QSize pixels = renderTarget()->pixelSize();
   /* Nothing to draw without a renderer, nor while a frame that failed (a
      buffer that could not be made, or soundings that could not be read)
-     waits for the core's next request: trying again in every frame would
-     loop where the GPU memory ran out or the read keeps failing. */
+     waits for the core's next request or a click on the message: trying
+     again in every frame would loop where the GPU memory ran out or the read
+     keeps failing. */
   if (renderer == nullptr || (upload_failed_ && !frame_.requested())) {
     /* picks use the core's size, also while nothing is drawn */
     if (renderer != nullptr)
@@ -1057,13 +1025,11 @@ void RhiSoundingsView::render(QRhiCommandBuffer *cb) {
     cb->beginPass(renderTarget(), Qt::white, {1.0f, 0});
     cb->endPass();
     upload_failed_ = true;
-    report_failure();
+    report_failure(Failure::Memory);
     return;
   }
-  if (upload_failed_) {
-    upload_failed_ = false;
-    hide_failure();
-  }
+  upload_failed_ = false;
+  hide_message();
 
   /* the axes of this frame's camera, drawn over the soundings; their upload
      goes with the frame's updates, which a compute pass may take */
