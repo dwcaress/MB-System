@@ -6,6 +6,7 @@
 
 """Tests for mblist command line app."""
 
+import math
 import os
 import shutil
 import subprocess
@@ -160,6 +161,85 @@ class MblistTest(unittest.TestCase):
       self.assertEqual(['list of beams.nc'], os.listdir(tmp))
       # three values of 8 or 4 bytes for each beam of the two pings
       self.assertGreater(os.path.getsize(os.path.join(tmp, 'list of beams.nc')), 2 * 432 * 3 * 4)
+
+  def listEm122(self, *args):
+    # two pings (18440 and 18441) of an EM122, the seafloor rises from 5140 m at port to 4480 m at starboard
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    output = subprocess.check_output([self.cmd, '-I' + src] + list(args)).decode()
+    return [[float(value) for value in line.split()] for line in output.splitlines()]
+
+  def testSlopesAndGrazingAngles(self):
+    # Slope (a) and grazing angles (G, g) of beams and pixels against values calculated from the listed
+    # soundings: rejected beams interpolated, depths averaged over 11 beams, slopes between neighbouring beams.
+    # The slope was 0 everywhere, and the angles of the pixels were calculated with the depth 0.
+    def interpolate(x, xs, ys):
+      k = next(k for k in range(len(xs) - 1) if xs[k] <= x <= xs[k + 1])
+      return ys[k] + (x - xs[k]) / (xs[k + 1] - xs[k]) * (ys[k + 1] - ys[k])
+
+    def angle(tangent):
+      return math.degrees(math.atan(tangent))
+
+    all_beams = self.listEm122('-MA', '-Q', '-ONFDzcaGg')
+    all_pixels = self.listEm122('-NA', '-ONdGg')
+    num_beams = num_pixels = 0
+    for ping in (18440, 18441):
+      beams = [row[1:] for row in all_beams if row[0] == ping]
+      sonar = beams[0][3]
+      good = [k for k, beam in enumerate(beams) if beam[0] % 2 == 0]
+      x = [interpolate(k, good, [beams[i][1] for i in good]) for k in range(good[0], good[-1] + 1)]
+      z = [interpolate(k, good, [beams[i][2] for i in good]) for k in range(good[0], good[-1] + 1)]
+      near = [z[max(k - 5, 0):k + 6] for k in range(len(z))]
+      z = [sum(depths) / len(depths) for depths in near]
+      slope = [(z[k + 1] - z[k]) / (x[k + 1] - x[k]) for k in range(len(x) - 1)]
+      x_slope = [(x[k + 1] + x[k]) / 2 for k in range(len(x) - 1)]
+      for k in good:
+        _, distance, depth, _, a, G, g = beams[k]
+        self.assertAlmostEqual(angle(distance / (depth - sonar)), G, delta=0.002)
+        self.assertAlmostEqual(G + a, g, delta=0.002)
+        if x_slope[0] < distance < x_slope[-1]:
+          self.assertAlmostEqual(angle(interpolate(distance, x_slope, slope)), a, delta=0.02)
+          num_beams += 1
+      for _, distance, G, g in (row for row in all_pixels if row[0] == ping):
+        if x_slope[0] < distance < x_slope[-1]:
+          self.assertAlmostEqual(angle(distance / (interpolate(distance, x, z) - sonar)), G, delta=0.02)
+          self.assertAlmostEqual(angle(interpolate(distance, x_slope, slope)), g - G, delta=0.02)
+          num_pixels += 1
+        elif not 1.05 * x[0] < distance < 1.05 * x[-1]:
+          # outside the outermost good beams: their depth, slope 0
+          self.assertAlmostEqual(angle(distance / (z[0 if distance < 0 else -1] - sonar)), G, delta=0.02)
+          self.assertEqual(G, g)
+      # positive slopes dip toward starboard, here the seafloor rises
+      self.assertLess(sum(beams[k][4] for k in good) / len(good), -1)
+    self.assertGreater(num_beams, 700)
+    self.assertGreater(num_pixels, 3000)
+
+  def testSlopesKeepOtherColumns(self):
+    # With a slope in the list, course and speed made good (h, s) became heading and speed, and no pixel
+    # was listed after the beams of a ping.
+    self.assertEqual(self.listEm122('-ONhs'), [row[:3] for row in self.listEm122('-ONhsag')])
+    self.assertEqual(len(self.listEm122('-MA', '-NA', '-ONDG')), len(self.listEm122('-MA', '-NA', '-ONDg')))
+
+  def testGrazingAnglesWithoutGoodBeams(self):
+    # If all beams of a ping are rejected, the angles of its pixels come from the sonar altitude.
+    tools = os.path.abspath(os.path.dirname(self.cmd))
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       'testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all')
+    with tempfile.TemporaryDirectory() as tmp:
+      shutil.copy(src, os.path.join(tmp, 'line.mb58'))
+      for cmd in (['mbpreprocess', '--format=58', '--input=line.mb58'], ['mbclean', '-F59', '-Iline.mb59', '-B1/2'],
+                  ['mbprocess', '-F59', '-Iline.mb59'], ['mblist', '-F59', '-Ilinep.mb59', '-MA', '-ONDz'],
+                  ['mblist', '-F59', '-Ilinep.mb59', '-NA', '-OdCGg']):
+        output = subprocess.check_output([os.path.join(tools, cmd[0])] + cmd[1:], cwd=tmp, stderr=subprocess.DEVNULL,
+                                         env=dict(os.environ, PATH=tools + os.pathsep + os.environ['PATH'])).decode()
+        if '-ONDz' in cmd:
+          self.assertEqual('', output)
+    lines = output.splitlines()
+    self.assertEqual(2 * 2048, len(lines))
+    for line in lines:
+      distance, altitude, G, g = [float(value) for value in line.split()]
+      self.assertAlmostEqual(math.degrees(math.atan(distance / altitude)), G, delta=0.002)
+      self.assertEqual(G, g)
 
   # TODO(schwehr): Add tests of actual usage.
 
