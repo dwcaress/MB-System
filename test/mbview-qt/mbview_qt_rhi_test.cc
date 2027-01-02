@@ -72,8 +72,9 @@
  *   mbview_qt_rhi_test --display [--3d] [--save file] [grid]   a map window
  *        drawn with QRhi (needs a display, not in ctest): waits for the first
  *        frames, grabs the view, picks with the mouse, shows and hides the
- *        failure label, draws again by itself after a frame without the
- *        memory it wanted, closes the window; with the profile of a two-point
+ *        failure label, draws again after a frame without the memory it
+ *        wanted, by itself or after a click on the message, closes the
+ *        window; with the profile of a two-point
  *        pick (its frame's width at the view's ratio, the width cap, also
  *        for a view wider than it at a frame, its picture against the
  *        offscreen renderer's) and the 3D soundings in a dock of a main
@@ -84,7 +85,8 @@
  *        floating dock again, floated, docked again, ended while floating;
  *        7d2: splatted at the controls of 1 and 2 physical px against the
  *        offscreen renderer's, a resize and Dismiss while splatting, and the
- *        float sequence again splatting),
+ *        float sequence again splatting), each of the three views without
+ *        graphics memory for its picture,
  *        the soundings' positions read once when the standalone soundings
  *        window opens and when it opens again after Dismiss, then a million
  *        soundings in that window ended by mb3dsoundings_end with the
@@ -243,6 +245,7 @@ extern "C" {
 #include "mbvq_rhi_frame.h"
 #include "mbvq_rhi_glu.h"
 #include "mbvq_rhi_model.h"
+#include "mbvq_rhi_view.h"
 #include "mbview_qt_rhi_glu_fixtures.h"
 #include "mbvq_settings.h"
 #include "mbvq_soundings.h"
@@ -16738,6 +16741,93 @@ void print_create_time(QWidget *view, const char *what) {
     std::printf("info\tcreate()\t%s: %.2f ms\n", what, mbvq::view_stats(view).create_ms);
 }
 
+/* counts the mouse buttons' events an object gets */
+class MouseCount : public QObject {
+ public:
+  int events = 0;
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)
+      events++;
+    return QObject::eventFilter(object, event);
+  }
+};
+
+/* the message of a view without graphics memory (mbvq_rhi_view.h), where it is
+   shown and covers the view, else null */
+QLabel *memory_message(const QWidget *view) {
+  for (QLabel *label : view->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly))
+    if (!label->isHidden() && label->geometry() == view->rect() &&
+        label->text().endsWith(QStringLiteral("; there is not enough graphics memory\n\nClick here to try again.")))
+      return label;
+  return nullptr;
+}
+
+/* a click of the left button on the message, as the window delivers it */
+void click_message(QLabel *message) {
+  const QPointF centre(message->width() / 2.0, message->height() / 2.0);
+  QMouseEvent press(QEvent::MouseButtonPress, centre, message->mapToGlobal(centre), Qt::LeftButton, Qt::LeftButton,
+                    Qt::NoModifier);
+  QApplication::sendEvent(message, &press);
+  QMouseEvent release(QEvent::MouseButtonRelease, centre, message->mapToGlobal(centre), Qt::LeftButton, Qt::NoButton,
+                      Qt::NoModifier);
+  QApplication::sendEvent(message, &release);
+}
+
+/* A view whose picture gets no graphics memory, by the view's test switch:
+   nothing is drawn, the message covers the view, and the next frame is the one
+   before again and hides the message. In the window that frame comes with a
+   click on the message, which the view does not see, or with the other widgets
+   of the window, as after a click on a button: Qt would not paint the view then
+   below a message that it knows as opaque. */
+void picture_without_memory(QWidget *view, const std::string &what) {
+  auto *base = dynamic_cast<mbvq::RhiViewBase *>(view);
+  if (base == nullptr) {
+    check(false, what + ": the view is no RhiViewBase");
+    return;
+  }
+  const QImage before = base->grabFramebuffer();
+  base->fail_next_picture();
+  const QImage without = base->grabFramebuffer();
+  const bool message = memory_message(view) != nullptr;
+  const QImage after = base->grabFramebuffer();
+  const bool gone = !mbvq::view_state(view).failure_shown;
+  check(!before.isNull() && without.size() == QSize(1, 1) && message && after == before && gone,
+        what + " without graphics memory for its picture (" + std::to_string(before.width()) + " x " +
+            std::to_string(before.height()) + " px, then " + std::to_string(without.width()) + " x " +
+            std::to_string(without.height()) + "): the message covers the view (" + std::to_string(message) +
+            "); the next frame is the one before (" + std::to_string(after == before) + ") without the message (" +
+            std::to_string(gone) + ")");
+
+  for (const bool click : {true, false}) {
+    base->fail_next_picture();
+    view->update();
+    QElapsedTimer timer;
+    timer.start();
+    while (memory_message(view) == nullptr && timer.elapsed() < 5000)
+      spin(20);
+    QLabel *label = memory_message(view);
+    int seen = 0;
+    if (label != nullptr && click) {
+      MouseCount mouse;
+      view->installEventFilter(&mouse);
+      click_message(label);
+      seen = mouse.events;
+    }
+    else
+      for (QWidget *widget : view->window()->findChildren<QWidget *>())
+        widget->update();
+    timer.restart();
+    while (mbvq::view_state(view).failure_shown && timer.elapsed() < 5000)
+      spin(20);
+    const bool drawn = !mbvq::view_state(view).failure_shown;
+    check(label != nullptr && seen == 0 && drawn,
+          what + ": the message comes again (" + std::to_string(label != nullptr) + ") and goes " +
+              (click ? "after a click on it, of which the view gets " + std::to_string(seen) + " events ("
+                     : std::string("when the whole window is painted again (")) +
+              std::to_string(drawn) + ")");
+  }
+}
+
 /* 7c: the hook of this test's application (TestApplication, defined with
    the bench below), called after each event it delivered, so that a test
    sees the end of a paint (an event filter sees only its beginning); an
@@ -16787,6 +16877,7 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
             " coloured pixels, " + std::to_string(seen.size()) + " colours in a sample");
   if (save != nullptr)
     check(image.save(QString::fromLocal8Bit(save)), std::string("picture saved as ") + save);
+  picture_without_memory(view, "the map");
 
   /* a click picks: input reaches the core after the first frame */
   struct mbview_struct *data = data_of(instance);
@@ -16929,6 +17020,29 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
               std::string(failed ? "yes" : "no") + ") sets it to " + std::to_string(mbvq::cache_budget() >> 20) +
               " MB, and the view draws its " + std::to_string(frames.empty() ? 0 : frames.back().tiles_drawn) +
               " tiles again by itself, " + std::to_string(frames.size()) + " frames in all, without a notice");
+    /* the same at another zoom, now that the terrain has no memory to give
+       back: the message, which another frame leaves there, as the view does not
+       try again by itself; a click on it does */
+    mbviews[instance].size2d = size2d / 10.0f;
+    mbviews[instance].offset3d_z = offset3d_z - 25.0f * static_cast<float>(MBV_OPENGL_WIDTH);
+    mbvq::fail_next_frame(view);
+    view->update();
+    timer.restart();
+    while (memory_message(view) == nullptr && timer.elapsed() < 5000)
+      spin(10);
+    view->update();
+    spin(200);
+    QLabel *message = memory_message(view);
+    if (message != nullptr)
+      click_message(message);
+    timer.restart();
+    while (timer.elapsed() < 5000 && (mbvq::view_state(view).failure_shown || frames.back().tiles_waiting > 0))
+      spin(10);
+    check(message != nullptr && !mbvq::view_state(view).failure_shown && frames.back().tiles_drawn > 0,
+          "such a frame with the least budget shows the message, which stays at the next frame (" +
+              std::to_string(message != nullptr) + "); after a click on it the view draws its " +
+              std::to_string(frames.back().tiles_drawn) + " tiles without it (" +
+              std::to_string(!mbvq::view_state(view).failure_shown) + ")");
     mbvq::set_cache_budget(budget);
     mbviews[instance].size2d = size2d;
     mbviews[instance].offset3d_z = offset3d_z;
@@ -17442,6 +17556,7 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
             "that frame, with its window's horizontal scroll bar off: " + std::to_string(capped) + " px wide, its "
             "cap " + std::to_string(cap) + " (" + std::to_string(frames_drawn) + " frames)");
     }
+    picture_without_memory(profile, "the profile");
     window->dismiss();
   }
 
@@ -18509,6 +18624,7 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
               "takes the floating window's QRhi: the next soundings are drawn in the main window (" +
                   std::to_string(again.soundings_drawn) + ")");
       }
+      picture_without_memory(sview, "the 3D soundings");
       sdg_release_on_dismiss = false;
       /* float, dock again, float, then end the soundings while floating */
       bool moves = true;
@@ -18797,8 +18913,8 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
                           : std::string("the Metal device's allocations could not be read")));
   }
 
-  /* the failure label: shown on renderFailed, hidden again by a working
-     initialize(); 8c: with a failure parent (the map's window here, the main
+  /* the failure label: shown on renderFailed, hidden again by the next frame
+     drawn; 8c: with a failure parent (the map's window here, the main
      window in the programs) the first renderFailed of the process also
      brings one message box over it, queued after the call, closed here */
   QWidget *top = mbvq::window(instance);
@@ -18834,7 +18950,7 @@ int test_display(bool mode3d, const char *grdfile, const char *save) {
   while (mbvq::view_state(view).failure_shown && timer.elapsed() < 5000)
     spin(20);
   check(shown && !mbvq::view_state(view).failure_shown && mbvq::view_state(view).renderer,
-        "renderFailed shows the label; the next working initialize() hides it and makes the renderer again");
+        "renderFailed shows the label; the next frame drawn hides it, with the renderer made again");
 
   close_instance(instance);
   check(mbvq::window(instance) == nullptr, "the window closes");

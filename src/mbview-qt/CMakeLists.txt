@@ -101,15 +101,16 @@ set(mbview_core
 # without mbview-qt's state, a static library of its own so that mbwcdview can
 # use it too; mbview-qt links it and gives it the facts of its build. With QRhi
 # it holds the probes of the start-up check, which its own definition guards,
-# so that it needs no definition of mbview-qt. No file of it needs moc or has
-# OpenGL code; not installed, as mbview-qt
+# so that it needs no definition of mbview-qt, and the base of the QRhi views of
+# both (mbvq_rhi_view.h). No file of it needs moc or has OpenGL code; not
+# installed, as mbview-qt
 add_library(mbrenderer STATIC mbvq_choice.cc mbvq_choice.h)
 set_target_properties(mbrenderer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
 target_include_directories(mbrenderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # Qt Widgets: the start-up check needs the QApplication
 target_link_libraries(mbrenderer PUBLIC Qt6::Widgets)
 if(mbvq_rhi)
-  target_sources(mbrenderer PRIVATE mbvq_rhi_probe.cc)
+  target_sources(mbrenderer PRIVATE mbvq_rhi_probe.cc mbvq_rhi_view.cc mbvq_rhi_view.h)
   target_link_libraries(mbrenderer PRIVATE Qt6::GuiPrivate)
   target_compile_definitions(mbrenderer PRIVATE MBRENDERER_HAVE_PROBE)
 endif()

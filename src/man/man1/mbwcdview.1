@@ -678,8 +678,9 @@ otherwise it says why nothing can draw: the legacy OpenGL drawing is not
 built, or the OpenGL context that it needs cannot be made.
 .IP
 A swath view that still cannot draw in a window that has a QRhi (with a named
-graphics API, with \fBQT_WIDGETS_RHI\fP set, or after a failure in the
-shaders that the check cannot see) shows a message instead of the swath; a
+graphics API, with \fBQT_WIDGETS_RHI\fP set, after a failure in the shaders
+that the check cannot see, or without enough graphics memory for it) shows a
+message instead of the swath, and a click on the message tries again; a
 window that cannot make its QRhi at all (for example with
 \fB\-\-renderer=metal\fP without Metal, or after a failure of the window's
 own surface that the check cannot see) stays empty. In each case one line goes

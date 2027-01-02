@@ -27,13 +27,11 @@
 
 #include <memory>
 
-#include <QRhiWidget>
 #include <QSet>
 
 #include "WcdView.h"
+#include "mbvq_rhi_view.h"
 #include "wcd_plot.h"
-
-class QLabel;
 
 namespace wcd {
 
@@ -42,12 +40,12 @@ class SwathRhi;
 /* the swath drawn with QRhi, with the API of the renderer's choice and
    start-up check (rhi_api(), wcd_plot.h), and the axes with QPainter in a
    transparent widget on top. A swath that cannot be drawn (no QRhi for the
-   view's window, a pipeline that cannot be made, a frame without a render
-   target, no graphics memory) shows a label saying so and writes one line
-   per process to stderr; where the program set a failure parent
-   (set_failure_parent(), wcd_plot.h), the first renderFailed also brings
-   one message over it. */
-class RhiSwathView : public QRhiWidget, public SwathDrawing {
+   view's window, a pipeline that cannot be made, no graphics memory for the
+   swath or the view's picture: mbvq_rhi_view.h) shows a label saying so and
+   writes one line per process to stderr; where the program set a failure
+   parent (set_failure_parent(), wcd_plot.h), the first renderFailed also
+   brings one message over it. */
+class RhiSwathView : public mbvq::RhiViewBase, public SwathDrawing {
   Q_OBJECT
 
  public:
@@ -64,16 +62,15 @@ class RhiSwathView : public QRhiWidget, public SwathDrawing {
   void releaseResources() override;
   void mousePressEvent(QMouseEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
+  void picture_failed() override;
 
  private:
-  /* the label over the view and the line on stderr; a working swath hides it */
-  void showFailure();
-  void hideFailure();
+  /* the label over the view and the line on stderr, without graphics memory for it or because QRhi cannot draw it
+     here; the next swath that gets its mesh hides the label */
+  void showFailure(bool no_memory);
 
   WcdPlot &plot_;
   QWidget *overlay_;
-  /* over the view, made at the first failure */
-  QLabel *failure_ = nullptr;
   QRhi *rhi_ = nullptr;  // the QRhi of swath_
   QSet<QRhi *> seen_;    // every QRhi this view met that is still alive
   std::unique_ptr<SwathRhi> swath_;
