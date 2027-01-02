@@ -66,8 +66,9 @@
  *                                  a second process (--session) edits three
  *                                  copies of FILE and ends without Quit: the
  *                                  edit save files must have its edits, the
- *                                  parameter files must name them, and the
- *                                  files loaded again must have the flags
+ *                                  parameter files must name them, and View
+ *                                  Selected and View All ask once about the
+ *                                  files that are still locked
  *   mbeditviz_qt_test --unsaved FILE FORMAT
  *                                  edits that cannot be saved, because a folder
  *                                  has the name of the edit save file and, not on
@@ -805,11 +806,30 @@ int after_crash(const char *file, const char *format) {
         std::to_string(locked) + " of its 3 files are still locked");
   check(named == 2, "the parameter files of the " + std::to_string(named) + " edited ones name the edit save file");
 
-  /* the locks are taken away by hand, as for the Motif mbeditviz */
-  for (int i = 0; i < mbev_num_files; i++)
-    QFile::remove(lock(i));
-  button(&window, kViewAll)->click();
-  check(mbev_num_files_loaded == 3, "without the lock files View All loads all files");
+  /* without a yes the locked files stay closed, and nothing more is said about them; without lock files nothing is asked */
+  Boxes boxes;
+  const auto asked = [&boxes](int files) {
+    const QStringList texts = boxes.take();
+    return texts.size() == 1 && texts.first().startsWith(QStringLiteral("%1 files are locked:").arg(files)) &&
+           texts.first().contains(QStringLiteral("running <mbeditviz-qt>"));
+  };
+  if (uselockfiles) {
+    boxes.answer = QMessageBox::No;
+    window.controller()->setSelectedRows({0, 2});
+    button(&window, kViewSelected)->click();
+    check(asked(2) && mbev_num_files_loaded == 0, "View Selected asks once about two locked files; No loads none of them");
+    check(QFile::remove(lock(2)), "the lock of the third file is removed");
+    button(&window, kViewAll)->click();
+    check(asked(2) && mbev_num_files_loaded == 1 && mbev_files[2].load_status,
+          "View All asks once about the other two; No loads the third file only");
+    boxes.answer = QMessageBox::Yes;
+    button(&window, kViewAll)->click();
+    check(asked(2) && mbev_num_files_loaded == 3, "View All asks again; Yes loads all files");
+  }
+  else {
+    button(&window, kViewAll)->click();
+    check(boxes.take().isEmpty() && mbev_num_files_loaded == 3, "View All loads all files and asks nothing");
+  }
 
   const std::vector<int> again = loaded_flags();
   size_t different = 0;
@@ -818,6 +838,18 @@ int after_crash(const char *file, const char *format) {
   check(!flags.empty() && again.size() == flags.size() && different == 0,
         std::to_string(different) + " of " + std::to_string(flags.size()) +
             " soundings have another flag than at the end of the session");
+
+  /* a lock of another user stays */
+  if (uselockfiles) {
+    mbeditviz_qt_quit();
+    std::ofstream(lock(1).toLocal8Bit().constData()) << "# locked\nLocking Program: mbedit\nLocking User: someone else\n"
+                                                        "Locking CPU: elsewhere\nLocking Time: then\nLocking Purpose ID: 2\n";
+    button(&window, kViewAll)->click();
+    const QStringList texts = boxes.take();
+    check(texts.size() == 1 && texts.first().startsWith(QStringLiteral("Unable to open input file:")) &&
+              mbev_num_files_loaded == 2 && QFile::exists(lock(1)),
+          "a file locked by another user is refused");
+  }
 
   window.close();
   spin(200);

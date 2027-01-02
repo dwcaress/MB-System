@@ -139,6 +139,43 @@ void mbeditviz_qt_view_selected(void) {
 	free(positions);
 }
 
+void mbeditviz_qt_view_files(int *positions, int count) {
+	do_mbeditviz_viewselected_prepare();
+	do_mbeditviz_viewselected_files(NULL, NULL, NULL, count, positions);
+}
+
+bool mbeditviz_qt_own_lock(int i, char *by, size_t by_size, char *since, size_t since_size) {
+	if (mbev_files[i].load_status)
+		return (false);
+	bool uselockfiles = true;
+	mb_uselockfiles(mbev_verbose, &uselockfiles);
+	if (!uselockfiles)
+		return (false);
+
+	bool locked = false;
+	int purpose = MBP_LOCK_NONE;
+	int error = MB_ERROR_NO_ERROR;
+	mb_path program = "", user = "", cpu = "", date = "";
+	mb_pr_lockinfo(mbev_verbose, mbev_files[i].path, &locked, &purpose, program, user, cpu, date, &error);
+
+	/* the same computer may have another name in another network, but without a
+	   user name the lock may be of someone else */
+	char this_user[256] = "", this_cpu[256] = "", this_date[32] = "";
+	mb_user_host_date(mbev_verbose, this_user, this_cpu, this_date, &error);
+	if (!locked || strcmp(user, this_user) != 0 || (strcmp(user, "Unknown") == 0 && strcmp(cpu, this_cpu) != 0))
+		return (false);
+
+	snprintf(by, by_size, "<%s> running <%s> on cpu <%s>", user, program, cpu);
+	snprintf(since, since_size, "<%s>", date);
+	return (true);
+}
+
+void mbeditviz_qt_remove_lock(int i) {
+	mb_pathplus lockfile;
+	snprintf(lockfile, sizeof(lockfile), "%s.lck", mbev_files[i].path);
+	remove(lockfile);
+}
+
 void mbeditviz_qt_delete_selected(void) {
 	/* as the Motif do_mbeditviz_deleteselected */
 	int *positions = (int *)malloc(sizeof(int) * (size_t)(mbev_num_files > 0 ? mbev_num_files : 1));

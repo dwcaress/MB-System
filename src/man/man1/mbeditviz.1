@@ -43,7 +43,9 @@ If a file is loaded for gridding and editing by this program, it shows as "<load
 If a file is being edited or processed by another program, it shows as
 "<locked>". Locked files cannot be opened for editing, and any file
 loaded for editing by \fBMBeditviz\fP will show as "locked" to other
-programs. The second column is either blank or shows "<esf>". This indicates if
+programs. A program that ends unexpectedly leaves its files locked: once no
+program uses such a file any more, remove its lock file, which has the name of
+the swath file with the suffix ".lck". The second column is either blank or shows "<esf>". This indicates if
 a file has been previously edited so that an edit save file already
 exists. The third column indicates, if the file is loaded, whether asynchronous heading ("H"),
 sonar depth ("S"), and attitude ("A") time series data have been loaded along with the

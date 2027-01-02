@@ -302,6 +302,16 @@ further edit and before it makes another grid. Quit then asks what to do: Retry
 tries to save them once more, Quit ends the program without them, and Cancel
 goes back to it.
 
+A program that ends unexpectedly leaves its files locked. View Selected Files
+and View All Files ask once about all files that the same user has locked, and
+say which program locked them, on which computer and when. Yes removes the locks
+and loads the files: answer so only if that program is no longer running. No
+leaves these files out. A file locked by another user is not loaded, and a
+message says so; if that lock is left over as well, remove the lock file, which
+has the name of the swath file with the suffix ".lck". On Windows, or with lock
+files switched off in \fBmbdefaults\fP, no files are locked and nothing is
+asked.
+
 .SH MOUSE BUTTONS ON LAPTOPS
 Where a trackpad has no middle or right button, the left button (a click or a
 tap) pressed with Shift acts as the middle button and pressed with Control as
@@ -313,7 +323,8 @@ well. This applies to the map windows and the 3D soundings window.
 
 .SH DIFFERENCES FROM MBEDITVIZ
 The program name in lock files and edit save files is mbeditviz-qt.
-\fBmbeditviz\fP quits without asking if edits cannot be saved.
+\fBmbeditviz\fP does not ask about locked files but leaves them out, each with a
+message, and it quits without asking if edits cannot be saved.
 
 In the 3D soundings window the Mouse menu works as the mouse mode buttons,
 and the Info text replaces the bias sliders while it is shown, as in

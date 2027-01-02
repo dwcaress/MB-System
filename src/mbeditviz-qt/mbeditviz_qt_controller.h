@@ -95,6 +95,8 @@ class SwathController final : public QObject {
   void viewAll();
   /* load only the selected files, then ask for the grid parameters */
   void viewSelected();
+  /* both ask once about the files that are locked by this user, as a program
+     that ended unexpectedly leaves them, and open them or leave them out */
   void removeSelected();
   /* Options > Generate New Grid: close the map, ask for the grid parameters */
   void updateGrid();
@@ -142,6 +144,10 @@ class SwathController final : public QObject {
   void closeRequested();
 
  private:
+  /* whether all rows can be loaded; if not, rows keeps those that can */
+  bool askForLocks(QList<int> *rows);
+  void viewRows(const QList<int> &rows);
+
   QList<QMenu *> menus_;
   QWidget *dialog_parent_ = nullptr;
   QAction *open_ = nullptr;
