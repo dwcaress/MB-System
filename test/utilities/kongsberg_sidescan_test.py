@@ -9,7 +9,7 @@ center sample. The EM3002 and the sonars of formats 58 and 59 count the samples 
 the older sonars from 0. Here mbprocess makes the sidescan anew with pixels so small
 that single samples can be told apart: the pixel at a sounding must hold the value of
 the center sample. The samples between two soundings of formats 58 and 59 must lie where
-their travel times put them.
+their travel times put them, and as far ahead of or behind the ship as these soundings.
 
 The EM122 file (RV Meteor) and the EM120 file (RV Nathaniel B. Palmer) are cut out of
 lines in 5,000 m and 2,900 m of water. The EM3002 line is synthetic.
@@ -208,6 +208,25 @@ class KongsbergSidescanTest(unittest.TestCase):
       for ping_rejected, ping_sidescan in zip(rejected, sidescan):
         first, last = min(ping_rejected.values()), max(ping_rejected.values())
         self.assertEqual([distance for distance, _ in ping_sidescan if first < distance < last], [])
+
+  def testEm122Alongtrack(self):
+    """The sidescan lies beside the soundings, here up to 490 m behind the ship."""
+    self.make_sidescan(EM122, 58, 8.0)  # line.all is the copy of mbcopy
+    for name in ('line.all', 'sidescan.all'):
+      soundings = self.list_pings('-F59', '-I', name, '-MA', '-ONDE')
+      sidescan = self.list_pings('-F59', '-I', name, '-NA', '-ONdeb')
+      self.assertEqual(len(soundings), len(sidescan))
+      errors = []
+      for ping_soundings, ping_sidescan in zip(soundings, sidescan):
+        for distance, alongtrack, _ in ping_sidescan[::10]:
+          sounding = min(ping_soundings, key=lambda row: abs(row[0] - distance))
+          errors.append(abs(alongtrack - sounding[1]))
+      self.assertGreater(len(errors), 250)
+      self.assertLess(max(errors), 100.0, name)  # there are steps of 70 m between the sectors
+    # passed on by mbprocess without making it anew
+    self.run_program('mbset', '-F59', '-I', 'sidescan.all', '-PSSRECALCMODE:0', '-POUTFILE:passed_on.all')
+    self.run_program('mbprocess', '-F59', '-I', 'sidescan.all')
+    self.assertEqual(self.list_pings('-F59', '-I', 'passed_on.all', '-NA', '-ONdeb'), sidescan)
 
   def testEm120(self):
     self.check_soundings(EM120, 56, 1.0, 0, 81)

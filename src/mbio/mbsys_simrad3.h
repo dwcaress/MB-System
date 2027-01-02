@@ -763,7 +763,8 @@ struct mbsys_simrad3_ping_struct {
 	float png_pixel_size;                            /* processed sidescan pixel size (m) */
 	int png_pixels_ss;                               /* number of processed sidescan pixels stored */
 	short png_ss[MBSYS_SIMRAD3_MAXPIXELS];           /* the processed sidescan ordered port to starboard */
-	short png_ssalongtrack[MBSYS_SIMRAD3_MAXPIXELS]; /* the processed sidescan alongtrack distances (0.01 m) */
+	short png_ssalongtrack[MBSYS_SIMRAD3_MAXPIXELS]; /* the processed sidescan alongtrack distances (0.01 m),
+	                          of distances over 327.67 m the remainder of 655.36 m */
 };
 
 /* internal data structure for extra parameters */

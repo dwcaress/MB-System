@@ -2646,6 +2646,55 @@ int mbsys_simrad3_extract_platform(int verbose, void *mbio_ptr, void *store_ptr,
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Gets the alongtrack distances (m) of the sidescan. They are stored in 0.01 m as 16 bit integers:
+    of distances over 327.67 m, which are common in deep water, only the remainder of 655.36 m is
+    stored. The whole distance is the one closest to that of the sounding next to the pixel. */
+static void mbsys_simrad3_ss_alongtrack(const struct mbsys_simrad3_ping_struct *ping, double *ssalongtrack) {
+	for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++)
+		ssalongtrack[i] = 0.01 * ping->png_ssalongtrack[i];
+
+	double alongtrack_max = 0.0;
+	for (int i = 0; i < ping->png_nbeams; i++) {
+		if (!mb_beam_check_flag_null(ping->png_beamflag[i]))
+			alongtrack_max = MAX(alongtrack_max, fabs(ping->png_alongtrack[i]));
+	}
+
+	if (alongtrack_max > 300.0 && ping->png_pixel_size > 0.0) {
+		/* get the alongtrack distance of the sounding next to each pixel, and the number of pixels up to
+		    it. The sidescan can be older than the flags of the soundings, so use flagged soundings, too,
+		    but only if no good one is near */
+		double alongtrack[MBSYS_SIMRAD3_MAXPIXELS];
+		int npixels[MBSYS_SIMRAD3_MAXPIXELS];
+		for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
+			alongtrack[i] = 0.0;
+			npixels[i] = 2 * MBSYS_SIMRAD3_MAXPIXELS;
+		}
+		for (int i = 0; i < ping->png_nbeams; i++) {
+			const int k = MBSYS_SIMRAD3_MAXPIXELS / 2 + (int)(ping->png_acrosstrack[i] / ping->png_pixel_size);
+			const int n = mb_beam_ok(ping->png_beamflag[i]) ? 0 : 50;
+			if (!mb_beam_check_flag_null(ping->png_beamflag[i]) && k >= 0 && k < MBSYS_SIMRAD3_MAXPIXELS && n < npixels[k]) {
+				alongtrack[k] = ping->png_alongtrack[i];
+				npixels[k] = n;
+			}
+		}
+		for (int i = 1; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
+			if (npixels[i - 1] + 1 < npixels[i]) {
+				alongtrack[i] = alongtrack[i - 1];
+				npixels[i] = npixels[i - 1] + 1;
+			}
+		}
+		for (int i = MBSYS_SIMRAD3_MAXPIXELS - 2; i >= 0; i--) {
+			if (npixels[i + 1] + 1 < npixels[i]) {
+				alongtrack[i] = alongtrack[i + 1];
+				npixels[i] = npixels[i + 1] + 1;
+			}
+		}
+
+		for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++)
+			ssalongtrack[i] += 655.36 * rint((alongtrack[i] - ssalongtrack[i]) / 655.36);
+	}
+}
+/*--------------------------------------------------------------------*/
 int mbsys_simrad3_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int time_i[7], double *time_d, double *navlon,
                           double *navlat, double *speed, double *heading, int *nbath, int *namp, int *nss, char *beamflag,
                           double *bath, double *amp, double *bathacrosstrack, double *bathalongtrack, double *ss,
@@ -2730,6 +2779,7 @@ int mbsys_simrad3_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 		if (ping->png_pixels_ss > 0) {
 			*nss = MBSYS_SIMRAD3_MAXPIXELS;
 			const double pixel_size = ping->png_pixel_size;
+			mbsys_simrad3_ss_alongtrack(ping, ssalongtrack);
 			for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
 				if (ping->png_ss[i] == EM3_INVALID_SS || (ping->png_ss[i] == EM3_INVALID_AMP && ping->png_ssalongtrack[i] == 0)) {
 					ss[i] = MB_SIDESCAN_NULL;
@@ -2739,7 +2789,7 @@ int mbsys_simrad3_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 				else {
 					ss[i] = 0.01 * ping->png_ss[i];
 					ssacrosstrack[i] = pixel_size * (i - MBSYS_SIMRAD3_MAXPIXELS / 2) - lever_across;
-					ssalongtrack[i] = 0.01 * ping->png_ssalongtrack[i] - lever_along;
+					ssalongtrack[i] -= lever_along;
 				}
 			}
 		}
@@ -3029,7 +3079,8 @@ int mbsys_simrad3_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind,
 			for (int i = 0; i < nss; i++) {
 				if (ss[i] > MB_SIDESCAN_NULL) {
 					ping->png_ss[i] = (short)rint(100 * ss[i]);
-					ping->png_ssalongtrack[i] = (short)rint(100 * (ssalongtrack[i] + lever_along));
+					/* 16 bits only, see mbsys_simrad3_ss_alongtrack() */
+					ping->png_ssalongtrack[i] = (short)((int)rint(100 * (ssalongtrack[i] + lever_along)));
 				}
 				else {
 					ping->png_ss[i] = EM3_INVALID_SS;
@@ -5034,7 +5085,8 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 			for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
 				if (ss[i] > MB_SIDESCAN_NULL) {
 					ping->png_ss[i] = (short)(100 * ss[i]);
-					ping->png_ssalongtrack[i] = (short)(100 * ssalongtrack[i]);
+					/* 16 bits only, see mbsys_simrad3_ss_alongtrack() */
+					ping->png_ssalongtrack[i] = (short)((int)(100 * ssalongtrack[i]));
 				}
 				else {
 					ping->png_ss[i] = EM3_INVALID_SS;
