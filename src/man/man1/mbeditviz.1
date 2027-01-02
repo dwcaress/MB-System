@@ -1,4 +1,4 @@
-.TH MBeditviz 1 "14 September 2026" "MB-System 5.0" "MB-System 5.0"
+.TH MBeditviz 1 "1 January 2027" "MB-System 5.0" "MB-System 5.0"
 .SH NAME
 \fBMBeditviz\fP \- 3D visualization-based editing of swath bathymetry soundings.
 
@@ -150,10 +150,16 @@ can be similarly colored purple. Then, selecting a narrow area across the recipr
 will select and display soundings from both lines, and those soundings will be green or
 purple depending on which line they are part of.
 
-\fIApplying the Bathyemtry Edits\fP
+\fIApplying the Bathymetry Edits\fP
 
-When you dismiss the gridded view, the esf files of the affected files will be updated just
-as they are with MBedit. The program also modifies the \fBmbprocess\fP parameter file
+In Edit mode the esf files of the affected files are updated at once, with each edit and, while
+you erase or restore soundings with the mouse button held down, with each step of the mouse. So
+no edits are lost if the program ends unexpectedly. If the edits of a file cannot be saved, for
+example because the disk is full or you may not write its esf file, a message says so when this
+begins. These edits stay in memory, and the program tries to save them again with each further
+edit and when you dismiss the gridded view.
+
+The program also modifies the \fBmbprocess\fP parameter file
 for the input file by specifying the edit save file and setting the \fBmbprocess\fP mode to
 apply the edits when generating a processed swath output file. If no parameter file exists,
 \fBmbeditviz\fP creates one.

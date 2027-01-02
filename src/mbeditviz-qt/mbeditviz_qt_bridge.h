@@ -47,6 +47,11 @@ void mbeditviz_qt_view_selected(void);
 void mbeditviz_qt_delete_selected(void);
 void mbeditviz_qt_regrid(void);
 void mbeditviz_qt_quit(void);
+/* saves the edits that are not saved yet; files gets those for which this
+   fails, as text, and the result is their number */
+int mbeditviz_qt_save_edits(char *files, size_t size);
+/* gives up the edits that could not be saved */
+void mbeditviz_qt_discard_edits(void);
 void mbeditviz_qt_set_edit_mode(bool edit);
 bool mbeditviz_qt_edit_mode(void);
 /* the file list timer (the Motif work function) */

@@ -56,9 +56,11 @@ MbeditvizWindow::~MbeditvizWindow() {
 
 void MbeditvizWindow::closeEvent(QCloseEvent *event) {
   /* as the Motif Quit: unload the files (unlocking them), then the program */
+  if (!quitting_)
+    quitting_ = controller_->prepareToClose();
   if (!quitting_) {
-    quitting_ = true;
-    controller_->prepareToClose();
+    event->ignore();
+    return;
   }
   event->accept();
   emit closed();

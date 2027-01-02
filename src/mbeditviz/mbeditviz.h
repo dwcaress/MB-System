@@ -91,6 +91,7 @@
 #define MBEV_ALLOC_NUM 24
 #define MBEV_ALLOCK_NUM 1024
 #define MBEV_NODATA -10000000.0
+#define MBEV_BEAMFLAG_UNKNOWN 0x03 /* flagged and selected: no beam has this */
 #define MBEV_NUM_ESF_OPEN_MAX 25
 
 typedef enum {
@@ -137,6 +138,8 @@ struct mbev_ping_struct {
 	char *beamflag;
 	char *beamflagorg;
 	char *beamflagsaved; /* as last written to the edit save file */
+	bool esf_changed;    /* has edits that are not saved yet */
+	struct mbev_ping_struct *esf_next; /* the next ping that has them */
 	int *beamcolor;
 	double *bath;
   double *amp;
@@ -162,7 +165,9 @@ struct mbev_file_struct {
 	struct mb_info_struct processed_info;
 	struct mb_process_struct process;
 	bool esf_open;
-        bool esf_changed;
+	bool esf_changed; /* has edits that are not saved yet */
+	bool esf_failed;  /* they could not be saved the last time */
+	struct mbev_ping_struct *esf_pings; /* the pings that have them */
 	char esffile[MB_PATH_MAXLINE];
 	struct mb_esf_struct esf;
 	int num_pings;
@@ -392,6 +397,9 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
                         bool beam_ok, bool apply_now);
 
 int mbeditviz_make_grid_simple(void);
+
+/** Save the edits that are not saved yet; returns the number of files for which this failed */
+int mbeditviz_save_edits(bool tell);
 int mbeditviz_destroy_grid(void);
 int mbeditviz_selectregion(size_t instance);
 int mbeditviz_selectarea(size_t instance);

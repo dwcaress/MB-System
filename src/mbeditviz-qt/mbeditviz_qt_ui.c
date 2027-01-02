@@ -161,6 +161,27 @@ void mbeditviz_qt_regrid(void) { do_mbeditviz_regrid(NULL, NULL, NULL); }
 
 void mbeditviz_qt_quit(void) { do_mbeditviz_quit(NULL, NULL, NULL); }
 
+int mbeditviz_qt_save_edits(char *files, size_t size) {
+	const int count = mbeditviz_save_edits(false);
+	const char *first = "";
+	for (int i = mbev_num_files - 1; i >= 0; i--) {
+		if (mbev_files[i].load_status && mbev_files[i].esf_failed)
+			first = mbev_files[i].name;
+	}
+	if (count > 1)
+		snprintf(files, size, "%s and %d more", first, count - 1);
+	else
+		snprintf(files, size, "%s", first);
+	return (count);
+}
+
+void mbeditviz_qt_discard_edits(void) {
+	for (int i = 0; i < mbev_num_files; i++) {
+		if (mbev_files[i].esf_failed)
+			mbev_files[i].esf_changed = mbev_files[i].esf_failed = false;
+	}
+}
+
 void mbeditviz_qt_set_edit_mode(bool edit) {
 	mbev_mode_output = edit ? MBEV_OUTPUT_MODE_EDIT : MBEV_OUTPUT_MODE_BROWSE;
 }

@@ -514,6 +514,8 @@ int mbeditviz_import_file(char *path, int format) {
     file->raw_info_loaded = false;
     file->esf_open = false;
     file->esf_changed = false;
+    file->esf_failed = false;
+    file->esf_pings = NULL;
     file->n_async_heading = 0;
     file->n_async_heading_alloc = 0;
     file->async_heading_time_d = NULL;
@@ -754,6 +756,8 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
       format = file->format;
       file->esf_open = false;
       file->esf_changed = false;
+      file->esf_failed = false;
+      file->esf_pings = NULL;
       mb_get_shortest_path(mbev_verbose, swathfile, &mbev_error);
 
       /* use fbt file if possible */
@@ -2092,6 +2096,133 @@ int mbeditviz_beam_position(double navlon, double navlat, double mtodeglon, doub
   return (mbev_status);
 }
 /*--------------------------------------------------------------------*/
+static void mbeditviz_close_esf(struct mbev_file_struct *file) {
+  mb_esf_close(mbev_verbose, &(file->esf), &mbev_error);
+  file->esf_open = false;
+  mbev_num_esf_open--;
+}
+/*--------------------------------------------------------------------*/
+static bool mbeditviz_open_esf(struct mbev_file_struct *file) {
+  /* if too many esf files are open, close as many as needed */
+  for (int ifile = 0; ifile < mbev_num_files && mbev_num_esf_open >= MBEV_NUM_ESF_OPEN_MAX; ifile++) {
+    if (mbev_files[ifile].load_status && mbev_files[ifile].esf_open)
+      mbeditviz_close_esf(&mbev_files[ifile]);
+  }
+
+  if (mb_esf_load(mbev_verbose, program_name, file->path, false, MBP_ESF_APPEND, file->esffile, &(file->esf), &mbev_error) ==
+      MB_SUCCESS) {
+    file->esf_open = true;
+    mbev_num_esf_open++;
+  }
+
+  return (file->esf_open);
+}
+/*--------------------------------------------------------------------*/
+/* Write the edits of a file that are not saved yet to its edit save file (and the stream
+   file): the beams of the edited pings whose flag is not the one that was saved last. */
+static bool mbeditviz_save_file_edits(struct mbev_file_struct *file) {
+  if (!file->esf_open && !mbeditviz_open_esf(file))
+    return (false);
+
+  bool saved = true;
+  for (struct mbev_ping_struct *ping = file->esf_pings; ping != NULL && saved; ping = ping->esf_next) {
+    for (int ibeam = 0; ibeam < ping->beams_bath && saved; ibeam++) {
+      if (ping->beamflag[ibeam] != ping->beamflagsaved[ibeam]) {
+        int action;
+        if (mb_beam_ok(ping->beamflag[ibeam]))
+          action = MBP_EDIT_UNFLAG;
+        else if (mb_beam_check_flag_filter2(ping->beamflag[ibeam]))
+          action = MBP_EDIT_FILTER;
+        else if (mb_beam_check_flag_filter(ping->beamflag[ibeam]))
+          action = MBP_EDIT_FILTER;
+        else if (!mb_beam_check_flag_unusable(ping->beamflag[ibeam]))
+          action = MBP_EDIT_FLAG;
+        else
+          action = MBP_EDIT_ZERO;
+        const int beam = ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR;
+        if (mbev_verbose > 0)
+          fprintf(stderr, "mb_esf_save: ifile:%d time_d:%.6f iping:%d multiplicity:%d ibeam:%d %d action:%d\n",
+                  (int)(file - mbev_files), ping->time_d, (int)(ping - file->pings), ping->multiplicity, ibeam, beam, action);
+        mb_ess_save(mbev_verbose, &(file->esf), ping->time_d, beam, action, &mbev_error);
+        if (mb_esf_save(mbev_verbose, &(file->esf), ping->time_d, beam, action, &mbev_error) != MB_SUCCESS)
+          saved = false;
+      }
+    }
+  }
+
+  /* hand the edits to the system: what the program still holds is lost if it ends unexpectedly */
+  if (fflush(file->esf.esffp) != 0)
+    saved = false;
+
+  if (saved) {
+    for (struct mbev_ping_struct *ping = file->esf_pings; ping != NULL; ping = ping->esf_next) {
+      memcpy(ping->beamflagsaved, ping->beamflag, ping->beams_bath);
+      ping->esf_changed = false;
+    }
+    file->esf_pings = NULL;
+
+    /* mbprocess applies the edits if the parameter file names the edit save file */
+    if (file->process.mbp_edit_mode != MBP_EDIT_ON || strcmp(file->process.mbp_editfile, file->esf.esffile) != 0) {
+      file->process.mbp_edit_mode = MBP_EDIT_ON;
+      strcpy(file->process.mbp_editfile, file->esf.esffile);
+      if (mb_pr_writepar(mbev_verbose, file->path, &(file->process), &mbev_error) != MB_SUCCESS) {
+        file->process.mbp_edit_mode = MBP_EDIT_OFF;
+        saved = false;
+      }
+    }
+  }
+  else {
+    /* the file may have some of them: all are written again, also those undone until then */
+    for (struct mbev_ping_struct *ping = file->esf_pings; ping != NULL; ping = ping->esf_next) {
+      for (int ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
+        if (ping->beamflag[ibeam] != ping->beamflagsaved[ibeam])
+          ping->beamflagsaved[ibeam] = MBEV_BEAMFLAG_UNKNOWN;
+      }
+    }
+    mbeditviz_close_esf(file);
+  }
+
+  return (saved);
+}
+/*--------------------------------------------------------------------*/
+/* In Edit mode the edits are saved after each step of an edit, so that they are not lost if the
+   program ends unexpectedly. Edits that cannot be saved stay in memory and are tried again the
+   next time. The user is told when this begins for a file, and with tell also if it goes on. */
+int mbeditviz_save_edits(bool tell) {
+  if (mbev_mode_output != MBEV_OUTPUT_MODE_EDIT)
+    return (0);
+
+  const struct mbev_file_struct *first = NULL;
+  int num_failed = 0;
+  bool message = false;
+  for (int ifile = 0; ifile < mbev_num_files; ifile++) {
+    struct mbev_file_struct *file = &mbev_files[ifile];
+    if (file->load_status && file->esf_changed) {
+      const bool failed = !mbeditviz_save_file_edits(file);
+      if (failed && (tell || !file->esf_failed)) {
+        fprintf(stderr, "Unable to save the edits of %s\n", file->path);
+        message = true;
+      }
+      if (failed && num_failed++ == 0)
+        first = file;
+      file->esf_changed = failed;
+      file->esf_failed = failed;
+    }
+  }
+  mbev_error = MB_ERROR_NO_ERROR;
+
+  if (message) {
+    char string[MB_COMMENT_MAXLINE] = "Unable to save the edits of";
+    mb_pathplus files = "";
+    if (num_failed > 1)
+      snprintf(string, sizeof(string), "Unable to save the edits of %d files:", num_failed);
+    snprintf(files, sizeof(files), "%s%s", first->name, num_failed > 1 ? ", ..." : "");
+    (*showErrorDialog)(string, files, "- Likely disk full or permissions issue");
+  }
+
+  return (num_failed);
+}
+/*--------------------------------------------------------------------*/
 int mbeditviz_unload_file(int ifile, bool assertUnlock) {
   if (mbev_verbose >= 2) {
     fprintf(stderr, "\ndbg2  MBIO function <%s> called\n", __func__);
@@ -2104,9 +2235,15 @@ int mbeditviz_unload_file(int ifile, bool assertUnlock) {
 
     struct mbev_ping_struct *ping;
     int lock_error = MB_ERROR_NO_ERROR;
+    struct mbev_file_struct *file = &(mbev_files[ifile]);
+
+    /* the last try for edits that could not be saved when the grid was destroyed */
+    if (file->esf_changed && mbev_mode_output == MBEV_OUTPUT_MODE_EDIT)
+      mbeditviz_save_file_edits(file);
+    if (file->esf_open)
+      mbeditviz_close_esf(file);
 
     /* release memory */
-    struct mbev_file_struct *file = &(mbev_files[ifile]);
     if (file->pings != NULL) {
       for (int iping = 0; iping < file->num_pings; iping++) {
         ping = &(file->pings[iping]);
@@ -3524,109 +3661,16 @@ int mbeditviz_destroy_grid() {
   if (mbev_verbose > 0)
     fprintf(stderr, "mbeditviz_destroy_grid status:%d\n", mbev_status);
 
-  struct mbev_file_struct *file;
-  struct mbev_ping_struct *ping;
-  int action;
-  int ifile, iping, ibeam;
-
-  /* loop over all files and output the edits that are not saved yet */
-  for (ifile = 0; ifile < mbev_num_files; ifile++) {
-    file = &mbev_files[ifile];
+  /* save the edits that are not saved yet and close the edit save files, in
+     Browse Only mode also those left open from an earlier edit mode session */
+  mbeditviz_save_edits(true);
+  for (int ifile = 0; ifile < mbev_num_files; ifile++) {
+    struct mbev_file_struct *file = &mbev_files[ifile];
     if (mbev_verbose > 0)
       fprintf(stderr, "ifile:%d load_status:%d esf_open:%d esf_changed:%d\n",
               ifile, file->load_status, file->esf_open, file->esf_changed);
-    if (file->load_status) {
-      bool saved = (mbev_mode_output == MBEV_OUTPUT_MODE_EDIT);
-
-      /* Browse Only mode is read-only: save edits only in edit mode (as the
-       * live edit path does); an esf left open from an earlier edit mode
-       * session is still closed below */
-      for (iping = 0; iping < file->num_pings && mbev_mode_output == MBEV_OUTPUT_MODE_EDIT; iping++) {
-        ping = &(file->pings[iping]);
-        for (ibeam = 0; ibeam < ping->beams_bath; ibeam++) {
-          if (ping->beamflag[ibeam] != ping->beamflagsaved[ibeam]) {
-            if (!file->esf_open) {
-              // if too many esf files are open, close as many as needed
-              if (mbev_num_esf_open >= MBEV_NUM_ESF_OPEN_MAX) {
-                /* close the first open esf file found */
-                for (int itfile = 0; itfile < mbev_num_files && mbev_num_esf_open >= MBEV_NUM_ESF_OPEN_MAX; itfile++) {
-                  struct mbev_file_struct *tfile = &mbev_files[itfile];
-                  if (tfile->load_status && tfile->esf_open) {
-                    mb_esf_close(mbev_verbose, &tfile->esf, &mbev_error);
-                    tfile->esf_open = false;
-                    mbev_num_esf_open--;
-                  }
-                }
-              }
-
-              mbev_status = mb_esf_load(mbev_verbose, program_name, file->path,
-                                        false, MBP_ESF_APPEND, file->esffile,
-                                        &(file->esf), &mbev_error);
-              if (mbev_status == MB_SUCCESS) {
-                file->esf_open = true;
-                mbev_num_esf_open++;
-              }
-              else {
-                file->esf_open = false;
-                mbev_status = MB_SUCCESS;
-                mbev_error = MB_ERROR_NO_ERROR;
-              }
-            }
-
-            if (mb_beam_ok(ping->beamflag[ibeam]))
-              action = MBP_EDIT_UNFLAG;
-            else if (mb_beam_check_flag_filter2(ping->beamflag[ibeam]))
-              action = MBP_EDIT_FILTER;
-            else if (mb_beam_check_flag_filter(ping->beamflag[ibeam]))
-              action = MBP_EDIT_FILTER;
-            else if (!mb_beam_check_flag_unusable(ping->beamflag[ibeam]))
-              action = MBP_EDIT_FLAG;
-            else
-              action = MBP_EDIT_ZERO;
-            
-            /* save the edits to the esf stream */
-            if (file->esf_open) {
-              if (mbev_verbose > 0)
-                fprintf(stderr, "mb_esf_save: ifile:%d time_d:%.6f iping:%d multiplicity:%d ibeam:%d %d action:%d\n",
-                        ifile, ping->time_d, iping, ping->multiplicity, ibeam,
-                        ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR, action);
-              if (mb_esf_save(mbev_verbose, &(file->esf), ping->time_d,
-                              ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR, action, &mbev_error) != MB_SUCCESS)
-                saved = false;
-            }
-            else {
-              fprintf(stderr, "Error: Unable to save edit to edit save file: ifile:%d time_d:%.6f iping:%d multiplicity:%d ibeam:%d %d action:%d\n",
-                        ifile, ping->time_d, iping, ping->multiplicity, ibeam,
-                        ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR, action);
-              saved = false;
-            }
-          }
-        }
-      }
-
-      /* update the process structure */
-      file->process.mbp_edit_mode = MBP_EDIT_ON;
-      strcpy(file->process.mbp_editfile, file->esf.esffile);
-
-      /* close the esf file */
-      if (file->esf_open) {
-        if (fflush(file->esf.esffp) != 0)
-          saved = false;
-        mb_esf_close(mbev_verbose, &(file->esf), &mbev_error);
-        file->esf_open = false;
-        mbev_num_esf_open--;
-
-        /* update mbprocess parameter file */
-        mb_pr_writepar(mbev_verbose, file->path, &(file->process), &mbev_error);
-      }
-
-      /* keep the saved flags: the next time everything that differs from them is
-       * output, also a beam changed back to the flag it was loaded with */
-      for (iping = 0; saved && iping < file->num_pings; iping++) {
-        ping = &(file->pings[iping]);
-        memcpy(ping->beamflagsaved, ping->beamflag, ping->beams_bath);
-      }
-    }
+    if (file->load_status && file->esf_open)
+      mbeditviz_close_esf(file);
   }
 
   /* deallocate memory and reset status */
@@ -4356,7 +4400,12 @@ void mbeditviz_mb3dsoundings_edit(int ifile, int iping, int ibeam, char beamflag
     struct mbev_file_struct *file = &mbev_files[ifile];
     struct mbev_ping_struct *ping = &(file->pings[iping]);
 
-    /* set esf change flag for file */
+    /* note the ping for the saving of its edits */
+    if (!ping->esf_changed) {
+      ping->esf_changed = true;
+      ping->esf_next = file->esf_pings;
+      file->esf_pings = ping;
+    }
     file->esf_changed = true;
 
     /* check for real flag state change */
@@ -4365,57 +4414,13 @@ void mbeditviz_mb3dsoundings_edit(int ifile, int iping, int ibeam, char beamflag
       mbeditviz_grid_beam(file, ping, ibeam, mb_beam_ok(beamflag), true);
     }
 
-    /* output edits if desired */
-    if (mbev_mode_output == MBEV_OUTPUT_MODE_EDIT) {
-      /* open esf and ess files if not already open */
-      if (!file->esf_open) {
-        // if too many esf files are open, close as many as needed
-        if (mbev_num_esf_open >= MBEV_NUM_ESF_OPEN_MAX) {
-          /* close the first open esf file found */
-          for (int itfile = 0; itfile < mbev_num_files && mbev_num_esf_open >= MBEV_NUM_ESF_OPEN_MAX; itfile++) {
-            struct mbev_file_struct *tfile = &mbev_files[itfile];
-            if (tfile->load_status && tfile->esf_open) {
-              mb_esf_close(mbev_verbose, &tfile->esf, &mbev_error);
-              tfile->esf_open = false;
-              mbev_num_esf_open--;
-            }
-          }
-        }
-
-        mbev_status = mb_esf_load(mbev_verbose, program_name, file->path, false, MBP_ESF_APPEND, file->esffile,
-                                  &(file->esf), &mbev_error);
-        if (mbev_status == MB_SUCCESS) {
-          file->esf_open = true;
-          mbev_num_esf_open++;
-        }
-        else {
-          file->esf_open = false;
-          mbev_status = MB_SUCCESS;
-          mbev_error = MB_ERROR_NO_ERROR;
-        }
-      }
-
-      /* save the edits to the esf stream */
-      if (file->esf_open) {
-        int action;
-        if (mb_beam_ok(beamflag))
-          action = MBP_EDIT_UNFLAG;
-        else if (mb_beam_check_flag_filter2(beamflag))
-          action = MBP_EDIT_FILTER;
-        else if (mb_beam_check_flag_filter(beamflag))
-          action = MBP_EDIT_FILTER;
-        else if (!mb_beam_check_flag_unusable(beamflag))
-          action = MBP_EDIT_FLAG;
-        else
-          action = MBP_EDIT_ZERO;
-        mb_ess_save(mbev_verbose, &(file->esf), ping->time_d, ibeam + ping->multiplicity * MB_ESF_MULTIPLICITY_FACTOR,
-                    action, &mbev_error);
-      }
-    }
-
     /* save new beamflag */
     ping->beamflag[ibeam] = beamflag;
   }
+
+  /* save the edits before the grid is redisplayed */
+  if (flush != MB3DSDG_EDIT_NOFLUSH)
+    mbeditviz_save_edits(false);
 
   /* redisplay grid if flush specified */
   if (flush != MB3DSDG_EDIT_NOFLUSH) {

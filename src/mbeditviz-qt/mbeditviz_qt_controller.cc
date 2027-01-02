@@ -31,6 +31,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QTimer>
 #include <algorithm>
 #include <cstring>
@@ -81,6 +82,9 @@ SwathController::SwathController(QObject *parent) : QObject(parent) {
   mbvq::start(mbev_verbose);
   mb3dsoundings_set_dismiss_notify(mbev_verbose, mbeditviz_mb3dsoundings_dismiss, &mbev_error);
   mb3dsoundings_set_edit_notify(mbev_verbose, mbeditviz_mb3dsoundings_edit, &mbev_error);
+
+  error_timer_.setSingleShot(true);
+  connect(&error_timer_, &QTimer::timeout, this, [this] { showError(error_); });
 
   /* keep the file list up to date, as the Motif work function (every second) */
   auto *timer = new QTimer(this);
@@ -194,9 +198,32 @@ void SwathController::removeSelected() { mbeditviz_qt_delete_selected(); }
 void SwathController::updateGrid() { mbeditviz_qt_regrid(); }
 
 bool SwathController::prepareToClose() {
+  /* asked to close again while the question is open */
+  if (closing_)
+    return false;
+  closing_ = true;
+  bool quit = true;
+  char files[MB_PATHPLUS_MAXLINE] = "";
+  while (quit && mbeditviz_qt_save_edits(files, sizeof(files)) > 0) {
+    QMessageBox box(QMessageBox::Warning, tr("Unsaved Edits"),
+                    tr("Unable to save the edits of %1.\nThe disk may be full, or you may not have permission to write "
+                       "there. Quit anyway?")
+                        .arg(QString::fromLocal8Bit(files)),
+                    QMessageBox::Retry | QMessageBox::Cancel, dialog_parent_);
+    const QAbstractButton *discard = box.addButton(tr("Quit"), QMessageBox::DestructiveRole);
+    box.setDefaultButton(QMessageBox::Retry);
+    box.exec();
+    if (box.clickedButton() == discard)
+      mbeditviz_qt_discard_edits();
+    else
+      quit = box.clickedButton() == box.button(QMessageBox::Retry);
+  }
+
   /* as the Motif Quit: unload the files (unlocking them) */
-  mbeditviz_qt_quit();
-  return true;
+  if (quit)
+    mbeditviz_qt_quit();
+  closing_ = false;
+  return quit;
 }
 
 QMainWindow *SwathController::mapWindow() const {
@@ -278,6 +305,13 @@ void SwathController::showMessage(const QString &message, bool on) {
 }
 
 void SwathController::showError(const QString &text) {
+  /* not during a drag, as the box would take the release of the button; what
+     the last step of the drag has to say counts */
+  if (QApplication::mouseButtons() != Qt::NoButton) {
+    error_ = text;
+    error_timer_.start(50);
+    return;
+  }
   QApplication::beep();
   QMessageBox::warning(dialog_parent_, tr("Error"), text);
 }
