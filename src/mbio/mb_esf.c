@@ -385,7 +385,8 @@ int mb_esf_open(int verbose, const char *program_name, char *esffile, bool load,
 					fprintf(stderr, "Failed to copy existing esffile %s to backup %s\n", esf->esffile, backupfile);
 				}
 			}
-			if (output == MBP_ESF_APPEND)
+			/* an empty file, as left by a full disk, still needs the header */
+			if (output == MBP_ESF_APPEND && file_status.st_size > 0)
 				header = false;
 		}
 
@@ -729,6 +730,28 @@ int mb_esf_apply(int verbose, struct mb_esf_struct *esf, double time_d, int ping
 }
 
 /*--------------------------------------------------------------------*/
+/* 	static function mb_esf_write_edit writes one edit event in one piece
+        to an esf file or an edit save stream file. */
+static int mb_esf_write_edit(FILE *fp, bool byteswapped, double time_d, int beam, int action, int *error) {
+	if (byteswapped) {
+		mb_swap_double(&time_d);
+		beam = mb_swap_int(beam);
+		action = mb_swap_int(action);
+	}
+
+	char edit[sizeof(double) + 2 * sizeof(int)];
+	memcpy(edit, &time_d, sizeof(double));
+	memcpy(edit + sizeof(double), &beam, sizeof(int));
+	memcpy(edit + sizeof(double) + sizeof(int), &action, sizeof(int));
+	if (fwrite(edit, sizeof(edit), 1, fp) != 1) {
+		*error = MB_ERROR_WRITE_FAIL;
+		return (MB_FAILURE);
+	}
+
+	return (MB_SUCCESS);
+}
+
+/*--------------------------------------------------------------------*/
 /* 	function mb_esf_save saves one edit event to an esf file. */
 int mb_esf_save(int verbose, struct mb_esf_struct *esf, double time_d, int beam, int action, int *error) {
 	if (verbose >= 2) {
@@ -746,25 +769,8 @@ int mb_esf_save(int verbose, struct mb_esf_struct *esf, double time_d, int beam,
 	int status = MB_SUCCESS;
 
 	/* write out the edit */
-	if (esf->esffp != NULL) {
-		if (esf->byteswapped) {
-			mb_swap_double(&time_d);
-			beam = mb_swap_int(beam);
-			action = mb_swap_int(action);
-		}
-		if (fwrite(&time_d, sizeof(double), 1, esf->esffp) != 1) {
-			status = MB_FAILURE;
-			*error = MB_ERROR_WRITE_FAIL;
-		}
-		if (status == MB_SUCCESS && fwrite(&beam, sizeof(int), 1, esf->esffp) != 1) {
-			status = MB_FAILURE;
-			*error = MB_ERROR_WRITE_FAIL;
-		}
-		if (status == MB_SUCCESS && fwrite(&action, sizeof(int), 1, esf->esffp) != 1) {
-			status = MB_FAILURE;
-			*error = MB_ERROR_WRITE_FAIL;
-		}
-	}
+	if (esf->esffp != NULL)
+		status = mb_esf_write_edit(esf->esffp, esf->byteswapped, time_d, beam, action, error);
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
@@ -799,25 +805,8 @@ int mb_ess_save(int verbose, struct mb_esf_struct *esf, double time_d, int beam,
 	int status = MB_SUCCESS;
 
 	/* write out the edit */
-	if (esf->essfp != NULL) {
-		if (esf->byteswapped) {
-			mb_swap_double(&time_d);
-			beam = mb_swap_int(beam);
-			action = mb_swap_int(action);
-		}
-		if (fwrite(&time_d, sizeof(double), 1, esf->essfp) != 1) {
-			status = MB_FAILURE;
-			*error = MB_ERROR_WRITE_FAIL;
-		}
-		if (status == MB_SUCCESS && fwrite(&beam, sizeof(int), 1, esf->essfp) != 1) {
-			status = MB_FAILURE;
-			*error = MB_ERROR_WRITE_FAIL;
-		}
-		if (status == MB_SUCCESS && fwrite(&action, sizeof(int), 1, esf->essfp) != 1) {
-			status = MB_FAILURE;
-			*error = MB_ERROR_WRITE_FAIL;
-		}
-	}
+	if (esf->essfp != NULL)
+		status = mb_esf_write_edit(esf->essfp, esf->byteswapped, time_d, beam, action, error);
 
 	if (verbose >= 2) {
 		fprintf(stderr, "\ndbg2  MBIO function <%s> completed\n", __func__);
