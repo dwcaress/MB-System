@@ -138,9 +138,10 @@
  *      without correction for the vessel motion. The raw ranges are
  *      given as two-way travel times.
  *  10. The sidescan is structured in terms of a certain number of samples
- *      per beam. The range sampling rate for the sidescan is the same as
- *      that specified in the depth datagram and the ranges in the sidescan
- *      datagram (seabed image datagram) are all two way travel times.
+ *      per beam. The range sampling rate for the sidescan is specified in
+ *      the sidescan datagram (seabed image datagram) and can be lower than
+ *      that of the depth datagram (EM712). The ranges in the sidescan
+ *      datagram are all two way travel times.
  *  11. The attitude data is output asynchronously with respect to the
  *      ping output datagrams. Typical motion sensors give data at a 100 Hz
  *      rate. The attitude datagrams are given when the number of measurements
@@ -762,7 +763,8 @@ struct mbsys_simrad3_ping_struct {
 	float png_pixel_size;                            /* processed sidescan pixel size (m) */
 	int png_pixels_ss;                               /* number of processed sidescan pixels stored */
 	short png_ss[MBSYS_SIMRAD3_MAXPIXELS];           /* the processed sidescan ordered port to starboard */
-	short png_ssalongtrack[MBSYS_SIMRAD3_MAXPIXELS]; /* the processed sidescan alongtrack distances (0.01 m) */
+	short png_ssalongtrack[MBSYS_SIMRAD3_MAXPIXELS]; /* the processed sidescan alongtrack distances (0.01 m),
+	                          of distances over 327.67 m the remainder of 655.36 m */
 };
 
 /* internal data structure for extra parameters */

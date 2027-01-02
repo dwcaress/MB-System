@@ -2646,6 +2646,55 @@ int mbsys_simrad3_extract_platform(int verbose, void *mbio_ptr, void *store_ptr,
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Gets the alongtrack distances (m) of the sidescan. They are stored in 0.01 m as 16 bit integers:
+    of distances over 327.67 m, which are common in deep water, only the remainder of 655.36 m is
+    stored. The whole distance is the one closest to that of the sounding next to the pixel. */
+static void mbsys_simrad3_ss_alongtrack(const struct mbsys_simrad3_ping_struct *ping, double *ssalongtrack) {
+	for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++)
+		ssalongtrack[i] = 0.01 * ping->png_ssalongtrack[i];
+
+	double alongtrack_max = 0.0;
+	for (int i = 0; i < ping->png_nbeams; i++) {
+		if (!mb_beam_check_flag_null(ping->png_beamflag[i]))
+			alongtrack_max = MAX(alongtrack_max, fabs(ping->png_alongtrack[i]));
+	}
+
+	if (alongtrack_max > 300.0 && ping->png_pixel_size > 0.0) {
+		/* get the alongtrack distance of the sounding next to each pixel, and the number of pixels up to
+		    it. The sidescan can be older than the flags of the soundings, so use flagged soundings, too,
+		    but only if no good one is near */
+		double alongtrack[MBSYS_SIMRAD3_MAXPIXELS];
+		int npixels[MBSYS_SIMRAD3_MAXPIXELS];
+		for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
+			alongtrack[i] = 0.0;
+			npixels[i] = 2 * MBSYS_SIMRAD3_MAXPIXELS;
+		}
+		for (int i = 0; i < ping->png_nbeams; i++) {
+			const int k = MBSYS_SIMRAD3_MAXPIXELS / 2 + (int)(ping->png_acrosstrack[i] / ping->png_pixel_size);
+			const int n = mb_beam_ok(ping->png_beamflag[i]) ? 0 : 50;
+			if (!mb_beam_check_flag_null(ping->png_beamflag[i]) && k >= 0 && k < MBSYS_SIMRAD3_MAXPIXELS && n < npixels[k]) {
+				alongtrack[k] = ping->png_alongtrack[i];
+				npixels[k] = n;
+			}
+		}
+		for (int i = 1; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
+			if (npixels[i - 1] + 1 < npixels[i]) {
+				alongtrack[i] = alongtrack[i - 1];
+				npixels[i] = npixels[i - 1] + 1;
+			}
+		}
+		for (int i = MBSYS_SIMRAD3_MAXPIXELS - 2; i >= 0; i--) {
+			if (npixels[i + 1] + 1 < npixels[i]) {
+				alongtrack[i] = alongtrack[i + 1];
+				npixels[i] = npixels[i + 1] + 1;
+			}
+		}
+
+		for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++)
+			ssalongtrack[i] += 655.36 * rint((alongtrack[i] - ssalongtrack[i]) / 655.36);
+	}
+}
+/*--------------------------------------------------------------------*/
 int mbsys_simrad3_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kind, int time_i[7], double *time_d, double *navlon,
                           double *navlat, double *speed, double *heading, int *nbath, int *namp, int *nss, char *beamflag,
                           double *bath, double *amp, double *bathacrosstrack, double *bathalongtrack, double *ss,
@@ -2730,6 +2779,7 @@ int mbsys_simrad3_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 		if (ping->png_pixels_ss > 0) {
 			*nss = MBSYS_SIMRAD3_MAXPIXELS;
 			const double pixel_size = ping->png_pixel_size;
+			mbsys_simrad3_ss_alongtrack(ping, ssalongtrack);
 			for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
 				if (ping->png_ss[i] == EM3_INVALID_SS || (ping->png_ss[i] == EM3_INVALID_AMP && ping->png_ssalongtrack[i] == 0)) {
 					ss[i] = MB_SIDESCAN_NULL;
@@ -2739,7 +2789,7 @@ int mbsys_simrad3_extract(int verbose, void *mbio_ptr, void *store_ptr, int *kin
 				else {
 					ss[i] = 0.01 * ping->png_ss[i];
 					ssacrosstrack[i] = pixel_size * (i - MBSYS_SIMRAD3_MAXPIXELS / 2) - lever_across;
-					ssalongtrack[i] = 0.01 * ping->png_ssalongtrack[i] - lever_along;
+					ssalongtrack[i] -= lever_along;
 				}
 			}
 		}
@@ -3029,7 +3079,8 @@ int mbsys_simrad3_insert(int verbose, void *mbio_ptr, void *store_ptr, int kind,
 			for (int i = 0; i < nss; i++) {
 				if (ss[i] > MB_SIDESCAN_NULL) {
 					ping->png_ss[i] = (short)rint(100 * ss[i]);
-					ping->png_ssalongtrack[i] = (short)rint(100 * (ssalongtrack[i] + lever_along));
+					/* 16 bits only, see mbsys_simrad3_ss_alongtrack() */
+					ping->png_ssalongtrack[i] = (short)((int)rint(100 * (ssalongtrack[i] + lever_along)));
 				}
 				else {
 					ping->png_ss[i] = EM3_INVALID_SS;
@@ -4777,6 +4828,72 @@ int mbsys_simrad3_copy(int verbose, void *mbio_ptr, void *store_ptr, void *copy_
 	return (status);
 }
 /*--------------------------------------------------------------------*/
+/* Gets the mean acrosstrack distance between the seabed image samples on the way from a sounding to the
+    last of the next nsoundings good ones to port (step -1) or to starboard (step 1), and the number of
+    this last sounding (beam if there is none). The samples of a swath follow one another along the
+    seafloor from port to starboard, so those between the center samples of two soundings share the
+    distance between the two. The number of steps is the difference of the travel times times the sample
+    rate, but not less than the number of samples: near nadir the travel times are nearly equal. A single
+    sample lies in the middle. Two samples lie at one place where the sonar stored an echo for both beams. */
+static double mbsys_simrad3_ss_mean_spacing(const struct mbsys_simrad3_ping_struct *ping, double sample_rate, int beam, int step,
+                                            int nsoundings, int *last) {
+	int nfound = 0;
+	int nsamples = 0;
+	*last = beam;
+	for (int i = beam + step; i >= 0 && i < ping->png_nbeams_ss && nfound < nsoundings; i += step) {
+		if (mb_beam_ok(ping->png_beamflag[i]) && step * (ping->png_acrosstrack[i] - ping->png_acrosstrack[*last]) > 0.0) {
+			const int port = MIN(i, *last);
+			const int starboard = MAX(i, *last);
+			nsamples += ping->png_beam_samples[port] - ping->png_center_sample[port] + ping->png_center_sample[starboard] - 1;
+			*last = i;
+			nfound++;
+		}
+	}
+
+	const double nsteps_time = sample_rate * fabs(ping->png_range[*last] - ping->png_range[beam]);
+	double nsteps = MAX(nsteps_time, MAX(nsamples, 2));
+	/* over several soundings the travel times count, unless they have far fewer steps than there are samples */
+	if (nfound > 1)
+		nsteps = nsteps_time < 0.75 * nsamples ? nsamples + nfound : MAX(nsteps_time, 1.0);
+	return fabs(ping->png_acrosstrack[*last] - ping->png_acrosstrack[beam]) / nsteps;
+}
+/*--------------------------------------------------------------------*/
+/* Gets the acrosstrack distance between the seabed image samples of a sounding, to port (spacing[0])
+    and to starboard (spacing[1]) of its center sample: the one that they have up to the next sounding.
+    Beyond the outermost good sounding there is none, and behind rejected soundings the next one can be far
+    away. There the distance is not larger than on a flat seafloor, and not larger than the mean one over
+    the next five good soundings on the other side. */
+static void mbsys_simrad3_ss_spacing(const struct mbsys_simrad3_ping_struct *ping, int beam, double spacing[2]) {
+	const double acrosstrack = ping->png_acrosstrack[beam];
+	const double depth = fabs(ping->png_depth[beam]);
+	const double range = sqrt(acrosstrack * acrosstrack + depth * depth);
+
+	/* the samples have a sample rate of their own, which can be lower than that of the soundings (EM712) */
+	const double sample_rate = ping->png_ss_sample_rate > 0.0 ? ping->png_ss_sample_rate : ping->png_sample_rate;
+	const double sample_length = sample_rate > 0.0 ? 750.0 / sample_rate : 0.0;
+
+	for (int iside = 0; iside < 2; iside++) {
+		const int step = iside == 0 ? -1 : 1;
+		const int nsamples = iside == 0 ? ping->png_center_sample[beam] - 1
+		                                : ping->png_beam_samples[beam] - ping->png_center_sample[beam];
+		int last;
+		spacing[iside] = mbsys_simrad3_ss_mean_spacing(ping, sample_rate, beam, step, 1, &last);
+		if (last != beam + step && nsamples > 0) {
+			/* get the spacing on a flat seafloor */
+			const double range_end = range + step * (acrosstrack < 0.0 ? -1 : 1) * nsamples * sample_length;
+			const double acrosstrack_end = range_end > depth ? sqrt(range_end * range_end - depth * depth) : 0.0;
+			const double spacing_flat = fabs(acrosstrack_end - fabs(acrosstrack)) / nsamples;
+			if (last == beam || spacing_flat < spacing[iside])
+				spacing[iside] = spacing_flat;
+
+			/* get the spacing on the other side */
+			const double spacing_other = mbsys_simrad3_ss_mean_spacing(ping, sample_rate, beam, -step, 5, &last);
+			if (last != beam && spacing_other < spacing[iside])
+				spacing[iside] = spacing_other;
+		}
+	}
+}
+/*--------------------------------------------------------------------*/
 int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel_size_set, double *pixel_size,
                          int swath_width_set, double *swath_width, int pixel_int, int *error) {
 	if (verbose >= 2) {
@@ -4856,23 +4973,6 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 			/* set scaling parameters */
 			const double reflscale = 0.1;
 
-			/* get raw pixel size */
-			const double ss_spacing = 750.0 / ping->png_sample_rate;
-
-			/* get beam angle size */
-			double beamwidth;
-			if (ping->png_tx > 0) {
-				beamwidth = 0.1 * ping->png_tx;
-			}
-			else if (store->run_tran_beam > 0) {
-				beamwidth = 0.1 * store->run_tran_beam;
-			} else if (store->sonar == MBSYS_SIMRAD3_M3) {
-				beamwidth = 3.0;
-			}
-			else if (store->sonar == MBSYS_SIMRAD3_EM1000) {
-				beamwidth = 2.5;
-			}
-
 			/* get median depth below the sonar (the swath geometry depends on the
 				height above the seafloor, not the depth below the sea surface,
 				which matters for AUVs and towed sonars) */
@@ -4890,7 +4990,7 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 				if (store->run_swath_angle > 0)
 					*swath_width = (double)store->run_swath_angle;
 				else
-					*swath_width = 2.5 + MAX(90.0 - ping->png_depression[0], 90.0 - ping->png_depression[ping->png_nbeams - 1]);
+					*swath_width = 2.5 + MAX(ping->png_depression[0], ping->png_depression[ping->png_nbeams - 1]);
 			}
 
 			if (!pixel_size_set && nbathsort > 0) {
@@ -4921,21 +5021,13 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 			for (int i = 0; i < ping->png_nbeams_ss; i++) {
 				short *beam_ss = &ping->png_ssraw[ping->png_start_sample[i]];
 				if (mb_beam_ok(ping->png_beamflag[i])) {
-					double ss_spacing_use;
-					if (ping->png_beam_samples[i] > 0) {
-						const double range =
-						    sqrt(ping->png_depth[i] * ping->png_depth[i] + ping->png_acrosstrack[i] * ping->png_acrosstrack[i]);
-						const double angle = 90.0 - ping->png_depression[i];
-						const double beam_foot = range * sin(DTR * beamwidth) / cos(DTR * angle);
-						const double sint = fabs(sin(DTR * angle));
-						if (sint < ping->png_beam_samples[i] * ss_spacing / beam_foot)
-							ss_spacing_use = beam_foot / ping->png_beam_samples[i];
-						else
-							ss_spacing_use = ss_spacing / sint;
-					}
+					double spacing[2];
+					mbsys_simrad3_ss_spacing(ping, i, spacing);
 					for (int k = 0; k < ping->png_beam_samples[i]; k++) {
 						if (beam_ss[k] != EM3_INVALID_AMP) {
-							const double xtrackss = ping->png_acrosstrack[i] + ss_spacing_use * (k - ping->png_center_sample[i]);
+							/* the center sample (the detection) is counted from 1 */
+							const int kcenter = ping->png_center_sample[i] - 1;
+							const double xtrackss = ping->png_acrosstrack[i] + spacing[k < kcenter ? 0 : 1] * (k - kcenter);
 							const int kk = MBSYS_SIMRAD3_MAXPIXELS / 2 + (int)(xtrackss / (*pixel_size));
 							if (kk > 0 && kk < MBSYS_SIMRAD3_MAXPIXELS) {
 								ss[kk] += reflscale * ((double)beam_ss[k]);
@@ -4993,7 +5085,8 @@ int mbsys_simrad3_makess(int verbose, void *mbio_ptr, void *store_ptr, int pixel
 			for (int i = 0; i < MBSYS_SIMRAD3_MAXPIXELS; i++) {
 				if (ss[i] > MB_SIDESCAN_NULL) {
 					ping->png_ss[i] = (short)(100 * ss[i]);
-					ping->png_ssalongtrack[i] = (short)(100 * ssalongtrack[i]);
+					/* 16 bits only, see mbsys_simrad3_ss_alongtrack() */
+					ping->png_ssalongtrack[i] = (short)((int)(100 * ssalongtrack[i]));
 				}
 				else {
 					ping->png_ss[i] = EM3_INVALID_SS;

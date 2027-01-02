@@ -57,11 +57,12 @@ def angle_model(angle):
   return 20.0 * math.log10(c) + normal
 
 
-def write_line(path, nheads=2, model=EM3002, incomplete=None, broken=None, count=65000):
+def write_line(path, nheads=2, model=EM3002, incomplete=None, broken=None, count=65000, step=0.0):
   """Format 56 file.
 
   incomplete: index of a ping whose last head lacks its seabed image datagram
   broken: index of a ping whose first head has an impossible beam count in its f datagram
+  step: difference between neighboring seabed image samples of a beam (dB)
   """
   out = datagram('I', model, 1, HEADS[0][0], 0,
                  struct.pack('<H', HEADS[1][0] if nheads == 2 else 0) + b'WLZ=0.00,S1Z=0.00,S2Z=0.00,')
@@ -92,7 +93,7 @@ def write_line(path, nheads=2, model=EM3002, incomplete=None, broken=None, count
                            int(round(8 * r * rate / SOUNDSPEED)) & 0xFFFF, 0, 0, 10, 10, b, 0)
         n = 3 + b % 2
         image += struct.pack('<BbHH', b, 1, n, 1)
-        samples += struct.pack('<%db' % n, *([int(2 * level(h, b))] * n))
+        samples += struct.pack('<%db' % n, *[int(2 * (level(h, b) + step * k)) for k in range(n)])
       out += datagram('D', model, p + 1, serial, msec, depth + b'\0')
       out += datagram('f', model, p + 1, serial, msec, raw)
       if not (p == incomplete and h == nheads - 1):
